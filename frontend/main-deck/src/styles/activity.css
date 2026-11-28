@@ -5,10 +5,11 @@
  */
 
 /* Braille spinner: every frame in the DOM, scrolled by a stepped transform. */
-.braille-spinner { width: 1em; height: 1em; display: inline-flex; align-items: center; justify-content: center; flex: none; font: 15px/1 "Cascadia Mono", "Segoe UI Symbol", monospace; }
+.braille-spinner { width: 1em; height: 1em; display: inline-flex; align-items: center; justify-content: center; flex: none; font: 15px/1 var(--font-mono), "Segoe UI Symbol"; user-select: none; }
 .braille-spinner__window { height: 1em; display: block; overflow: hidden; line-height: 1em; }
 .braille-spinner__strip { display: flex; flex-direction: column; animation: braille-spin var(--braille-duration, 800ms) steps(var(--braille-frames, 10)) infinite; }
-.braille-spinner__strip > span { height: 1em; display: block; line-height: 1em; }
+.braille-spinner__window:not([data-paused]) .braille-spinner__strip { will-change: transform; }
+.braille-spinner__strip > span { height: 1em; display: block; overflow: hidden; line-height: 1em; user-select: none; }
 .braille-spinner__window[data-paused] .braille-spinner__strip { animation-play-state: paused; }
 @keyframes braille-spin { to { transform: translateY(calc(-1em * var(--braille-frames, 10))); } }
 
@@ -77,7 +78,7 @@
 .agent-team__sub { min-width: 0; display: flex; gap: 8px; overflow: hidden; color: var(--deck-text-faint); font-size: var(--deck-text-xs); white-space: nowrap; }
 .agent-team__sub > span { overflow: hidden; text-overflow: ellipsis; }
 .agent-team__current { color: var(--deck-text-secondary); }
-.agent-team__time { padding-top: 1px; color: var(--deck-text-faint); font: var(--deck-text-xs)/1.4 var(--font-mono); }
+.agent-team__time { padding-top: 1px; color: var(--deck-text-faint); font: var(--deck-text-xs)/1.4 var(--font-mono); font-variant-numeric: tabular-nums; }
 .agent-team__finished > summary { display: flex; align-items: center; gap: 6px; padding: 6px 14px; color: var(--deck-text-faint); font-size: var(--deck-text-xs); list-style: none; cursor: pointer; }
 .agent-team__finished > summary::-webkit-details-marker { display: none; }
 .agent-team__finished > summary:hover { color: var(--deck-text-secondary); }

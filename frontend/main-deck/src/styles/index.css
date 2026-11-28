@@ -5,7 +5,6 @@
 @import url("./automations.css");
 @import url("./overview.css");
 @import url("./settings.css");
-@import url("./updates.css");
 @import url("./local-models.css");
 @import url("./workbench.css");
 @import url("./workspace-overlays.css");
@@ -13,6 +12,7 @@
 @import url("./composer.css");
 @import url("./composer-motion.css");
 @import url("./activity.css");
+@import url("./updates.css");
 @import url("./motion.css");
 /* Apply reduced motion to all component durations, including legacy literals.
    A single iteration settles enter/exit states without an endless fast loop. */
@@ -32,6 +32,23 @@
     transition-duration: 0ms !important;
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .deck-overlay::backdrop,
+  .deck-input-dialog::backdrop,
+  .deck-confirm-dialog::backdrop {
+    background: var(--deck-canvas);
+    opacity: .92;
+  }
+  .settings-overlay,
+  .workbench-menu,
+  .workbench-file-menu,
+  .workbench-browser__menu,
+  .conversation-timeline__popover,
+  .workbench-editbar {
+    backdrop-filter: none !important;
+    background: var(--deck-surface-panel) !important;
   }
 }
 /* Restore a visible keyboard focus indicator after compact destination

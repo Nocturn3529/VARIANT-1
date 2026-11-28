@@ -7,13 +7,238 @@
 /* Disclosure chevrons and rotating icons turn instead of jumping. */
 .deck-icon { transition: transform var(--deck-motion-fast) var(--deck-ease-out); }
 
-/* Menus and popovers grow out of their trigger. */
-.deck-pop { animation: deck-pop-in 150ms var(--deck-ease-out); transform-origin: top left; }
-@keyframes deck-pop-in { from { opacity: 0; transform: translateY(-3px) scale(.98); } to { opacity: 1; transform: none; } }
+/* Menus and popovers grow out of their trigger, respecting placement. */
+.deck-pop { animation: deck-pop-in var(--deck-motion-fast) var(--deck-ease-out); transform-origin: top left; }
+.deck-pop[data-placement="top"] { animation-name: deck-pop-in-up; transform-origin: bottom left; }
+@keyframes deck-pop-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes deck-pop-in-up { from { opacity: 0; transform: translateY(4px) scale(.98); } to { opacity: 1; transform: none; } }
 
-/* Press feedback on compact controls. */
-.app-shell :is(.activity-chip, .composer-icon-button, .titlebar-thread-tools button, .titlebar-workbench-tools button, .workbench-terminal-toolbar button, .copy-button):not(:disabled):active { transform: scale(.96); }
-.app-shell :is(.activity-chip, .composer-icon-button, .titlebar-thread-tools button, .titlebar-workbench-tools button, .workbench-terminal-toolbar button, .copy-button) { transition: transform 90ms var(--deck-ease-out), background-color var(--deck-motion-fast) ease, color var(--deck-motion-fast) ease; }
+/* Session tools and upward composer drawers rise cleanly from their trigger. */
+@keyframes dock-panel-in { from { opacity: 0; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: none; } }
+
+/* Instant-in, eased-out hover physics & unified tactile press feedback. */
+.app-shell :is(
+  button,
+  [role="button"]
+):not(:disabled):not(.window-actions button):not(.workbench-sash) {
+  transition:
+    transform var(--deck-motion-fast) var(--deck-ease-out),
+    background-color var(--deck-motion-fast) ease-out,
+    color var(--deck-motion-fast) ease-out,
+    border-color var(--deck-motion-fast) ease-out,
+    opacity var(--deck-motion-fast) ease-out;
+}
+.app-shell :is(
+  .activity-chip,
+  .composer-icon-button,
+  .titlebar-thread-tools button,
+  .titlebar-workbench-tools button,
+  .workbench-terminal-toolbar button,
+  .history-item,
+  .workbench-file-row,
+  .workbench-menu button,
+  .workbench-file-menu button,
+  .runtime-session-menu__item,
+  .model-picker__model,
+  .command-palette__results > button
+):not(:disabled):hover {
+  transition-property: transform;
+}
+.app-shell :is(
+  .deck-button,
+  .activity-chip,
+  .composer-icon-button,
+  .voice-button,
+  .model-button,
+  .context-meter-button,
+  .titlebar-thread-tools button,
+  .titlebar-workbench-tools button,
+  .workbench-terminal-toolbar button,
+  .copy-button,
+  .send-button,
+  .composer-delivery-send,
+  .composer-goal__controls button,
+  .deck-overlay__header button,
+  .settings-overlay__close
+):not(:disabled):active {
+  transform: scale(.965);
+}
+
+/* Native <dialog> and ::backdrop enter + exit transitions (Chromium @starting-style). */
+.deck-overlay,
+.deck-input-dialog,
+.deck-confirm-dialog {
+  opacity: 0;
+  transform: translateY(6px) scale(.99);
+  transition:
+    opacity var(--deck-motion-panel) var(--deck-ease-out),
+    transform var(--deck-motion-panel) var(--deck-ease-out),
+    overlay var(--deck-motion-panel) allow-discrete,
+    display var(--deck-motion-panel) allow-discrete;
+}
+.deck-overlay[open],
+.deck-input-dialog[open],
+.deck-confirm-dialog[open] {
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  .deck-overlay[open],
+  .deck-input-dialog[open],
+  .deck-confirm-dialog[open] {
+    opacity: 0;
+    transform: translateY(6px) scale(.99);
+  }
+}
+.deck-overlay::backdrop,
+.deck-input-dialog::backdrop,
+.deck-confirm-dialog::backdrop {
+  opacity: 0;
+  transition:
+    opacity var(--deck-motion-panel) var(--deck-ease-out),
+    overlay var(--deck-motion-panel) allow-discrete,
+    display var(--deck-motion-panel) allow-discrete;
+}
+.deck-overlay[open]::backdrop,
+.deck-input-dialog[open]::backdrop,
+.deck-confirm-dialog[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  .deck-overlay[open]::backdrop,
+  .deck-input-dialog[open]::backdrop,
+  .deck-confirm-dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Smooth reveal for trace bodies, tool rows, and reasoning drawers on mount. */
+.trace-entry__body,
+.execution-trace__rows,
+.model-picker__effort-menu {
+  animation: trace-reveal-in var(--deck-motion-fast) var(--deck-ease-out);
+}
+@keyframes trace-reveal-in {
+  from { opacity: 0; transform: translateY(-3px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Smooth CSS Grid accordion reveal for traces, drawers, and expandable blocks. */
+.deck-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--deck-motion-panel) var(--deck-ease-out),
+    opacity var(--deck-motion-fast) var(--deck-ease-out);
+}
+.deck-reveal[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.deck-reveal > .deck-reveal__inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Pure-CSS edge-aware scroll fade mask (scroll-driven animation, zero JS). */
+@supports (animation-timeline: scroll()) {
+  @keyframes deck-scroll-fade-y {
+    0% { --scroll-fade-top: 0%; --scroll-fade-bottom: 100%; }
+    5% { --scroll-fade-top: 100%; --scroll-fade-bottom: 100%; }
+    95% { --scroll-fade-top: 100%; --scroll-fade-bottom: 100%; }
+    100% { --scroll-fade-top: 100%; --scroll-fade-bottom: 0%; }
+  }
+  .scroll-fade-y {
+    --scroll-fade-size: 20px;
+    --scroll-fade-top: 0%;
+    --scroll-fade-bottom: 0%;
+    mask-image: linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, calc(1 - var(--scroll-fade-top) / 100%)) 0,
+      black var(--scroll-fade-size),
+      black calc(100% - var(--scroll-fade-size)),
+      rgba(0, 0, 0, calc(1 - var(--scroll-fade-bottom) / 100%)) 100%
+    );
+    animation: deck-scroll-fade-y linear both;
+    animation-timeline: scroll(self y);
+  }
+}
+
+/* DecodeText scramble primitive + dithered cursor square. */
+.decode-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.decode-text__cursor {
+  width: 6px;
+  height: 8px;
+  flex: none;
+  border-radius: var(--deck-radius-sm);
+  background: repeating-conic-gradient(currentColor 0 25%, transparent 0 50%) 50% / 3px 3px;
+  animation: decode-cursor-blink 900ms steps(2, end) infinite;
+}
+@keyframes decode-cursor-blink {
+  50% { opacity: .2; }
+}
+
+/* Compositor-only travelling arc-border for live mutation execution. */
+@keyframes arc-border-travel {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.composer[data-state="working"][data-mutation="on"]::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--deck-mutation) 15%, transparent) 20%,
+    color-mix(in srgb, var(--deck-mutation) 72%, transparent) 32%,
+    color-mix(in srgb, var(--deck-mutation) 15%, transparent) 44%,
+    transparent 50%,
+    color-mix(in srgb, var(--deck-mutation) 15%, transparent) 70%,
+    color-mix(in srgb, var(--deck-mutation) 72%, transparent) 82%,
+    color-mix(in srgb, var(--deck-mutation) 15%, transparent) 94%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  -webkit-mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  opacity: .85;
+  animation: arc-border-shift 2.8s linear infinite;
+}
+@keyframes arc-border-shift {
+  from { background-position: 0% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* Deep-link flash when navigating directly to a Settings page from ActionPalette. */
+.setting-field-flash {
+  animation: setting-field-flash 900ms var(--deck-ease-out);
+}
+@keyframes setting-field-flash {
+  0% { box-shadow: inset 0 0 0 1px var(--deck-focus); background-color: var(--deck-surface-raised); }
+  100% { box-shadow: inset 0 0 0 1px transparent; background-color: transparent; }
+}
+
+/* Freshly submitted user prompt settles smoothly into the transcript. */
+.message--user.is-fresh .message__prompt {
+  animation: message-settle var(--deck-motion-panel) var(--deck-ease-out);
+}
+@keyframes message-settle {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
 
 /* Copy morphs to a check in place. */
 .copy-button { display: inline-flex; align-items: center; gap: 5px; }
@@ -38,3 +263,39 @@
 /* A subagent's live step crossfades as it changes. */
 .agent-team__current { animation: step-change 240ms var(--deck-ease-out); }
 @keyframes step-change { from { opacity: 0; transform: translateX(-3px); } to { opacity: 1; transform: none; } }
+
+/* Custom warm-page tooltip bubble (Hermes-inspired Tip primitive). */
+.deck-tip {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 5px 8px;
+  border: 1px solid var(--deck-hairline);
+  border-radius: var(--deck-radius-md);
+  color: var(--deck-canvas);
+  background: var(--deck-text-primary);
+  box-shadow: var(--deck-shadow-elevated);
+  font: 500 var(--deck-text-xs)/1.35 var(--font-ui);
+  white-space: normal;
+  pointer-events: none;
+  user-select: none;
+  animation: deck-tip-in var(--deck-motion-fast) var(--deck-ease-out);
+}
+.deck-tip[data-leaving="true"] {
+  animation: deck-tip-out 100ms ease-in both;
+}
+.deck-tip[data-side="top"] { --tip-drift-y: 2px; }
+.deck-tip[data-side="bottom"] { --tip-drift-y: -2px; }
+.deck-tip__hint {
+  margin-left: 7px;
+  opacity: .55;
+  font-family: var(--font-mono);
+}
+@keyframes deck-tip-in {
+  from { opacity: 0; transform: translateY(var(--tip-drift-y, -2px)); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes deck-tip-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(var(--tip-drift-y, -2px)); }
+}

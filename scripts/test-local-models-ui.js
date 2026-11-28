@@ -4,6 +4,8 @@ const {buildSync} = require("esbuild"), {JSDOM} = require("jsdom");
 const root = path.resolve(__dirname, "..");
 const dom = new JSDOM('<div id="root"></div>', {url: "http://localhost"});
 global.window = dom.window; global.document = dom.window.document;
+dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+dom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
 Object.defineProperty(global, "navigator", {value: dom.window.navigator, configurable: true});
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const React = require("react"), {createRoot} = require("react-dom/client");
@@ -68,5 +70,34 @@ assert.match(document.body.textContent,/Download history could not be read/);
 assert.equal([...document.querySelectorAll("button")].some(button => button.textContent === "Cancel download"),false,"settled failed/interrupted jobs cannot be cancelled again");
 for(const status of ["done","failed","interrupted","cancelled"]) assert.equal(api.modelJobFinished(status),true);
 assert.equal(api.modelJobFinished("running"),false);
-React.act(() => mount.unmount()); api.setLocalModelsConnection("offline"); dom.window.close();
-console.log("Local models UI: correlated replies, reconnect fencing, mutation refresh, split downloads, explicit activation and owned deletion passed");
+
+(async () => {
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+  const findBtn = text => [...document.querySelectorAll("button")].find(item => item.textContent === text);
+  // Open Delete dialog, then disconnect before confirming: must fail inline and never show "Deleted".
+  click("Delete");
+  let dialog = document.querySelector("dialog.deck-confirm-dialog[open]");
+  assert.ok(dialog, "delete opens ConfirmDialog");
+  assert.equal(document.activeElement?.textContent, "Cancel", "destructive model delete focuses Cancel first");
+  React.act(() => api.setLocalModelsConnection("offline"));
+  await React.act(async () => { findBtn("Delete files").click(); await tick(); });
+  assert.match(dialog.textContent || "", /Backend offline/, "offline model deletion reports error inline");
+  assert.doesNotMatch(dialog.textContent || "", /Deleted/, "offline model deletion never claims Deleted");
+
+  // Reconnect and confirm: waits in Deleting… until local-models:result arrives, handling failure and success truthfully.
+  React.act(() => { api.setLocalModelsConnection("connected"); reply(last("get"), snapshot); });
+  await React.act(async () => { findBtn("Delete files").click(); await tick(); });
+  assert.ok(findBtn("Deleting…"), "pending model deletion waits in Deleting… until backend responds");
+  assert.equal(findBtn("Deleted"), undefined, "dispatch alone does not report Deleted");
+  await React.act(async () => { reply(last("delete"), null, false); await tick(); });
+  assert.match(dialog.textContent || "", /Fixture failure/, "rejected model deletion reports backend error");
+  assert.equal(findBtn("Deleted"), undefined, "rejected model deletion never claims Deleted");
+
+  await React.act(async () => { findBtn("Delete files").click(); await tick(); });
+  assert.ok(findBtn("Deleting…"), "retry enters Deleting…");
+  await React.act(async () => { reply(last("delete"), {deleted: true}, true); await tick(); });
+  assert.match(document.querySelector(".deck-confirm-dialog__done")?.textContent || "", /Deleted/, "acknowledged model deletion transitions to Deleted");
+
+  React.act(() => mount.unmount()); api.setLocalModelsConnection("offline"); dom.window.close();
+  console.log("Local models UI: correlated replies, reconnect fencing, mutation refresh, split downloads, explicit activation and truthful async deletion passed");
+})().catch(error => { console.error(error); process.exit(1); });

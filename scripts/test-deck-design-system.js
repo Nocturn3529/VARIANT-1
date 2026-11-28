@@ -30,8 +30,10 @@ assert.strictEqual(new Set(imports).size, imports.length,
 const designSystem = read(path.join(
   'frontend', 'main-deck', 'src', 'styles', 'design-system.css',
 ));
-assert.match(designSystem, /--font-ui:\s*"Segoe WPC", "Segoe UI"/,
-  'the accepted Mono UI uses the system Segoe stack');
+assert.match(designSystem, /--font-ui:\s*"Geist"/,
+  'the accepted Mono UI uses the bundled Geist stack');
+assert.match(designSystem, /--font-mono:\s*"Geist Mono"/,
+  'the shared monospace stack leads with bundled Geist Mono');
 assert.match(designSystem, /--deck-canvas:\s*#090a0a/,
   'the shared system must retain its black canvas');
 assert.match(designSystem, /--deck-text-primary:\s*#eaeaea/,
@@ -231,7 +233,7 @@ assert.doesNotMatch(deckApp + shellCss + designSystem, /titlebar__center|window-
   'the titlebar must not restore global route or conversation text');
 assert.match(deckApp, /<header className="titlebar">[\s\S]*titlebar__drag[\s\S]*<WindowControls/,
   'the text-free titlebar must retain its drag surface and window controls');
-assert.match(read(path.join('frontend', 'main-deck', 'src', 'chat', 'ChatMessageList.tsx')), /runtime-chat-empty[\s\S]*chat-brand[\s\S]*<KernelGlyph/,
+assert.match(read(path.join('frontend', 'main-deck', 'src', 'chat', 'ChatMessageList.tsx')), /runtime-chat-empty[\s\S]*chat-brand[\s\S]*<BrandMark/,
   'the brand mark lives at the center of an empty chat');
 assert.match(read(path.join('frontend', 'main-deck', 'src', 'styles', 'composer.css')), /--context-accent:/,
   'the context meter retains category geometry in the monochrome system');
@@ -292,6 +294,7 @@ const allowedMedia = new Set([
   '@media (max-width: 980px)',
   '@media (max-width: 1180px)',
   '@media (prefers-reduced-motion: reduce)',
+  '@media (prefers-reduced-transparency: reduce)',
 ]);
 for (const name of cssFiles) {
   const source = fs.readFileSync(path.join(stylesDir, name), 'utf8')
@@ -324,19 +327,20 @@ for (const name of cssFiles) {
 // predate the tokens stay at or below these counts; new styles use tokens.
 // Lower a ceiling when you tokenize; never raise one.
 const literalCeilings = {
-  'activity.css': {hex: 0, radius: 2, size: 0},
+  'activity.css': {hex: 0, radius: 1, size: 0},
   'automations.css': {hex: 0, radius: 1, size: 0},
-  'chat.css': {hex: 7, radius: 18, size: 1},
+  'chat.css': {hex: 0, radius: 12, size: 0},
   'composer-motion.css': {hex: 0, radius: 1, size: 0},
-  'composer.css': {hex: 3, radius: 30, size: 6},
-  'design-system.css': {hex: 2, radius: 3, size: 0},
+  'composer.css': {hex: 0, radius: 22, size: 0},
+  'design-system.css': {hex: 1, radius: 0, size: 0},
   'local-models.css': {hex: 0, radius: 1, size: 0},
   'overview.css': {hex: 0, radius: 5, size: 10},
-  'refinement.css': {hex: 0, radius: 1, size: 14},
-  'settings.css': {hex: 6, radius: 25, size: 5},
-  'shell.css': {hex: 5, radius: 2, size: 1},
-  'workbench.css': {hex: 86, radius: 26, size: 5},
-  'workspace-overlays.css': {hex: 4, radius: 11, size: 22},
+  'refinement.css': {hex: 0, radius: 1, size: 13},
+  'settings.css': {hex: 0, radius: 24, size: 5},
+  'shell.css': {hex: 1, radius: 0, size: 1},
+  'updates.css': {hex: 0, radius: 0, size: 0},
+  'workbench.css': {hex: 52, radius: 25, size: 3},
+  'workspace-overlays.css': {hex: 2, radius: 9, size: 19},
 };
 for (const name of cssFiles) {
   const source = fs.readFileSync(path.join(stylesDir, name), 'utf8')

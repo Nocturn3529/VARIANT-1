@@ -1,4 +1,10 @@
 import assert from "node:assert/strict";
+import {JSDOM} from "jsdom";
+import {ChatMessageList} from "../frontend/main-deck/src/chat/ChatMessageList";
+import {ConfirmDialog} from "../frontend/main-deck/src/ui/ConfirmDialog";
+import {SurfaceDocumentContext} from "../frontend/main-deck/src/ui/SurfaceDocument";
+import {inferRuntimeStageIndex, LocalRuntimePanel} from "../frontend/main-deck/src/ProviderCenter";
+import {ingest as ingestPlatform} from "../frontend/main-deck/src/store";
 import {act} from "react";
 import {createRoot} from "react-dom/client";
 import {TurnActivity} from "../frontend/main-deck/src/chat/TurnActivity";
@@ -304,8 +310,147 @@ export async function run() {
     await reply({type:"chat:session:deleted",session_id:"idle-chat",request_id:nextDelete});
     await reply({type:"chat:session:deleted",session_id:"idle-chat"});
     assert.equal(dialog().querySelector("[role=status]")?.textContent,"Deleted");
+    await act(async () => root.render(null));
 
-    console.log("design behavior: ordered/folded traces, failure disclosure, density/motion, palette navigation, queued delivery, seeded geometry, and placement validation passed");
+    // Two-document ConfirmDialog keyboard safety (primary + secondary JSDOM realm).
+    async function verifyConfirmDialogInDocument(targetDoc: Document, targetWin: Window, label: string) {
+      const mountEl = targetDoc.createElement("div");
+      targetDoc.body.appendChild(mountEl);
+      const localRoot = createRoot(mountEl);
+      let confirmCount = 0;
+      let cancelCount = 0;
+      const renderDialog = (version: number) => act(async () => {
+        localRoot.render(
+          <SurfaceDocumentContext.Provider value={targetDoc}>
+            <ConfirmDialog
+              key={version}
+              title="Discard changes"
+              message="Discard local edits?"
+              confirmLabel="Discard"
+              danger
+              onConfirm={() => { confirmCount += 1; }}
+              onCancel={() => { cancelCount += 1; }}
+            />
+          </SurfaceDocumentContext.Provider>,
+        );
+        await pause(10);
+      });
+      try {
+        await renderDialog(1);
+        const confirmDlg = targetDoc.querySelector<HTMLDialogElement>("dialog.deck-confirm-dialog[open]");
+        assert.ok(confirmDlg, `${label}: dialog opens`);
+        const closeBtn = confirmDlg.querySelector<HTMLButtonElement>('[aria-label="Close"]')!;
+        const cancelBtn = [...confirmDlg.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Cancel")!;
+        assert.equal(targetDoc.activeElement, cancelBtn, `${label}: destructive dialog focuses Cancel initially`);
+        for (const buttonEl of [closeBtn, cancelBtn]) {
+          buttonEl.focus();
+          for (const keyName of ["Enter", " "]) {
+            await act(async () => {
+              buttonEl.dispatchEvent(new (targetWin as unknown as {KeyboardEvent: typeof KeyboardEvent}).KeyboardEvent("keydown", {key: keyName, bubbles: true, cancelable: true}));
+              await pause(5);
+            });
+          }
+        }
+        assert.equal(confirmCount, 0, `${label}: Enter/Space on Close or Cancel must not confirm`);
+        await act(async () => { closeBtn.click(); await pause(5); });
+        assert.equal(cancelCount, 1, `${label}: Close dismisses`);
+        assert.equal(confirmCount, 0, `${label}: Close never confirms`);
+
+        await renderDialog(2);
+        const cancelBtn2 = [...targetDoc.querySelectorAll<HTMLButtonElement>("dialog.deck-confirm-dialog button")].find(b => b.textContent === "Cancel")!;
+        await act(async () => { cancelBtn2.click(); await pause(5); });
+        assert.equal(cancelCount, 2, `${label}: Cancel dismisses`);
+        assert.equal(confirmCount, 0, `${label}: Cancel never confirms`);
+
+        await renderDialog(3);
+        const confirmBtn3 = [...targetDoc.querySelectorAll<HTMLButtonElement>("dialog.deck-confirm-dialog button")].find(b => b.textContent === "Discard")!;
+        await act(async () => { confirmBtn3.click(); await pause(5); });
+        assert.equal(confirmCount, 1, `${label}: Confirm invokes action once`);
+      } finally {
+        await act(async () => localRoot.unmount());
+        mountEl.remove();
+      }
+    }
+    await verifyConfirmDialogInDocument(document, window, "primary");
+    const secondaryDom = new JSDOM("<!doctype html><html><body></body></html>", {url: "https://variant1.test/", pretendToBeVisual: true});
+    secondaryDom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    secondaryDom.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+    try {
+      await verifyConfirmDialogInDocument(secondaryDom.window.document, secondaryDom.window as unknown as Window, "secondary");
+    } finally {
+      secondaryDom.window.close();
+    }
+
+    // Backend-authoritative LocalRuntimePanel stage inference and indeterminate failure state.
+    assert.equal(inferRuntimeStageIndex({id: "j1", runtime_id: "llamacpp", status: "running", progress: 78, step: "Downloading llama.cpp", done_bytes: 780, total_bytes: 1000}), 1);
+    assert.equal(inferRuntimeStageIndex({id: "j2", runtime_id: "llamacpp", status: "running", progress: 87, step: "Downloading llama.cpp (2/2)", done_bytes: 900, total_bytes: 1000}), 1);
+    assert.equal(inferRuntimeStageIndex({id: "j3", runtime_id: "llamacpp", status: "running", progress: 85, step: "Unpacking runtime"}), 2);
+    assert.equal(inferRuntimeStageIndex({id: "j4", runtime_id: "llamacpp", status: "running", progress: 96, step: "Verifying llama-server"}), 3);
+    assert.equal(inferRuntimeStageIndex({id: "j5", runtime_id: "llamacpp", status: "error", progress: 78, step: "Failed", error: "HTTP 503"}), null);
+    await act(async () => {
+      ingestPlatform({
+        type: "inference:platform",
+        local_runtime: {supported: true, installed: false, available_backends: ["cuda", "cpu"]},
+        install_jobs: [{id: "job-dl", runtime_id: "llamacpp", status: "running", progress: 78, step: "Downloading llama.cpp", done_bytes: 78_000_000, total_bytes: 100_000_000}],
+      });
+      root.render(<LocalRuntimePanel/>);
+    });
+    const stageItems = [...host.querySelectorAll<HTMLLIElement>(".provider-runtime__stage")];
+    assert.equal(stageItems[1]?.dataset.stageState, "running", "Downloading llama.cpp at 78% keeps Download running");
+    assert.equal(stageItems[2]?.dataset.stageState, "pending", "Downloading llama.cpp at 78% keeps Extract pending");
+    await act(async () => {
+      ingestPlatform({
+        type: "inference:platform",
+        local_runtime: {supported: true, installed: false, available_backends: ["cuda", "cpu"]},
+        install_jobs: [{id: "job-err", runtime_id: "llamacpp", status: "error", progress: 78, step: "Failed", error: "HTTP 503"}],
+      });
+    });
+    assert.equal(host.querySelector(".provider-runtime__stages--failed")?.getAttribute("data-stage-known"), "false", "failed job with lost stage renders indeterminate state");
+    assert.match(host.querySelector(".provider-runtime__stages--failed")?.textContent || "", /Unknown/);
+
+    // ChatMessageList animates only newly submitted messages by stable localId and expires cleanly.
+    __resetSessionStoreForTests(); __resetTurnStoreForTests();
+    const baseSaved = [
+      {role: "user" as const, text: "Existing prompt", ts: 100},
+      {role: "assistant" as const, text: "Existing reply", ts: 101},
+    ];
+    await act(async () => {
+      setChatState({...initialChatState(), sessionId: "fresh-chat", connected: true, messages: baseSaved});
+      root.render(<ChatMessageList/>);
+    });
+    assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "initial saved history is not marked fresh");
+    await act(async () => {
+      setChatState({
+        ...getChatState(),
+        messages: [
+          {role: "user", text: "Older loaded prompt", ts: 50},
+          {role: "assistant", text: "Older loaded reply", ts: 51},
+          ...baseSaved,
+        ],
+      });
+    });
+    assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "loading older saved exchanges never marks old or existing messages fresh");
+    await act(async () => {
+      setChatState({
+        ...getChatState(),
+        messages: [
+          ...getChatState().messages,
+          {role: "user", text: "Newly submitted prompt", ts: 200, localId: "u-fresh-1"},
+        ],
+      });
+    });
+    const freshNodes = [...host.querySelectorAll(".message--user.is-fresh")];
+    assert.equal(freshNodes.length, 1, "only the newly submitted message gets is-fresh");
+    assert.match(freshNodes[0].textContent || "", /Newly submitted prompt/);
+    await act(async () => { await pause(320); });
+    assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "is-fresh expires after presentation");
+    await act(async () => {
+      setChatState({...getChatState(), messages: [...getChatState().messages]});
+      host.querySelector("#messages-scroll")?.dispatchEvent(new Event("scroll"));
+    });
+    assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "refresh/scroll remount does not re-trigger is-fresh");
+
+    console.log("design behavior: ordered/folded traces, failure disclosure, density/motion, palette navigation, queued delivery, seeded geometry, placement validation, correlated delete, two-doc confirm, runtime stages, and fresh-message tracking passed");
   } finally {
     await act(async () => { root.unmount(); closePalette(); __resetTurnStoreForTests(); setAppearance({density: "comfortable", motion: "system"}); });
     host.remove();

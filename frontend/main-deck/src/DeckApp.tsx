@@ -5,6 +5,7 @@ import {ChatDestination} from "./ChatDestination";
 import {ActionPalette} from "./ui/ActionPalette";
 import {openPalette} from "./state/paletteStore";
 import {Icon} from "./ui/Icon";
+import {Tip} from "./ui/Tip";
 import {openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
 import {lazy, Suspense, useEffect} from "react";
 import {cancelChatTurn, notifyChat, shallowChatSelection, useChatSelection} from "./chatStore";
@@ -77,11 +78,21 @@ function WorkbenchTitlebarTools() {
   const panelVisible=rightPanelsVisible();
   const filesLabel = panelVisible ? "Hide right panel" : "Show right panel";
   return <div className="titlebar-workbench-tools" aria-label="Workbench layout">
-    <button type="button" aria-label={historyVisible ? "Hide agent sessions" : "Show agent sessions"} aria-pressed={historyVisible} onClick={() => historyVisible ? collapseHistory() : revealHistory()}><Icon name="history"/></button>
-    <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} title="Edit layout; Shift-click resets" onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
-    <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
-    <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" title="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
-    <button type="button" aria-label="Find an action or chat" title="Find an action or chat (Ctrl K)" onClick={() => openPalette()}><Icon name="search"/></button>
+    <Tip label={historyVisible ? "Hide agent sessions" : "Show agent sessions"}>
+      <button type="button" aria-label={historyVisible ? "Hide agent sessions" : "Show agent sessions"} aria-pressed={historyVisible} onClick={() => historyVisible ? collapseHistory() : revealHistory()}><Icon name="history"/></button>
+    </Tip>
+    <Tip label="Edit layout · Shift-click resets">
+      <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
+    </Tip>
+    <Tip label={filesLabel}>
+      <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
+    </Tip>
+    <Tip label="Panels and windows">
+      <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
+    </Tip>
+    <Tip label="Find an action or chat" hint="Ctrl K">
+      <button type="button" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/></button>
+    </Tip>
   </div>;
 }
 

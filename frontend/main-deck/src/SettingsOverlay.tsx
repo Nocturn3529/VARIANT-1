@@ -33,7 +33,8 @@ export function SettingsOverlay({
       </header>
 
       <div className="settings-overlay__layout">
-        <aside className="settings-rail" aria-label="Settings sections">
+        <aside className="settings-rail scroll-fade-y" aria-label="Settings sections">
+          <p className="settings-rail__title" aria-hidden="true">Settings</p>
           <nav>
             {SETTINGS_PAGES.map(page => <button
               key={page.id}
@@ -58,8 +59,8 @@ export function SettingsOverlay({
           </select>
         </div>
 
-        <main className="settings-overlay__main">
-          <header className="settings-page-heading">
+        <main className="settings-overlay__main scroll-fade-y">
+          <header key={category} className="settings-page-heading setting-field-flash">
             <h1 id="settings-overlay-title">{active.label}</h1>
             <p>{active.description}</p>
           </header>

@@ -62,7 +62,7 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
       aria-haspopup="dialog" aria-expanded={open} aria-controls="model-menu" aria-label="Choose model"
       aria-busy={!!pendingLabel} title={pendingLabel || (ownsContext && context.model ? `${context.provider} · ${context.model}` : "Choose model")}
       disabled={disabled} onClick={onToggle}>
-      {pendingLabel ? <i className="composer-spinner" aria-hidden="true"/> : <span className="model-spark" aria-hidden="true">✦</span>}
+      {pendingLabel ? <i className="composer-spinner" aria-hidden="true"/> : <span className="model-spark" aria-hidden="true"><Icon name="sparkle"/></span>}
       <span className="model-button__label">{label}</span><Icon name="down"/>
     </button>
     {open ? <AnchoredPopover anchor={buttonRef} className="model-picker" id="model-menu" label="Choose model" onClose={onClose} focusSelector="input" width={350}>
@@ -76,7 +76,7 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
       </header>
       {context.modelOptionsStatus==="loading" ? <p className="model-picker__status" role="status"><i className="composer-spinner" aria-hidden="true"/>Loading models…</p> : null}
       {context.modelOptionsStatus==="error" ? <div className="model-picker__error" role="alert"><span>{context.modelOptionsError || "Could not load models."}</span><button type="button" onClick={()=>requestModelOptions(sessionId,{refresh:true})}>Retry</button></div> : null}
-      <div className="model-picker__groups" onKeyDown={event=>{
+      <div className="model-picker__groups scroll-fade-y" onKeyDown={event=>{
         if(event.nativeEvent.isComposing || !["ArrowDown","ArrowUp","Home","End"].includes(event.key))return;
         const rows=[...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
         const index=rows.indexOf(event.target as HTMLButtonElement);if(index<0 || !rows.length)return;
@@ -104,7 +104,7 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
                     disabled={disabled||!model.selectable} title={model.detail||model.id} onClick={()=>choose(provider,model)}>
                     <span><strong>{model.label}</strong>{model.detail||model.label!==model.id ? <small>{model.detail||model.id}</small> : null}</span>
                     {current && effort ? <em>{effort}</em> : model.reasoningMandatory && !model.reasoningEfforts.length ? <em>Reasoning required</em> : null}
-                    <b aria-label={current ? "Current model" : undefined}>{current ? "✓" : ""}</b>
+                    <b aria-label={current ? "Current model" : undefined}>{current ? <Icon name="check"/> : null}</b>
                   </button>
                   {model.reasoningEfforts.length > 0 || model.reasoningToggle ? <button type="button" className="model-picker__options-trigger" aria-expanded={options===key} aria-label={`${model.label} options`} disabled={disabled || !model.selectable}
                     onClick={()=>setOptions(value=>value===key ? "" : key)}><Icon name={options===key ? "up" : "down"}/></button> : null}

@@ -1,6 +1,7 @@
 import {withCachedChatState} from "../chat/stateCore";
 import {createRefreshQueue} from "../workbench/refreshQueue";
 import {Icon} from "../ui/Icon";
+import {ConfirmDialog} from "../ui/ConfirmDialog";
 import {watchPath} from "../workbench/watchPath";
 import {focusMainComposer, useSurfaceDocument} from "../ui/SurfaceDocument";
 import {useEffect, useMemo, useRef, useState, type KeyboardEvent} from "react";
@@ -109,7 +110,7 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
     } else if (event.key === "Enter") void toggle(entry);
     else if (event.key === " ") setSelected(entry.path);
     else if (event.key === "F2") beginRename(entry);
-    else if (event.key === "Delete") void trash(entry);
+    else if (event.key === "Delete") { setPendingTrash(entry); setMenu(null); }
     else if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
       const rect = event.currentTarget.getBoundingClientRect();
       setMenu({entry, x: rect.left + 20, y: rect.bottom});
@@ -229,14 +230,15 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
     } finally { renameStatus.current.pending = false; }
   }
 
-  async function trash(entry: FileEntry): Promise<void> {
-    if (!ownerWindow.confirm(`Move ${entry.name} to the Recycle Bin?`)) return;
+  const [pendingTrash, setPendingTrash] = useState<FileEntry | null>(null);
+
+  async function executeTrash(entry: FileEntry): Promise<void> {
     const result = await api?.trashWorkbenchPath?.(entry.path);
     if (!result?.ok) {
-      setError(result?.error || "Delete failed");
-      return;
+      const message = result?.error || "Delete failed";
+      setError(message);
+      throw new Error(message);
     }
-    setMenu(null);
     setSelected("");
     await loadDirectory(parentPath(entry.path));
     await refreshGit();
@@ -314,17 +316,16 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
 
   return <section className="workbench-files">
     <header className="workbench-tool-header">
-      <strong>Files</strong>
+      <strong title="Double-click to preview · Shift-click to attach · F2 to rename">Files</strong>
       {onChooseProject ? <button title="Change project folder" aria-label="Change project folder" onClick={onChooseProject}><Icon name="folder"/></button>:null}
       <span title={root}>{root ? root.split(/[\\/]/).pop() : "No project"}</span>
       <button title="Refresh" aria-label="Refresh files" onClick={() => void refreshAll()}><Icon name="refresh"/></button>
       <button title="Collapse All" aria-label="Collapse all folders" onClick={() => setExpanded(new Set(root ? [root] : []))}><Icon name="collapse"/></button>
     </header>
     {error ? <div className="workbench-tool-error">{error}</div> : null}
-    <div ref={treeRef} className="workbench-files__tree" role="tree" aria-label="Project files">
+    <div ref={treeRef} className="workbench-files__tree scroll-fade-y" role="tree" aria-label="Project files">
       {root ? rows(root, 0) : <div className="workbench-tool-empty">No project folder.</div>}
     </div>
-    <footer>Double-click to preview · Shift-click to attach · F2 to rename</footer>
     {menu ? <PopupMenu className="workbench-file-menu" x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
       {!menu.entry.directory ? <button role="menuitem" onClick={() => { openFilePreview(menu.entry.path, menu.entry.name,chatId); setMenu(null); }}>Open preview</button> : null}
       <button role="menuitem" onClick={() => { withCachedChatState(chatId,()=>addChatPathAttachment(menu.entry.path, menu.entry.directory)); setMenu(null); }}>Attach to chat</button>
@@ -333,7 +334,16 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
       <button role="menuitem" onClick={() => { void api?.revealWorkbenchPath?.(menu.entry.path); setMenu(null); }}>Reveal in Explorer</button>
       <hr/>
       <button role="menuitem" onClick={() => { beginRename(menu.entry); setMenu(null); }}>Rename</button>
-      <button role="menuitem" className="danger" onClick={() => void trash(menu.entry)}>Move to Recycle Bin</button>
+      <button role="menuitem" className="danger" onClick={() => { setPendingTrash(menu.entry); setMenu(null); }}>Move to Recycle Bin</button>
     </PopupMenu> : null}
+    {pendingTrash ? <ConfirmDialog
+      title="Move to Recycle Bin"
+      message={`Move ${pendingTrash.name} to the Recycle Bin?`}
+      confirmLabel="Move to Recycle Bin"
+      doneLabel="Moved"
+      danger
+      onConfirm={() => executeTrash(pendingTrash)}
+      onCancel={() => setPendingTrash(null)}
+    /> : null}
   </section>;
 }

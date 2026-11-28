@@ -1,5 +1,7 @@
 import {useLayoutEffect, useRef, useState} from "react";
+import {BrandMark} from "../ui/BrandMark";
 import {Icon, type IconName} from "../ui/Icon";
+import {Tip} from "../ui/Tip";
 import {navigateTo, revealHistory, useAppState} from "../state/appStore";
 import {openUpdatesModal, useAboutState} from "../aboutStore";
 import {useQuestionChatIds} from "../state/clarificationStore";
@@ -47,19 +49,19 @@ export function HeaderTools() {
   }
 
   return <div className="titlebar-thread-tools" role="toolbar" aria-label="Thread tools">
-    {updatePill ? <button type="button" className="titlebar-thread-tools__update" title={`VARIANT-1 ${update?.version} · open updates`}
-      aria-haspopup="dialog" onClick={openUpdatesModal}>{updatePill}</button> : null}
-    {questionChats.length ? <button type="button" className="titlebar-thread-tools__question" aria-label="Chats needing answers" title="Chats needing answers" onClick={revealHistory}>?<span>{questionChats.length}</span></button> : null}
+    {updatePill ? <Tip label={`VARIANT-1 ${update?.version || ""} · open updates`.trim()}><button type="button" className="titlebar-thread-tools__update"
+      aria-haspopup="dialog" onClick={openUpdatesModal}>{updatePill}</button></Tip> : null}
+    {questionChats.length ? <Tip label="Chats needing answers"><button type="button" className="titlebar-thread-tools__question" aria-label="Chats needing answers" onClick={revealHistory}>?<span>{questionChats.length}</span></button></Tip> : null}
     {PANEL_TOOLS.map(item => {
       const active = pressed(item.id);
-      return <button key={item.id} type="button" className={active ? "is-active" : ""} aria-pressed={active} aria-label={item.label} title={item.label} onClick={() => toggle(item.id)}>
+      return <Tip key={item.id} label={item.label}><button type="button" className={active ? "is-active" : ""} aria-pressed={active} aria-label={item.label} onClick={() => toggle(item.id)}>
         <Icon name={item.icon}/>
-      </button>;
+      </button></Tip>;
     })}
     <i className="titlebar-thread-tools__divider" aria-hidden="true"/>
-    <button type="button" data-view="settings" aria-label="Settings" title="Settings" aria-haspopup="dialog" aria-expanded={app.view === "settings"} onClick={() => navigateTo("settings")}>
+    <Tip label="Settings"><button type="button" data-view="settings" aria-label="Settings" aria-haspopup="dialog" aria-expanded={app.view === "settings"} onClick={() => navigateTo("settings")}>
       <Icon name="settings"/>
-    </button>
+    </button></Tip>
   </div>;
 }
 
@@ -101,5 +103,7 @@ export function SessionsRailCap() {
     window.addEventListener("variant1:surface-document", attach);
     return () => { window.removeEventListener("variant1:surface-document", attach); observer?.disconnect(); };
   }, [workbench.layout, workbench.hidden, workbench.historyDrawer, workbench.floating, workbench.editMode]);
-  return <div ref={cap} className="titlebar__rail" hidden={!docked}><strong>Agent sessions</strong></div>;
+  return <div ref={cap} className="titlebar__rail" hidden={!docked}>
+    <BrandMark variant="wordmark" height={11} className="titlebar__brand" label="VARIANT-1"/>
+  </div>;
 }

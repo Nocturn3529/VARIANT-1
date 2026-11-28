@@ -13,7 +13,7 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
   focusSelector?: string;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const [position, setPosition] = useState({left:8,top:8,width,maxHeight:400});
+  const [position, setPosition] = useState<{left: number; top: number; width: number; maxHeight: number; placement: "top" | "bottom"}>({left:8,top:8,width,maxHeight:400,placement:"bottom"});
   const document = anchor.current?.ownerDocument || window.document;
 
   useLayoutEffect(() => {
@@ -31,7 +31,7 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
       const next = {
         left:Math.max(gap,Math.min(rect.left,view.innerWidth-nextWidth-gap)),
         top:Math.max(gap,Math.min(up ? rect.top-gap-height : rect.bottom+gap,view.innerHeight-height-gap)),
-        width:nextWidth,maxHeight,
+        width:nextWidth,maxHeight,placement:(up ? "top" : "bottom") as "top" | "bottom",
       };
       setPosition(previous => Object.keys(next).every(key => previous[key as keyof typeof next] === next[key as keyof typeof next]) ? previous : next);
     };
@@ -62,5 +62,6 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
     return () => {document.removeEventListener("pointerdown",outside);document.removeEventListener("focusin",focus);document.removeEventListener("keydown",escape,true);};
   },[anchor,document,onClose]);
 
-  return createPortal(<section ref={panel} id={id} className={`composer-popover deck-pop ${className}`} role="dialog" aria-label={label} tabIndex={-1} style={position}>{children}</section>,document.body);
+  const {placement, ...style} = position;
+  return createPortal(<section ref={panel} id={id} className={`composer-popover deck-pop ${className}`} data-placement={placement} role="dialog" aria-label={label} tabIndex={-1} style={style}>{children}</section>,document.body);
 }

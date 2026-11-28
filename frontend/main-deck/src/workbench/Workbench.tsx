@@ -245,6 +245,7 @@ function GroupView({
   floating,
   compact = false,
   native = false,
+  unfocused = false,
 }: {
   node: GroupNode;
   descriptors: ReadonlyMap<string, PaneDescriptor>;
@@ -257,6 +258,7 @@ function GroupView({
   floating?: WorkbenchState["floating"][string];
   compact?: boolean;
   native?: boolean;
+  unfocused?: boolean;
 }) {
   const ownerDocument = useSurfaceDocument();
   const surface = useRef<HTMLElement>(null);
@@ -323,6 +325,7 @@ function GroupView({
     aria-hidden={background || undefined}
     className={`workbench-group${isFloating ? " is-floating" : ""}${node.minimized ? ` is-minimized is-minimized--${parentAxis}` : ""}${dragging ? " is-dragging" : ""}`}
     data-group-id={node.id}
+    data-pane-unfocused={unfocused && !isFloating && !native ? "true" : undefined}
     onPointerDown={() => noteActiveGroup(node.id)}
     onPointerEnter={() => noteHoveredGroup(node.id)}
     onPointerLeave={() => noteHoveredGroup("")}
@@ -344,7 +347,7 @@ function GroupView({
           const offsets: Record<string, number[]> = {ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16]};
           const offset = offsets[event.key];
           if (offset && floating) { event.preventDefault(); moveTo(floating.left + offset[0], floating.top + offset[1]); }
-        }}>⠿ <span>{descriptor.label}</span></button>
+        }}><Icon name="grip"/> <span>{descriptor.label}</span></button>
       <button type="button" aria-label={`Dock ${descriptor.label} panel`} onClick={() => dockWorkbenchGroup(node.id)}>Dock</button>
       <button type="button" aria-label={`Hide ${descriptor.label} panel`} onClick={() => { node.panes.forEach(id => hidePane(id)); dockWorkbenchGroup(node.id); }}><Icon name="close"/></button>
     </header> : null}
@@ -405,7 +408,7 @@ function GroupView({
           </div>;
         })}
       </div>
-      {descriptor.newTab ? <button className="workbench-tabs__new" aria-label={`New ${descriptor.label}`} onClick={descriptor.newTab}>+</button> : null}
+      {descriptor.newTab ? <button className="workbench-tabs__new" aria-label={`New ${descriptor.label}`} onClick={descriptor.newTab}><Icon name="plus"/></button> : null}
       {(!compact || window.variant1Deck?.supportsNativeWindows) && !isFloating && !native && !node.panes.includes(PANE.workspace) && !node.panes.includes(PANE.history) ? <button type="button" className="workbench-tabs__detach" aria-label={`Detach ${descriptor.label} panel`}
         title={node.panes.some(id => descriptors.get(id)?.browser) ? "Open in a separate window (browser pages stay open)" : "Detach panel"}
         aria-description={node.panes.some(id => descriptors.get(id)?.browser) ? "Browser pages and their live state stay open when moving this panel between windows." : undefined}
@@ -629,6 +632,18 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   } else if (state.historyDrawer) gridHidden[PANE.history] = true;
   const context: TrackContext = {hidden: gridHidden, known: new Set(descriptors.keys()), compact: state.compact, height: window.innerHeight, floatingGroups: new Set(Object.keys(state.floating)), nativeGroups};
 
+  const dockedContentGroups = useMemo(() => {
+    const ids: string[] = [];
+    const visit = (item: LayoutNode) => {
+      if (item.type === "split") { item.children.forEach(visit); return; }
+      if (nativeGroups.has(item.id) || state.floating[item.id] || item.minimized) return;
+      const visiblePanes = item.panes.filter(id => descriptors.has(id) && !gridHidden[id]);
+      if (visiblePanes.length && !visiblePanes.every(id => id === PANE.history)) ids.push(item.id);
+    };
+    visit(state.layout);
+    return ids;
+  }, [state.layout, state.floating, descriptors, gridHidden, nativeGroups]);
+  const focusedContentGroup = dockedContentGroups.length > 1 && dockedContentGroups.includes(state.activeGroupId) ? state.activeGroupId : "";
   const groupView = (node: GroupNode, parentAxis: "row" | "column", groupHidden = gridHidden) => {
     const visibility = nativeGroups.has(node.id) ? hidden : groupHidden;
     const visible = node.panes.filter(id => descriptors.has(id) && !visibility[id]);
@@ -639,6 +654,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       onBeforeClose={()=>canCloseWorkbenchGroup(node.id)} onClosed={dock => { if(!dock)closeWorkbenchGroup(node.id,true);else if(state.compact && isSidePane(node.active))revealPane(node.active); }}>
       <GroupView node={node} descriptors={descriptors} visible={visible} active={active} parentAxis={parentAxis}
         native={nativeGroups.has(node.id)} floating={state.floating[node.id]} compact={state.compact}
+        unfocused={!!focusedContentGroup && focusedContentGroup !== node.id && dockedContentGroups.includes(node.id)}
         dragging={dragging} setDragging={setDragging}
         openMenu={(event, groupId, paneId) => {
           event.preventDefault(); event.stopPropagation();

@@ -79,7 +79,7 @@ function PaletteDialog({mode}: {mode: "all" | "windows"}) {
         if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setSelected((active + (event.key === "ArrowDown" ? 1 : -1) + results.length) % Math.max(1, results.length)); }
         else if (event.key === "Enter") { event.preventDefault(); choose(results[active]); }
       }}/><kbd>Esc</kbd></div>
-    <div className="command-palette__results" id="palette-results" role="listbox" aria-label="Matching actions">
+    <div className="command-palette__results scroll-fade-y" id="palette-results" role="listbox" aria-label="Matching actions">
       {results.map((item, index) => <button type="button" tabIndex={-1} role="option" aria-selected={index === active} id={`palette-result-${index}`} key={item.id}
         onMouseMove={() => setSelected(index)} onClick={() => choose(item)}><Icon name={item.icon}/><span><strong>{item.label}</strong>{item.detail ? <small>{item.detail}</small> : null}</span><em>{item.group}</em></button>)}
       {!results.length ? <p className="command-palette__empty">{mode === "windows" && !Object.keys(windows).length ? "No detached windows. Open a chat or panel in a separate window." : "No matches. Try a panel name or chat title."}</p> : null}

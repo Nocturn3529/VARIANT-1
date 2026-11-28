@@ -1,4 +1,4 @@
-/* BrandMark, UpdatesOverlay and UpdateStatusCard */
+/* BrandMark, compact UpdatesOverlay, UpdateStatusCard, and LocalRuntimePanel setup progress */
 
 .brand-mark {
   --brand-size: 28px;
@@ -351,14 +351,16 @@
   padding-bottom: 14px;
 }
 
-.about-update__log-bar {
+.about-update__log-bar,
+.provider-runtime__log-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.about-update__log-toggle {
+.about-update__log-toggle,
+.provider-runtime__details-toggle {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -371,21 +373,25 @@
   cursor: pointer;
 }
 
-.about-update__log-toggle:hover {
+.about-update__log-toggle:hover,
+.provider-runtime__details-toggle:hover {
   color: var(--deck-text-primary);
 }
 
-.about-update__log-toggle .deck-icon {
+.about-update__log-toggle .deck-icon,
+.provider-runtime__details-toggle .deck-icon {
   width: 12px;
   height: 12px;
 }
 
-.about-update__log-count {
+.about-update__log-count,
+.provider-runtime__log-count {
   color: var(--deck-text-faint);
   font-variant-numeric: tabular-nums;
 }
 
-.about-update__log {
+.about-update__log,
+.provider-runtime__log {
   margin: 8px 0 0;
   max-height: 164px;
   padding: 8px 10px;
@@ -394,6 +400,199 @@
   border-radius: var(--deck-radius-sm);
   background: var(--deck-surface-void);
   color: var(--deck-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--deck-text-xs);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* LocalRuntimePanel Hermes-style stage list & progress */
+
+.provider-runtime__progress {
+  --runtime-progress: 0%;
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px 18px;
+}
+
+.provider-runtime__progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--deck-text-primary);
+  font-size: var(--deck-text-sm);
+}
+
+.provider-runtime__progress-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--deck-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--deck-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-runtime__elapsed {
+  color: var(--deck-text-muted);
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-runtime__pct {
+  color: var(--deck-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-runtime__track {
+  position: relative;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999em;
+  background: var(--deck-surface-raised);
+}
+
+.provider-runtime__fill {
+  display: block;
+  width: var(--runtime-progress);
+  height: 100%;
+  border-radius: 999em;
+  background: var(--deck-text-primary);
+  transition: width var(--deck-motion-panel) var(--deck-ease-out);
+}
+
+.provider-runtime__progress > progress {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+
+.provider-runtime__bytes {
+  color: var(--deck-text-faint);
+  font-size: var(--deck-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-runtime__stages {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 6px 10px 6px 16px;
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--deck-line-soft);
+  border-radius: var(--deck-radius-md);
+  background: var(--deck-surface-void);
+}
+
+.provider-runtime__stage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+  color: var(--deck-text-muted);
+  font-size: var(--deck-text-xs);
+}
+
+.provider-runtime__stage.is-running {
+  color: var(--deck-text-primary);
+  font-weight: 580;
+}
+
+.provider-runtime__stage.is-succeeded {
+  color: var(--deck-text-secondary);
+}
+
+.provider-runtime__stage.is-failed {
+  color: var(--deck-danger);
+  font-weight: 580;
+}
+
+.provider-runtime__stage-gutter {
+  width: 16px;
+  height: 16px;
+  margin-left: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.provider-runtime__stage.is-running .provider-runtime__stage-gutter {
+  margin-left: -6px;
+  margin-right: 2px;
+  color: var(--deck-text-primary);
+}
+
+.provider-runtime__stage-gutter .deck-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.provider-runtime__stage-dot {
+  width: 5px;
+  height: 5px;
+  border: 1px solid var(--deck-line-strong);
+  border-radius: 50%;
+}
+
+.provider-runtime__stage-name {
+  min-width: 0;
+  flex: 1;
+}
+
+.provider-runtime__stage-meta {
+  color: var(--deck-text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--deck-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.provider-runtime__stage.is-running .provider-runtime__stage-meta {
+  color: var(--deck-text-secondary);
+}
+
+.provider-runtime__stage.is-failed .provider-runtime__stage-meta {
+  color: var(--deck-danger);
+}
+
+.provider-runtime__progress-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.provider-runtime__failure {
+  width: 100%;
+  flex-basis: 100%;
+  display: grid;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.provider-runtime__failure-head {
+  display: grid;
+  gap: 6px;
+}
+
+.provider-runtime__failure-head .runtime-error {
+  margin: 0;
+}
+
+.provider-runtime__error-detail {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--deck-line);
+  border-radius: var(--deck-radius-sm);
+  background: var(--deck-surface-void);
+  color: var(--deck-danger);
   font-family: var(--font-mono);
   font-size: var(--deck-text-xs);
   line-height: 1.45;

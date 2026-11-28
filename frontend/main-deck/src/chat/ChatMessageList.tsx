@@ -2,7 +2,7 @@ import {PeerTranscriptMessage} from "../peers/PeerTranscriptMessage";
 import {CopyButton} from "../ui/CopyButton";
 import {Icon} from "../ui/Icon";
 import {formatGoalDuration} from "../protocol/goals";
-import {KernelGlyph} from "../motion/KernelGlyph";
+import {BrandMark} from "../ui/BrandMark";
 /**
  * Virtualized transcript and safe Markdown rendering for the Chat destination.
  */
@@ -44,6 +44,8 @@ import {
 const DEFAULT_TURN_HEIGHT = 180;
 const OVERSCAN = 8;
 const NEAR_BOTTOM_PX = 80;
+const FRESH_MESSAGE_MS = 260;
+const EMPTY_FRESH_IDS: ReadonlySet<string> = new Set();
 const HistoryMatchNavigation = lazy(() => import("../deferred/destinations").then(module=>({default:module.HistoryMatchNavigation})));
 
 type IndexedMessage = {
@@ -218,7 +220,7 @@ function AttachmentStrip({items, references}: {items?: ChatAttachment[]; referen
             title={item.name}
           />
         : <span key={item.id} className="message__attachment-file" title={item.name}>
-            📄 {item.name}
+            <Icon name="file"/><span>{item.name}</span>
           </span>
     ))}
   </div>;
@@ -238,6 +240,7 @@ function MessageArticle({
   speechKey,
   speechPhase,
   latest,
+  fresh,
 }: {
   message: ChatMessage;
   index: number;
@@ -245,6 +248,7 @@ function MessageArticle({
   speechKey: string | null;
   speechPhase: SpeechPhase;
   latest?: boolean;
+  fresh?: boolean;
 }) {
   if(message.origin)return <PeerTranscriptMessage message={{...message,origin:message.origin}} index={index}/>;
   const excerpt = message.historyExcerpt;
@@ -274,7 +278,7 @@ function MessageArticle({
 
   return <article
     data-message-index={index}
-    className={`message message--${isUser ? "user" : "assistant"}${streaming ? " runtime-streaming" : ""}${outcome === "error" ? " is-error" : ""}`}
+    className={`message message--${isUser ? "user" : "assistant"}${streaming ? " runtime-streaming" : ""}${outcome === "error" ? " is-error" : ""}${fresh && isUser ? " is-fresh" : ""}`}
     aria-label={isUser ? "You" : "VARIANT-1"}
   >
     <div className="message__body">
@@ -330,11 +334,13 @@ const ChatTurnGroup = memo(function ChatTurnGroup({
   speechKey,
   speechPhase,
   latestAssistantIndex,
+  freshIds,
 }: {
   turn: TranscriptTurn;
   speechKey: string | null;
   speechPhase: SpeechPhase;
   latestAssistantIndex: number;
+  freshIds?: ReadonlySet<string>;
 }) {
   const steps = stepsForTurn(turn);
   const chronology=liveActivitySegments(turn.users,steps);
@@ -359,12 +365,13 @@ const ChatTurnGroup = memo(function ChatTurnGroup({
           index={index}
           speechKey={speechKey}
           speechPhase={speechPhase}
+          fresh={Boolean(message.localId && freshIds?.has(message.localId))}
         />
       ))}
     </div> : null}
 
     {turn.live ? chronology.segments.map((part,index)=><div key={part.key} data-input-boundary={part.input?.message.ticketId}>
-      {part.input ? <MessageArticle message={part.input.message} index={part.input.index} speechKey={speechKey} speechPhase={speechPhase}/> : null}
+      {part.input ? <MessageArticle message={part.input.message} index={part.input.index} speechKey={speechKey} speechPhase={speechPhase} fresh={Boolean(part.input.message.localId && freshIds?.has(part.input.message.localId))}/> : null}
       <TurnActivity steps={part.steps} live streamText={index===chronology.segments.length-1 ? turn.streamingMessage?.text || "" : ""}
         turnStartedAt={turnStartedAt} scope={turn.runId || ""} currentStep={currentStep} shownPeerMessages={shownPeerMessages} suppressStatus={index<chronology.segments.length-1}/>
     </div>) : !hasResponse ? <TurnActivity
@@ -638,6 +645,54 @@ export function ChatMessageList() {
     announceWasActiveRef.current = active;
   }, [liveMessages, liveStreaming, streamText, liveTurnActive, liveError]);
 
+  const freshStateRef = useRef<{
+    session: string | null;
+    knownIds: Set<string>;
+    activeIds: Set<string>;
+  }>({session: null, knownIds: new Set(), activeIds: new Set()});
+  const freshTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [, setFreshTick] = useState(0);
+
+  if (freshStateRef.current.session !== sessionId) {
+    for (const timer of freshTimersRef.current.values()) clearTimeout(timer);
+    freshTimersRef.current.clear();
+    const initialIds = new Set<string>();
+    for (const message of liveMessages) {
+      if (message.role === "user" && message.localId) initialIds.add(message.localId);
+    }
+    freshStateRef.current = {session: sessionId, knownIds: initialIds, activeIds: new Set()};
+  } else if (!historyWindow) {
+    for (const message of liveMessages) {
+      if (message.role === "user" && message.localId && !freshStateRef.current.knownIds.has(message.localId)) {
+        freshStateRef.current.knownIds.add(message.localId);
+        freshStateRef.current.activeIds.add(message.localId);
+      }
+    }
+  }
+
+  useEffect(() => {
+    const active = freshStateRef.current.activeIds;
+    for (const id of active) {
+      if (freshTimersRef.current.has(id)) continue;
+      const timer = setTimeout(() => {
+        freshTimersRef.current.delete(id);
+        if (freshStateRef.current.activeIds.delete(id)) {
+          setFreshTick(tick => tick + 1);
+        }
+      }, FRESH_MESSAGE_MS);
+      freshTimersRef.current.set(id, timer);
+    }
+  }, [sessionId, historyWindow, liveMessages]);
+
+  useEffect(() => () => {
+    for (const timer of freshTimersRef.current.values()) clearTimeout(timer);
+    freshTimersRef.current.clear();
+  }, []);
+
+  const activeFreshIds = !historyWindow && freshStateRef.current.activeIds.size > 0
+    ? new Set(freshStateRef.current.activeIds)
+    : EMPTY_FRESH_IDS;
+
   const slice = useMemo(
     () => turns.slice(windowRange.start, windowRange.end),
     [turns, windowRange.start, windowRange.end],
@@ -695,14 +750,14 @@ export function ChatMessageList() {
     aria-atomic="true"
   >{completedAnnouncement}</div>
   {lastError ? <div className="chat-turn-error" role="alert">{lastError}</div> : null}
-  <div className="messages-scroll" id="messages-scroll" ref={scrollRef}>
+  <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>
       {empty ? <div className="runtime-chat-empty">
         {/* A new chat starts quiet: only the brand mark, which still reflects kernel state. */}
         <div className="chat-brand" role="img" aria-label="VARIANT-1">
-          <KernelGlyph seed={`${sessionId}:${runtime?.kernelGeneration}`} mutation={runtime?.mutationEffectiveEnabled} size={34}
+          <BrandMark variant="wordmark" height={34} mutation={runtime?.mutationEffectiveEnabled}
             phase={!connected ? "offline" : runtime?.kernelState === "busy" ? "running" : "idle"}/>
-          <strong aria-hidden="true">VARIANT-1</strong>
+
         </div>
       </div> : <>
         <div
@@ -724,6 +779,7 @@ export function ChatMessageList() {
               speechKey={speechKey}
               speechPhase={speechPhase}
               latestAssistantIndex={latestAssistantIndex}
+              freshIds={activeFreshIds.size > 0 && turn.users.some(({message}) => Boolean(message.localId && activeFreshIds.has(message.localId))) ? activeFreshIds : EMPTY_FRESH_IDS}
             />
           </div>;
         })}

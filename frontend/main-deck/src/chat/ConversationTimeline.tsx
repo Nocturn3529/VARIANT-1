@@ -3,6 +3,7 @@
  * Hermes Agent is MIT licensed, Copyright (c) 2025 Nous Research.
  */
 import {useCallback, useEffect, useRef, useState, type RefObject} from "react";
+import {useReducedMotion} from "../state/appearanceStore";
 
 export type ConversationTimelineEntry = Readonly<{
   id: string;
@@ -48,6 +49,7 @@ export function ConversationTimeline({
   turnTop: (index: number) => number;
   onManualNavigation: () => void;
 }) {
+  const reducedMotion = useReducedMotion();
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState(false);
   const [everOpened, setEverOpened] = useState(false);
@@ -104,6 +106,10 @@ export function ConversationTimeline({
     if (jumpFrame.current != null) window.cancelAnimationFrame(jumpFrame.current);
     const from = viewport.scrollTop;
     const to = Math.max(0, turnTop(entry.turnIndex) - 8);
+    if (reducedMotion) {
+      viewport.scrollTop = to;
+      return;
+    }
     const delta = to - from;
     const started = performance.now();
     const animate = (now: number) => {

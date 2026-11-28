@@ -1,9 +1,10 @@
 import {useEffect, useId, useState} from "react";
-import {useLocalModels, refreshLocalModels, requestLocalModels, modelMutationPending, modelJobFinished} from "./localModelsStore";
+import {useLocalModels, refreshLocalModels, requestLocalModels, deleteLocalModel, modelMutationPending, modelJobFinished} from "./localModelsStore";
 import {openUserModelFolder} from "./generalStore";
 import {useSurfaceDocument} from "./ui/SurfaceDocument";
 import {SettingsSection, SettingRow} from "./ui/Settings";
 import {Button} from "./ui/Button";
+import {ConfirmDialog} from "./ui/ConfirmDialog";
 import {asRecord} from "./state/storePrimitives";
 
 export function modelBytes(value: number) {
@@ -16,6 +17,7 @@ export function LocalModelLibrary() {
   const state = useLocalModels(), doc = useSurfaceDocument();
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<string[]>([]);
+  const [pendingDelete, setPendingDelete] = useState<{id: string; name: string} | null>(null);
   const snapshot = state.snapshot, files = state.files;
   const jobs = snapshot?.jobs || [];
   const working = jobs.some(job => !modelJobFinished(job.status));
@@ -47,7 +49,7 @@ export function LocalModelLibrary() {
           {model.active ? <Button disabled={!supports("eject") || busy} onClick={() => requestLocalModels("eject")}>{state.pending.eject ? "Ejecting…" : "Eject"}</Button>
             : <Button disabled={!supports("activate") || busy} onClick={() => requestLocalModels("activate", {model_id: model.id})}>{state.pending.activate ? "Activating…" : "Activate"}</Button>}
           {model.managed_download ? <Button tone="quiet" disabled={!supports("delete") || busy || model.active} onClick={() => {
-            if (doc.defaultView?.confirm(`Delete the downloaded files for ${model.name}? All files downloaded with this model, including split parts and projectors, will be removed.`)) requestLocalModels("delete", {model_id: model.id});
+            setPendingDelete({id: model.id, name: model.name});
           }}>Delete</Button> : null}
         </>}/>)}
       {snapshot && !snapshot.installed.length ? <p className="platform-note">No local models installed. Add a GGUF file to the model folder or download one below.</p> : null}
@@ -75,5 +77,16 @@ export function LocalModelLibrary() {
         </Button>
       </fieldset> : null}
     </SettingsSection>
+    {pendingDelete ? <ConfirmDialog
+      title="Delete local model"
+      message={`Delete the downloaded files for ${pendingDelete.name}?`}
+      detail="All files downloaded with this model, including split parts and projectors, will be removed."
+      confirmLabel="Delete files"
+      doneLabel="Deleted"
+      danger
+      workingLabel="Deleting…"
+      onConfirm={() => deleteLocalModel(pendingDelete.id)}
+      onCancel={() => setPendingDelete(null)}
+    /> : null}
   </div>;
 }
