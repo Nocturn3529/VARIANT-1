@@ -4,8 +4,8 @@
  * System tray icon + context menu for VARIANT-1.
  */
 
-const path = require('path');
 const { Tray, Menu, nativeImage } = require('electron');
+const { resolveTrayIcon } = require('./electron-app-icon');
 
 /**
  * @param {object} deps
@@ -23,14 +23,8 @@ function createTray(deps) {
   } = deps;
 
   function buildTrayIcon() {
-    const iconPath = path.join(appRoot, 'assets', 'tray', 'icon.png');
-    let img = nativeImage.createFromPath(iconPath);
-    if (img.isEmpty()) {
-      img = nativeImage.createEmpty();
-    } else {
-      img = img.resize({ width: 18, height: 18 });
-    }
-    return img;
+    // Fail-soft: a missing or undecodable icon yields an empty image, never a throw.
+    return resolveTrayIcon({ appRoot, nativeImage, size: 18 });
   }
 
   const tray = new Tray(buildTrayIcon());

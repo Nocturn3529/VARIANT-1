@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">
+  <style>
+    .bg { fill: #000000; }
+    .fg { fill: #FFFFFF; }
+    .accent { fill: #A3E635; }
+    @media (prefers-color-scheme: light) {
+      .bg { fill: #FFFFFF; }
+      .fg { fill: #0A0A0A; }
+      .accent { fill: #65A30D; }
+    }
+  </style>
+  <rect class="bg" width="1000" height="1000" />
+  <polygon class="fg" points="44,230 162,230 278,595 394,230 512,230 338,770 218,770" />
+  <rect class="accent" x="498" y="458" width="182" height="92" />
+  <polygon class="fg" points="716,296 802,230 894,230 894,670 956,670 956,770 716,770 716,670 782,670 782,356 716,408" />
+</svg>

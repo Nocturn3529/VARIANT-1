@@ -99,7 +99,7 @@
     ],
     "win": {
       "target": "nsis",
-      "icon": "assets/tray/icon_256.png",
+      "icon": "assets/branding/icon.ico",
       "artifactName": "VARIANT-1-${version}-${arch}-Setup.${ext}",
       "extraResources": [
         {
@@ -115,7 +115,14 @@
     "nsis": {
       "oneClick": false,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/branding/icon.ico",
+      "uninstallerIcon": "assets/branding/icon.ico",
+      "installerHeaderIcon": "assets/branding/icon.ico",
+      "installerSidebar": "assets/branding/nsis-sidebar.bmp",
+      "uninstallerSidebar": "assets/branding/nsis-sidebar.bmp",
+      "installerHeader": "assets/branding/nsis-header.bmp"
     },
     "publish": [
       {
@@ -151,7 +158,7 @@
         "zip"
       ],
       "category": "public.app-category.developer-tools",
-      "icon": "assets/tray/icon_1024.png",
+      "icon": "assets/branding/icon.icns",
       "signIgnore": [
         "/Contents/Resources/bin/cua-driver/CuaDriver\\.app(/|$)"
       ],
@@ -164,6 +171,29 @@
             "cua-driver/CuaDriver.app/**",
             "cua-driver/VERSION"
           ]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "VARIANT-1 ${version}",
+      "icon": "assets/branding/dmg-volume.icns",
+      "background": "assets/branding/dmg-background.tiff",
+      "iconSize": 96,
+      "iconTextSize": 12,
+      "window": {
+        "width": 600,
+        "height": 380
+      },
+      "contents": [
+        {
+          "x": 170,
+          "y": 190
+        },
+        {
+          "x": 430,
+          "y": 190,
+          "type": "link",
+          "path": "/Applications"
         }
       ]
     }
