@@ -3,7 +3,7 @@
 /**
  * Update detection and the user-driven install path.
  *
- * The installed app checks GitHub releases once at start and every 24 hours.
+ * The installed app checks its configured release feed at start and every 24 hours.
  * Nothing downloads or installs until the user asks: "Download update" fetches
  * it, and "Restart and install" stops the backend before handing over to the
  * installer. Where a platform can't replace itself in place (an unsigned macOS
@@ -27,22 +27,16 @@ function errorText(error) {
   return text.split('\n')[0].slice(0, 300);
 }
 
-/** The feed: a test override, else the GitHub release config in package.json. */
-function resolveFeed({env, appRoot}) {
-  const override = String(env.VARIANT1_UPDATE_URL || '').trim();
-  if (override) {
-    if (/REPLACE-ME|example\.com/i.test(override) || !/^https:\/\//i.test(override)) return null;
-    return {provider: 'generic', url: override};
+function hasUpdateFeed(overrideUrl, resourcesPath, fileSystem) {
+  if (!overrideUrl) {
+    return Boolean(resourcesPath && fileSystem.existsSync(path.join(resourcesPath, 'app-update.yml')));
   }
+  if (/REPLACE-ME|example\.com/i.test(overrideUrl) || !/^https:\/\//i.test(overrideUrl)) return false;
   try {
-    const pkg = require(path.join(appRoot, 'package.json'));
-    const publish = [].concat(((pkg || {}).build || {}).publish || [])[0] || {};
-    if (publish.provider === 'github' && publish.owner && publish.repo) {
-      return {provider: 'github', owner: publish.owner, repo: publish.repo,
-        ...(publish.releaseType ? {releaseType: publish.releaseType} : {})};
-    }
-  } catch (_) {}
-  return null;
+    return new URL(overrideUrl).protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function onPath(command, env, fileSystem) {
@@ -82,7 +76,6 @@ function installModeFor({platform, env, resourcesPath, fileSystem}) {
  * @param {object} deps
  * @param {import('electron').App} deps.app
  * @param {{openExternal: (url: string) => Promise<void>}} deps.shell
- * @param {string} deps.appRoot
  * @param {(state: object) => void} deps.broadcast  sends each state change to the Deck
  * @param {() => Promise<void>} deps.prepareInstall  flushes storage and stops the backend;
  *   rejects when the backend is still running, which aborts the install
@@ -91,7 +84,7 @@ function installModeFor({platform, env, resourcesPath, fileSystem}) {
  */
 function createUpdateService(deps) {
   const {
-    app, shell, appRoot, broadcast, prepareInstall, log,
+    app, shell, broadcast, prepareInstall, log,
     resumeAfterFailedInstall = async () => {},
     platform = process.platform,
     env = process.env,
@@ -107,8 +100,9 @@ function createUpdateService(deps) {
       {paths: [path.dirname(require.resolve('electron-updater'))]})).CancellationToken)(),
   } = deps;
 
-  const feed = resolveFeed({env, appRoot});
-  const reason = !app.isPackaged ? 'dev_mode' : !feed ? 'unconfigured' : '';
+  const overrideUrl = String(env.VARIANT1_UPDATE_URL || '').trim();
+  const reason = !app.isPackaged ? 'dev_mode'
+    : hasUpdateFeed(overrideUrl, resourcesPath, fileSystem) ? '' : 'unconfigured';
   let updater = null;
   let timer = null;
   let cancellation = null;
@@ -141,9 +135,8 @@ function createUpdateService(deps) {
       updater = loadUpdater();
       updater.autoDownload = false;
       updater.autoInstallOnAppQuit = false;
-      // The packaged app-update.yml would also work; setting it here keeps the
-      // feed identical in every build and lets VARIANT1_UPDATE_URL override it.
-      updater.setFeedURL(feed);
+      // With no override, electron-updater loads the provider and its options from app-update.yml.
+      if (overrideUrl) updater.setFeedURL({provider: 'generic', url: overrideUrl});
       updater.on('download-progress', progress => {
         const at = now();
         if (at - lastProgressAt < PROGRESS_INTERVAL_MS && progress.percent < 100) return;
@@ -296,4 +289,4 @@ function createUpdateService(deps) {
   return {start, stop, check, download, cancel, install, openRelease, getState: () => ({...state})};
 }
 
-module.exports = {createUpdateService, installModeFor, resolveFeed, CHECK_INTERVAL_MS, RELEASES_URL};
+module.exports = {createUpdateService, installModeFor, CHECK_INTERVAL_MS, RELEASES_URL};

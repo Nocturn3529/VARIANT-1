@@ -80,7 +80,6 @@ rebindSettingsStore();
 const updates = createUpdateService({
   app,
   shell,
-  appRoot: APP_ROOT,
   log: logToFile,
   broadcast: (state) => {
     if (deckWindow && !deckWindow.isDestroyed()) deckWindow.webContents.send('update:state', state);
