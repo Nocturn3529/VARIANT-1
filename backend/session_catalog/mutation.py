@@ -656,8 +656,6 @@ class MutationManager:
         exclude_slot_id: str = "",
         exclude_proxy: str = "",
     ) -> dict[str, dict[str, Any]]:
-        """This chat's proxy surface for mutations (see build_proxy_contracts)."""
-
         enabled = set(self.enabled_resolver() or ())
         record = None
         try:
@@ -1442,8 +1440,6 @@ class MutationManager:
         loaded: LoadedCatalog,
         draft: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Describe the exact callable installed by one activation."""
-
         namespace = "tools"
         declared_kind = str(draft.get("declared_kind") or "")
         if declared_kind in {"mutate", "method"}:

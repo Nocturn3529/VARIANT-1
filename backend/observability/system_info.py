@@ -15,7 +15,6 @@ def _gib(value: int) -> float:
 
 
 def _web_search_status_lines(web_search_config: dict) -> list[str]:
-    """Compact provider health for the direct /system-status response."""
     try:
         from web_search import providers as web_search_providers
 

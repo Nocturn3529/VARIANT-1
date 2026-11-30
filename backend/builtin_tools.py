@@ -1,10 +1,6 @@
-"""
-VARIANT-1 built-in tools — Phase 1, Step 8c (Layer 5, spec 5.x)
+"""Built-in file capabilities registered with the local tool broker.
 
-Local file and shell-adjacent capabilities that benefit from running
-in-process instead of through an MCP server. Registered handlers are ordinary
-module functions; the skill library is exposed only through its mounted
-``skills`` object.
+The skill library is exposed through the mounted skills object.
 """
 
 from __future__ import annotations
@@ -54,7 +50,6 @@ def _effective_path(path) -> str:
 
 
 def _check(path) -> str:
-    """Normalize a path for file operations."""
     return _resolve(_effective_path(path))
 
 
@@ -300,7 +295,6 @@ async def read_file(args):
 
 
 def _glob_match(relative_path: str, pattern: str) -> bool:
-    """Match a slash-normalized relative path with ordinary glob semantics."""
     rel = relative_path.replace("\\", "/").strip("/")
     pat = pattern.replace("\\", "/").strip("/")
     if os.name == "nt":
@@ -592,7 +586,6 @@ _PATCH_OPERATION_FIELDS = frozenset({
 
 
 def _normalize_patch_args(args: dict) -> dict:
-    """Normalize every public spelling into the one batch transaction form."""
 
     raw = dict(args or {})
     supplied_forms = int("changes" in raw) + int("change" in raw) + int(

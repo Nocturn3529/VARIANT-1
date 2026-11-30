@@ -22,7 +22,6 @@ from process_tree import (
 _NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 def _default_llama_relpath() -> str:
-    """Packaged/default llama-server path for the current OS."""
     name = "llama-server.exe" if sys.platform.startswith("win") else "llama-server"
     return "bin/" + name
 
@@ -89,7 +88,6 @@ def resolve_user_model_path(data_dir: str, value: str) -> str:
 
 
 def _flash_attn_mode(value) -> str:
-    """Normalize legacy booleans and llama.cpp's current tri-state option."""
     if isinstance(value, bool):
         return "on" if value else "off"
     mode = str(value or "auto").strip().lower()
@@ -452,7 +450,6 @@ class LlamaServer:
         }
 
     async def _wait_healthy(self, timeout_s: float) -> bool:
-        """Poll GET /health until llama-server reports the model is loaded."""
         deadline = asyncio.get_event_loop().time() + timeout_s
         fails = 0
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
@@ -702,11 +699,7 @@ class LlamaServer:
         return None
 
     async def count_tokens(self, text: str) -> int | None:
-        """EXACT token count via llama-server's /tokenize — the chars-based
-        estimate drifts badly on URL/markdown-heavy text (measured 25-35% under),
-        and a wrong answer here means either premature compaction or a reply that
-        dies at the end of the context window. None on any failure (caller falls
-        back to the heuristic)."""
+        """Return the runtime token count or None so the caller can estimate."""
         if not self.ready or not text:
             return None
         try:
@@ -774,7 +767,7 @@ class LlamaServer:
         return selected, projector
 
     async def restart(self, model_path: str = None, mmproj_path: str = None, ready_timeout_s: float = 180.0) -> None:
-        """Restart the engine, optionally with a new model + vision projector (spec 3.2)."""
+        """Restart the runtime with an optional model and vision projector."""
         selected, projector = self.validate_selection(model_path, mmproj_path)
         await self.stop()
         self.model = selected

@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 
 
 def _configure_runtime_adapters(host: "AppHost") -> None:
-    """Bind process mechanics to their one installed runtime owner."""
     from automation import scheduler as agent_scheduler
     from run_context import current_run_context
 

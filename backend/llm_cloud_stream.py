@@ -103,7 +103,6 @@ class BufferedToolCallSink:
 
 
 def _cached_prompt_tokens(usage: dict) -> int:
-    """Extract provider-reported cached prompt tokens from an OpenAI-style usage dict."""
     if not isinstance(usage, dict):
         return 0
     details = usage.get("prompt_tokens_details")

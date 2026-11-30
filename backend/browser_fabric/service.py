@@ -784,8 +784,6 @@ class BrowserFabric:
         operation_id: str,
         download: Any,
     ) -> bool:
-        """Persist an adapter-observed download without model ceremony."""
-
         native_id = str(getattr(download, "download_id", "") or "")
         error_key = (str(session_id), native_id)
         try:

@@ -1,12 +1,6 @@
-"""
-Local Whisper speech-to-text sidecar for VARIANT-1.
+"""Local speech-to-text through whisper.cpp and a user-supplied GGML model.
 
-Speech-to-text via the whisper.cpp `whisper-server` runtime and a user-supplied
-ggml model, run as
-a local HTTP sidecar. Audio is sent in-memory (multipart POST); VARIANT-1 never
-writes the recording to disk (spec 6.2 privacy).
-
-TTS (Kokoro) is the next step. This module is STT only.
+The client sends recordings from memory as multipart HTTP requests.
 """
 
 import asyncio

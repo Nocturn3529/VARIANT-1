@@ -198,8 +198,6 @@ async def _handle_chat_body(ports: ChatPorts, websocket, text: str, session,
                             client_id: str = "", source: str = "",
                             images: list[dict] | None = None,
                             attachment_text: str = "") -> None:
-    """Sequence executable chat stages and finalize one completed graph turn."""
-
     async def _stage(name: str, awaitable):
         started = time.perf_counter()
         record_trace_event(
@@ -407,7 +405,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     turn_seq=None, client_id: str = "", source: str = "",
                     images: list[dict] | None = None, attachment_text: str = "",
                     runtime_admission_id: str = "", ticket_id: str = "", _own_admission=None):
-    """Run the chat turn as a background task with error reporting."""
     runtime_registry = getattr(ports.io, "runtime_registry", None)
     admission_id = str(runtime_admission_id or "")
     bound_sid = (

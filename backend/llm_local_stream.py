@@ -55,7 +55,6 @@ async def call_local(router, messages: list, sampling: dict, json_mode: bool = F
 
 
 def _is_unreachable_local(exc: BaseException) -> bool:
-    """True when the selected local endpoint is not accepting connections."""
     if isinstance(exc, (
         httpx.ConnectError,
         httpx.ConnectTimeout,

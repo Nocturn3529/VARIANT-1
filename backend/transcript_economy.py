@@ -317,7 +317,6 @@ def _validated_compaction_summary(value: Any) -> tuple[str, str]:
 
 
 def _content_text(content: Any) -> str:
-    """Flatten provider-neutral message content for the summary projection."""
     if isinstance(content, str):
         return content
     if not isinstance(content, list):

@@ -100,8 +100,6 @@ def _put_run_step(run: dict, step: dict) -> None:
 
 
 def _remember_run_step(message: dict) -> None:
-    """Fold tool start/result events into the chat's live-run record."""
-
     session_id = str(message.get("session_id") or "").strip()
     run_id = str(message.get("run_id") or "").strip()
     event = str(message.get("event") or "")

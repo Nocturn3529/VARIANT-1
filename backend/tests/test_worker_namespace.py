@@ -110,6 +110,9 @@ def test_catalog_installs_direct_namespaces_without_toolbelt_duplicates(monkeypa
     assert sys.modules["context"].snapshot is namespace["context"].snapshot
     assert sys.modules["artifacts"].list is namespace["artifacts"].list
     assert sys.modules["toolbelt"].mount is namespace["toolbelt"].mount
+    description = namespace["toolbelt"].__doc__
+    assert description and description.strip()
+    assert sys.modules["toolbelt"].__doc__ == description
     assert "methods=mount,mutation_status" in repr(namespace["toolbelt"])
 
 

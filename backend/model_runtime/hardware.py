@@ -1,14 +1,7 @@
-"""
-VARIANT-1 hardware detection — Phase 1, Step 6 (Layer 3, spec 3.3)
+"""Startup hardware detection and live per-device telemetry.
 
-Detects the GPU (NVIDIA via nvidia-smi) and total system RAM, then assigns the
-machine to one of three tiers with the first-run message shown to the user.
-Result is persisted to llm_config.json (hardware{}) so it only runs once.
-
-``telemetry()`` is the live per-device contract (hardware:telemetry over WS):
-every NVIDIA GPU with used/free VRAM, utilization, temperature, and power,
-plus system RAM total/available and VARIANT-1's own memory share. Unlike
-``detect_hardware()`` it is re-queried on demand, never persisted.
+detect_hardware() selects a hardware tier. telemetry() samples
+device counters and VARIANT-1 resource usage on demand.
 """
 
 import os
@@ -64,7 +57,6 @@ def _total_ram_mb() -> int:
 
 
 def _nvidia_gpu():
-    """Return (name, vram_mb) for the first NVIDIA GPU, or None."""
     exe = shutil.which("nvidia-smi")
     if not exe:
         return None
@@ -247,7 +239,6 @@ def _variant1_process_snapshot() -> dict:
 
 
 def _runtime_backends() -> list:
-    """Inference backends physically present in this installation."""
     try:
         from paths import APP_ROOT
         binary_dir = os.path.join(APP_ROOT, "bin")

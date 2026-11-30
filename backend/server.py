@@ -85,7 +85,6 @@ APP.start_time = START_TIME
 APP.hardware = None
 
 def _install_runtime() -> None:
-    """Install concrete typed services once after ``AppHost`` bootstrap."""
     install_host_runtime(APP)
 
 
@@ -189,7 +188,6 @@ async def inference_gateway_evict(request: Request):
     return {"ok": True}
 
 async def _gateway_route(envelope, text: str) -> str:
-    """Route one authorized remote message through the ordinary chat pipeline."""
     return await host_gateway.gateway_route(APP, envelope, text)
 
 

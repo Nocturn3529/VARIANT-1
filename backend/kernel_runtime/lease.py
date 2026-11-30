@@ -1901,8 +1901,6 @@ class KernelLease:
         return execution_id
 
     def _send_interrupt(self, *, intent: str = "stop") -> str:
-        """Immediately send one targeted interrupt for terminal control paths."""
-
         return self._request_interrupt(intent=intent, send=True)
 
     async def close(self, *, reason: str = "shutdown", hard: bool = False) -> None:

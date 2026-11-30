@@ -655,7 +655,6 @@ async def _run_headless_state_machine_body(
     commit: Optional[BoundaryCommit] = None,
     _context: Any = None,
 ) -> RunState:
-    """Execute the current headless topology without a graph framework."""
     _validate_native_scope(config)
     if config.checkpoints and commit is None:
         raise DurableCheckpointUnavailable(

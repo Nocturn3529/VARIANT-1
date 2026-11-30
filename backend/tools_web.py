@@ -348,7 +348,7 @@ async def web_search(args: dict, *, config: dict, router=None) -> str:
 
 
 async def _read_capped(resp, max_bytes: int) -> bytes:
-    """Stream a response body, stopping once max_bytes is reached (M2: no full buffer)."""
+    """Stream a response body, stopping once max_bytes is reached (no full buffer)."""
     buf = bytearray()
     async for chunk in resp.aiter_bytes():
         buf.extend(chunk)
