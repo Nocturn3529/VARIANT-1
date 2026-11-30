@@ -15,8 +15,8 @@ const path = require('path');
 const {execFileSync, spawnSync} = require('child_process');
 const {downloadPinnedAsset} = require('./download-pinned-asset');
 
-const VERSION = '0.57.0';
-const TAG = 'cua-driver-rs-v0.57.0';
+const VERSION = '0.69.2';
+const TAG = 'cua-driver-rs-v0.69.2';
 const BASE = 'https://github.com/trycua/cua/releases/download/' + TAG + '/';
 const APP_NAME = 'CuaDriver.app';
 const BUNDLE_ID = 'com.trycua.driver';
@@ -24,28 +24,28 @@ const TEAM_IDS = ['4YEC26S9KF', 'YCK386LBJ7'];
 
 const ASSETS = {
   'win32-x64': {
-    name: 'cua-driver-rs-0.57.0-windows-x86_64-binary.zip',
-    sha256: '7b811a6c5f5f94ed9292a64d4c875ab176b806b4582e923cf7e5d4498e19199f',
+    name: 'cua-driver-rs-0.69.2-windows-x86_64-binary.zip',
+    sha256: '4d433429e7047d0bd9ac27ed4cc08855c6ed4eabc3d48584eb1836739807b459',
   },
   'win32-arm64': {
-    name: 'cua-driver-rs-0.57.0-windows-arm64-binary.zip',
-    sha256: 'f853bc57262ce2d9c8e759441b153204fc4880e5a4f956244f0832773d6b2334',
+    name: 'cua-driver-rs-0.69.2-windows-arm64-binary.zip',
+    sha256: 'a13143a69cc6231af289127e78a9041baee118b881ea8c76f52cab9dbf08377d',
   },
   'linux-x64': {
-    name: 'cua-driver-rs-0.57.0-linux-x86_64-binary.tar.gz',
-    sha256: '941fb984efd804516b850ba5734a33ee73a7c2132655c740d915d153e82a1949',
+    name: 'cua-driver-rs-0.69.2-linux-x86_64-binary.tar.gz',
+    sha256: 'a5230c0e2796fe76cc32e039dcf46ddf83f5fc9f3928312a6781a3692db0e7e2',
   },
   'linux-arm64': {
-    name: 'cua-driver-rs-0.57.0-linux-arm64-binary.tar.gz',
-    sha256: 'e67bee6c5e6024ebc5c38b6eb38ed24c1233b43874a43896d76e6ad04b8cc47e',
+    name: 'cua-driver-rs-0.69.2-linux-arm64-binary.tar.gz',
+    sha256: 'aa3c4595db5b4ec218a3e2215e84cabcdd86e75b326579546ae1f5a796a01919',
   },
   'darwin-x64': {
-    name: 'cua-driver-rs-0.57.0-darwin-universal.tar.gz',
-    sha256: 'e0a95a437dd6f6f0774886052646e62f61a5e77bc511d4a6f5a83efadaad117d',
+    name: 'cua-driver-rs-0.69.2-darwin-universal.tar.gz',
+    sha256: '572f4ac44d000eb33e67ffc43bf6e562640c4d7ed36a700e897b231e419a9334',
   },
   'darwin-arm64': {
-    name: 'cua-driver-rs-0.57.0-darwin-universal.tar.gz',
-    sha256: 'e0a95a437dd6f6f0774886052646e62f61a5e77bc511d4a6f5a83efadaad117d',
+    name: 'cua-driver-rs-0.69.2-darwin-universal.tar.gz',
+    sha256: '572f4ac44d000eb33e67ffc43bf6e562640c4d7ed36a700e897b231e419a9334',
   },
 };
 
