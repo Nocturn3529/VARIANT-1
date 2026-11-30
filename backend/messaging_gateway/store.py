@@ -117,10 +117,6 @@ class MessagingIngressStore:
                         "ALTER TABLE messaging_outbox ADD COLUMN "
                         "confirmed_chars INTEGER NOT NULL DEFAULT 0"
                     )
-                # Round-5 cutover: ``unknown`` used to be terminal even though
-                # it represented a turn with no durable ticket. Such rows are
-                # safe to admit again; gateway_route checks ticket proof before
-                # running any effects.
                 conn.execute(
                     "UPDATE messaging_ingress SET status='admitted' "
                     "WHERE status='unknown'"
@@ -212,8 +208,6 @@ class MessagingIngressStore:
     def admit(self, envelope: MessageEnvelope, text: str) -> IngressRecord:
         payload = self._payload(envelope, text)
         fingerprint = request_fingerprint("messaging.ingress.v1", payload)
-        # Keep the existing normalized identity for old rows. Recovery needs
-        # the original text for authorization and the admitted text for routing.
         payload["original_text"] = str(envelope.text or "")
         identity = self._identity(envelope)
         now = time.time()
@@ -373,7 +367,6 @@ class MessagingIngressStore:
 
     @staticmethod
     def _exclude_ingress(clauses, params, exclude) -> None:
-        # One JSON parameter avoids SQLite's variable limit for a large live inbox.
         if exclude:
             clauses.append("NOT EXISTS (SELECT 1 FROM json_each(?) AS live WHERE "
                            "json_extract(live.value,'$[0]')=adapter AND "

@@ -59,7 +59,6 @@ export function ingestExternalContextSettings(message:Record<string,unknown>){
     store.setState({children:items,childrenTruncated:result.truncated===true});
   }else if(entry.operation==="views"){
     const items=(Array.isArray(result.items)?result.items:[]).map(asRecord).filter(row=>typeof row.view_id==="string").slice(0,40) as ContextView[];
-    // The selector stays bounded; a continuation replaces rather than accumulates pages.
     store.setState({views:items,viewsCursor:typeof result.next_cursor==="string"?result.next_cursor:null});
   }else if(entry.operation==="capture" || entry.operation==="refresh"){
     if(typeof result.view_id!=="string"){store.setState({error:"Context view was not returned."});return;}

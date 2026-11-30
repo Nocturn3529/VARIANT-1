@@ -14,9 +14,6 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-# ---------------------------------------------------------------------------
-# Spec → provider schemas
-# ---------------------------------------------------------------------------
 
 def _param_type(spec: dict) -> str:
     t = str((spec or {}).get("type") or "string").lower()
@@ -80,9 +77,6 @@ def _json_schema_param(raw: dict | None) -> dict[str, Any]:
 
 
 def _description(spec: dict) -> str:
-    # Tool eligibility and overlap are resolved structurally by the disclosed
-    # tool set. Provider schemas describe capability/arguments only; they do not
-    # carry corrective "use when / do not use when" nudges.
     return str(spec.get("description") or "").strip()[:1024]
 
 
@@ -188,9 +182,6 @@ def _gemini_schema(schema: dict | None) -> dict[str, Any]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Stream accumulation
-# ---------------------------------------------------------------------------
 
 @dataclass
 class ToolCallAccumulator:
@@ -222,7 +213,6 @@ class ToolCallAccumulator:
                 slot["provider_replay"].update(replay)
             fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
             if fn.get("name"):
-                # Name is usually sent once (full), but tolerate fragments.
                 name = str(fn["name"])
                 if not slot["name"]:
                     slot["name"] = name
@@ -233,9 +223,6 @@ class ToolCallAccumulator:
             if fn.get("arguments") is not None:
                 arguments = fn.get("arguments")
                 if isinstance(arguments, (dict, list)):
-                    # Some compatible servers send one already-decoded object
-                    # instead of JSON text deltas. It is a complete value, not
-                    # a Python-repr fragment to concatenate.
                     slot["arguments"] = json.dumps(
                         arguments,
                         ensure_ascii=False,
@@ -269,7 +256,6 @@ class ToolCallAccumulator:
         slot["arguments"] += str(partial_json or "")
 
     def anthropic_block_stop(self, index: int) -> None:
-        # No-op; finalize in actions().
         return
 
     def add_gemini_function_call(
@@ -301,10 +287,6 @@ class ToolCallAccumulator:
                 gemini.setdefault("id", call_id)
         if not name:
             return
-        # Gemini gateways can repeat a completed part in multiple stream
-        # events. IDs are best; candidate/part coordinates preserve two
-        # intentional identical parallel calls while deduplicating a repeated
-        # unsigned part.
         if call_id and any(
             str(existing.get("id") or "") == call_id
             for existing in self._gemini
@@ -366,8 +348,6 @@ class ToolCallAccumulator:
                     try:
                         streamed = _parse_args(trailing)
                     except ValueError:
-                        # The decoded object is already a complete value;
-                        # redundant partial text cannot be appended to it.
                         streamed = args
                     if streamed != args:
                         raise ValueError("conflicting structured and streamed tool arguments")
@@ -537,7 +517,6 @@ def format_assistant_turn_message(
         })
     message: dict = {
         "role": "assistant",
-        # Empty string (not null) — some OpenAI-compatible servers reject null content.
         "content": (assistant_text or "").strip(),
         "tool_calls": tool_calls,
     }
@@ -589,7 +568,6 @@ def format_tool_result_messages(
             and outcome.get("executed") is False
             and outcome.get("ok") is False
         ):
-            # Only the host's call-bound rejection attests that no cell ran.
             message["_variant1_truncated_before_execution"] = True
         messages.append(message)
     return messages
@@ -602,5 +580,4 @@ def should_send_provider_tools(*, mode: str, tool_specs: list | None,
         return bool(force) and bool(tool_specs)
     if not tool_specs:
         return False
-    # Cloud always supports tools; local uses OpenAI-compatible tools (llama.cpp).
     return True

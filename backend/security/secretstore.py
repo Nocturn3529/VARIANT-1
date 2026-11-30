@@ -43,7 +43,6 @@ import sys
 from pathlib import Path
 
 IS_WIN = sys.platform.startswith("win")
-# Filesystem key hardening follows the real OS; tests may flip IS_WIN for API routing.
 _UNIX_FS_HARDENING = not sys.platform.startswith("win")
 
 _ENV_DISABLED = "VARIANT1_SECRETSTORE_DISABLED"
@@ -422,7 +421,6 @@ def is_available() -> bool:
             return True
         except FileNotFoundError:
             pass
-        # Missing key: available if parent is writable (do not create the key).
         parent = path.parent
         if not parent.is_dir():
             try:

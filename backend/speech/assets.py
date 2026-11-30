@@ -43,7 +43,6 @@ def kokoro_drop_dir(value: str | None = None) -> Path:
     return data_root(value) / "models" / "speech" / "kokoro"
 
 
-# Bundled/default pins whose basename may be OS-adapted (.exe on Windows).
 _BUNDLED_WHISPER_RELPATHS = frozenset({
     "bin/whisper/whisper-server",
     "bin/whisper/whisper-server.exe",
@@ -74,7 +73,6 @@ def resolve_whisper_binary(
         if path.is_absolute():
             candidates.append(path)
         else:
-            # Strip only literal "./" prefixes. lstrip("./") would also eat "../".
             norm = raw.replace("\\", "/")
             while norm.startswith("./"):
                 norm = norm[2:]

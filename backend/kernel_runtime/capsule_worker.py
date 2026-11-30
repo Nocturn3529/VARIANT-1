@@ -550,7 +550,6 @@ def _encoded_chunks(value: Any, serializer: str) -> Iterable[bytes]:
         yield value
         return
     if serializer == "text.utf8.v1":
-        # Avoid one unbounded temporary encoding for very large strings.
         for start in range(0, len(value), 64 * 1024):
             yield value[start : start + 64 * 1024].encode("utf-8", errors="strict")
         return
@@ -697,9 +696,6 @@ class KernelCapsuleWorker:
         self.refresh_protected_names()
 
     def refresh_protected_names(self) -> None:
-        # Ownership belongs to declared runtime roots, not to every variable
-        # that has ever held a proxy. User aliases are excluded by value type
-        # while live and become ordinary snapshot values when reassigned.
         self._protected_names = {
             "Variant1CapabilityError",
             "Variant1CapabilityFailure",
@@ -1075,8 +1071,6 @@ class KernelCapsuleWorker:
                 "estimated_response_bytes": estimated_response_bytes,
             },
         }
-        # This final check verifies the estimate; all body admission decisions
-        # happened before the complete response was constructed.
         if len(_canonical_json_bytes(response)) > limits["max_response_bytes"]:
             return _worker_error(
                 "capsule_response_too_large",

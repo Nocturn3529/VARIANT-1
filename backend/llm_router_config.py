@@ -10,7 +10,6 @@ from copy import deepcopy
 import json
 import os
 
-# Used only when the config file does not exist or has been quarantined.
 DEFAULT_LLM_CONFIG: dict = {
     "mode": "local",
     "local": {},
@@ -105,9 +104,6 @@ def save_config(
             raise RuntimeError("LLM config path is not configured")
         return False
     try:
-        # Atomic write: config.json holds the encrypted cloud keys, model
-        # selections, mode, and sampling -- a crash mid-write must not
-        # truncate it. Temp + os.replace mirrors AutomationStore.save.
         d = os.path.dirname(config_path)
         if d:
             os.makedirs(d, exist_ok=True)

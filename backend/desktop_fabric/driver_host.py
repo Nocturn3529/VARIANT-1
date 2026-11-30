@@ -48,17 +48,13 @@ class CuaDriverHost:
             else str(expected_version or "")
         )
         self.generation = 0
-        # Whether an admitted attempt still holds its run (the session
-        # registry). Without it, ended attempts are remembered below.
         self.attempt_active: Callable[[str], bool] | None = None
         self._client: Any = None
         self._lock = threading.RLock()
         self._sessions: set[str] = set()
         self._ended: OrderedDict[str, None] = OrderedDict()
         self._closed = False
-        # Why the last start failed, for Settings; cleared by a good start.
         self.last_error = ""
-        # macOS: the shared MacPermissionRequest, when the platform has one.
         self.permissions: Any = None
 
     @classmethod
@@ -68,7 +64,6 @@ class CuaDriverHost:
         host = cls(["cua-driver"], client_factory=lambda _argv: client, expected_version="")
         return host
 
-    # Process lifecycle -------------------------------------------------
 
     def _ensure(self) -> Any:
         if self._closed:
@@ -86,7 +81,6 @@ class CuaDriverHost:
         except Exception as exc:
             self.last_error = str(exc)[:500]
             if client is not None:
-                # Keep ownership if startup failed and the child cannot be reaped yet.
                 self._client = client
                 self._discard(client)
             raise
@@ -116,8 +110,6 @@ class CuaDriverHost:
             self._sessions.clear()
 
     def close(self) -> None:
-        # A macOS permission request may be waiting on the user with its own
-        # CuaDriver gate; shutdown retires it too.
         permissions = self.permissions
         if permissions is not None and callable(getattr(permissions, "cancel", None)):
             try:
@@ -147,7 +139,6 @@ class CuaDriverHost:
             "last_error": self.last_error,
         }
 
-    # Calls -----------------------------------------------------------------
 
     def _attempt_ended(self, attempt_id: str) -> bool:
         if not attempt_id:
@@ -182,7 +173,7 @@ class CuaDriverHost:
                     self._discard(client)
                     if not read_only or attempt or isinstance(exc, CuaToolError):
                         raise
-                    continue  # One safe observation on a freshly pinned generation.
+                    continue
                 if attempt_id or run_id:
                     self._sessions.add(label)
                 return result
@@ -203,8 +194,6 @@ class CuaDriverHost:
         labels = [session_label(key) for key in (attempt_id, run_id) if key]
         if not labels:
             return
-        # Only the attempt is fenced when it is known; its logical run id may
-        # continue under a new admission.
         fenced = labels[:1]
         with self._lock:
             for label in fenced:

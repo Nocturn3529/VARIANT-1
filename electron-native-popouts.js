@@ -20,7 +20,6 @@ function popoutId(url, frameName) {
   } catch { return null; }
 }
 
-/** Only the Deck can open an inert, same-origin rendering host. No second runtime. */
 function createNativePopoutManager({appRoot, getDeckWindow, isTrustedIpcSender, hardenAppWindow, log}) {
   const windows = new Map();
   const windowOwners = new Map();
@@ -28,14 +27,12 @@ function createNativePopoutManager({appRoot, getDeckWindow, isTrustedIpcSender, 
   function notifyClosed(id) {
     const owner = getDeckWindow();
     if (owner && !owner.isDestroyed()) {
-      try { owner.webContents.send('workbench:window:closed', id); } catch { /* owner is reloading or has crashed */ }
+      try { owner.webContents.send('workbench:window:closed', id); } catch {  }
     }
   }
   function setPinned(win, requested) {
     try {
       win.setAlwaysOnTop(requested);
-      // On Windows the default floating level is placed behind the taskbar.
-      // If that removed the topmost state, try the next native window level.
       if (requested && !win.isAlwaysOnTop() && process.platform === 'win32') {
         win.setAlwaysOnTop(true, 'pop-up-menu');
       }
@@ -88,8 +85,6 @@ function createNativePopoutManager({appRoot, getDeckWindow, isTrustedIpcSender, 
       const ownerBounds = owner.getBounds();
       const requested = {x: Number(options.left), y: Number(options.top), width: Number(options.width), height: Number(options.height)};
       const placement = Object.values(requested).every(Number.isFinite) && requested.width > 0 && requested.height > 0 ? requested : ownerBounds;
-      // Match the saved display when present; Electron chooses the nearest
-      // remaining display after a monitor disconnect, then we clamp into it.
       const workArea = screen.getDisplayMatching(placement).workArea;
       const dimension = (key, fallback, min, max) => {
         const value = Number(options[key]);
@@ -122,10 +117,7 @@ function createNativePopoutManager({appRoot, getDeckWindow, isTrustedIpcSender, 
       if (request.pinned) child.once('show', () => {
         if (!child.isDestroyed() && !child.isAlwaysOnTop()) setPinned(child, true);
       });
-      // Chromium window.open may apply content-size/frame adjustments after
-      // creation. Set the final native bounds explicitly so presets round-trip.
       child.setBounds(request.bounds);
-      // A rendering host cannot navigate to another app document or a remote page.
       hardenAppWindow(child);
       child.webContents.on('will-navigate', (event, url) => { if (url !== details.url) event.preventDefault(); });
       child.webContents.on('will-redirect', (event, url) => { if (url !== details.url) event.preventDefault(); });

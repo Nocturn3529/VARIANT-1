@@ -1,11 +1,9 @@
-/** A child's own report of its task: completed, blocked or continuing. */
 export type ObjectiveOutcome=Readonly<{status:"completed"|"blocked"|"continuing"|"unreported"}>;
 export function parseObjectiveOutcome(value:unknown):ObjectiveOutcome {
   const status=value && typeof value==="object" ? String((value as Record<string,unknown>).status) : "";
   return {status:["completed","blocked","continuing"].includes(status) ? status as ObjectiveOutcome["status"] : "unreported"};
 }
 
-/** A Work-fabric job or operation event; agent-team views refresh on child jobs. */
 export type WorkEvent = Readonly<{type:"work:event";session_id:string;aggregateKind:string;aggregateId:string;jobKind?:string}>;
 export function parseWorkEvent(row:Record<string,unknown>):WorkEvent|null {
   const event=row.event as Record<string,unknown>|undefined;
@@ -17,13 +15,11 @@ export function parseWorkEvent(row:Record<string,unknown>):WorkEvent|null {
     ...(aggregate.kind==="job" && typeof payload?.kind==="string"?{jobKind:payload.kind}:{})};
 }
 
-/** Latest broadcast step of a running child; a hint that newer live frames replace. */
 export type ChildActivityHint=Readonly<{event:string;tool:string;status:string;title:string;ts:number;runId:string}>;
 export type AgentSummary=Readonly<{
   id:string;chatId:string;parentChatId:string;parentId:string|null;name:string;task:string;status:string;
   createdAt:number;startedAt:number;completedAt:number;updatedAt:number;generation:number;
   outcome:string;cleanupStatus:string;
-  /** Current generation's run identity; live activity from other runs is ignored. */
   runId?:string;
   lastActivity?:ChildActivityHint|null;
 }>;

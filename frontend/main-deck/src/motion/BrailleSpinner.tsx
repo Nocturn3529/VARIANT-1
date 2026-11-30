@@ -1,16 +1,9 @@
 import type {CSSProperties} from "react";
 import {useControlMotion} from "./useControlMotion";
 
-/* Ten-cell braille rotation, 80ms per cell — the classic terminal "dots" cadence. */
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 const INTERVAL_MS = 80;
 
-/**
- * One-character live spinner animated entirely on the compositor: every frame
- * is in the DOM and a stepped translate scrolls the strip, so there is no
- * timer and no per-frame text mutation. Paused (first frame) when motion is
- * reduced or the window is not attentive.
- */
 export function BrailleSpinner({className = "", label}: {className?: string; label?: string}) {
   const motion = useControlMotion();
   const vars = {"--braille-frames": FRAMES.length, "--braille-duration": `${FRAMES.length * INTERVAL_MS}ms`} as CSSProperties;

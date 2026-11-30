@@ -12,15 +12,12 @@ from typing import Any, Mapping
 import tools
 
 
-# Desktop seeds whose driver work is serialized by the capability broker.
 DESKTOP_TOOLS = frozenset({
     "computer",
 })
 
-# Tools that share the process-wide physical desktop lock.
 DESKTOP_SURFACE_TOOLS = DESKTOP_TOOLS
 
-# Compact [desktop] outcome log lines (tool_runner).
 DESKTOP_LOG_TOOLS = frozenset({
     "computer",
 })

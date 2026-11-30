@@ -13,15 +13,9 @@ import {closeTeamAgent} from "./agentTeam";
 type Section = "agents" | "queue" | "processes";
 type Chip = {section: Section; title: string; mark: MarkState; text: string; label: string};
 
-/* The open section per chat survives chat switches within this window. */
 const openByChat = new Map<string, Section | null>();
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/**
- * Minimal live activity above the composer: one faded chip per kind of work.
- * A chip opens a centered overlay for that work; the overlay's sections stay
- * mounted (hidden) while closed so their state and controls persist.
- */
 export function ActivityDock() {
   const {sessionId, connected, agentTeam: team, inputQueue: queue} = useChatSelection(state => ({
     sessionId: state.sessionId, connected: state.connected, agentTeam: state.agentTeam, inputQueue: state.inputQueue,
@@ -33,7 +27,6 @@ export function ActivityDock() {
   useEffect(() => { setOpenState(openByChat.get(chatId) ?? null); }, [chatId]);
   const setOpen = (next: Section | null) => {
     openByChat.set(chatId, next); setOpenState(next);
-    // Leaving the agents view returns it to the roster for next time.
     if (next !== "agents" && team.selectedId) closeTeamAgent();
   };
   const titleId = useId();
@@ -69,7 +62,6 @@ export function ActivityDock() {
         aria-haspopup="dialog" aria-expanded={shown === chip.section} aria-label={chip.label}
         onClick={() => setOpen(shown === chip.section ? null : chip.section)}>
         <ActivityMark state={chip.mark}/>
-        {/* Keyed by text so a changed count ticks in rather than swapping silently. */}
         <span key={chip.text} className="activity-chip__text">{chip.text}</span>
       </button>)}
     </div>

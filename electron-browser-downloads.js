@@ -8,14 +8,11 @@ const MAX_BYTES = 256 * 1024 * 1024;
 const LIVE = new Set(['in_progress', 'finalizing']);
 const ID = /^download-[0-9a-f-]{36}$/;
 
-/** Owned staging files are handed to Browser Fabric; no automatic OS dialog. */
 function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender, isNativeHost, getRetainedGuest, log = () => {}}) {
   const records = new Map(), bindings = new Map(), items = new Map();
   const instance = crypto.randomUUID();
   let directory, loaded = false, disposed = false, notifyTimer;
   function staging() {
-    // DATA_DIR is the app/userData root; HostRuntime gives Browser Fabric its
-    // `data` child. Keep native staging inside that same validated boundary.
     if (!directory) directory = path.resolve(getDataDir(), 'data', 'browser', 'download-staging');
     fs.mkdirSync(directory, {recursive:true});
     return directory;
@@ -65,7 +62,6 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
       && (owner === deck?.webContents || isNativeHost(owner)) ? guest : null;
   }
   async function removeFile(row) {
-    // The record can never supply a deletion path: derive it from a valid ID.
     if (!ID.test(row.download_id) || row.path !== fileFor(row.download_id)) throw new Error('invalid_download_path');
     try { await fs.promises.unlink(fileFor(row.download_id)); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }

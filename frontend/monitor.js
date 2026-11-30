@@ -1,12 +1,5 @@
 'use strict';
 
-/* VARIANT-1 — Log monitor pop-out.
- *
- * Flat chronological view of the concise operational records in main0.log,
- * shown as terminal columns (time, level, source, message) with a text filter
- * and level chips. Full structured trajectories stay in data/traces; main1
- * retains filtered diagnostics. Clear resets only this session view and main0.
- */
 
 (function () {
   const feed = document.getElementById('feed');
@@ -30,11 +23,10 @@
       try {
         const result = await api.controlWindow?.(action);
         if (result?.ok) pinButton?.setAttribute('aria-pressed', String(result.pinned));
-      } catch { /* A closing window has no remaining controls to update. */ }
+      } catch {  }
     });
   }
 
-  /** Soft cap for DOM nodes (matches electron-logging ring size). */
   const MAX_LINES = 8000;
   /** @type {string[]} */
   const lines = [];
@@ -92,7 +84,6 @@
     liveTimer = setTimeout(() => liveDot.classList.remove('is-live'), 4000);
   }
 
-  /** Error, warning, or the colored category a line belongs to. */
   function classify(text) {
     const s = String(text || '');
     const levelMatch = /^\[[^\]]+\]\s+\[(\w+)\]/.exec(s);
@@ -107,7 +98,6 @@
     return {lvl, kind};
   }
 
-  /** [ISO time] [LEVEL] [source] message → columns; anything else stays plain. */
   function render(text) {
     const el = document.createElement('div');
     const {lvl, kind} = classify(text);
@@ -201,7 +191,6 @@
     const list = Array.isArray(nextLines) ? nextLines : [];
     lines.length = 0;
     for (const key of Object.keys(counts)) counts[key] = 0;
-    // Keep the empty states; remove only log rows.
     feed.querySelectorAll('.log-line').forEach((n) => n.remove());
     pendingNew = 0;
     if (resumeBtn) resumeBtn.hidden = true;
@@ -231,7 +220,6 @@
     scheduleScroll();
   }
 
-  // ---- Scroll follow ------------------------------------------------------
   feed.addEventListener('scroll', () => {
     const nearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
     if (!nearBottom && autoScroll) {
@@ -255,7 +243,6 @@
     });
   }
 
-  // ---- Filters ------------------------------------------------------------
   let filterTimer = null;
   filterInput?.addEventListener('input', () => {
     if (filterTimer) clearTimeout(filterTimer);
@@ -277,7 +264,6 @@
     wrapBtn.setAttribute('aria-pressed', String(wrapped));
   });
 
-  // ---- Toolbar ------------------------------------------------------------
   document.getElementById('mon-close')?.addEventListener('click', () => {
     if (api.close) api.close();
   });
@@ -325,10 +311,9 @@
   btnFolder?.addEventListener('click', async () => {
     try {
       if (api.openLogFolder) await api.openLogFolder();
-    } catch (_) { /* ignore */ }
+    } catch (_) {  }
   });
 
-  // ---- Bootstrap ----------------------------------------------------------
   async function bootstrap() {
     try {
       const history = api.getLogHistory ? await api.getLogHistory() : [];

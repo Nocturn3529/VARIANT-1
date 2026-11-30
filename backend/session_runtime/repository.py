@@ -808,7 +808,6 @@ class SessionRuntimeRepository(RunSettlementHistory):
         with self._transaction(immediate=True) as conn:
             row = conn.execute("SELECT * FROM astb_input_ticket WHERE ticket_id=?", (ticket_id,)).fetchone()
             self.check_submission(self._ticket_from_row(row), chat_id, ticket_id, fingerprint)
-            # The transcript owns the input. This row only needs its fingerprint and exact writer.
             conn.execute(
                 "INSERT INTO astb_input_ticket(ticket_id,chat_id,delivery,text,state,submission_fingerprint,"
                 "initial_admission_id,created_at,updated_at,selected_at) VALUES(?,?,'initial','','running',?,?,?,?,?)",
@@ -1092,8 +1091,6 @@ class SessionRuntimeRepository(RunSettlementHistory):
                 "SELECT tool_name FROM astb_outer_tool_call WHERE chat_id=? AND run_id=? "
                 "ORDER BY created_at,call_id LIMIT 64", owner,
             ).fetchall()
-            # Only committed terminal outcomes are result observations. A
-            # dispatch left uncertain is reported separately, never as success.
             outcomes = conn.execute(
                 "SELECT COALESCE(NULLIF(json_extract(outcome_json,'$.status'),''),state) AS status, "
                 "COALESCE(json_extract(outcome_json,'$.error_code'),'') AS code,COUNT(*) AS n "

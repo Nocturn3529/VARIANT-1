@@ -36,9 +36,6 @@ def _v1_url(base: str, path: str) -> str:
 
 async def _candidates(router):
     await router.ensure_oauth_fresh("xai")
-    # This module is part of the router implementation boundary: using leases
-    # Using credential leases preserves pool rotation and lets
-    # provider_base_url enforce the OAuth x.ai-only host rule.
     leases = router._credential_leases("xai")
     if not leases:
         raise SpeechUnavailable(
@@ -93,7 +90,6 @@ def _stt_form_data(language: str | None) -> dict[str, str]:
     lang = str(language or "").strip()
     if not lang or lang.lower() in ("auto", "detect", "none"):
         return {}
-    # format=true requires language; together they normalize numbers/currency.
     return {"format": "true", "language": lang}
 
 
@@ -105,7 +101,6 @@ async def transcribe(router, wav_bytes: bytes, *, language: str | None = None) -
     failures = []
     for lease, base in await _candidates(router):
         try:
-            # httpx emits data fields before files, satisfying xAI's "file last" rule.
             async with httpx.AsyncClient(timeout=_TIMEOUT_STT, trust_env=False) as client:
                 response = await client.post(
                     _v1_url(base, "stt"),

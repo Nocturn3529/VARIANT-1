@@ -191,7 +191,6 @@ export function RichText({value, streaming}: {value: string; streaming?: boolean
 }
 
 
-/** One readable line for a folded thought; links stay noninteractive inside its button. */
 export function thoughtPreview(value: string): string {
   const line = value.split(/\r?\n/).find(part => part.trim())?.slice(0, 320) || "";
   const text = (tokens: InlineToken[]): string => tokens.map(token => "text" in token ? token.text : text(token.children || [])).join("");

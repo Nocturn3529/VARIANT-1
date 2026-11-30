@@ -1,6 +1,5 @@
 import {useEffect, useRef, useState} from "react";
 
-/** Keep the form editable when its write receipt is lost. Only its inventory read is repeated. */
 export function useSaveRecovery<T>(
   pending: T | null, connected: boolean, inventory: unknown,
   actions: {release: () => void; refresh: () => void; describe: (operation: T) => string},

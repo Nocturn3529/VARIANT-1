@@ -103,8 +103,6 @@ def _api(
     )
 
 
-# Category mount modes are part of the immutable catalog contract. Base owns
-# infrastructure objects that never consume or replace mutation positions.
 CATEGORY_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
     ("build", "Build", "Files, code, shell commands, application/process lifecycles, and artifacts.", "selected"),
     (
@@ -121,8 +119,6 @@ CATEGORY_DEFINITIONS: tuple[tuple[str, str, str, str], ...] = (
 )
 
 
-# One position owns one atomic direct seed or one coherent mounted object.
-# Conditions filter methods without changing immutable catalog identity.
 SEED_SLOT_BLUEPRINT: dict[str, tuple[SeedSlotSpec, ...]] = {
     "build": (
         _slot("read_file", _bindings("tools", ("read_file", "read_file"))),
@@ -161,8 +157,6 @@ SEED_SLOT_BLUEPRINT: dict[str, tuple[SeedSlotSpec, ...]] = {
 }
 
 
-# Only infrastructure roots are immutable category APIs. Every domain root is
-# slot-owned so a chat can mutate it without replacing unrelated capabilities.
 CATEGORY_PYTHON_API_BLUEPRINT: dict[str, tuple[PythonAPISpec, ...]] = {
     "build": (),
     "explore": (),
@@ -967,11 +961,6 @@ class CatalogRepository:
                         f"mount CAS failed ({current} != {expected_mount_revision})"
                     )
                 if str(row["selected_category_id"] or "") == str(category_id):
-                    # Provider calls may repeat the current category on every
-                    # IPython turn.  With no category transition there is no new
-                    # namespace identity to publish, so advancing the revision
-                    # would only invalidate perfectly current persistent-kernel
-                    # proxies.
                     conn.commit()
                     return {
                         "chat_id": str(chat_id),

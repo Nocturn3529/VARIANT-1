@@ -1,6 +1,5 @@
 'use strict';
 
-// Read-only Review observations. Sender/absolute-path admission remains in IPC.
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {projectGitDiff: defaultProjection, COMMAND_BYTES} = require('./electron-workbench-diff');
@@ -50,7 +49,6 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
   async function head(root) {
     try { return await resolve(root, 'HEAD'); }
     catch (error) {
-      // Only an actual unborn symbolic branch may omit HEAD; other errors remain errors.
       const symbolic = (await run(root,['symbolic-ref','-q','HEAD'])).stdout.trim();
       const refs = (await run(root,['for-each-ref','--format=%(refname)',symbolic])).stdout.trim();
       if (!symbolic.startsWith('refs/heads/') || refs) throw error;

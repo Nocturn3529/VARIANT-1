@@ -67,8 +67,6 @@ class ArtifactRuntimeRepository:
         self._initialize()
 
     def _initialize(self) -> None:
-        # sqlite3.executescript owns its transaction boundary, so it cannot run
-        # inside WorkRepository._write() (which has already begun IMMEDIATE).
         with self.work._write_lock:
             connection = self.work._connect()
             try:

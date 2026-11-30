@@ -30,8 +30,6 @@ from speech.assets import (
     whisper_runtime_complete,
 )
 
-# Suppress the console window when a windowless (packaged) parent spawns this
-# console sidecar on Windows. 0 on POSIX.
 _NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 
 
@@ -97,7 +95,7 @@ class WhisperServer:
                     raise VoiceUnavailable(f"whisper-server exited early (code {self.proc.returncode})")
                 try:
                     r = await client.get(self.base_url + "/")
-                    if r.status_code in (200, 404):   # server is up (root may 404)
+                    if r.status_code in (200, 404):
                         return True
                 except Exception:
                     pass
@@ -123,8 +121,6 @@ class WhisperServer:
         try:
             self.proc = await asyncio.create_subprocess_exec(
                 *args,
-                # A Windows child must be assigned to its Job Object before
-                # whisper-server (or any immediate descendant) can execute.
                 creationflags=_NO_WINDOW | (CREATE_SUSPENDED if os.name == "nt" else 0),
                 start_new_session=os.name != "nt",
             )
@@ -162,8 +158,6 @@ class WhisperServer:
                 return
             if self._start_task is None or self._start_task.done():
                 self._start_task = asyncio.create_task(self.start(ready_timeout_s))
-                # Retrieve a background failure even if every transcription
-                # waiter is cancelled before startup finishes.
                 self._start_task.add_done_callback(self._consume_start_result)
             start_task = self._start_task
         await asyncio.shield(start_task)

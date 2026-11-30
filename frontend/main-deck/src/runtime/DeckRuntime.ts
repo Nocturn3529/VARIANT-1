@@ -30,11 +30,6 @@ export type DeckRuntimeModule = {
   stop?: (context: RuntimeContext) => void;
   enter?: (context: RuntimeContext, view: string) => void;
   settingsCategory?: (context: RuntimeContext, category: string) => void;
-  /**
-   * Optional per-module shaper (e.g. chat family discriminated union).
-   * Runs once at the runtime edge before `handle`. Return value is passed
-   * through as the handle message (cast to WsMessage for non-chat modules).
-   */
   parse?: (message: WsMessage) => WsMessage;
   handle?: (context: RuntimeContext, message: WsMessage) => void;
   connection?: (context: RuntimeContext, status: BackendConnectionState) => void;
@@ -45,12 +40,6 @@ export type DeckRuntimeModule = {
   ) => void;
 };
 
-/**
- * Long-lived Main Deck runtime facade.
- *
- * It owns initial hydration and exposes the narrow interface used by React
- * stores.
- */
 export class DeckRuntime {
   private readonly client: BackendClient;
   private readonly api: RuntimeApi | null;
@@ -140,10 +129,6 @@ export class DeckRuntime {
     return this.client.getDiagnostics();
   }
 
-  /**
-   * Development-only fixture ingress for ?fixture=1. Production messages
-   * always arrive through BackendClient.
-   */
   ingestDevelopmentMessage(message: WsMessage): void {
     if (typeof __VARIANT1_FIXTURES__ === "undefined" || !__VARIANT1_FIXTURES__) throw new Error("Fixture ingress is disabled");
     this.dispatchMessage(message);
@@ -230,7 +215,6 @@ export class DeckRuntime {
     this.modules.forEach(module => {
       if (!module.handle) return;
       if (!module.messageTypes.includes(type)) return;
-      // Shape high-churn families at the runtime edge (chat parse, etc.).
       let shaped = message;
       try {
         if (module.parse) shaped = module.parse(message);

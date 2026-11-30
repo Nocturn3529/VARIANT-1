@@ -289,8 +289,6 @@ def sanitize_receipt(value: Any) -> dict | None:
             **{k: row.get(k) for k in _NUMERIC_FIELDS | _BOOL_FIELDS | {"producer", "estimator"}
                if k in row},
         )
-    # Preserve totals beyond retained arrays without trusting arbitrary
-    # by-kind keys supplied by the caller.
     source_agg = value.get("aggregates") if isinstance(value.get("aggregates"), dict) else {}
     for group, cap in (
         ("selection", MAX_SELECTIONS),

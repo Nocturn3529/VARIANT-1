@@ -130,7 +130,6 @@ async def _install_locked(host, execution, owner, cwd):
         try:
             await command(["plugin", "install", "--trust", str(source)])
         except GrokPeerError:
-            # Another setup may have completed the same install concurrently.
             if not select(json.loads(await command(["plugin", "list", "--json"]))):
                 raise
         inventory = json.loads(await command(["plugin", "list", "--json"]))
@@ -143,7 +142,6 @@ async def _install_locked(host, execution, owner, cwd):
         raise GrokPeerError("grok_adapter_registry_invalid", "The installed adapter is not managed by VARIANT-1.")
     for name in ("plugin.json", ".mcp.json"):
         atomic_json(target / name, json.loads((source / name).read_text("utf-8")))
-    # Retire the owned development hook prototype; the shared bridge has no hooks.
     for base in (source, target):
         (base / "hooks" / "hooks.json").unlink(missing_ok=True)
     await command(["plugin", "enable", "variant1-peers"])

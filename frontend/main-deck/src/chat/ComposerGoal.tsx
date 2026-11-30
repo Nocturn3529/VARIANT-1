@@ -18,7 +18,6 @@ function goalMark(goal: ChatGoal): MarkState {
   return "attention";
 }
 
-/** A plain modal for goal decisions; the composer stays where it was. */
 function GoalDialog({title, children, onClose}: {title: string; children: (titleId: string) => React.ReactNode; onClose: () => void}) {
   const ownerDocument = useSurfaceDocument();
   const ref = useRef<HTMLDialogElement>(null);
@@ -88,7 +87,6 @@ function EditGoalDialog({goal, onClose}: {goal: ChatGoal; onClose: () => void}) 
   </form>}</GoalDialog>;
 }
 
-/** "Replace current goal?" — asked when /goal is sent while another goal is unfinished. */
 export function GoalReplaceDialog() {
   const {held, goal, ready} = useChatSelection(state => ({held: state.goal.confirmReplace, goal: state.goal.goal,
     ready: state.connected && state.goal.synced && !state.goal.pending}), shallowChatSelection);
@@ -104,7 +102,6 @@ export function GoalReplaceDialog() {
   </>}</GoalDialog>;
 }
 
-/** The chat goal's one-line status above the composer, with its controls. */
 export function ComposerGoalStatus() {
   const goal = useChatSelection(state => state.goal.goal);
   return goal ? <GoalStatus key={JSON.stringify([goal.session_id, goal.goal_id])} goal={goal}/> : <GoalFeedback/>;

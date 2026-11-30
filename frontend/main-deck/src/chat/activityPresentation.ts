@@ -8,14 +8,12 @@ function record(value?: string): Record<string, unknown> | null {
   } catch { return null; }
 }
 
-/** Recover only a supplied code-string prefix when a bounded JSON preview is cut short. */
 function codePrefix(value?: string): string | undefined {
   const match = value?.match(/^\s*\{\s*"(?:code|source)"\s*:\s*"((?:[^"\\]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)/);
   if (!match) return undefined;
   try { return JSON.parse(`"${match[1]}"`) as string; } catch { return undefined; }
 }
 
-/** Only display cell identities actually reported by this call, never the current kernel's. */
 export function activityPresentation(step: ChatTurnStep) {
   const python = /(?:^|\.)ipython$/i.test(step.tool || "");
   const args = record(step.argsPreview);

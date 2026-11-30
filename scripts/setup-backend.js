@@ -1,20 +1,5 @@
 'use strict';
 
-/**
- * Creates a Python virtual environment at backend/.venv and installs the
- * backend dependencies into it. main.js automatically prefers this venv's
- * interpreter when it exists, so after running this once `npm start` will
- * launch the backend with no further setup.
- *
- *   npm run setup:backend
- *
- * Notes:
- *  - All pip calls go through `<venv python> -m pip` (NOT pip.exe). On Windows,
- *    running pip.exe to upgrade itself fails because the executable is locked;
- *    `python -m pip` is the supported way.
- *  - The pip self-upgrade is best-effort and never aborts the dependency install.
- *  - execFileSync with argument arrays avoids any shell-quoting issues.
- */
 
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -48,17 +33,12 @@ try {
     console.log('venv already exists, reusing it.');
   }
 
-  // Best-effort pip upgrade; must not abort setup if it fails.
   try {
     run(venvPy, ['-m', 'pip', 'install', '--upgrade', 'pip']);
   } catch (e) {
     console.warn('pip self-upgrade skipped (continuing): ' + e.message);
   }
 
-  // Prefer this platform's pinned lock for reproducible installs. Each lock is
-  // generated and validated on its own platform (see
-  // .github/workflows/platform-locks.yml); without one, fall back to the
-  // platform-marked requirements.txt.
   const platformLocks = {
     'win32-x64': 'requirements.lock',
     'linux-x64': 'requirements-linux-x86_64.lock',
@@ -81,11 +61,6 @@ try {
   setupPhase = 'Python dependencies';
   run(venvPy, ['-m', 'pip', 'install', '-r', depsFile]);
 
-  // Browser automation v1 uses Playwright-managed isolated Chromium. The Python
-  // package does not include browser binaries, so fetch Chromium once during
-  // setup. Keep it in a deterministic project-owned staging directory so the
-  // installer can bundle the exact runtime instead of depending on the build
-  // user's global Playwright cache.
   try {
     fs.mkdirSync(playwrightBrowsersDir, {recursive: true});
     run(venvPy, ['-m', 'playwright', 'install', 'chromium'], {

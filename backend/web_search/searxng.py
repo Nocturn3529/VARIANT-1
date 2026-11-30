@@ -129,7 +129,6 @@ class SearxngServer:
         self.app_root = app_root or ""
         self._configured_url = str(c.get("base_url") or "").strip().rstrip("/")
         self.autostart = bool(c.get("autostart", False))
-        # managed=true: VARIANT-1 starts/stops the container. managed=false: attach only.
         self.managed = bool(c.get("managed", True))
         self.docker_image = str(c.get("docker_image") or DEFAULT_IMAGE).strip() or DEFAULT_IMAGE
         self.container_name = str(
@@ -151,7 +150,7 @@ class SearxngServer:
         self.port = port
         self.ready = False
         self.last_error = ""
-        self._owned = False  # True if this process started/attached as owner
+        self._owned = False
         self._owner_runtime = ""
         self._container_running = False
         self._runtime: str | None = None
@@ -197,8 +196,6 @@ class SearxngServer:
             except (TypeError, ValueError):
                 pass
         address_changed = (host, port) != (self.host, self.port)
-        # A live owned container must be stopped by ``reconfigure`` before its
-        # published address changes. Cold/external managers can rebind now.
         if not self.ready and not self._container_running:
             self.host = host
             self.port = port
@@ -431,7 +428,6 @@ class SearxngServer:
                 raise SearxngError("Unsupported managed container runtime.")
             self._cid_dir.mkdir(parents=True, exist_ok=True)
             cidfile = self._cid_dir / (kind + ".cid")
-            # Rotating a stopped, renamed container's receipt leaves the old container intact.
             for _, path, prior in owners:
                 if path == cidfile and not prior["running"] and path.read_text().strip() == prior["id"]:
                     path.unlink()
@@ -449,7 +445,6 @@ class SearxngServer:
                 if code:
                     raise SearxngError(err or "Could not create the managed SearXNG container.")
             except SearxngError:
-                # The runtime writes its CID file even when acknowledgement of the launch is lost.
                 actual = await self._owned_containers()
                 if not any(path == cidfile and info["running"] for _, path, info in actual):
                     raise
@@ -514,7 +509,6 @@ class SearxngServer:
     async def ensure_started_if_autostart(self) -> None:
         """Lifecycle hook: start when autostart+managed, never raise to kill boot."""
         if not self.managed or not self.autostart or not self._uses_local_managed_endpoint():
-            # Still probe so Settings can show "already running" for external instances.
             await self.probe()
             return
         try:

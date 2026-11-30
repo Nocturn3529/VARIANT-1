@@ -71,15 +71,15 @@ const pendingOpen = new Map<string, (ok: boolean) => void>();
 const pendingClose = new Map<string, string>();
 const closedTerminals = new Set<string>();
 const dismissedProcesses = new Set<string>();
-try {for(const id of JSON.parse(window.localStorage?.getItem(`variant1.dismissed-processes.${ownerChatId}`) || "[]"))if(typeof id==="string")dismissedProcesses.add(id);}catch {/* optional */}
-try { for(const id of JSON.parse(window.localStorage?.getItem(`variant1.closed-terminals.${ownerChatId}`) || "[]"))if(typeof id==="string")closedTerminals.add(id); } catch { /* optional */ }
+try {for(const id of JSON.parse(window.localStorage?.getItem(`variant1.dismissed-processes.${ownerChatId}`) || "[]"))if(typeof id==="string")dismissedProcesses.add(id);}catch { }
+try { for(const id of JSON.parse(window.localStorage?.getItem(`variant1.closed-terminals.${ownerChatId}`) || "[]"))if(typeof id==="string")closedTerminals.add(id); } catch {  }
 
 function dismissTerminal(id: string): void {
   closedTerminals.add(id);
-  try { window.localStorage?.setItem(`variant1.closed-terminals.${ownerChatId}`,JSON.stringify([...closedTerminals].slice(-1000))); } catch { /* optional */ }
+  try { window.localStorage?.setItem(`variant1.closed-terminals.${ownerChatId}`,JSON.stringify([...closedTerminals].slice(-1000))); } catch {  }
   buffers.delete(id); terminalDecoders.delete(id); bufferStarts.delete(id); cursors.delete(id); readsInFlight.delete(id);
   clearTimeout(resizePending.get(id)?.timer);resizePending.delete(id);resizeDesired.delete(id);
-  try { window.localStorage?.removeItem(`variant1.terminal.scrollback.${id}`); } catch { /* optional */ }
+  try { window.localStorage?.removeItem(`variant1.terminal.scrollback.${id}`); } catch {  }
   const state = store.getState();
   const terminals = state.terminals.filter(item => item.id !== id);
   const activeId = state.activeId === id ? terminals[0]?.id || "" : state.activeId;
@@ -262,7 +262,7 @@ function ingestOutputPage(value: unknown, responseRequestId = ""): void {
     if(typeof frame.data_base64==="string"){
       const decoders=entityKind==="process" ? processDecoders : terminalDecoders;
       let decoder=decoders.get(terminalId);if(!decoder){decoder=new TextDecoder();decoders.set(terminalId,decoder);}
-      try{text=decoder.decode(Uint8Array.from(atob(frame.data_base64),char=>char.charCodeAt(0)),{stream:true});}catch{/* Legacy text remains a fallback for malformed frames. */}
+      try{text=decoder.decode(Uint8Array.from(atob(frame.data_base64),char=>char.charCodeAt(0)),{stream:true});}catch{ }
     }
     if (text) {
       if (entityKind === "process") {
@@ -505,7 +505,6 @@ function killTerminal(): boolean {
   return false;
 }
 
-/** Terminal protocol replies belong to their originating live PTY. Never create one. */
 function writeTerminalInputFor(terminalId: string, data: string): boolean {
   const state = store.getState();
   const terminal = state.terminals.find(item => item.id === terminalId);
@@ -534,7 +533,7 @@ function dismissProcess(id=store.getState().selectedProcessId):boolean {
   const process=store.getState().processes.find(row=>row.id===id);
   if(!process || !processFinished(process.state))return false;
   dismissedProcesses.add(id);
-  try{window.localStorage?.setItem(`variant1.dismissed-processes.${ownerChatId}`,JSON.stringify([...dismissedProcesses].slice(-1000)));}catch{/* optional */}
+  try{window.localStorage?.setItem(`variant1.dismissed-processes.${ownerChatId}`,JSON.stringify([...dismissedProcesses].slice(-1000)));}catch{ }
   processBuffers.delete(id);processDecoders.delete(id);processCursors.delete(id);readsInFlight.delete(id);
   for(const [key,owner] of readRequests)if(owner===id){readRequests.delete(key);requestOwners.delete(key);}
   const state=store.getState();
@@ -583,10 +582,10 @@ export function disposeTerminalRuntime(){for(const r of runtimes.values())r.disp
 export function disposeTerminalChat(chatId:string):void {
   deletedChats.add(chatId);
   const value=runtimes.get(chatId);
-  for(const terminal of value?.getTerminalSnapshot().terminals || [])try{window.localStorage?.removeItem(`variant1.terminal.scrollback.${terminal.id}`);}catch{/* optional */}
+  for(const terminal of value?.getTerminalSnapshot().terminals || [])try{window.localStorage?.removeItem(`variant1.terminal.scrollback.${terminal.id}`);}catch{ }
   value?.disposeTerminalRuntime();runtimes.delete(chatId);
   for(const [key,owner] of requestOwners)if(owner===chatId)requestOwners.delete(key);
-  for(const key of [`variant1.closed-terminals.${chatId}`,`variant1.dismissed-processes.${chatId}`])try{window.localStorage?.removeItem(key);}catch{/* optional */}
+  for(const key of [`variant1.closed-terminals.${chatId}`,`variant1.dismissed-processes.${chatId}`])try{window.localStorage?.removeItem(key);}catch{ }
 }
 export function openNewTerminal(cwd?:string,chatId?:string){return runtime(chatId).openNewTerminal(cwd);}
 export function clearTerminalOutput(chatId?:string){runtime(chatId).clearTerminalOutput();}

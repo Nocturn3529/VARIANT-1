@@ -316,11 +316,6 @@ class BrowserFabricStore:
                     ).fetchall()
                 }
                 if "scope_key" not in columns:
-                    # Version 1 made profile names process-global even though
-                    # every profile carried a WorkScope. Rebuild only this
-                    # authority table so identical friendly names can exist in
-                    # independent kernel scopes. Session foreign keys continue
-                    # to reference the preserved profile IDs.
                     connection.execute("PRAGMA foreign_keys=OFF")
                     connection.execute("BEGIN IMMEDIATE")
                     try:
@@ -425,8 +420,6 @@ class BrowserFabricStore:
                 raise BrowserConflict('Browser selection changed; refresh its state and retry.')
             chosen = dict(selection) if selection is not None else (_load(row['selection_json'], dict, 'selection') if row else {})
             status = dict(state) if state is not None else (_load(row['state_json'], dict, 'readiness') if row else {})
-            # Selection CAS must not conflict with passive readiness refreshes.
-            # Existing state-only rows retain their observed selection epoch.
             if selection is not None:
                 revision += 1
             connection.execute('''INSERT INTO browser_preference(owner_id,selection_json,state_json,revision,updated_at)
@@ -871,8 +864,6 @@ class BrowserFabricStore:
         viewport: Mapping[str, Any] | None = None,
         document: Mapping[str, Any] | None = None,
     ) -> ObservationRecord:
-        # Validate before acquiring the writer lock so malformed observations
-        # cannot partially advance the target's monotonic revision.
         normalized_elements = [item.to_dict() for item in element_records(elements)]
         observation_id = new_id("observation")
         now = time.time()

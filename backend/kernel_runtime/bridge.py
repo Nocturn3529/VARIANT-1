@@ -160,9 +160,6 @@ class KernelBridgeServer:
                 active.cancellation.set()
                 active_now = True
             else:
-                # The cancellation connection can win the loopback race against
-                # the original invoke connection. Retain a bounded tombstone so
-                # the target is cancelled before broker dispatch when it arrives.
                 prior = self._pending_cancellations.get(target_id)
                 if prior is not None and prior != (execution_id, outer_call_id):
                     return self._response(request_id, ok=False, error={
@@ -270,8 +267,6 @@ class KernelBridgeServer:
         admitted_request["_bridge_cancel_event"] = cancellation
         admitted_request["_bridge_user_wait"] = active.user_wait
         try:
-            # A kernel lease classifies owned controls before its bounded gate.
-            # Applying a second limit here can trap cancel behind its target.
             async with (nullcontext() if self.invoke_handler_limits_concurrency else self._invoke_slots):
                 response_fields = await self.invoke_handler(admitted_request)
         finally:
@@ -308,19 +303,11 @@ class KernelBridgeServer:
             while not dispatch.done():
                 await asyncio.wait({dispatch}, timeout=min(0.1, self.wait_heartbeat_s))
                 if reader.at_eof() and not dispatch.done():
-                    # A cancelled awaitable closes its response socket before
-                    # its separate cancel frame can arrive. Preserve nested-
-                    # call ownership by using the same cooperative signal;
-                    # cancelling dispatch here would misclassify it as a
-                    # parent/run cancellation.
                     abandoned = self._active.get(request_id)
                     if abandoned is not None:
                         abandoned.cancellation.set()
                 active = self._active.get(request_id)
                 now = asyncio.get_running_loop().time()
-                # Liveness is independent of why a capability is still pending.
-                # Healthy commands and queued calls must outlive the transport's
-                # idle window, just like a call awaiting a user answer.
                 if active is not None and now - last_wait_notice >= self.wait_heartbeat_s:
                     await asyncio.wait_for(write_async_frame(
                         writer, self._response(

@@ -66,7 +66,6 @@ def bootstrap_app_host(
     h.hub = hub if hub is not None else HUB
     h.Task = Task
 
-    # LLM router
     cfg_path = (
         llm_config_path
         or os.environ.get("VARIANT1_LLM_CONFIG")
@@ -98,7 +97,6 @@ def bootstrap_app_host(
     from security import secretstore
     h.secretstore = secretstore
 
-    # Tool surface (registry, MCP, messaging credentials/gateway, desktop tools)
     surface = server_tools_boot.build_tool_surface(
         app_root=root,
         data_dir=data,
@@ -109,8 +107,6 @@ def bootstrap_app_host(
     apply_tool_surface_to_host(h, surface)
     h.gateway.set_state_sink(h.hub.broadcast)
 
-    # Managed SearXNG is a process service. Construct it beside the tools
-    # configuration it consumes instead of adding a second server.py root.
     from web_search.searxng import SearxngServer
 
     searx_cfg = (h.tools_cfg.web_search or {}).get("searxng") or {}
@@ -120,12 +116,10 @@ def bootstrap_app_host(
         app_root=h.app_root,
     )
 
-    # SQL chat sessions are the unconditional transcript authority.
     from chat_sessions import build_chat_sessions
 
     h._pending_sessions = build_chat_sessions(h)
 
-    # Durable stores
     stores = server_stores.build_durable_stores(
         app_root=root,
         data_dir=data,
@@ -135,9 +129,6 @@ def bootstrap_app_host(
     )
     apply_stores_to_host(h, stores)
 
-    # Local inference control plane. llama.cpp remains the bundled default;
-    # optional stacks are discovered/installed into isolated targets and are
-    # launched through persistent recipes owned by this graph.
     from model_runtime.benchmark import InferenceBenchmark
     from model_runtime.hardware import telemetry as hardware_telemetry
     from model_runtime.remote_nodes import RemoteNodeManager

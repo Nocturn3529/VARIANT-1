@@ -97,7 +97,6 @@ export function ingestLocalModels(message: Record<string, unknown>) {
   }
   finish(operation);
   if (mutations.includes(operation)) {
-    // A pre-mutation inventory response must not replace the refreshed result.
     if (store.getState().pending.get) finish("get");
     refreshLocalModels();
   }

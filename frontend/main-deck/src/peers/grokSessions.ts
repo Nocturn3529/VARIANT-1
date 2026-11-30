@@ -11,7 +11,6 @@ export function parseGrokSavedSession(value:unknown):GrokSavedSession|null {
     cwd:typeof row.cwd==="string" ? row.cwd : "",updated_at:row.updated_at};
 }
 
-/** Connection presence alone never proves the harness can wake its model. */
 export function grokDeliveryLabel(mode:string,liveIngress:unknown):{label:string;detail:string} {
   if(mode==="inbox")return {label:"Inbox only",detail:"Messages wait in the shared inbox. Grok must check its inbox; receiving a message does not wake its model."};
   if(mode==="agent_context_prompt")return liveIngress===true

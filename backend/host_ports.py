@@ -128,8 +128,6 @@ async def _send_turn_frame(h, websocket, session, payload: dict) -> None:
             except Exception:
                 continue
         if not delivered and chat_id and getattr(h, "hub", None) is not None:
-            # Retain the native event sink when no attached Deck accepted the
-            # frame. Display failure never replays or aborts owned work.
             from host_chat_service import NativeChatEventTransport
             try:
                 await NativeChatEventTransport(h, chat_id).send_json(payload)
@@ -274,14 +272,11 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
 
     async def _loop_stream(msgs, max_tokens, img_this):
         """Stream one typed assistant turn with the Python provider schema."""
-        # Compression may itself consume a model request. Recheck an explicit
-        # Goal budget before the next main request, not on every token.
         await _wait_if_paused()
         import tool_calling
         import tool_discovery
         from llm_stream_diagnostics import StreamDiagnostics
 
-        # Provider tools = disclosed ∩ bound (never outside the run snapshot).
         disclosed = getattr(session.active, "disclosed_tool_specs", None)
         tool_specs = tool_discovery.provider_tool_specs(disclosed)
         use_provider_tools = tool_calling.should_send_provider_tools(
@@ -333,7 +328,7 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                             "segment": segment, **routing,
                         })
                     except Exception:
-                        pass  # Canonical metadata remains even if display delivery fails.
+                        pass
 
             summaries = SummarySink()
             reasoning = ReasoningBuffer(summary_sink=summaries)
@@ -347,8 +342,6 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                 "sampling": {"max_tokens": max_tokens},
                 "json_mode": False,
                 "image_b64": call_images,
-                # Provider reasoning is a separate channel. It never becomes
-                # assistant text, a tool result, or training transcript content.
                 "reasoning_sink": reasoning,
                 "stream_diagnostics": diagnostics,
             }
@@ -367,7 +360,6 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                         if not parts:
                             text_started_ms = time.time() * 1000
                         parts.append(tok)
-                        # Model tokens remain on the owning chat's transport.
                         await _send_turn_frame(h, websocket, session, {
                             "type": "token", "token": tok, "segment": segment, **routing,
                         })
@@ -378,13 +370,10 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
             text = "".join(parts)
             summary = reasoning.public_text().strip()
             if summary and not session.interrupt and not reasoning.events:
-                # Some providers supply only a completed public summary.
                 await summaries.summary_event({"summary_id": "summary_" + uuid.uuid4().hex,
                     "text": summary, "status": "done", "summary_revision": 1, "ts": time.time() * 1000})
             actions = accum.actions() if accum is not None else []
             if actions and text.strip():
-                # Text from a call that also requests tools is narration between
-                # tool steps; the final call's text stays the reply body.
                 active.text_segments.append({
                     "id": "text_" + uuid.uuid4().hex[:16], "kind": "text",
                     "label": "Narration", "detail": text, "segment": segment,
@@ -498,8 +487,6 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                 queue = runtime_registry.queue_snapshot(chat_id)
                 count = runtime_registry.queued_input_count(chat_id)
             except Exception:
-                # The delivery already happened. A display snapshot failure
-                # must not turn it into a failed or replayed model instruction.
                 queue, count = None, 0
             background_tasks.spawn(
                 h.hub.broadcast({
@@ -528,8 +515,6 @@ def build_task_turn_ports(h, websocket, session) -> TaskTurnPorts:
                 authority = runtime.catalog.mutation.authority_status(chat_id)
                 mutation_enabled = bool(authority.get('effective_write_enabled'))
             except Exception:
-                # Unresolved authority must not advertise writing methods.
-                # Native tools and ordinary Python remain available.
                 pass
         note = runtime.kernel.continuation_context(
             chat_id, current_user_text=text,

@@ -68,8 +68,6 @@ async def prepare_chat_turn_stage(
     sessions = getattr(getattr(ports, "io", None), "sessions", None)
     session_id = ""
     if sessions is not None:
-        # Admission predates model warmup and can outlive navigation in this
-        # window. Keep the writer, context, and transcript on its original chat.
         session_id = str(
             getattr(session.active, "runtime_chat_id", "") or ""
         ) if getattr(session.active, "runtime_admission_id", "") else ""
@@ -120,7 +118,6 @@ async def prepare_chat_turn_stage(
 
     goal_turn = source in {"goal:submit", "goal:continue"}
     if goal_turn:
-        # The model gets the goal prompt; the chat shows the objective or a marker.
         from run_context import current_run_context
 
         shown = str((getattr(current_run_context(), "metadata", None) or {}).get("goal_display_text") or "")
@@ -135,8 +132,6 @@ async def prepare_chat_turn_stage(
             bool(resume) or (not goal_turn and bool(is_resume_request(attachment.model_text)))
         )),
     )
-    # Bind display/session identity before any user-visible setup gate can
-    # short-circuit, so its terminal exchange has a durable target.
     apply_chat_turn_plan(session, plan)
     session.active.turn_persisted = False
 

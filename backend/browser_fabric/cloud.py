@@ -60,7 +60,6 @@ class CloudBrowserLease:
         async with self.client_factory(timeout=30, trust_env=False, follow_redirects=False) as client:
             response = await client.request(method, self._base + path, headers=self._headers, **kwargs)
         if not 200 <= response.status_code < 300:
-            # Vendor responses/URLs may echo credentials; status is sufficient here.
             raise CloudAPIError(self.provider, response.status_code)
         return response.json() if response.content else {}
 
@@ -92,8 +91,6 @@ class CloudBrowserLease:
         try:
             session = await self._request("POST", path, json=payload)
         except CloudAPIError as exc:
-            # A definite rejected allocation can be retried after configuration
-            # is corrected. Transport/5xx ambiguity keeps its durable fence.
             self._save({"state": "closed" if 400 <= exc.status < 500 else "unknown", "provider": self.provider})
             raise
         except BaseException:
@@ -104,7 +101,6 @@ class CloudBrowserLease:
             self._save({"state": "unknown", "provider": self.provider})
             raise BrowserUnavailable("Cloud browser allocation returned no session ID.")
         self._save({"state": "active", "provider": self.provider, "id": identifier})
-        # The signed CDP URL stays in memory, never in settings or the lease file.
         return connection_url(session.get(self.definition["url"]))
 
     async def close(self):

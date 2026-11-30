@@ -11,11 +11,6 @@ const WORDMARK_N = "2264,230 2374,230 2580,584 2580,230 2688,230 2688,770 2578,7
 const WORDMARK_T = "2748,230 3148,230 3148,332 3004,332 3004,770 2892,770 2892,332 2748,332";
 const WORDMARK_ONE = "3426,296 3512,230 3604,230 3604,670 3666,670 3666,770 3426,770 3426,670 3492,670 3492,356 3426,408";
 
-/**
- * The canonical VARIANT-1 brand mark: geometric V-1 monogram or full VARIANT-1
- * wordmark with the signature lime hyphen accent. Replaces circular orb glyphs
- * across boot, empty chat, top rail, About, and Updates.
- */
 export function BrandMark({
   variant = "monogram",
   size = 28,
@@ -34,7 +29,6 @@ export function BrandMark({
   phase?: KernelPhase;
   mutation?: boolean;
   className?: string;
-  /** Accessible name when the mark stands alone; decorative otherwise. */
   label?: string;
 }) {
   const mode = showWordmark ? "wordmark" : variant;

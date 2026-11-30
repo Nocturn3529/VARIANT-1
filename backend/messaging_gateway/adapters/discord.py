@@ -26,7 +26,7 @@ def gateway_url(value: str) -> str:
 class DiscordAdapter(GatewayAdapter):
     name = "discord"
     display_name = "Discord"
-    DEFAULT_INTENTS = 512 | 4096 | 32768  # guild messages, DMs, message content
+    DEFAULT_INTENTS = 512 | 4096 | 32768
 
     def __init__(self, gateway):
         super().__init__(gateway)
@@ -146,8 +146,6 @@ class DiscordAdapter(GatewayAdapter):
                             if event.get("t") == "MESSAGE_CREATE":
                                 await self._message(event.get("d") or {})
                             if event.get("s") is not None:
-                                # Resume only after durable inbox admission (or
-                                # explicit rejection), never after receipt alone.
                                 accepted_sequence = int(event["s"])
                                 self.gateway.ingress.set_adapter_state(
                                     self.name, "sequence", accepted_sequence,
@@ -254,7 +252,6 @@ class DiscordAdapter(GatewayAdapter):
         client = self.client or httpx.AsyncClient(trust_env=False, timeout=30)
         owned = client is not self.client
         try:
-            # Discord caps ordinary bot messages at 2000 characters.
             for start in range(offset, len(text), 1900):
                 end = min(start + 1900, len(text))
                 response = await client.post(

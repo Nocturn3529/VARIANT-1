@@ -37,8 +37,6 @@ export function KernelGlyph({seed = "variant-1", phase = "idle", mutation = fals
     const seedValue = kernelSeed(seed);
     void import("./p5Runtime").then(({default: P5}) => {
       if (disposed) return;
-      // Bundled production code needs neither source fetching nor the FES
-      // evaluator. Keep the app's existing script/connect policy intact.
       P5.disableFriendlyErrors = true;
       sketch = new P5(p => {
         p.setup = () => {
@@ -65,7 +63,7 @@ export function KernelGlyph({seed = "variant-1", phase = "idle", mutation = fals
         };
       }, element);
       sync();
-    }).catch(() => { /* The SVG remains available when canvas cannot initialize. */ });
+    }).catch(() => {  });
     return () => { disposed = true; refresh.current = () => {}; observer?.disconnect(); owner.removeEventListener("visibilitychange", sync); sketch?.remove(); setReady(false); };
   }, [owner, seed, size, renderCanvas]);
   return <span className={`kernel-glyph kernel-glyph--${phase}${ready ? " is-ready" : ""}`} style={{width: size, height: size}} aria-hidden="true">

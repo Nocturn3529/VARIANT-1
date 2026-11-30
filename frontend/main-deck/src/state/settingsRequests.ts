@@ -1,7 +1,6 @@
 import {createRequestIdFactory} from "./storePrimitives";
 type Entry={id:string;operation:string;key:string;timer:ReturnType<typeof setTimeout>};
 
-/** No retries of writes: correlated replies settle only the current request. */
 export function settingsRequests(prefix:string,send:(command:Record<string,unknown>&{type:string})=>boolean,onPending:(key:string,pending:boolean)=>void,onError:(key:string,message:string)=>void){
   const entries=new Map<string,Entry>(),nextId=createRequestIdFactory(prefix);
   function finish(key:string){const entry=entries.get(key);if(!entry)return;clearTimeout(entry.timer);entries.delete(key);onPending(key,false);}

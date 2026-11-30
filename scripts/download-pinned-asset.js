@@ -49,7 +49,6 @@ function retryDelay(error, attempt, baseDelayMs, maxDelayMs) {
   return Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
 }
 
-/** Each attempt stages its own complete file; a failed stream is never published. */
 async function downloadPinnedAsset(url, destination, options = {}) {
   const get = options.get || https.get;
   const sleep = options.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));

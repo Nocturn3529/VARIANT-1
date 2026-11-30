@@ -2,7 +2,6 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} f
 import {createPortal} from "react-dom";
 import {useSurfaceDocument} from "./SurfaceDocument";
 
-/** Shared pointer dismissal, viewport bounds, and keyboard ownership for tool menus. */
 export function PopupMenu({x, y, className, onClose, children}: {
   x: number; y: number; className: string; onClose: () => void; children: ReactNode;
 }) {
@@ -28,7 +27,6 @@ export function PopupMenu({x, y, className, onClose, children}: {
     ref.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     const outside = (event: PointerEvent) => {
       const rect=ref.current?.getBoundingClientRect();
-      // Chromium can retarget a transparent popover backdrop click to the menu.
       const outsideBounds=!!rect && (event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom);
       if (!ref.current?.contains(event.target as Node) || outsideBounds) closeRef.current();
     };

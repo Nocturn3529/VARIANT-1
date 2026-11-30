@@ -329,13 +329,11 @@ export function ingest(message: Record<string, unknown>) {
     const previous = jobs.find(row => row.id === job.id);
     store.setState({config: {...state.config, inference_platform: {...platform,
       install_jobs: [job, ...jobs.filter(row => row.id !== job.id)].slice(0, 30)}}});
-    // Progress paints from the event; only a terminal transition needs fresh runtime facts.
     if (installFinished(job) && previous?.status !== job.status) send({type: "inference:platform:get"});
   } else if (type === "inference:install:jobs") {
     const jobs = (Array.isArray(message.items) ? message.items : []).map(installJob).filter((job): job is InstallJob => !!job).slice(0, 30);
     store.setState({config: {...state.config, inference_platform: {...state.config.inference_platform, install_jobs: jobs}}});
   } else if (type === "inference:install:cancelled") {
-    // The acknowledgement has no job identity. Its following platform snapshot is authoritative.
     return;
   }
 }

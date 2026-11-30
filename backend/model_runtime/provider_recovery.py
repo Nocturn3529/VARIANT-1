@@ -87,8 +87,6 @@ def annotate_provider_error(error, payload) -> None:
     metadata = body.get("metadata") if isinstance(body.get("metadata"), dict) else {}
     error.provider_error_type = str(body.get("type") or metadata.get("error_type") or body.get("code") or "")[:100]
     error.provider_error_code = str(body.get("code") or "")[:100]
-    # OpenRouter's shared upstream capacity is not this API key's quota.
-    # BYOK and unclassified throttling retain conservative credential scope.
     provider = str(getattr(error, 'provider', '')).casefold()
     message = str(body.get('message') or '').casefold()
     nous_capacity = (

@@ -3,7 +3,6 @@ import {Switch, type SwitchProps} from "../ui/Switch";
 import type {MicPhase} from "../runtime/MicController";
 import {useControlMotion} from "../motion/useControlMotion";
 
-/** Decorative recording state, not a fabricated audio-level measurement. */
 export function MicGlyph({phase}: {phase: MicPhase}) {
   const motion = useControlMotion();
   return <span className="composer-mic-glyph" data-phase={phase} data-motion={motion ? "on" : "off"} aria-hidden="true">
@@ -23,7 +22,6 @@ const sparks = [
   [100,75,10,7],[70,100,4,10],[25,100,-4,11],[0,60,-10,4],
 ] as const;
 
-/** A single activation flourish follows the acknowledged state, never a click. */
 export function MutationSwitch({sessionId, ...props}: SwitchProps & {sessionId:string|null}) {
   const motion = useControlMotion();
   const previous = useRef({sessionId,checked:props.checked});

@@ -1,4 +1,3 @@
-/** A bounded display projection that never hides its own omission. */
 import type {ChatTurnStep} from "./types";
 
 export const MAX_TURN_STEPS = 48;

@@ -93,7 +93,6 @@ def terminate_process_tree(
             if process.poll() is not None:
                 return True
         except Exception:
-            # The platform fallback below is the final cleanup path.
             pass
     if os.name == "nt":
         try:
@@ -524,9 +523,6 @@ def run_bounded_child(
 
     try:
         if input_bytes:
-            # Feeding stdin is part of this explicitly bounded operation too.
-            # A child that never reads cannot prevent entry to the owner loop
-            # that performs exact tree termination and collects the result.
             runtime.write(input_bytes, should_stop=stop_feeding)
         runtime.close_input()
         code = None

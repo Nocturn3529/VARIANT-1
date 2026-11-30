@@ -46,10 +46,6 @@ def _status(reply: str) -> tuple[str, str]:
         if value[:len(tag)].upper() != tag:
             continue
         remainder = value[len(tag):]
-        # The worker contract asks for ``DONE:`` et al. Some OpenAI-compatible
-        # models emit the same unambiguous status followed by whitespace/newline
-        # instead of a colon. Accept either delimiter without matching words
-        # such as ``DONEISH``.
         if remainder.startswith(":"):
             return status, remainder[1:].strip()
         if not remainder or remainder[:1].isspace():
@@ -258,10 +254,6 @@ async def run_child_worker(
         if progress:
             detail += f"; partial output: {progress}"
         await ports.emit("task:done", status="error", text=_clip(detail, 300))
-        # ChildSessionManager's durable schema has completed/failed/cancelled,
-        # not a fourth partial terminal state. Keep the partial output explicit
-        # while using the existing failed marker so it cannot be persisted as
-        # completed or injected into the parent as a successful child result.
         return ChildWorkerResult(f"[child FAILED] {detail}", status='failed',
                                  terminal_reason=terminal_reason or 'model_output_limit', error=detail)
 

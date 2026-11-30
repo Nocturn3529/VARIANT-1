@@ -126,21 +126,14 @@ class LLMRouter:
         register_endpoints(self.provider_registry, endpoint_records(self.cfg))
         self.credential_pools = CredentialPoolStore(
             self.cfg, self._kn, self.save_config)
-        # OAuth refresh tokens may rotate. Serialize each provider's read →
-        # refresh → persist chain so concurrent chats cannot consume the same
-        # refresh generation and overwrite one another.
         self._oauth_refresh_locks: dict[str, asyncio.Lock] = {}
         self._oauth_revisions: dict[str, int] = {}
-        # Local reasoning follows the loaded model/runtime. There is no global
-        # user toggle; an optional positive cap or -1 remains a deployment
-        # configuration detail.
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(cfg)
         usage_path = os.path.join(os.path.dirname(config_path), "cloud_usage.json") if config_path else None
         self._cloud_usage = CloudUsageTelemetry(usage_path)
         self._inference = LocalInferenceTelemetry()
         self._inference_sink = None
         self._inference_last_emit = 0.0
-        # Post-adapter request receipts (observer bus — not on the hot path).
         usage_ledger = None
         ledger_failed = False
         if data_dir is not None:
@@ -189,8 +182,6 @@ class LLMRouter:
             )
             normalized["call_category"] = current_usage_category()
             if isinstance(event, dict) and normalized.get("cost_usd") is None:
-                # A catalog estimate is not a provider bill. In particular a
-                # legacy telemetry event must never erase an explicit zero.
                 if event.get("cost_kind") == "exact":
                     normalized["cost_usd"] = event.get("cost_usd")
                     if normalized["cost_usd"] is not None:
@@ -199,8 +190,6 @@ class LLMRouter:
                     normalized["estimated_cost_usd"] = event.get("cost_usd")
             self._patch_model_request_manifest_usage(manifest_ref, normalized)
         except Exception:
-            # Usage lineage is observability only.  Never fail inference,
-            # telemetry accounting, or a caller because correlation failed.
             pass
         charge = getattr(manifest_ref, "goal_usage", None)
         if charge is not None and normalized is not None:
@@ -361,9 +350,6 @@ class LLMRouter:
                 and oauth.get("auth_flow") == "codex_cli"
                 and oauth.get("managed_external") is True
             ):
-                # The externally managed token is never persisted by VARIANT-1,
-                # but it is still a known secret for the final prompt egress
-                # sanitation pass.
                 value = self.get_oauth_access_token(provider)
                 if value:
                     rows.append(("oauth.openai-codex.external_access", value))
@@ -450,8 +436,6 @@ class LLMRouter:
                 and bound.get("provider") == "hermes" and route.get("model") == bound.get("model")):
             from model_runtime.context import normalize_model_route
             selected = normalize_model_route(self, bound)
-            # Live context updates show the chat setting. The generation block
-            # independently records what this physical request actually sent.
             fields = {key: selected[key] for key in ("reasoning_effort", "reasoning_efforts", "reasoning_enabled")
                       if key in selected}
             manifest = {**manifest, "route": {**route, **fields}}
@@ -477,7 +461,6 @@ class LLMRouter:
             basis = {'prompt_token_volume': 'input_tokens', 'uncached_input_tokens': 'input_tokens', 'token_volume': 'total_tokens'}.get(field, field)
             if basis not in normalized['reported_fields']:
                 normalized[field] = None
-        # Incomplete observations must not preempt the final UI/CloudUsage count.
         identity = self._manifest_bus.manifest_id_from_ref(manifest_ref)
         self._manifest_bus.submit_partial_usage(identity, normalized)
         charge = getattr(manifest_ref, "goal_usage", None)
@@ -493,7 +476,6 @@ class LLMRouter:
         """Attach allowlisted provider-returned identity metadata."""
         self._manifest_bus.patch_response_metadata(manifest_ref, metadata)
 
-    # --- config persistence + cloud mode/keys (Step 6) ------------------
     @property
     def mode(self) -> str:
         bound = _BOUND_MODEL_ROUTE.get()
@@ -581,8 +563,6 @@ class LLMRouter:
         normalized = normalize_recovery_route(self, route)
         scope = self.recovery_scope()
         if scope is not None and scope.router is self and scope.effective is not None:
-            # Node tasks inherit the same run-owned mapping. Update it so the
-            # enclosing run observes promotion without changing other chats.
             scope.effective.clear()
             scope.effective.update(normalized)
             scope.effective_identity = self.recovery_wire_identity(normalized)
@@ -616,8 +596,6 @@ class LLMRouter:
             self.promote_effective_route(effective)
             _note("checkpoint_route_restored", provider=effective["provider"], model=effective["model"])
         except (KeyError, TypeError, ValueError):
-            # Stored source remains intact. Only copied outbound messages lose
-            # provider-owned opaque state when route provenance cannot match.
             scope.force_portable = True
             _note("checkpoint_wire_portable", provider=scope.primary["provider"], model=scope.primary["model"])
 
@@ -791,17 +769,12 @@ class LLMRouter:
                 validate_codex_base_url,
             )
 
-            # This route carries a ChatGPT subscription bearer. Ignore every
-            # persisted profile/base override and keep it on the exact
-            # first-party endpoint.
             return validate_codex_base_url(CODEX_RESPONSES_BASE)
         if name == 'google-antigravity':
             from google_ai_oauth import BASE_URL
             return BASE_URL
         profile = self.provider_profile(name)
         if name in _MINIMAX_OAUTH_PROVIDERS and lease is not None and lease.source == "oauth":
-            # Subscription tokens belong only on the fixed MiniMax inference
-            # host for that region, not on an API-key gateway/base override.
             return str(profile.base_url).rstrip("/")
         options = self.provider_options(name)
         legacy_env = {
@@ -812,9 +785,6 @@ class LLMRouter:
         base = str((lease.base_url if lease else "") or options.get("base_url") or
                    os.environ.get(legacy_env.get(name, ""), "") or
                    (profile.base_url if profile else "")).rstrip("/")
-        # An API-key profile may intentionally target a compatible gateway. An
-        # xAI subscription bearer may not: keep it on xAI-controlled HTTPS hosts
-        # so a saved base-url override cannot exfiltrate the OAuth credential.
         if name == "xai" and lease is not None and lease.source == "oauth":
             try:
                 from xai_oauth import validate_xai_https_url
@@ -1145,10 +1115,6 @@ class LLMRouter:
                 return True
         return False
 
-    # --- subscription OAuth -------------------------------------------------
-    # VARIANT-1-owned token pairs live under cloud.oauth[<provider>] with DPAPI
-    # encryption. OpenAI Codex may instead be an explicit non-secret link to
-    # Codex-managed ChatGPT auth; in that mode VARIANT-1 never persists the token.
     def _oauth_rec(self, provider: str) -> dict:
         return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(self._kn(provider)) or {}
 
@@ -1214,7 +1180,6 @@ class LLMRouter:
         import copy
         previous = copy.deepcopy(oauth.get(name))
         previous_revision = self._oauth_revisions.get(name, 0)
-        # Prepare encryption and conversions before publishing a new account.
         rec = {} if replace else copy.deepcopy(previous or {})
         if client_id is not None:
             rec["client_id"] = client_id
@@ -1423,7 +1388,7 @@ class LLMRouter:
         exp = int(rec.get("expires_at") or 0)
         have_access = bool(rec.get("access_token"))
         if have_access and exp and exp - skew > int(_time.time()):
-            return True  # still good
+            return True
         refresh_enc = rec.get("refresh_token") or ""
         if not refresh_enc:
             return bool(
@@ -1462,9 +1427,6 @@ class LLMRouter:
         self.set_oauth_tokens(
             name,
             access_token=tok.access_token,
-            # OAuth servers may omit refresh_token when the existing token
-            # remains valid. ``None`` preserves that chain; an empty string
-            # would silently disconnect the next refresh.
             refresh_token=(tok.refresh_token or None),
             token_type=tok.token_type,
             scope=tok.scope or rec.get("scope", ""),
@@ -1579,7 +1541,6 @@ class LLMRouter:
             )
             if self.credential_pools.available(lease):
                 leases.append(lease)
-        # SuperGrok personal path: Subscription alone (clear errors).
         if (
             name == "xai"
             and policy in {"subscription_first", "subscription_only"}
@@ -1650,8 +1611,6 @@ class LLMRouter:
         try:
             await self._load_nous_catalog(start_if_needed=False, refresh=False)
         except HermesProxyError:
-            # A transient listing failure is not evidence the user's model
-            # disappeared. Keep its last known contract or omit unknown controls.
             pass
         if self.nous_model_available(model) is False:
             from model_providers import ProviderRequestError
@@ -1783,7 +1742,6 @@ class LLMRouter:
 
     @property
     def engine_ready(self) -> bool:
-        # Clear stale ready=true when the managed process has already exited.
         poll = getattr(self.engine, "poll_process", None)
         if callable(poll):
             poll()
@@ -2005,8 +1963,6 @@ class LLMRouter:
                 flush=True,
             )
             end_model_call(model_call_token, outcome='succeeded' if status == 'ok' else 'cancelled' if status == 'cancelled' else 'unknown' if status == 'closed' else 'failed')
-            # Even an interrupted stream retains its observed usage/terminal
-            # identity before Goal accounting or turn settlement proceeds.
             bus = getattr(self, '_manifest_bus', None)
             if bus is not None:
                 flushing = asyncio.create_task(bus.flush_ledger())

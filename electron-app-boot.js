@@ -1,10 +1,5 @@
 'use strict';
 
-/**
- * App boot helpers for VARIANT-1's Electron main process:
- * GPU flags, variant1:// protocol, data-dir seed, window hardening / permissions,
- * and the whenReady lifecycle (Deck, tray, backend, updater, hotkey).
- */
 
 const path = require('path');
 const fs = require('fs');
@@ -15,11 +10,9 @@ const {
   isTrustedAppUrl,
 } = require('./electron-security');
 
-/** Call before app is ready. */
 function applyGpuFlags(app) {
   const gpu = (process.env.VARIANT1_GPU || '').toLowerCase();
   if (gpu === '1' || gpu === 'on' || gpu === 'true') {
-    // leave hardware acceleration on
   } else if (gpu.startsWith('angle-')) {
     app.commandLine.appendSwitch('use-angle', gpu.slice('angle-'.length));
   } else {
@@ -27,7 +20,6 @@ function applyGpuFlags(app) {
   }
 }
 
-/** Call before app is ready. */
 function registerVariant1Scheme(protocol) {
   protocol.registerSchemesAsPrivileged([
     {
@@ -90,8 +82,6 @@ function registerVariant1Protocol(protocol, appRoot) {
 
 function isAudioOnlyMediaDetails(details) {
   if (!details || typeof details !== 'object') return false;
-  // Permission checks expose one `mediaType`; permission requests expose the
-  // requested `mediaTypes` array. Treat missing/unknown metadata as unsafe.
   if (typeof details.mediaType === 'string') {
     return details.mediaType === 'audio';
   }
@@ -434,7 +424,6 @@ function registerAppLifecycle(deps) {
     else send();
   }
 
-  // Single instance
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
     app.quit();
@@ -484,7 +473,6 @@ function registerAppLifecycle(deps) {
   });
 
   app.on('window-all-closed', () => {
-    // Intentionally do not quit on Windows/Linux — VARIANT-1 lives in the tray.
   });
 
   app.on('before-quit', createBeforeQuitHandler({

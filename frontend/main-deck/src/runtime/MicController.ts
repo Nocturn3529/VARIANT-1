@@ -266,7 +266,6 @@ export class MicController {
       return;
     }
     if (this.phase !== "idle" && this.phase !== "error") return;
-    // Capture owns the chat selected before the permission prompt starts.
     this.captureSessionId = String(this.options.getSessionId?.() || "");
     if (this.options.getSessionId && !this.captureSessionId) {
       this.options.notify("Open a chat before recording.");
@@ -462,8 +461,6 @@ export class MicController {
   private cancelTranscription(): void {
     const requestId = this.pendingRequestId;
     const sessionId = this.pendingSessionId;
-    // Retire locally before requesting backend cancellation: a late normal
-    // transcript must never submit speech the user has just discarded.
     this.pendingRequestId = "";
     this.pendingSessionId = "";
     this.setPhase("idle");
@@ -489,9 +486,6 @@ export class MicController {
       track.addEventListener("ended", listener, {once: true});
       capture.tracks.push({track, listener});
     }
-    /* Track `ended` already covers the capture device disappearing.
-       `devicechange` also fires for headphones/Bluetooth and must not abort
-       a still-live recording track. */
   }
 
   private setPhase(phase: MicPhase, error = ""): void {

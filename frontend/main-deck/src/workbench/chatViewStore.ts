@@ -10,12 +10,12 @@ export const chatViewId=(id:string)=>`chatview:${id}`;
 export function registerChatView(id:string,title:string):string {
   const current=store.getState();
   const next=current.some(row=>row.id===id) ? current.map(row=>row.id===id ? {...row,title} : row) : [...current,{id,title}];
-  store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{/* optional */}
+  store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{ }
   return chatViewId(id);
 }
 export function unregisterChatView(id:string):void {
   const next=store.getState().filter(row=>row.id!==id);
-  store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{/* optional */}
+  store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{ }
 }
 export function openChatView(id:string,title:string,placement:"right"|"bottom"|"center"="right"):void {
   revealChatPane(registerChatView(id,title),placement);

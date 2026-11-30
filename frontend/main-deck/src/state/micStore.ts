@@ -40,7 +40,6 @@ function ensureController(): MicController {
     send: command => {
       if (store.send(command)) return true;
       if (command.type !== "voice:transcribe") return false;
-      // Only retry a clip the transport explicitly did not accept.
       unsentTranscript = command; holdOffline(); return true;
     },
     notify: message => store.getContext()?.notify(message),

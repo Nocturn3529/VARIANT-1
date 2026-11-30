@@ -167,8 +167,6 @@ async def _execute_automation(
         _record("skipped", "engine not ready")
         return {"status": "skipped", "reply": "", "mood": "neutral"}
 
-    # Automations are durable by default. Set durable_checkpoints=false on an
-    # individual saved automation to keep it ephemeral.
     durable_automation = (
         automations.durable_checkpoints_enabled(task)
         if worker_source == "automation" else False
@@ -263,11 +261,6 @@ async def _execute_automation(
     system_prompt += tool_surface.tools_prompt_block(enabled_now, tspec)
     messages = [{"role": "system", "content": system_prompt}, {"role": "user", "content": text}]
 
-    # When resuming, headless_worker_prepare_node uses resume_snap["messages"]
-    # in place of the fresh messages above -- but with today's system prompt
-    # (current tools/mode) spliced in and the interrupted_note added,
-    # not the stale one from the interrupted run, mirroring how main chat
-    # resume refreshes its system prefix (snapshot_utils.restore_messages_from_run_state).
     resume_snap = None
     if prior_run:
         from agent_engine.snapshot_utils import restore_messages_from_run_state
@@ -277,15 +270,12 @@ async def _execute_automation(
             prior_run, system_prompt, resume_context=interrupted_note,
         )
 
-    # Activity run — surfaces this headless job live in the Activity Monitor, so a
-    # scheduled/webhook task isn't invisible while it works.
     ports.new_run(worker_source, name)
     await ports.emit("task:start", title=name,
                      text=("via webhook" if payload else "scheduled run"))
     from agent_engine.executor import execute_headless_worker
 
     async def _stream_worker(msgs, max_tokens, bound_specs=None):
-        # Every worker receives the same single IPython action.
         import llm_router
         return await llm_router.complete_turn(
             router, msgs, profile="agent_turn",

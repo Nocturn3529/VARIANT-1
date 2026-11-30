@@ -10,8 +10,6 @@ import ast
 import hashlib
 
 MAX_SOURCE_BYTES = 64 * 1024
-# Registration bounds the host enforces and the kernel's helper promotion
-# respects when it derives values for the model.
 MAX_PURPOSE_CHARS = 2000
 MAX_EXAMPLE_CASES = 20
 MAX_EXAMPLE_BYTES = 64 * 1024

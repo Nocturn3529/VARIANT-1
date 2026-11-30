@@ -105,9 +105,6 @@ function applyConfig(
   store.setState({
     connected: true,
     mode: String(message.mode || state.mode || "local"),
-    // The authoritative local selection comes from the `models` snapshot,
-    // where the server supplies an unambiguous full path. Engine/config model
-    // names are display basenames and may only seed an otherwise empty state.
     model: acceptModelFallback && !state.model
       ? String(message.model || "")
       : state.model,
@@ -205,8 +202,6 @@ export function ingestGeneral(message: Record<string, unknown>) {
     return;
   }
   if (type === "tts:preview") {
-    // Chat reply Play uses purpose=chat (handled by chatStore). Settings
-    // samples use purpose=preview or omit purpose.
     const purpose = String(message.purpose || "preview");
     if (purpose === "chat") return;
     if (message.error) notifyGeneral(`Voice preview failed: ${message.error}`);
@@ -241,7 +236,6 @@ export async function loadLocalShellSettings() {
       startHidden: !!(settings && settings.general && settings.general.startHidden),
     });
   } catch {
-    /* ignore */
   }
 }
 

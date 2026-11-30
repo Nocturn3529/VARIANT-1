@@ -10,9 +10,6 @@ from core_invariants import canonical_digest, canonical_json
 from tool_core import json_safe
 
 
-# The worker never exposes this proxy as a candidate namespace.  It is the
-# authenticated host route used by typed remote handles returned from ordinary
-# mutation proxies (connectors, jobs, browser sessions, and future services).
 MUTATION_REMOTE_HANDLE_PROXY = "__variant1_internal.remote_handle_dispatch"
 MUTATION_REMOTE_HANDLE_ROLE = "remote_handle_dispatch"
 

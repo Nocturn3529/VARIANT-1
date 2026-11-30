@@ -139,8 +139,6 @@ async def owned_stdio_client(
                 if process.stdin is not None:
                     with suppress(Exception):
                         await process.stdin.aclose()
-                # Closing this owner is the authoritative tree cleanup. SDK
-                # stdio cleanup can otherwise stop only its immediate child.
                 dispose_process_tree(owner)
                 with suppress(Exception):
                     with anyio.fail_after(2):

@@ -15,8 +15,6 @@ import uuid
 def initialize(conn):
     if 'text_id' not in {row['name'] for row in conn.execute('PRAGMA table_info(context_text)')}:
         conn.execute('ALTER TABLE context_text ADD COLUMN text_id INTEGER')
-    # Resume an interrupted additive schema upgrade, including stores that
-    # previously ran without FTS support. IDs must remain independent of rowid.
     largest = conn.execute('SELECT COALESCE(MAX(text_id),0) FROM context_text').fetchone()[0]
     while True:
         missing = conn.execute('SELECT text_key FROM context_text WHERE text_id IS NULL LIMIT 100').fetchall()
@@ -65,8 +63,6 @@ def initialize(conn):
           count INTEGER NOT NULL,PRIMARY KEY(source_chat_id,conversation_id));
         CREATE INDEX IF NOT EXISTS context_views_scope ON context_view(chat_id,child_id,created_at DESC,view_id DESC);
     """)
-    # External content avoids a third stored copy of searchable text. Triggers
-    # cover deletion too, and creation backfills databases predating the index.
     existed = conn.execute("SELECT sql FROM sqlite_master WHERE name='context_fts'").fetchone()
     if existed and 'content_rowid' not in existed['sql']:
         conn.executescript('DROP TRIGGER IF EXISTS context_text_fts_insert; DROP TRIGGER IF EXISTS context_text_fts_delete; DROP TABLE context_fts;')
@@ -181,8 +177,6 @@ def rows(conn, view_id, *, after=0, limit=51, kind='', source_id='', folded='', 
     owner = conn.execute("SELECT COALESCE(NULLIF(source_chat_id,''),chat_id) FROM context_view WHERE view_id=?", (view_id,)).fetchone()
     owner = owner[0] if owner else ''
     if source_id:
-        # Force the exact-ID index before reverse membership, rather than
-        # letting the optimizer walk a whole view for one historical handle.
         return conn.execute('SELECT v.offset+m.ordinal AS ordinal,s.descriptor_json,substr(p.search_text,1,600) AS search_text '
             'FROM context_record s CROSS JOIN context_member m CROSS JOIN context_view_span v CROSS JOIN context_text p '
             'WHERE s.source_chat_id=? AND s.source_id=? AND m.record_id=s.record_id AND v.stream_id=m.stream_id '
@@ -191,13 +185,7 @@ def rows(conn, view_id, *, after=0, limit=51, kind='', source_id='', folded='', 
     candidates = None
     if folded and indexed and len(folded) >= 3 and '\0' not in folded:
         phrase = '"' + folded.replace('"', '""') + '"'
-        # Bound the global FTS probe too: a small selected session must not
-        # walk every matching document in an unrelated session's archive.
         texts = [row[0] for row in conn.execute('SELECT rowid FROM context_fts WHERE context_fts MATCH ? LIMIT 513', (phrase,))]
-        # Bounded selectivity probe counts actual scoped records, not distinct
-        # texts: a single deduplicated text can represent millions of events.
-        # An incomplete global candidate set falls back to the complete scoped
-        # ordered scan; never return a false empty result from a bounded probe.
         if len(texts) <= 512:
             if not texts:
                 candidates = []
@@ -212,17 +200,12 @@ def rows(conn, view_id, *, after=0, limit=51, kind='', source_id='', folded='', 
         if not candidates:
             return []
         placeholders = ','.join('?' for _ in candidates)
-        # At most 128 records enter the ordering step; source versions outside
-        # this frozen view are rejected before pagination.
         return conn.execute('SELECT v.offset+m.ordinal AS ordinal,s.descriptor_json,p.search_text '
             'FROM context_record s CROSS JOIN context_member m CROSS JOIN context_view_span v CROSS JOIN context_text p '
             'WHERE s.record_id IN (' + placeholders + ') AND m.record_id=s.record_id '
             'AND v.view_id=? AND v.stream_id=m.stream_id AND m.ordinal<v.count AND m.ordinal>=max(0,?-v.offset) '
             'AND p.text_key=s.text_key ' + ('AND s.kind=? ' if kind else '') + 'ORDER BY ordinal LIMIT ?',
             (*candidates, view_id, after, *([kind] if kind else []), limit)).fetchall()
-    # Common matches and short queries use ordered membership keysets. LIMIT
-    # stops immediately after this page; no global computed-ordinal sort and
-    # no Python candidate array proportional to history.
     result = []
     for part in _spans(conn, view_id, after, kind):
         remaining = limit - len(result)

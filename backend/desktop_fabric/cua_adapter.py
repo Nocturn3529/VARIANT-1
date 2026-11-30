@@ -39,9 +39,7 @@ from .models import (
 
 
 _UNPROVEN_CAPTURE = "surface_identity_unproven"
-# Optional structured fields some driver versions add to a window state.
 _STATE_CONTEXT_FIELDS = ("focused_element", "selected_text", "document_text")
-# The driver's refusal when a window drops posted (background) input.
 _FOREGROUND_RETRY = 'retry this action with delivery_mode:"foreground"'
 
 
@@ -112,7 +110,7 @@ def windows_desktop_locked() -> bool:
         import ctypes
 
         user32 = ctypes.windll.user32
-        handle = user32.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+        handle = user32.OpenInputDesktop(0, False, 0x0100)
         if not handle:
             return True
         try:
@@ -200,7 +198,6 @@ class CuaDesktopAdapter:
     def end_run(self, run_id: str, attempt_id: str = "") -> None:
         self.host.end_run(run_id, attempt_id)
 
-    # Catalog -----------------------------------------------------------
 
     def catalog(self, *, backend_instance_id: str) -> tuple[list[AppRecord], list[WindowRecord]]:
         payload = self._tool("list_windows", {}, read_only=True)
@@ -248,7 +245,6 @@ class CuaDesktopAdapter:
             return state
         return {"live": False, "reason": "window_missing"}
 
-    # Observation -------------------------------------------------------
 
     async def observe(self, window: WindowRecord, *, mode: str) -> AdapterObservation:
         return await self._observe(window, mode=mode, include_image=False)
@@ -260,14 +256,11 @@ class CuaDesktopAdapter:
         self, window: WindowRecord, *, mode: str, include_image: bool,
     ) -> AdapterObservation:
         self._refuse_locked()
-        # One driver snapshot must own both the pixels and the element tokens.
         state = await self._atool("get_window_state", {
             "pid": int(window.pid),
             "window_id": int(window.hwnd),
             "include_screenshot": include_image,
             "include_accessibility_tree": True,
-            # Desktop Fabric consumes structured rows and handles its own paging.
-            # The compact MCP defaults render Markdown and stop after 250 nodes.
             "tree_format": "elements",
             "max_elements": 5000,
             **({"max_image_dimension": 0} if include_image else {}),
@@ -310,8 +303,6 @@ class CuaDesktopAdapter:
             "window_id": int(window.hwnd),
             "include_screenshot": True,
             "include_accessibility_tree": False,
-            # Native resolution: the driver reads x/y in this PNG's pixels,
-            # which then equal window-local pixels.
             "max_image_dimension": 0,
         }, read_only=True)
         return self._capture_result(window, state)
@@ -335,7 +326,6 @@ class CuaDesktopAdapter:
             width=width or max(0, right - left),
             height=height or max(0, bottom - top),
             provenance="cua-driver-window",
-            # Per-window capture is not obscured by windows in front of it.
             occlusion_independent=True,
             coordinate_transform={
                 "window_rect": [left, top, right, bottom],
@@ -345,7 +335,6 @@ class CuaDesktopAdapter:
             },
         )
 
-    # Actions -----------------------------------------------------------
 
     async def preflight(
         self, window: WindowRecord, *, action: str, delivery: str,
@@ -368,9 +357,6 @@ class CuaDesktopAdapter:
         try:
             result = await self._atool(tool, payload)
         except DesktopUnavailable as exc:
-            # Some windows drop posted input; the driver refuses before
-            # delivering anything and asks for foreground delivery, which
-            # raises the window for the action and restores focus after.
             if (not isinstance(exc.__cause__, CuaToolError)
                     or delivery == "semantic" or payload.get("delivery_mode") != "background"
                     or _FOREGROUND_RETRY not in str(exc).casefold()):
@@ -380,8 +366,6 @@ class CuaDesktopAdapter:
         effect = str(result.get("effect") or "").casefold()
         delivered = effect != "refused" and result.get("ok") is not False
         path = str(result.get("path") or result.get("route") or "").casefold()
-        # The pinned Windows driver respects the explicit mode in the final
-        # request, including any foreground retry after a refused background call.
         observed_mode = result.get("delivery_mode")
         if not observed_mode and self.platform.startswith("win"):
             observed_mode = payload.get("delivery_mode")
@@ -464,7 +448,6 @@ class CuaDesktopAdapter:
             },
         }
 
-    # Driver calls ------------------------------------------------------
 
     def _refuse_locked(self) -> None:
         if self._locked():
@@ -506,8 +489,6 @@ class CuaDesktopAdapter:
             raise DesktopUnavailable(str(exc)) from exc
 
     async def _atool(self, name: str, arguments: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
-        # Driver calls block on the process pipe; keep them off the event loop.
-        # The run id is read here, where the run context is bound.
         run_id = self._run_id()
         attempt_id = self._attempt_id()
 
@@ -544,7 +525,6 @@ def select_cua_adapter(platform: str | None = None) -> Any:
                 platform=system,
                 reason="macOS desktop control needs CuaDriver.app; repair or reinstall VARIANT-1",
             )
-        # One permission request per backend, shared by every driver restart.
         permissions = MacPermissionRequest(command[0], env=cua_driver_env())
         host = CuaDriverHost(
             command,

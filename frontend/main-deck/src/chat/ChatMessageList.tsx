@@ -3,9 +3,6 @@ import {CopyButton} from "../ui/CopyButton";
 import {Icon} from "../ui/Icon";
 import {formatGoalDuration} from "../protocol/goals";
 import {BrandMark} from "../ui/BrandMark";
-/**
- * Virtualized transcript and safe Markdown rendering for the Chat destination.
- */
 import {
   lazy,
   memo,
@@ -63,11 +60,6 @@ type TranscriptTurn = {
   streamingMessage: ChatMessage | null;
 };
 
-/**
- * Build visual conversation turns without changing the durable message order.
- * Consecutive user inputs are one prompt group (initial prompt + steering or
- * follow-ups); the assistant rows that follow close that turn.
- */
 function buildTranscriptTurns(messages: ChatMessage[]): TranscriptTurn[] {
   const turns: TranscriptTurn[] = [];
   let current: TranscriptTurn | null = null;
@@ -141,8 +133,6 @@ function addLiveTurn(
     next[targetIndex] = target;
   }
   target.live = true;
-  // The root may arrive after activity (API/Goal admission or reconnect).
-  // Its later hydration and steering inputs must not remount the live group.
   if(liveIdentity)target.key=`turn-live-${liveIdentity}`;
   target.runId = runId;
   target.liveSteps = steps;
@@ -183,7 +173,6 @@ function addFailedActivityTurn(turns: TranscriptTurn[], steps: ChatTurnStep[]): 
   }];
 }
 
-/** The whole reply of a run the user stopped before it answered. */
 const STOPPED_ONLY = /^(?:task stopped|stopped)\.?$/i;
 
 function lib(): typeof runtimeLib {
@@ -196,7 +185,6 @@ function formatTime(ts?: number): string {
   return date.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
 }
 
-// ── Safe Markdown → React ───────────────────────────────────────────────────
 
 function copyText(value: string, ok: string) {
   navigator.clipboard.writeText(value || "")
@@ -257,7 +245,6 @@ function MessageArticle({
     <div className="peer-chat"><header><Icon name="peers"/><span>Peer message</span></header>
       <div className="peer-chat__bubble">{excerptLabel}<p>{message.text}</p></div></div>
   </article>;
-  // The full continuation prompt is model-only; the transcript marks where it ran.
   if(message.role==="user" && message.goalOrigin?.event==="continuation") return <article className="message message--goal-turn" data-message-index={index} aria-label="Goal continuation">
     <p className="message__goal-turn"><Icon name="goal"/>Continuing goal<time>{formatTime(message.ts)}</time></p>
   </article>;
@@ -267,7 +254,6 @@ function MessageArticle({
   const key = speechKeyFor(message, index);
   const speechActive = !isUser && !streaming && speechKey === key;
   const phase = speechActive ? speechPhase : "idle";
-  // Saved rows predate the outcome field; the backend's error and stop texts are fixed.
   const outcome = isUser || streaming ? undefined
     : message.outcome || (/^Model error:/.test(text) ? "error" : STOPPED_ONLY.test(text.trim()) ? "stopped" : undefined);
   if (outcome === "stopped" && STOPPED_ONLY.test(text.trim())) {
@@ -408,7 +394,6 @@ const ChatTurnGroup = memo(function ChatTurnGroup({
   </div>;
 });
 
-// ── Virtualized turn list ───────────────────────────────────────────────────
 
 export function ChatMessageList() {
   const {
@@ -419,8 +404,6 @@ export function ChatMessageList() {
   const historyWindow = match?.hit.id === sessionId ? match.window : undefined;
   const messages = historyWindow?.messages ?? liveMessages;
   const streaming = !historyWindow && liveStreaming, turnActive = !historyWindow && liveTurnActive, lastError = historyWindow ? "" : liveError;
-  // Another agent's message waits in this chat's queue until the current
-  // task ends. Show it where it will land instead of only as a queue count.
   const waitingPeers = useMemo(() => (inputQueue.snapshot?.items || []).filter(item => item.origin), [inputQueue.snapshot]);
   const snapshot = getTurnSnapshot();
   const bound = snapshot.active && snapshot.sessionId === sessionId;
@@ -465,7 +448,6 @@ export function ChatMessageList() {
     .filter(index => index >= 0), [transcriptTurns]);
   const timelineEntries = useMemo(() => transcriptTurns.flatMap((turn, turnIndex) => (
     turn.users.flatMap(({message, index}) => {
-      // Automatic goal continuations are not prompts the user wrote.
       if (message.goalOrigin?.event === "continuation") return [];
       const id = message.localId || message.optimisticTurnId || `${turn.key}:${index}:${message.ts || 0}`;
       const entry = conversationTimelineEntry(id, message.text || "", turnIndex);
@@ -489,7 +471,6 @@ export function ChatMessageList() {
 
   const total = turns.length;
 
-  // Keep heights array sized to the visual turn list.
   useEffect(() => {
     const heights = heightsRef.current;
     while (heights.length < total) heights.push(DEFAULT_TURN_HEIGHT);
@@ -521,7 +502,6 @@ export function ChatMessageList() {
         overscan: OVERSCAN,
       });
     }
-    // Fallback: render everything (short sessions / missing lib).
     return {start: 0, end: total, topPad: 0, bottomPad: 0, totalHeight: total * DEFAULT_TURN_HEIGHT};
   }, [total]);
 
@@ -593,7 +573,6 @@ export function ChatMessageList() {
     };
   }, []);
 
-  // Measure visible rows after paint.
   useLayoutEffect(() => {
     const column = columnRef.current;
     if (!column) return;
@@ -612,8 +591,6 @@ export function ChatMessageList() {
     if (changed) recompute(false);
   }, [windowRange, turns, recompute]);
 
-  // A new turn starts at the tail. After that, scroll events own stickiness:
-  // token/step churn must not drag a reader back down after they scroll up.
   useEffect(() => {
     const active = liveStreaming || liveTurnActive;
     if (active && !turnWasActiveRef.current && !match) {
@@ -623,9 +600,6 @@ export function ChatMessageList() {
     turnWasActiveRef.current = active;
   }, [liveStreaming, liveTurnActive, match]);
 
-  // Announce one durable completion instead of sending every streaming token
-  // through a live region. The ref preserves the final partial text when the
-  // backend clears streamText in the same update that closes the turn.
   useEffect(() => {
     const active = liveStreaming || liveTurnActive;
     if (liveStreaming && streamText.trim()) lastStreamingTextRef.current = streamText;
@@ -753,7 +727,6 @@ export function ChatMessageList() {
   <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>
       {empty ? <div className="runtime-chat-empty">
-        {/* A new chat starts quiet: only the brand mark, which still reflects kernel state. */}
         <div className="chat-brand" role="img" aria-label="VARIANT-1">
           <BrandMark variant="wordmark" height={34} mutation={runtime?.mutationEffectiveEnabled}
             phase={!connected ? "offline" : runtime?.kernelState === "busy" ? "running" : "idle"}/>

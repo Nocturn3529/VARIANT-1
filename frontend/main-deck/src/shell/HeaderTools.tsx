@@ -17,10 +17,6 @@ const PANEL_TOOLS: ReadonlyArray<{id: PanelTool; label: string; icon: IconName}>
   {id: "browser", label: "Browser", icon: "browser"},
 ];
 
-/**
- * Window-header tools beside the window controls: the displayed chat's
- * panels (each toggles its own pane, Files included) and Settings.
- */
 export function HeaderTools() {
   const app = useAppState();
   const questionChats = useQuestionChatIds();
@@ -65,13 +61,6 @@ export function HeaderTools() {
   </div>;
 }
 
-/**
- * When the Agent sessions panel is docked in the window's top-left corner,
- * the header above it takes the panel's surface and title, so the panel
- * reads as one column from the top edge down to the footer. Any other
- * placement (floating, stacked with tabs, compact drawer) keeps the plain
- * header.
- */
 export function SessionsRailCap() {
   const workbench = useWorkbenchState();
   const cap = useRef<HTMLDivElement>(null);
@@ -87,7 +76,6 @@ export function SessionsRailCap() {
       const measure = () => {
         const p = panel.getBoundingClientRect(), w = workspace.getBoundingClientRect();
         const corner = p.width > 0 && p.height > 0 && Math.abs(p.top - w.top) < 1 && Math.abs(p.left - w.left) < 1;
-        // On the header itself, so the centered layout tools can keep clear of it.
         if (corner) cap.current?.parentElement?.style.setProperty("--rail-width", `${p.width}px`);
         setDocked(corner);
       };
@@ -97,9 +85,6 @@ export function SessionsRailCap() {
       observer.observe(workspace);
     };
     attach();
-    // Panes reach the document through NativeSurface portals, which are
-    // adopted in their own layout effects after this header's. On launch the
-    // panel is not in the document yet, so attach again once a surface lands.
     window.addEventListener("variant1:surface-document", attach);
     return () => { window.removeEventListener("variant1:surface-document", attach); observer?.disconnect(); };
   }, [workbench.layout, workbench.hidden, workbench.historyDrawer, workbench.floating, workbench.editMode]);

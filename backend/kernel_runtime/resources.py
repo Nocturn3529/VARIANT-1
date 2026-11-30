@@ -39,8 +39,6 @@ def resource_status(lease: ResourceLease, limits: KernelLimits,
         try:
             import psutil
 
-            # A Windows venv Popen PID can be a waiting launcher. The
-            # authenticated readiness frame names the actual interpreter.
             pid = getattr(lease, "worker_pid", None) or int(lease.process.pid)
             job = getattr(lease, "job", None)
             if job is not None and not job.contains_pid(pid):
@@ -70,7 +68,6 @@ def resource_status(lease: ResourceLease, limits: KernelLimits,
                 complete = False
             tree = {"rss_bytes": total, "processes": count, "complete": complete}
         except Exception:
-            # Failed observation never changes the generation's lifecycle.
             pass
     rss_value = process.get("rss_bytes")
     rss = max(0, int(rss_value)) if rss_value is not None else None

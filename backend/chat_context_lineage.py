@@ -40,8 +40,6 @@ def build_chat_context_receipt(evidence: ChatContextEvidence) -> dict:
     if evidence.evidence_snapshot:
         receipt["stopped_evidence_snapshot"] = dict(evidence.evidence_snapshot)
     history_considered = len(evidence.conversation or [])
-    # The setup stage already supplied the model-sized session projection.
-    # Count that actual input, not the old public recent_convo() default.
     history_kept = history_considered
     context_lineage.add_selection(
         receipt,

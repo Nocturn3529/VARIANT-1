@@ -35,9 +35,6 @@ def _safe_part_type(value: Any) -> str:
 
 
 def _safe_name(value: Any) -> str:
-    # Tool names and argument keys are capability metadata, not content.  Keep
-    # them bounded so a hostile remote schema cannot turn telemetry into a
-    # second unbounded observation channel.
     if not isinstance(value, (str, int, float, bool)):
         return ""
     return str(value or "").strip()[:160]

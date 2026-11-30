@@ -99,7 +99,6 @@ class KernelRuntimeManager:
             self.cell_ledger = KernelCellLedgerStore(ledger_path)
             self._recover_interrupted_cell_evidence()
             self._leases: dict[str, KernelLease] = {}
-            # Most recent generation close per chat since this process started.
             self._last_exits: dict[str, dict[str, Any]] = {}
             self.continuity = KernelContinuityCoordinator(self)
             self._boot_locks: dict[str, asyncio.Lock] = {}
@@ -138,8 +137,6 @@ class KernelRuntimeManager:
                 self.emit('kernel:admission_owner_unverified', status='preserved',
                           execution_id=pending['execution_id'])
                 continue
-            # This is evidence reconciliation only. Nothing from the source
-            # is evaluated, and neither effects nor execution duration are known.
             result = {
                 'schema': 'variant1.kernel-execution.v1', 'status': 'unknown_effect',
                 'execution_id': pending['execution_id'], 'chat_id': pending['chat_id'],
@@ -197,7 +194,7 @@ class KernelRuntimeManager:
                 except (OSError, ValueError, UnicodeError) as exc:
                     self.emit('kernel:scratch_preserved', status='cleanup_unverified', error=str(exc)[:300])
             with suppress(OSError):
-                os.rmdir(chat.path)  # Only empty chat directories can disappear.
+                os.rmdir(chat.path)
 
     def worker_command(self, _control_path: str = "") -> list[str]:
         if self.worker_executable:
@@ -213,8 +210,6 @@ class KernelRuntimeManager:
                     "packaged Variant1Kernel executable is missing; system Python fallback is forbidden"
                 )
             return [candidate]
-        # Source development uses the exact interpreter already running the
-        # backend venv.  It never resolves ``python`` through PATH.
         worker_main = os.path.join(
             os.path.dirname(os.path.abspath(__file__)), "worker_main.py"
         )
@@ -297,8 +292,6 @@ class KernelRuntimeManager:
         while True:
             live = [lease for lease in self._leases.values() if not lease._closed]
             if len(live) < limit:
-                # _lease installs the new candidate without another await. This
-                # fresh count therefore reserves the slot until it is published.
                 return
             candidates = [lease for lease in live if lease.state == "ready" and not self._automatic_eviction_blocked(lease)]
             if not candidates:
@@ -308,8 +301,6 @@ class KernelRuntimeManager:
                 victim,
                 reason="capacity_eviction",
             )
-            # Another boot may have selected this same victim while its
-            # checkpoint awaited namespace synchronization, then filled its slot.
 
     async def _close_lease_serialized(
         self,
@@ -328,9 +319,6 @@ class KernelRuntimeManager:
             if reason in {"operator_restart", "operator_release"}:
                 policy = self.continuity._effective_checkpoint_policy(lease.chat_id)
                 if policy.enabled and reason in policy.reasons:
-                    # This lock prevents new callers from obtaining the lease
-                    # until capture and close finish. Cells that already have
-                    # it announce themselves before their next suspension.
                     if lease.admitted_cells or lease.state == "busy":
                         return {}
             automatic = reason in {"capacity_eviction", "idle_or_absolute_eviction", "operator_release"}
@@ -444,9 +432,6 @@ class KernelRuntimeManager:
                             workspace_revision=effective_revision,
                         )
                         try:
-                            # Registry admission is authoritative. Publish the
-                            # candidate in the manager map only after it owns that
-                            # durable chat's live-lease slot.
                             self.registry.install_kernel_lease(clean, lease)
                         except Exception as exc:
                             await lease.close(
@@ -523,9 +508,6 @@ class KernelRuntimeManager:
         namespace_document: dict[str, Any] = {}
         refs: dict[str, Any] = {}
         identity = None
-        # Lease boot/restore and namespace projection may follow a handler-only
-        # catalog publication or recover an LKG pin. Repeat from the durable
-        # identity until the exact lease/document/admission revision is stable.
         for _identity_attempt in range(3):
             record = self.registry.ensure_runtime(chat_id)
             identity = record.identity
@@ -551,12 +533,7 @@ class KernelRuntimeManager:
                 "chat runtime identity did not stabilize during kernel admission"
             )
         assert lease is not None and identity is not None
-        # Mount/category revisions do not require a new process, but the live
-        # lease must still advertise the exact identity used by this cell.
         lease.identity = identity
-        # Keep historical ref metadata so a proxy captured by an older cell can
-        # fail with a precise stale-mount error. Category mounts control
-        # disclosure, not an independent capability admission list.
         lease._refs.update(refs)
         admitted_scope = requested_scope.with_updates(
             chat_id=str(chat_id),
@@ -586,8 +563,6 @@ class KernelRuntimeManager:
             namespace_document=namespace_document,
             cancellation=cancellation,
         )
-        # Serialize the worker effect and its receipt for this chat. Other chats
-        # can run while either side of this one waits for artifact or ledger I/O.
         lease.admitted_cells += 1
         try:
             async with self._cell_locks.setdefault(str(chat_id), asyncio.Lock()):
@@ -607,8 +582,6 @@ class KernelRuntimeManager:
         interrupted = None
 
         async def owned_write(write):
-            # SQLite transactions and CAS writes cannot be cancelled half-way.
-            # Observe their completion before acknowledging Stop or dispatching.
             nonlocal interrupted
             task = asyncio.create_task(asyncio.to_thread(write))
             while not task.done():
@@ -623,8 +596,6 @@ class KernelRuntimeManager:
             try:
                 source = self.artifact_store.put_text(code, kind="kernel_cell_source", scope=admission.chat_id)
             except Exception as exc:
-                # Source storage is best effort. Persist the identity even when
-                # CAS is full so an eventual execution remains attributable.
                 source = None
                 source_error = f"{type(exc).__name__}: {exc}"[:500]
             context["source_ref"] = str(source.ref) if source else ""
@@ -683,8 +654,6 @@ class KernelRuntimeManager:
         try:
             await owned_write(settle)
         except Exception as exc:
-            # Keep the actual worker outcome. A failed receipt cannot authorize
-            # a retry of a cell whose effects have already happened.
             result.source_ref = context.get("source_ref", "")
             result.ledger_error = pre_error or f"{type(exc).__name__}: {exc}"[:500]
             self.emit("kernel:cell_ledger_failed", status="unknown_effect", chat_id=admission.chat_id,
@@ -1349,7 +1318,6 @@ class KernelRuntimeManager:
 
     @staticmethod
     def _queued_cells(lease: KernelLease) -> int:
-        # asyncio.Lock keeps its waiters privately; count live ones only.
         waiters = getattr(lease.execution_lock, "_waiters", None) or ()
         return sum(1 for waiter in waiters if not waiter.done())
 

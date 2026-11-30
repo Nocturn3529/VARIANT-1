@@ -15,8 +15,6 @@ def route_key(router, route):
 
 
 def normalize_recovery_route(router, row):
-    # Saved recovery routes select specific weights. Ordinary local chats
-    # select Hardware's current model when a new turn is admitted.
     if not isinstance(row, dict):
         raise ValueError("A recovery route must specify a model route object")
     return normalize_model_route(router, row, model=row.get("model"))
@@ -38,9 +36,6 @@ def initial_effective_route(router, primary, policy, allow_recovery=True):
 
 
 def portable_messages(messages):
-    # The existing typed graph owns call/result relationships and portable
-    # media. Its Chat-Completions rendering omits signed/encrypted replay
-    # metadata. Never mutate the canonical input or manufacture a tool result.
     from model_runtime.message_graph import build_message_graph, render_openai_chat, ToolResultPart
     graph = build_message_graph(messages)
     projected = render_openai_chat(graph)
@@ -90,8 +85,6 @@ async def stream_with_recovery(router, messages, options, *, recovery_profile=No
     scope = router.recovery_scope()
     requested_mode = options.get("route")
     if scope is None and allow_recovery and not router.provider_recovery_policy()["enabled"]:
-        # Preserve the existing explicitly configured unbound provider-chain
-        # contract; bound chat requests still never enter that legacy chain.
         budget = RequestBudget()
         token = REQUEST_BUDGET.set(budget)
         try:
@@ -115,7 +108,6 @@ async def stream_with_recovery(router, messages, options, *, recovery_profile=No
         selected = normalize_model_route(router, mode=selected_mode)
         binding = router.bind_model_route(selected, allow_recovery=allow_recovery)
         if scope is not None:
-            # A different route must not inherit provider-native replay state.
             messages = portable_messages(messages)
 
     with binding:
@@ -172,11 +164,7 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
             if (explicit_auxiliary and call_options.get("reasoning_budget") == 0
                     and (explicit_auxiliary[index].get("reasoning_effort")
                          or "reasoning_enabled" in explicit_auxiliary[index])):
-                # Keep lightweight machinery defaults when no effort is chosen.
-                # An explicit user route effort takes precedence over that default.
                 call_options["reasoning_budget"] = None
-            # A candidate's exact context limit/capabilities must be re-admitted
-            # before OAuth/model I/O. Don't replace primary compaction policy.
             visible = False
             diagnostics = call_options.get("stream_diagnostics")
             before_tools = int(getattr(diagnostics, "tool_deltas", 0) or 0)
@@ -222,8 +210,6 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                 _note("fallback_candidate_failed", provider=candidate["provider"], model=candidate["model"], reason=failure.kind,
                       attempts=budget.attempts)
         if last_error is not None:
-            # This router has already exhausted its logical-request policy;
-            # the agent layer must not silently restart it as another episode.
             if isinstance(last_error, ProviderRequestError):
                 last_error.clean_turn_replay_safe = False
             raise last_error

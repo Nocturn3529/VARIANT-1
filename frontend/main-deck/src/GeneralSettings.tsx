@@ -1,6 +1,3 @@
-/**
- * Shared settings controls split across focused overlay pages.
- */
 import {
   notifyGeneral,
   sendGeneral,

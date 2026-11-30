@@ -4,7 +4,6 @@ export type SwitchProps = {
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
-  /** Bordered chip used by the composer Mutation control. */
   framed?: boolean;
   label?: ReactNode;
   caption?: ReactNode;
@@ -15,7 +14,6 @@ export type SwitchProps = {
   "aria-label"?: string;
 };
 
-/** Shared on/off track. Live/Paused pills, tabs, and checkboxes stay local. */
 export function Switch({
   checked,
   onChange,
@@ -60,7 +58,6 @@ export type SwitchRowProps = {
   className?: string;
 };
 
-/** Settings row: copy on the left, switch on the right. */
 export function SwitchRow({
   title,
   detail,

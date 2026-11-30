@@ -13,8 +13,6 @@ const forbiddenAsar = entries.filter(name => /^\/(artifacts|data|logs|attachment
 assert.deepEqual(forbiddenAsar, [], 'private/development/retired files in app.asar');
 assert.ok(entries.includes('/LICENSE') && entries.some(name => name.endsWith('/THIRD_PARTY_LICENSES.txt')),
   'application and renderer dependency notices must ship');
-// The pinned cua-driver is the only bundled native program; llama.cpp is
-// installed in the app against pinned digests, never shipped.
 const {VERSION: CUA_DRIVER_VERSION} = require('./install-cua-driver');
 const nativeFiles = fs.readdirSync(path.join(folder, 'resources/bin'), {recursive: true})
   .map(name => String(name).replaceAll(path.sep, '/')).sort();

@@ -84,13 +84,11 @@ function compactModel(value: unknown): string {
 }
 
 
-// Pulse geometry (viewBox 1120 x 360): decode stream on top, prefill bursts below.
 const DECODE_TOP = 50;
 const DECODE_HEIGHT = 190;
 const PREFILL_TOP = 272;
 const PREFILL_HEIGHT = 70;
 
-/** A smooth (Catmull-Rom) curve through every sample. */
 function smoothPath(values: number[], top: number, height: number, max: number): string {
   const step = CHART_WIDTH / (values.length - 1);
   const y = (value: number) => top + height - clamp(value / max, 0, 1) * height;

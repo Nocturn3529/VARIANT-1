@@ -1,8 +1,3 @@
-/**
- * Desktop control status (CuaDriver) for Settings › Desktop control.
- * Request/reply only: the backend never pushes, so the page polls while
- * macOS is waiting on the user's permission choice.
- */
 import type {RuntimeContext} from "./types";
 import {createModuleStore} from "./state/createModuleStore";
 import {asRecord, createRequestIdFactory} from "./state/storePrimitives";
@@ -13,7 +8,6 @@ export type DesktopStatus = Readonly<{
   platform: string;
   driver: Readonly<{available: boolean; version: string; state: DesktopDriverState; error: string}>;
   canRequestPermissions: boolean;
-  /** macOS only; null until CuaDriver has started once. */
   permissions: Readonly<{accessibility: boolean | null; screenRecording: boolean | null}> | null;
   sessionType: "wayland" | "x11" | null;
   desktop: string | null;
@@ -59,7 +53,6 @@ function request(type: "desktop:status" | "desktop:permissions:request"): boolea
 }
 
 export const refreshDesktopStatus = () => request("desktop:status");
-/** macOS shows CuaDriver's own permission prompts. */
 export const requestDesktopPermissions = () => request("desktop:permissions:request");
 
 function flag(value: unknown): boolean | null {

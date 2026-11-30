@@ -15,7 +15,6 @@ export function ChatViewPane({chatId}:{chatId:string;title:string}) {
   return <div ref={element} className="workbench-chat-slot" data-chat-view-id={chatId}/>;
 }
 
-/** Keep each browsing context alive while its layout slot moves or becomes a tab. */
 export function PersistentChatViews({views,dragging}:{views:readonly {id:string;title:string}[];dragging:boolean}) {
   const version=revision.useStore();
   const [rects,setRects]=useState<Record<string,{left:number;top:number;width:number;height:number}>>({});
@@ -38,6 +37,6 @@ export function PersistentChatViews({views,dragging}:{views:readonly {id:string;
     onLoad={event=>{
       try {const child=event.currentTarget.contentWindow;if(!child||child.location.origin!==location.origin)return;
         child.document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&["k","w"].includes(e.key.toLowerCase())){e.preventDefault();e.stopPropagation();if(e.key.toLowerCase()==="w")closePane(`chatview:${view.id}`);else openPalette();}},true);
-      }catch{/* Only the trusted app frame participates in layout shortcuts. */}
+      }catch{ }
     }} allow="microphone"/>)}</>,document.body);
 }

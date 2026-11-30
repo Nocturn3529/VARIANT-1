@@ -107,7 +107,6 @@ function indexAtScrollOffset(
   return n - 1;
 }
 
-/** Compute an inclusive-exclusive message window and its spacer heights. */
 export function virtualWindow({
   total = 0,
   scrollTop = 0,
@@ -145,7 +144,6 @@ function parseInline(value: unknown): InlineToken[] {
   const text = String(value || "");
   const tokens: InlineToken[] = [];
   let cursor = 0;
-  // Groups: 1 code, 2 strong, 3 em, 4 md-link whole, 5 label, 6 href, 7 bare URL.
   const special = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(\[([^\]]+)\]\(([^)\s]+)\))|(https?:\/\/[^\s<>()]+)/g;
   let match: RegExpExecArray | null;
   while ((match = special.exec(text))) {
@@ -165,7 +163,6 @@ function parseInline(value: unknown): InlineToken[] {
       if (!href) {
         tokens.push({type: "text", text: match[0]});
       } else if (bareUrl && !match[5]) {
-        // Re-parsing an autolink label would match the same URL forever.
         tokens.push({type: "link", href, children: [{type: "text", text: bareUrl}]});
       } else {
         tokens.push({type: "link", href, children: parseInline(label)});

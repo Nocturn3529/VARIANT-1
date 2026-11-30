@@ -16,7 +16,6 @@ def _last_activity(row):
     if entry is None:
         return None
     started = float(row['started_at'] or 0.0)
-    # Activity timestamps are rounded to milliseconds.
     if float(entry.get('ts') or 0.0) + 0.001 < started:
         return None
     return entry

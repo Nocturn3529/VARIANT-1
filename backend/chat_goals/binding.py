@@ -19,9 +19,6 @@ class GoalBinding:
         return {"goal_id": self.goal_id, "objective_revision": self.objective_revision}
 
     def restore_observation(self, saved, *, prior_goal_id: str, pending_tools: bool) -> None:
-        # An unmatched checkpointed call came from the old request, even if
-        # Resume admitted it after an edit or a replacement. Older snapshots
-        # lack an objective fence and need a fresh model step to change a Goal.
         saved = saved if isinstance(saved, dict) else {}
         seen_id = saved.get("goal_id")
         if not isinstance(seen_id, str):

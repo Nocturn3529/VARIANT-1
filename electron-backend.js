@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * Python backend subprocess lifecycle for VARIANT-1's Electron main process.
- * Owns spawn, port-file poll, health check, restart backoff, and status fan-out.
- */
 
 const path = require('path');
 const fs = require('fs');
@@ -70,9 +66,6 @@ function backendSpawnEnv(
     ...(baseEnv || {}),
     VARIANT1_DATA_DIR: dataDir,
     VARIANT1_UI_PID: String(uiPid),
-    // Python otherwise inherits the active Windows code page when stdout is a
-    // pipe. A Unicode window title can then make an ordinary diagnostic print
-    // raise UnicodeEncodeError inside a desktop/screenshot operation.
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   };
@@ -171,7 +164,6 @@ function createBackendManager(deps) {
 
   function setPortFile(p) { portFile = p; }
 
-  /** Return connection details only while the cached backend is still live. */
   async function getInfo() {
     if (backendInfo && backendInfo.port && backendInfo.token) {
       const cached = backendInfo;
@@ -218,9 +210,6 @@ function createBackendManager(deps) {
         && missedAt - lastOwnedCompletion.at < timings.unhealthyGraceMs
         && (reason === 'timeout' || reason === 'connection_error');
       if (missAge < timings.unhealthyGraceMs || completingWork) {
-        // A busy asyncio loop is not evidence that the process died. Keep the
-        // verified identity during a bounded grace interval and probe again
-        // after the normal cache TTL instead of destroying active work.
         backendLastVerifiedAt = missedAt;
         log(`[backend] health probe missed (${reason}); process alive, kill deferred (${missAge}ms${completingWork ? '; owned work still completing' : ''})`);
         return plainInfo(cached);
@@ -287,8 +276,6 @@ function createBackendManager(deps) {
 
   function observeOwnedWork(chunk, stream, instanceId) {
     const lines = ((backendWorkLinePrefixes.get(stream) || '') + String(chunk)).split(/\r?\n/);
-    // The Python emitter puts level, source and event first. Keep that header
-    // across chunks even when diagnostic fields make the rest of the line long.
     backendWorkLinePrefixes.set(stream, lines.pop().slice(0, 256));
     for (const line of lines) {
       const fields = /^\[op\] level=info source=([\w.-]+) event=([\w.:-]+)(?:\s|$)/.exec(line);
@@ -338,7 +325,6 @@ function createBackendManager(deps) {
 
   function setBackendStatus(status, extra) {
     log('[backend] status: ' + status + (extra ? ' ' + extra : ''));
-    // Always send a structured-clone-safe payload (no Promises / class instances).
     const payload = {status, info: plainInfo(backendInfo)};
     if (extra != null && (typeof extra === 'string' || typeof extra === 'number' || typeof extra === 'boolean')) {
       payload.detail = extra;
@@ -348,8 +334,6 @@ function createBackendManager(deps) {
         try { win.webContents.send('backend:status', payload); } catch (_) {}
       }
     }
-    // The overlay never receives the Main Deck bearer token.  Its separate
-    // status channel carries only the scoped subscribe-only activity token.
     const activityPayload = {status, info: plainActivityInfo(backendInfo)};
     if (payload.detail != null) activityPayload.detail = payload.detail;
     for (const win of getActivityWindows() || []) {
@@ -395,13 +379,11 @@ function createBackendManager(deps) {
       try {
         const {command, args} = resolveBackendCommand(['--check-backend-owner', String(pid),
           String(record.process_started_at), record.instance_id, portFile]);
-        // Keep the interpreter and script (or frozen executable). The checker
-        // exits before backend startup and independently verifies the OS process.
         await runFile(command, args, {
           windowsHide: true, timeout: timings.forceKillTimeoutMs,
         });
         owned = true;
-      } catch { /* A missing helper, legacy record or identity mismatch cannot authorize a signal. */ }
+      } catch {  }
     }
     if (owned) {
       await terminateProcessTree(pid);
@@ -434,8 +416,6 @@ function createBackendManager(deps) {
         }
       });
     }
-    // POSIX: backend is spawned detached so pid is the session/process-group
-    // leader. Negative-pid kill reaps children the way taskkill /T does on Windows.
     try {
       try {
         process.kill(-pid, 'SIGTERM');
@@ -444,7 +424,7 @@ function createBackendManager(deps) {
       }
       return Promise.resolve(true);
     } catch (_) {
-      return Promise.resolve(false); // already gone
+      return Promise.resolve(false);
     }
   }
 
@@ -499,7 +479,6 @@ function createBackendManager(deps) {
         log('[backend] Windows engine cleanup failed: ' + String(error.stderr || error.code || 'lookup error').trim());
       }
     } else {
-      // POSIX orphan sweep for bundled inference engines (PowerShell path is Windows-only).
       try {
         await sweepPosixEngines(uniqueRoots, {platform: process.platform, runFile, timeout: timings.forceKillTimeoutMs, log});
       } catch (error) {
@@ -519,7 +498,6 @@ function createBackendManager(deps) {
         const current = JSON.parse(fs.readFileSync(portFile, 'utf8'));
         if (!validPortRecord(current) || !(current.pid > 1) || processIsAlive(current.pid)) return;
       }
-      // The backend verifies the runtime, profile label and immutable ID from its own receipt.
       const {command, args} = resolveBackendCommand(['--cleanup-searxng', dataDir]);
       await runFile(command, args, {windowsHide: true, timeout: 45000});
     } catch (error) {
@@ -532,7 +510,7 @@ function createBackendManager(deps) {
       const raw = fs.readFileSync(portFile, 'utf-8');
       const data = JSON.parse(raw);
       if (validPortRecord(data, expectedVersion)) return data;
-    } catch (_) { /* not written yet */ }
+    } catch (_) {  }
     return null;
   }
 
@@ -605,10 +583,6 @@ function createBackendManager(deps) {
       }
       if (backendStopping || backendInfo !== candidate) return;
       if (!healthy) {
-        // A loaded-but-live backend can miss one bounded health probe. Start a
-        // fresh full stability interval rather than retaining a consumed
-        // restart budget forever. Identity checks above prevent an old probe
-        // from arming a timer for a replacement process.
         log('[backend] stability probe missed; restart budget reset deferred');
         scheduleStableRestartReset();
         return;
@@ -646,16 +620,12 @@ function createBackendManager(deps) {
 
   async function startBackendOnce(controller) {
     const {signal} = controller;
-    // Reuse a still-healthy backend instead of kill/respawn (respawn races were
-    // leaving the Deck stuck on "Backend offline — reconnecting").
     const existing = readPortFile();
     if (existing) {
       try {
         await healthCheck(existing.port, Math.min(4000, timings.healthTimeoutMs), existing, signal);
         if (backendStopping) return;
         adoptBackend(existing, 'reusing live backend at');
-        // No ChildProcess handle exists for an adopted process. getInfo keeps
-        // it health-checked, and stopBackend owns its verified PID on quit.
         return;
       } catch (_) {
         if (signal.aborted) return;
@@ -675,7 +645,6 @@ function createBackendManager(deps) {
             adoptBackend(existing, 'reusing recovered backend at');
             return;
           } catch (_) {
-            // The exact PID remained unready for the full grace interval.
           }
         }
         log('[backend] existing port-file backend not healthy; spawning fresh');
@@ -712,8 +681,6 @@ function createBackendManager(deps) {
       child = spawnProcess(command, args, {
         cwd: spawnCwd,
         windowsHide: true,
-        // New session/process group on POSIX so terminateProcessTree can reap
-        // the tree with kill(-pid). Windows still uses taskkill /T.
         detached: process.platform !== 'win32',
         env: backendSpawnEnv(
           process.env,
@@ -766,9 +733,6 @@ function createBackendManager(deps) {
         backendInfo = null;
         backendLastVerifiedAt = 0;
       }
-      // Startup failure is settled by startBackendOnce(), which awaits the
-      // process-tree kill before arming a replacement. Only an already-ready
-      // generation owns restart scheduling directly from its exit event.
       if (isCurrent && wasReady && !backendStopping) {
         setBackendStatus('down');
         scheduleRestart();
@@ -778,9 +742,6 @@ function createBackendManager(deps) {
 
     try {
       const readiness = (async () => {
-        // Windows venv launchers may wait on a separately spawned interpreter,
-        // so ChildProcess.pid is not a stable backend identity. The per-attempt
-        // instance nonce distinguishes this launch from late/stale writers.
         const data = await pollPortFile(
           timings.portFileTimeoutMs, launchInstanceId, signal);
         await healthCheck(data.port, timings.healthTimeoutMs, data, signal);
@@ -801,7 +762,6 @@ function createBackendManager(deps) {
       await cleanupOrphanedSearch(child, launched);
       backendInfo = null;
       backendLastVerifiedAt = 0;
-      // Both readiness failure and process exit converge on this one timer.
       if (!backendStopping) scheduleRestart();
     }
   }
@@ -812,8 +772,6 @@ function createBackendManager(deps) {
     if (backendRestarts >= MAX_BACKEND_RESTARTS) {
       log('[backend] giving up after ' + backendRestarts + ' restarts.');
       setBackendStatus('failed');
-      // Soft-reset the budget so a later Deck open / getInfo can try again
-      // after a cool-down instead of leaving the app permanently offline.
       restartBudgetTimer = setTimer(() => {
         restartBudgetTimer = null;
         if (backendStopping || backendInfo || backendProc) return;
@@ -890,7 +848,6 @@ function createBackendManager(deps) {
     return false;
   }
 
-  // The processes the last stop owned, so an update can confirm they are gone.
   let lastStopped = {pids: [], info: null};
 
   async function stopBackendOnce() {
@@ -903,9 +860,6 @@ function createBackendManager(deps) {
     backendInfo = null;
     backendLastVerifiedAt = 0;
     backendHealthProbe = null;
-    // Quit can race startup after the authenticated record is published but
-    // before readiness adopts it. Verify that identity before treating its PID
-    // as owned or sending the bearer-authenticated shutdown request.
     if (!info && candidate) {
       try {
         if (await pingHealth(candidate.port, timings.probeTimeoutMs, candidate)) {
@@ -948,16 +902,11 @@ function createBackendManager(deps) {
     lastStopped = {pids: [...pids], info};
   }
 
-  /**
-   * After stopBackend(): wait until none of the stopped processes remain.
-   * An installer must not replace the backend's files while it still runs.
-   */
   async function confirmBackendStopped(timeoutMs = timings.forceKillTimeoutMs) {
     const {pids, info} = lastStopped;
     const deadline = now() + timeoutMs;
     for (;;) {
       const remaining = pids.filter((pid) => processIsAlive(pid));
-      // Without a PID, only the authenticated health endpoint can show it is still up.
       const serving = !pids.length && info && info.port
         ? await pingHealth(info.port, Math.min(timings.probeTimeoutMs, 300), info).catch(() => false)
         : false;

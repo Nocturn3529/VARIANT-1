@@ -12,7 +12,6 @@ def utf8_prefix(raw: bytes, max_bytes: int) -> bytes:
     except UnicodeDecodeError as exc:
         if exc.reason == "unexpected end of data" and exc.end == len(candidate):
             return candidate[:exc.start]
-        # Binary/degraded callers retain their existing replacement policy.
     return candidate
 
 

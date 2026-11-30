@@ -1,8 +1,3 @@
-/**
- * About Settings panel.
- *
- * Build info, update check, system health / doctor findings, and local paths.
- */
 import {Button} from "./ui/Button";
 import {UpdateStatusCard, VersionHero, manualInstallNote} from "./ui/UpdatesOverlay";
 import {useChatSelection} from "./chatStore";

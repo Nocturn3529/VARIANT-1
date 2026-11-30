@@ -152,8 +152,6 @@ function dispatchPendingAction(): boolean {
   if (navigationTimer) clearTimeout(navigationTimer);
   navigationTimer = setTimeout(() => {
     if (store.getState().pendingAction?.requestId !== pending.requestId) return;
-    // A lost reply does not prove which chat this socket now owns. Keep input
-    // blocked until an explicit correlated rebind succeeds.
     store.setState({navigationError: "The conversation did not finish opening. Retry, return to the visible chat, or choose another conversation."});
   }, 15_000);
   if (!ok) notify("Backend offline — the chat change will retry after reconnecting");
@@ -180,8 +178,6 @@ export function setSessionConnection(status: string): void {
     for (const [id, waiter] of deleteWaiters) settleDeletion(id, waiter.requestId, new Error("Connection interrupted. Refresh conversations to check whether deletion completed."));
   }
   if (!connected && state.pendingAction && pendingDispatch === "sent") {
-    // A successful socket write can still lose its acknowledgement. Keep the
-    // intent until reconnect hydration proves which session the backend bound.
     pendingNeedsRecovery = true;
   }
   if (state.connected === connected) {
@@ -202,8 +198,6 @@ export function setSessionConnection(status: string): void {
   if (connected && state.pendingAction && pendingDispatch === "queued") {
     flushPendingAction();
   } else if (connected && !state.pendingAction && state.displayedSessionId) {
-    // Snapshot reads no longer mutate the server's view. Rebind the selected
-    // chat explicitly when a new socket inherited another shared default.
     const action={type:"switch" as const,id:state.displayedSessionId,requestId:"reconnect-"+globalThis.crypto.randomUUID()};
     expectedSessionChange=action;pendingDispatch="queued";pendingNeedsRecovery=false;
     store.setState({pendingAction:action});dispatchPendingAction();
@@ -245,10 +239,6 @@ export function requestNewSession(): boolean {
   return dispatchPendingAction();
 }
 
-/**
- * Admit session snapshots without allowing a late request for the previous
- * chat to repaint the Deck after a switch/new-chat acknowledgement.
- */
 export function acceptIncomingSession(id: string, currentId: string | null, navigation?: ChatNavigationOutcome): boolean {
   const nextId = String(id || "");
   if(detachedChatId() && nextId!==detachedChatId())return false;
@@ -268,7 +258,6 @@ export function acceptIncomingSession(id: string, currentId: string | null, navi
     return true;
   }
   if (!expected) return !current || nextId === current;
-  // Same-session refreshes remain safe while navigation is outstanding.
   if (current && nextId === current) return true;
   const matches = expected.type === "fallback";
   if (!matches) return false;
@@ -312,8 +301,6 @@ export function setSessionSearchQuery(query: string): void {
   store.setState({
     searchQuery: value,
     historyMatch: null,
-    // `null` is the pending state. Never render hits from the previous query
-    // while the debounce or backend response for this query is outstanding.
     searchResults: null,
   });
   if (searchTimer) clearTimeout(searchTimer);
@@ -390,7 +377,6 @@ export function deleteSession(id: string, finish?: DeleteCompletion): boolean {
   const requestId = crypto.randomUUID();
   if (id === state.displayedSessionId) expectedSessionChange = {type: "fallback", deleteRequestId: requestId};
   const timer = setTimeout(() => settleDeletion(id, requestId, new Error("No confirmation received. Refresh conversations to check the result.")), 15_000);
-  // Register before sending so an immediate reply can settle this exact operation.
   deleteWaiters.set(id, {requestId, timer, finish});
   if (send({type: "chat:session:delete", id, request_id: requestId})) return true;
   settleDeletion(id, requestId, new Error(state.connected ? "Could not send the delete request." : OFFLINE_ERROR));
@@ -423,7 +409,6 @@ export function ingestSessions(message: Record<string, unknown>): void {
     return;
   }
   if (type === "error" && state.pendingAction && message.request_id === state.pendingAction.requestId) {
-    // A dispatcher error can follow binding but precede snapshot publication.
     store.setState({navigationError: "Could not confirm the conversation. Retry opening it or choose another conversation."});
     return;
   }
@@ -433,7 +418,6 @@ export function ingestSessions(message: Record<string, unknown>): void {
       if (!message.id || message.id === id) settleDeletion(id, message.request_id);
       return;
     }
-    // The common broadcast disposes windows and cached surfaces exactly once.
     releaseDeletedChat(id);
     store.setState({items:state.items.filter(row=>row.id!==id),searchResults:state.searchResults?.filter(row=>row.id!==id) || null,openMenuId:state.openMenuId===id?null:state.openMenuId});
     return;
@@ -468,8 +452,6 @@ export function ingestSessions(message: Record<string, unknown>): void {
     });
     if (state.pendingAction && pendingNeedsRecovery) {
       pendingNeedsRecovery = false;
-      // New and switch are idempotent by request ID/target. A shared default
-      // is not evidence of which navigation this window requested.
       expectedSessionChange = state.pendingAction;
       pendingDispatch = "queued";dispatchPendingAction();
     }
@@ -480,8 +462,6 @@ export function ingestSessions(message: Record<string, unknown>): void {
       && !state.pendingAction
       && !items.some(item => item.id === state.displayedSessionId)
     ) {
-      // The displayed session was deleted (possibly by another window). The
-      // backend's generic get now legitimately returns a different fallback.
       expectedSessionChange = {type: "fallback"};
       if (!send({type: "chat:session:get"})) expectedSessionChange = null;
     }

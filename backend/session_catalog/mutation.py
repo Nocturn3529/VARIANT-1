@@ -77,8 +77,6 @@ _EFFECT_RANK = {
     "external_side_effect": 3,
     "interactive": 4,
 }
-# Inactive versions beyond this many per slot are retired when a new
-# version is registered; the active version and its rollback references stay.
 RETAINED_SLOT_VERSIONS = 8
 
 
@@ -670,8 +668,6 @@ class MutationManager:
                 mount_revision=int(record.identity.mount_revision or 0),
             )
         except Exception as exc:
-            # Authoring stays available without composing session tools, but a
-            # candidate that calls one then fails with unknown_proxy; keep why.
             operational_log(
                 "mutation", "session_tools_unprojected", level="warn",
                 chat_id=str(chat_id), error_type=type(exc).__name__,
@@ -720,8 +716,6 @@ class MutationManager:
         occupied = str(base_slot.get("status") or "") == "seed"
         vacant = str(base_slot.get("status") or "") == "vacant"
         clean_alias = str(alias or "").strip()
-        # Synthesized tools mount in ``tools``; seeds and methods keep their
-        # catalog names. A name the kernel cannot mount would stop it booting.
         problem = proxy_name_problem(
             clean_alias,
             TOOLS_RESERVED_NAMES if declared_kind in {"create", "revise"} else frozenset(),
@@ -821,8 +815,6 @@ class MutationManager:
                 f"mutation purpose must be 1..{MAX_PURPOSE_CHARS} characters",
             )
         normalized_schema, params = _public_schema(schema)
-        # Positional calls follow the helper's own order, else the contract
-        # it replaces or revises; explicit run(arguments) sources keep sorted.
         declared_order = _wrapped_helper_order(clean_source)
         if not declared_order and declared_kind in {"mutate", "method"}:
             declared_order = _slot_parameter_order(base_slot, clean_alias, declared_kind)
@@ -924,8 +916,6 @@ class MutationManager:
         del arguments, request_id
         fallback_name = name.split(".", 1)[-1]
         if name not in mocks and fallback_name not in mocks:
-            # Optional examples report a missing mock instead of manufacturing
-            # a successful placeholder result.
             return {
                 "ok": False,
                 "error": {
@@ -1026,7 +1016,7 @@ class MutationManager:
             exclude_slot_id=str(draft.get("slot_id") or ""),
             exclude_proxy=self._draft_target_proxy(loaded, draft),
         )
-        del contracts  # validation never runs candidate code or calls proxies
+        del contracts
         try:
             report = await self._check_source(source)
             status = "validated"
@@ -1036,8 +1026,6 @@ class MutationManager:
             failure = exc
         else:
             failure = None
-        # The host owns execution metadata. Never trust a candidate's
-        # self-reported execution fields.
         report.update(self.worker.execution_status())
         report["duration_ms"] = round((time.perf_counter() - started) * 1000, 3)
         with self._lock, self._connect() as conn:
@@ -1232,8 +1220,6 @@ class MutationManager:
             )
         if validation.get("ok") is not True:
             raise MutationError("validation_failed", "draft validation did not pass")
-        # Examples are optional and only run when the model supplied them. Their
-        # outcomes are reported with the activation; they never block it.
         host_test = await self.test(
             chat_id,
             draft_id,
@@ -1939,10 +1925,6 @@ class MutationManager:
     async def _probation_result(
         self, chat_id: str, slot_id: str, version: int, *, ok: bool, mechanical: bool
     ) -> None:
-        # Invocation evidence is persisted by ``invoke`` before this hook.
-        # Probation only observes: a session tool stays active until the model
-        # or user explicitly rolls it back or resets it. Off and operator-frozen
-        # chats keep serving already activated overlays without advancing it.
         try:
             _record, _loaded, authority = self._require_write_authority(chat_id)
         except MutationError as exc:
@@ -1980,19 +1962,12 @@ class MutationManager:
             previous_status = str(row["status"])
             status = previous_status
             if str(row["status"]) == "passed":
-                # LKG is a completed probation state. Invocation evidence and
-                # failures were already persisted by ``invoke``; a later bad
-                # argument, task-specific semantic error, or transient worker
-                # failure must not silently demote and unmount a proven tool.
-                # Rollback remains an explicit recovery operation.
                 conn.rollback()
                 return
             calls = int(row["calls"]) + 1
             successes = int(row["successful_calls"]) + (1 if ok else 0)
             semantic = int(row["semantic_errors"]) + (1 if not ok and not mechanical else 0)
             mechanics = int(row["mechanical_errors"]) + (1 if mechanical else 0)
-            # Statuses from older releases (failure/rollback states) settle back
-            # into ordinary observation.
             status = "probation"
             if ok and successes >= 2:
                 status = "passed"
@@ -2455,9 +2430,6 @@ class MutationManager:
                 "capability_id": ref.capability_id,
                 "schema_revision": ref.schema_revision,
                 "handler_revision": ref.handler_revision,
-                # Session code can do anything ordinary Python can, so it is
-                # disclosed with the class the broker enforces for it. The
-                # mounted-proxy dependencies stay visible separately.
                 "effect_class": "external_side_effect",
                 "dependency_effect_class": effect_class,
                 "description": str(row["purpose"]),

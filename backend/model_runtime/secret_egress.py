@@ -71,7 +71,6 @@ _PLACEHOLDER = re.compile(
     re.I,
 )
 
-# Shared high-confidence text detection for cloud envelopes and UI projections.
 SECRET_TEXT_PATTERNS = (
     ("private_key", _PRIVATE_KEY), ("authorization_header", _AUTH_HEADER),
     ("token_prefix", _TOKEN_PREFIX), ("jwt", _JWT),
@@ -151,9 +150,6 @@ class SecretEgressFirewall:
             return []
         try:
             rows = self.known_secret_resolver()
-            # None and an empty iterable are legitimate "no managed secrets"
-            # results. Resolver/iteration failures are different: continuing
-            # would silently disable exact-secret sanitation for this request.
             if rows is None:
                 return []
             unique: dict[str, str] = {}
@@ -221,8 +217,6 @@ class SecretEgressFirewall:
             else:
                 scrubbed = text
             inspected = [((), scrubbed)]
-            # Provider tool arguments are JSON encoded inside a string. Scan
-            # decoded values too; escaped quotes must not hide a literal.
             try:
                 encoded = json.loads(scrubbed)
                 if isinstance(encoded, (dict, list)):
@@ -236,8 +230,6 @@ class SecretEgressFirewall:
                         if code == 'secret_assignment' and code_text:
                             prefix = candidate[match.start():match.start(1)].rstrip()
                             if not prefix.endswith(('"', "'")) and not match.group(1).isdigit():
-                                # password=local_config.get(...) is a local
-                                # expression, not a secret literal assignment.
                                 continue
                         findings.append({"code": code, "path": _pointer(parts),
                                          "fingerprint": _fingerprint(match.group(0))})
@@ -253,7 +245,6 @@ class SecretEgressFirewall:
                         "path": _pointer(parts),
                         "fingerprint": _fingerprint(clean),
                     })
-        # Stable de-duplication without retaining the matched value.
         seen: set[tuple[str, str]] = set()
         out: list[dict[str, str]] = []
         for row in findings:
@@ -296,8 +287,6 @@ class SecretEgressFirewall:
             findings = self._findings(cloud_projection)
         if findings:
             raise SecretEgressBlocked(findings)
-        # JSON roundtrip protects provider adapters from custom mapping values
-        # and proves the result is a normal wire object.
         safe = json.loads(json.dumps(cloud_projection, ensure_ascii=False))
         return EgressProjection(
             payload=safe,

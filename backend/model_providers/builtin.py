@@ -11,8 +11,6 @@ from copy import deepcopy
 from model_runtime.nous_catalog import DEFAULT_MODEL as DEFAULT_HERMES_MODEL
 from .base import ProviderProfile
 
-# Model wire endpoints declared by OpenCode, reviewed 2026-10-08:
-# https://opencode.ai/docs/zen/#endpoints and /docs/go/#endpoints.
 _OPENCODE_COMMON_WIRES = (
     {"patterns": ("gpt-*", "grok-*", "muse-spark-*"), "api_style": "openai", "wire_transport": "responses"},
     {"patterns": ("claude-*",), "api_style": "anthropic"},
@@ -21,9 +19,6 @@ _OPENCODE_COMMON_WIRES = (
 _OPENCODE_QWEN_MESSAGES = ("qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus")
 
 
-# Capabilities, not task/model special cases in the transport. Exact named
-# families are intentional: future/custom models must declare their own floor.
-# Sources: official model pages and native thinking guides (review E66).
 _OPENAI_REASONING_RULES = (
     {"patterns": ("gpt-5.6-luna*",),
      "minimum_efforts": ("none", "low", "medium", "high", "xhigh", "max")},
@@ -186,8 +181,6 @@ def builtin_profiles() -> list[ProviderProfile]:
            reasoning_model_rules=tuple({**rule, "patterns": tuple(
                "openai/" + pattern for pattern in rule["patterns"]
            )} for rule in _OPENAI_REASONING_RULES) + (
-               # Preserve established machinery defaults; newly exposed user
-               # effort choices do not implicitly change internal profiles.
                {"patterns": ("*",), "minimum_efforts": ("low", "medium", "high")},
            ),
            vision=True,

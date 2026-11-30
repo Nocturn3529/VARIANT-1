@@ -33,7 +33,6 @@ export function paneInGrid(id: string, context: TrackContext): boolean {
 export function trackFor(node: LayoutNode, axis: Orientation, context: TrackContext): Track | null {
   if (node.type === "group") {
     if (context.nativeGroups?.has(node.id)) return {preferred: 0, min: 0, max: 0};
-    // A zero track keeps the existing DOM mounted while its popover floats.
     if (context.floatingGroups?.has(node.id) && !context.compact) return {preferred: 0, min: 0, max: 0};
     const panes = node.panes.filter(id => paneInGrid(id, context));
     if (!panes.length) return node.panes.some(id=>id.startsWith("preview:") && context.known.has(id)) ? {preferred:0,min:0,max:0} : null;
@@ -79,7 +78,6 @@ export function childTracks(node: SplitNode, axis: Orientation, context: TrackCo
   });
 }
 
-/** Allocate the measured space without letting an empty/minimized wrapper grow. */
 export function allocateTracks(tracks: readonly Track[], available: number, weights: readonly number[]): number[] {
   const room = Math.max(0, available);
   const sizes = tracks.map(track => Math.max(track.min, Math.min(track.max, track.preferred ?? track.min)));
@@ -90,8 +88,6 @@ export function allocateTracks(tracks: readonly Track[], available: number, weig
     if (slack > 0) sizes.forEach((size, i) => { sizes[i] -= Math.min(1, excess / slack) * (size - tracks[i].min); });
     excess = sum() - room;
     if (excess > .01) {
-      // The split scrolls when its children cannot fit. Scaling below these
-      // minima makes controls unusable and produces misleading browser frames.
       return sizes;
     }
   }

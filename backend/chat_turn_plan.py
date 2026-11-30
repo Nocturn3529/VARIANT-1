@@ -17,8 +17,6 @@ class AttachmentPlan:
     model_text: str
     display_text: str
     display_attachments: tuple[dict, ...]
-    # Transient typed observations. This immutable plan lives only for the
-    # active connection turn and is never copied into durable run state.
     user_images: tuple[dict, ...]
     attach_suffix: str
 
@@ -31,12 +29,9 @@ class ResumePlan:
     is_resume: bool = False
     resume_state: Any = None
     resume_source: str = ""
-    # An ordinary follow-up after Stop starts a new task but inherits the
-    # interrupted run's internal message graph as working context.
     carry_context: bool = False
     evidence_candidate: Any = None
     evidence_ref: dict | None = None
-    # Early-exit done payload when resume cannot proceed.
     blocked_mood: str = ""
     blocked_text: str = ""
 
@@ -76,7 +71,6 @@ class ChatTurnPlan:
         )
     )
     resume: ResumePlan = field(default_factory=lambda: ResumePlan(requested=False))
-    # Filled after tool catalog binding (still an immutable plan instance).
     tool_catalog: Any = None
 
     @property
@@ -92,7 +86,6 @@ class ChatTurnPlan:
         return self.resume.is_resume
 
 
-# ── Pure builders ────────────────────────────────────────────────────────────
 
 
 def build_attachment_plan(
@@ -130,7 +123,6 @@ def build_attachment_plan(
     return AttachmentPlan(
         composer_text=composer_text,
         model_text=model_text,
-        # Chips alone (a mentioned tab) keep the bubble text empty.
         display_text=display_text if (display_text or atts) else model_text,
         display_attachments=atts,
         user_images=user_images,
@@ -149,7 +141,6 @@ def check_engine_ready(router) -> EngineGate:
                 text="Cloud mode is on but no API key is set. Add one in the AI Brain panel.",
             )
         return EngineGate(ok=True)
-    # local
     if not router.engine_ready:
         return EngineGate(
             ok=False,

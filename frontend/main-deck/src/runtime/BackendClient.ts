@@ -75,13 +75,6 @@ function defaultReconnectDelay(attempt: number): number {
   return Math.min(12_000, 600 + attempt * 500);
 }
 
-/**
- * Framework-neutral owner of the Main Deck's single backend WebSocket.
- *
- * The class deliberately has no React dependency. React owns one long-lived
- * instance through DeckRuntime; typed stores subscribe through filtered runtime
- * modules.
- */
 export class BackendClient {
   private readonly api: BackendBridgeApi | null;
   private readonly createSocket: (url: string) => BackendSocket;
@@ -155,7 +148,6 @@ export class BackendClient {
       try {
         socket.close();
       } catch {
-        // Closing is best-effort during renderer teardown.
       }
     }
     this.setState("offline");
@@ -267,7 +259,6 @@ export class BackendClient {
       try {
         previous.close();
       } catch {
-        // The replacement socket is already authoritative.
       }
     }
 
@@ -282,7 +273,6 @@ export class BackendClient {
         try {
           next.close();
         } catch {
-          // Superseded sockets have no remaining responsibility.
         }
         return;
       }
@@ -342,7 +332,6 @@ export class BackendClient {
         try {
           next.close();
         } catch {
-          // Its close event or the next backend-ready signal will reconnect.
         }
       }
     }, this.connectTimeoutMs);
@@ -388,7 +377,6 @@ export class BackendClient {
     try {
       this.api?.log?.(`[deck] ${message}`);
     } catch {
-      // Logging must never interrupt transport state.
     }
   }
 

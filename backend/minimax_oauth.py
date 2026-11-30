@@ -71,8 +71,6 @@ def _expiry(raw: Any, *, now: int | None = None) -> int:
         raise MiniMaxOAuthError("MiniMax OAuth response has no valid expiry") from exc
     if value <= 0:
         raise MiniMaxOAuthError("MiniMax OAuth expiry must be positive")
-    # MiniMax sometimes returns a Unix-millisecond absolute expiry and
-    # sometimes a small TTL in seconds. Never treat the former as a huge TTL.
     return value // 1000 if value > current * 500 else current + value
 
 

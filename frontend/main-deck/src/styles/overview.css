@@ -1,11 +1,4 @@
 
-/*
- * Main Deck Overview.
- *
- * One destination shell and one visual contract for every telemetry section.
- * Color is reserved for measured series and status; chrome consumes the
- * canonical Main Deck surfaces, lines, typography, spacing, and radii.
- */
 
 
 .overview-shell .utility-tabs button:is(:hover, [aria-pressed="true"]) { background: var(--deck-void-strong); }
@@ -27,7 +20,6 @@
 }
 
 
-/* Local inference */
 .local-inference-header {
   min-height: 84px;
   display: grid;
@@ -319,9 +311,6 @@
   fill: url("#local-prefill-fill");
   stroke: none;
 }
-/* Pulse: the decode stream scrolls continuously (one sample per tick),
-   prefill bursts stand under it, requests mark the divider, and a live dot
-   holds the newest decode value at the right edge. */
 .local-inference-stream { animation: local-inference-stream 900ms linear both; }
 @keyframes local-inference-stream { from { transform: translateX(var(--stream-step)); } to { transform: none; } }
 .overview-local-inference.is-paused .local-inference-stream { animation: none; }
@@ -557,8 +546,6 @@
   50% { opacity: .35; transform: scale(.75); }
 }
 
-/* Docked Overview: one screen. A header row, three headline cells, then the
-   pulse chart beside a compact current-response column. */
 @container overview (max-width: 1180px) {
   .local-inference-header { min-height: 0; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 12px; padding: 7px 14px; }
   .local-inference-heading .deck-instrument__description { display: none; }
@@ -597,8 +584,6 @@
   .local-inference-target > small { margin-top: 5px; }
 }
 
-/* Narrow frames stack the chart above the response column; the compact
-   header and headline row stay as they are. */
 @container overview (max-width: 830px) {
   .local-inference-body { grid-template-columns: 1fr; }
   .local-inference-throughput { border-right: 0; border-bottom: 1px solid var(--deck-line); }
@@ -617,7 +602,6 @@
   }
 }
 
-/* Live performance */
 .live-performance-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -678,8 +662,6 @@
   white-space: nowrap;
 }
 .live-performance-legend b { margin-left: -3px; font-weight: inherit; }
-/* Each resource has one hue: total usage is its muted tint, VARIANT-1's
-   share the full hue drawn over it. */
 .live-performance-legend i {
   width: 6px;
   height: 6px;
@@ -801,9 +783,6 @@
   white-space: nowrap;
 }
 
-/* Docked Overview and narrow windows keep the 2x2 grid. Each panel puts its
-   chart beside a compact spec column, so the charts stay large in a short
-   frame; metric details move to each cell's tooltip. */
 @container overview (max-width: 1180px) {
   .live-performance-grid { gap: 6px; }
   .live-performance-grid { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
@@ -841,7 +820,6 @@
   .live-performance-hardware.is-live::before { box-shadow: none; }
 }
 
-/* API cost and limits */
 .api-cost-header {
   min-height: 84px;
   display: grid;
@@ -1173,9 +1151,6 @@
 .api-cost-limit-note strong { display: block; margin-top: 7px; font-size: var(--deck-text-xs); font-weight: 500; }
 .api-cost-limit-note small { display: block; margin-top: 5px; color: var(--deck-text-muted); font-size: var(--deck-text-xs); }
 
-/* Docked Overview: one screen. Spend cells in one row; the budget ring beside
-   its providers and the pace bar on the left, limits and health on the right
-   (the health list scrolls on its own when many providers report). */
 @container overview (max-width: 1180px) {
   .api-cost-header { min-height: 0; grid-template-columns: minmax(0, 1fr) auto; padding: 8px 14px; }
   .api-cost-header .deck-instrument__description { display: none; }
@@ -1229,7 +1204,6 @@
   .overview-api-cost *::after { transition-duration: .01ms !important; }
 }
 
-/* Model usage */
 .model-usage-header {
   min-height: 84px;
   display: grid;
@@ -1763,9 +1737,6 @@
   text-transform: uppercase;
 }
 
-/* Docked Overview: header and metric switch in one row, totals in one row,
-   then the 30-day chart with its models beside it as a ranked list. The
-   performance table follows below the fold. */
 @container overview (max-width: 1180px) {
   .model-usage-header { min-height: 0; grid-template-columns: auto minmax(0, 1fr); gap: 14px; padding: 8px 14px; }
   .model-usage-header .deck-instrument__description { display: none; }
@@ -1831,13 +1802,9 @@
   outline-offset: 2px;
 }
 
-/* Tabs settle in rather than snapping. */
 .overview-page { animation: overview-tab-in 180ms var(--deck-ease-out); }
 @keyframes overview-tab-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
-/* Python: every live kernel at once. A concurrency strip above one row per
-   kernel (session, what it is doing now, CPU, memory, age); a row opens to its
-   recent cells and actions. The list scrolls inside the frame. */
 .python-kernels__header { min-height: 0; display: flex; align-items: center; gap: 12px; padding: 7px 14px; border-bottom: 1px solid var(--deck-line); }
 .python-kernels__columns > :nth-child(n+4):nth-child(-n+6) { text-align: right; }
 .python-kernels__header .deck-instrument__heading { flex: 1; min-width: 0; }

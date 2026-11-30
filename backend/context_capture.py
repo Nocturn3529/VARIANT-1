@@ -73,8 +73,6 @@ def canonical(service, conn, owner, head, text_projection):
 
     reached = walk(previous)
     if previous and not reached:
-        # Fork/rewind/merge with a different prefix: reuse immutable records, but
-        # certify this ancestry separately. No giant Python graph is allocated.
         walk(None)
         previous = None
     if previous:
@@ -128,8 +126,6 @@ def _cell_search_record(service, conn, owner, cell, previous=None):
         except (KeyError, ValueError, OSError, ToolError):
             missing.append(part)
     if previous is not None:
-        # Legacy descriptors marked the whole cell incomplete. Until both
-        # parts can be read, their original search projection remains valid.
         if len(missing) == len(requested) or (not prior_missing and missing):
             return previous['record_id'], True
         for part in parts:
@@ -158,8 +154,6 @@ def cells(service, conn, owner, upper):
         if rid == row['record_id']:
             continue
         if target is original:
-            # Only a repaired observation needs a new stream. Copy membership
-            # IDs in SQLite once; every earlier view retains its old prefix.
             target = index.stream(conn, owner, 'cell', 'ledger', fresh=True)
             target.update(count=original['count'], last_sequence=original['last_sequence'])
             conn.execute('INSERT INTO context_member SELECT ?,ordinal,record_id FROM context_member WHERE stream_id=?',
@@ -210,20 +204,16 @@ def snapshots(service, conn, owner):
         while after < upper:
             page = store.context_commit_page_sync(owner, after_ordinal=after, through_ordinal=upper, limit=100)
             if not page:
-                break  # Ordinals can have deleted/tombstoned gaps.
+                break
             for raw in page:
                 ingest(raw, int(raw['ordinal']))
             after = int(page[-1]['ordinal'])
         current = store.context_boundary_sync(owner)
         if current['epoch'] != boundary['epoch']:
             raise ToolError('Native source ownership changed during context capture')
-        # A deleted last ordinal need not be observed; epoch changes select a
-        # new membership stream. Append-only records remain bounded by upper.
         target['last_sequence'] = upper
         conn.execute('UPDATE context_stream SET last_sequence=? WHERE stream_id=?', (upper, target['stream_id']))
     else:
-        # Older adapter compatibility. Production native owner uses stable,
-        # incrementally maintained ordinals and never enumerates all cursors.
         for ordinal, raw in enumerate(store.context_cursors_sync(owner), 1):
             if ordinal > after:
                 ingest(raw, ordinal)

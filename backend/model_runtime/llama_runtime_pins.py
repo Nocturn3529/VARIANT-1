@@ -8,7 +8,6 @@ from __future__ import annotations
 
 LLAMA_TAG = "b10679"
 
-# asset name -> (sha256, size in bytes)
 LLAMA_ASSET_PINS: dict[str, tuple[str, int]] = {
     "llama-b10679-bin-win-cpu-x64.zip": (
         "c0dec4dfb52919e17f0a108a94bfbe877c67d77825145079e7703fc84f63986e",

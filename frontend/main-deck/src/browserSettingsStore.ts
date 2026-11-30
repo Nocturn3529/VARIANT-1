@@ -112,7 +112,7 @@ export function ingestBrowserSettings(message: Record<string, unknown>): void {
   const type = String(message.type || "");
   const id = String(message.request_id || "");
   const entry = Object.entries(store.getState().pending).find(([, pending]) => pending.id === id && pending.reply === type);
-  if (id && !entry) return; // Late/disconnected replies cannot acknowledge a newer edit.
+  if (id && !entry) return;
   const chatId = String(message.chat_id || "");
   if (entry?.[1].chatId && entry[1].chatId !== chatId) return;
   if (entry?.[1].operationId && entry[1].operationId !== message.operation_id) return;

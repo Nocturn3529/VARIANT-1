@@ -6,7 +6,6 @@ export function kernelSeed(value: string): number {
   return hash >>> 0;
 }
 
-/** A seeded, closed harmonic filament. Geometry never represents guessed progress. */
 export function kernelSamples(seed: number, time = 0, count = 168) {
   const a = (seed % 997) / 997 * Math.PI * 2;
   const b = ((seed >>> 8) % 991) / 991 * Math.PI * 2;

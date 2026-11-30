@@ -1,7 +1,3 @@
-/**
- * React owns VARIANT-1's Overview: Python kernels (every live kernel at once),
- * Local LLM inference, Live Performance, API Cost & Limits, and Model Usage.
- */
 import {useEffect} from "react";
 import {LocalInferenceWidget} from "./overview/LocalInferenceWidget";
 import {LivePerformanceWidget} from "./overview/LivePerformanceWidget";

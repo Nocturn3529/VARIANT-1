@@ -8,14 +8,8 @@ import {
   useKernelInventory, type KernelInventoryRow,
 } from "../kernelInventoryStore";
 
-/**
- * Overview › Python: every live kernel at once. A concurrency strip (kernels,
- * running cells, subagent slots, CPU, memory) above one row per kernel with
- * its current cell; a row opens to its recent cells and actions.
- */
 const POLL_MS = 2000;
 
-/** The displayed chat's kernel in words; a stale "ready" never hides an offline backend. */
 export function kernelStatusLabel(connected: boolean, kernelState?: string): string {
   if (!connected) return "Kernel offline";
   if (kernelState === "ready") return "Kernel ready";
@@ -74,7 +68,6 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
   const history = inventory.history[row.chatId];
   const action = inventory.actions[row.chatId];
   const closing = !!inventory.closing[row.chatId];
-  // An open row reads its cells again once the backend reconnects.
   useEffect(() => { if (open) loadKernelHistory(row.chatId); }, [open, row.chatId, row.lastCell?.executionId, inventory.connected]);
   const state = row.busy ? {label: "Running", tone: "live" as const} : STATE[row.state] || {label: row.state.replace(/_/g, " ")};
   const cell = row.currentCell;
@@ -154,8 +147,6 @@ export function PythonKernelsTab() {
   const running = rows.filter(row => row.busy).length;
   const queued = rows.reduce((sum, row) => sum + row.queuedCells, 0);
   const cpu = rows.reduce((sum, row) => sum + (row.cpuPercent || 0), 0);
-  // Unmeasured kernels are unknown, not zero: the total covers measured ones
-  // and says so when some are missing.
   const measured = rows.filter(row => (row.treeMemoryBytes ?? row.memoryBytes) !== null);
   const memory = measured.reduce((sum, row) => sum + (row.treeMemoryBytes ?? row.memoryBytes ?? 0), 0);
   const unmeasured = rows.length - measured.length;

@@ -167,7 +167,6 @@ class BrowserFabric:
 
     @staticmethod
     def _shared_embedded_profile(profile: ProfileRecord) -> bool:
-        # Chats share the persistent guest partition, not tab/session ownership.
         return profile.kind == "embedded"
 
     def shared_embedded_session(self, session: SessionRecord) -> bool:
@@ -318,8 +317,6 @@ class BrowserFabric:
                 )
         adapter = self._adapter_factory(session.kind, profile, session)
         if not isinstance(adapter, BrowserAdapter):
-            # Structural fake adapters are useful in focused tests and host
-            # integrations, but require the complete protocol surface.
             for name in ("launch", "close", "targets", "observe", "perform"):
                 if not callable(getattr(adapter, name, None)):
                     raise TypeError(f"browser adapter is missing {name}()")
@@ -416,7 +413,6 @@ class BrowserFabric:
                 scope=WorkScope(), metadata={"host_scoped": True},
             )
             headless = False
-            # Browser tabs outlive individual cells and kernel generations.
             resolved = WorkScope(chat_id=resolved.chat_id)
         elif profile_id:
             profile = self.store.get_profile(profile_id)
@@ -620,7 +616,6 @@ class BrowserFabric:
             targets = await self._sync_targets(session_id, inventory)
             if acquired or session.state != "active":
                 self.store.update_session(session_id, state="active", bump_generation=True, last_error="")
-            # A different selected tab does not retarget an ongoing model workflow.
             if (previous and previous != self.store.get_session(session_id).current_target_id
                     and any(row.target_id == previous for row in targets)):
                 self.store.update_session(session_id, current_target_id=previous)
@@ -819,8 +814,6 @@ class BrowserFabric:
                         session_id, target.target_id, download.sha256, download.bytes_count
                     ):
                         raise BrowserConflict("native download completion changed after it was recorded")
-                    # A later chat can acknowledge a prior durable handoff,
-                    # but cannot acquire its artifact merely by draining it.
                     self._download_registration_errors.pop(error_key, None)
                     return True
             owner_scope = session.scope if not session.scope.empty else _scope(None)
@@ -887,8 +880,6 @@ class BrowserFabric:
             if native_id:
                 self._download_registration_errors.pop(error_key, None)
                 self._download_registration_errors[error_key] = diagnostic
-                # This is only the current reconciliation diagnostic; durable
-                # evidence remains in events. Match the maximum history window.
                 if len(self._download_registration_errors) > 1000:
                     self._download_registration_errors.pop(next(iter(self._download_registration_errors)))
             return False
@@ -908,7 +899,7 @@ class BrowserFabric:
                 "native_status": status, "expected_url": target.url,
             }, target_id=target.target_id)
         except Exception:
-            pass  # Diagnostics cannot change the observation outcome.
+            pass
         if type(status.get("document_ready")) is not bool or "url" not in status:
             return {}
         operation = self.store.latest_navigation(session.session_id, target.target_id)
@@ -931,8 +922,6 @@ class BrowserFabric:
                     or record.created_at < operation.created_at
                     or not record.artifact_ref or record.state != "completed"):
                 continue
-            # New-page downloads can precede assignment of a native operation
-            # ID. Their new target identity and creation boundary fence them.
             if record.operation_id != operation.operation_id and not (
                 operation.kind == "new_page" and record.operation_id.startswith("browser-event-")
             ):
@@ -942,8 +931,6 @@ class BrowserFabric:
             rows.append(record.to_dict())
         if not rows:
             return {}
-        # Confirm the native target is still the same non-rendered URL after
-        # collecting the artifact; an out-of-band navigation is not success.
         if await adapter.document_status(target.backend_target_id) != status:
             return {}
         return {
@@ -1049,7 +1036,7 @@ class BrowserFabric:
                     if not snapshot.document:
                         await self.preferences.observation(resolved.chat_id, observation)
                 except Exception:
-                    pass  # Readiness projection must not change the operation outcome.
+                    pass
                 return observation
             except asyncio.CancelledError:
                 self.store.transition_operation(
@@ -1066,8 +1053,6 @@ class BrowserFabric:
 
     def _action_replay_result(self, operation: OperationRecord) -> dict[str, Any]:
         if operation.state == "committed":
-            # Refresh the projection from durable completions, never repeat
-            # the effect because an earlier reply preceded a download event.
             return {**operation.result, **self._operation_downloads(operation)}
         if operation.state in {"prepared", "dispatched", "observed", "unknown_effect"}:
             raise BrowserUnknownEffect(
@@ -1095,9 +1080,6 @@ class BrowserFabric:
         session = self.store.get_session(session_id)
         self._assert_scope(session.scope, scope, mutation=action in _EFFECTFUL_ACTIONS)
         self._assert_scope(operation.scope, scope, mutation=action in _EFFECTFUL_ACTIONS)
-        # Rebuild the original request from its admitted browser state. A
-        # completed action may have advanced that state or closed its page;
-        # neither change alters the identity of an idempotent retry.
         request = {
             "kind": action, "target_id": wanted_target or operation.target_id,
             "generation": operation.before_generation,
@@ -1158,7 +1140,6 @@ class BrowserFabric:
                 return replay_result
             session, adapter = await self._adapter(session.session_id)
             if element is not None:
-                # Re-run the stale check after waiting for the target mutation lock.
                 session, target = self._resolve_element(element)
             elif isinstance(page, PageRef):
                 session, target = self._resolve_page(page)
@@ -1228,7 +1209,7 @@ class BrowserFabric:
                 )
                 await self._sync_targets(
                     session.session_id, adapter_result.targets,
-                    navigation_target="",  # target epoch was advanced exactly once above
+                    navigation_target="",
                 )
                 session = self.store.get_session(session.session_id)
                 target = self.store.get_target(target.target_id)
@@ -1257,9 +1238,6 @@ class BrowserFabric:
                 )
                 raise
             except BrowserStaleReference as exc:
-                # Managed adapters validate their durable locator before the
-                # effect. A missing same-document element is a known stale
-                # precondition, not an uncertain click/fill outcome.
                 self.store.transition_operation(
                     operation.operation_id, "failed", diagnostic=str(exc)
                 )
@@ -1653,8 +1631,6 @@ class BrowserFabric:
                 pass
 
     async def refresh_downloads(self, session_id: str) -> None:
-        # Reading history must not launch/reopen a browser. A live native guest
-        # can finish downloading after its initiating action has returned.
         adapter = self._adapters.get(session_id)
         if adapter is None:
             return
@@ -1692,8 +1668,6 @@ class BrowserFabric:
                     owner_id = str(progress.get("operation_id") or "")
                     if operation_id and owner_id != operation_id:
                         continue
-                    # Native progress belongs to the operation that initiated
-                    # it, even when another chat later inspects this guest.
                     if not owner_id.startswith("browserop_"):
                         continue
                     try:
@@ -1780,7 +1754,6 @@ class BrowserFabric:
             cancellation = None
             if adapter is not None:
                 if session.kind == "embedded" and session.scope.chat_id:
-                    # Explicit chat/session deletion closes only that owner's tabs.
                     for live in await adapter.targets():
                         await adapter.close_page(live.backend_target_id)
                 cancellation = await self._close_adapter_owner(session_id, adapter)
@@ -1851,9 +1824,6 @@ class BrowserFabric:
             raise cancellation
 
     def startup(self) -> dict[str, Any]:
-        # Live objects cannot survive a process restart. Preserve durable rows
-        # and mark interrupted traces; sessions recover lazily with a bumped
-        # generation when first reacquired.
         operations = self.store.reconcile_interrupted_operations()
         interrupted_traces = self.store.reconcile_recording_traces()
         return {

@@ -43,7 +43,6 @@ def log_snapshot_event(event: str, **fields: Any) -> None:
 
         record_trace_event(f"snapshot:{event}", **fields)
     except Exception:
-        # Snapshot diagnostics are evidence only, never persistence control.
         pass
     try:
         from observability.operational_log import mirror_snapshot
@@ -102,7 +101,6 @@ def prior_incomplete_run_for_thread(
             f"durable snapshot lookup failed for {thread_id}: {e}"
         ) from e
     if not prior or not is_incomplete_run_state(prior):
-        # Common path (fresh automation / clean thread) — stay quiet.
         return None
     prior, contract_error = validate_checkpoint_contract(
         prior,
@@ -180,7 +178,6 @@ def validate_run_state_for_resume(
     if saved_model and cur_model and saved_model != cur_model:
         return None, f"model changed ({saved_model!r} -> {cur_model!r})"
     saved_capabilities = session_capabilities_from_run_state(state)
-    # Normalize in memory only. Existing checkpoint blobs remain untouched.
     state["session_capabilities"] = saved_capabilities
     if current_session_capabilities is not None:
         current_capabilities = session_capabilities(current_session_capabilities)
@@ -586,8 +583,6 @@ def load_main_chat_follow_up_state(
         )
         if state is None:
             return None, contract_error or "invalid interrupted context"
-        # Validate an unmatched provider call now. The follow-up projection
-        # will replace it with a non-executed result, never replay the action.
         pending_tool_loop_from_run_state(state)
         log_snapshot_event(
             "follow_up_context_load_ok",
@@ -664,9 +659,6 @@ def mutation_elevation_blocked_by_threads(
             )
         if state is None or not is_incomplete_run_state(state):
             continue
-        # Explicitly settled stops cannot resume through the canonical chat
-        # entrypoint. Carrying their evidence into a fresh turn never executes
-        # the saved call, so it must not prevent a later authority change.
         if _settled_stop(state, last_run_receipt):
             continue
         try:

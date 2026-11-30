@@ -14,18 +14,11 @@ from assistant_turn import AssistantTurn, normalized_stop_reason
 from core_invariants import cancellation_is_requested
 from llm_stream_diagnostics import StreamDiagnostics
 
-# Machinery profiles use explicit budgets; worker turns inherit the bound
-# model route's reasoning setting rather than silently lowering its effort.
 PROFILES: dict[str, dict] = {
-    # Internal JSON the engine parses (planning, replanning, structured extracts).
     "internal_json":  {"reasoning_budget": 0, "temperature": 0.2, "max_tokens": 500,
                        "json_mode": True},
-    # Internal prose such as compression summaries.
     "internal_prose": {"reasoning_budget": 0, "temperature": 0.3, "max_tokens": 1024},
-    # Headless worker loop (subagents / automations). The pinned worker surface
-    # supplies one IPython action; the final reply is text.
     "agent_turn":     {"reasoning_budget": None, "max_tokens": 1024},
-    # VLM calls that must answer in machine-readable form (element grounding).
     "vision":         {"reasoning_budget": 0, "temperature": 0.1, "max_tokens": 700,
                        "json_mode": True},
 }
@@ -69,16 +62,9 @@ async def complete(router, messages: list, *, profile: str,
         "stream_diagnostics": diagnostics,
         "tool_call_sink": accum,
         "route": route,
-        # This is host machinery, not the chat's executable agent turn.  The
-        # host still qualifies the selected model route, but must not require
-        # the pinned IPython action schema on text-only summaries/classifiers.
         "internal_projection": True,
     }
     if require_complete:
-        # A one-off summary cannot extend/replace the durable chat's cache.
-        # Transport retries within router.stream keep this identity; a later
-        # summary attempt gets a new one. Automatic prefix caching may still
-        # share matching bytes, which is outside the harness's control.
         stream_args["prompt_cache_key"] = f"internal:{profile}:{uuid4().hex}"
     if getattr(router, "supports_provider_recovery", False) is True:
         stream_args["recovery_profile"] = profile

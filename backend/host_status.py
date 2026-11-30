@@ -25,7 +25,6 @@ def _web_search_status(h) -> dict:
         mgr = getattr(h, "searxng", None)
         if mgr is not None:
             try:
-                # Keep manager fields in sync with tools.json before snapshot.
                 searx = (h.tools_cfg.web_search or {}).get("searxng") or {}
                 if isinstance(searx, dict):
                     mgr.configure(searx)
@@ -156,8 +155,6 @@ def engine_status_msg(h) -> dict:
                          "anthropic", "openai", "openai-codex", "xai",
                          "nvidia", "gemini",
                      )},
-            # First-class subscription OAuth status (no token material).
-            # `xai` stays a bool for older UI; `xai_detail` is full non-secret status.
             "oauth": {
                 "xai": bool(h.router.oauth_status("xai").get("connected")),
                 "xai_detail": h.router.oauth_status("xai"),

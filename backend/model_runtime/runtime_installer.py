@@ -136,9 +136,6 @@ class RuntimeInstaller:
             max_concurrency=1,
         )
 
-    # ------------------------------------------------------------------
-    # Discovery / doctor
-    # ------------------------------------------------------------------
     def managed_env(self, runtime_id: str) -> str:
         return os.path.join(self.venvs_root, f"{runtime_id}-latest")
 
@@ -153,7 +150,6 @@ class RuntimeInstaller:
                 code, _ = _run_text([candidate, "-c", "import sys; raise SystemExit(0 if sys.version_info >= (3,10) else 1)"])
                 if code == 0:
                     return candidate
-        # Development venvs are acceptable targets; frozen executables are not.
         if not getattr(sys, "frozen", False) and os.path.isfile(sys.executable):
             return sys.executable
         return ""
@@ -165,8 +161,6 @@ class RuntimeInstaller:
         code, out = _run_text([wsl, "--list", "--quiet"], timeout=8.0)
         if code != 0:
             return []
-        # Windows PowerShell can surface UTF-16 NULs even when subprocess text
-        # decoding selected UTF-8. Removing them is safe for distro names.
         return [
             clean for clean in (_clean_distro(line.replace("\x00", "")) for line in out.splitlines())
             if clean
@@ -194,10 +188,6 @@ class RuntimeInstaller:
             "label": "VARIANT-1-managed llama.cpp",
             "detail": llama["binary"] or llama["runtime_root"],
             "available": bool(llama["supported"]),
-            # This row describes the managed installation only.  A live
-            # packaged fallback is projected by the separate bundled row and
-            # by local_runtime_status; it must not make this target pretend a
-            # managed build already exists.
             "installed": bool(llama["managed_installed"]),
             "manageable": bool(llama["supported"]),
             "recommended": True,
@@ -428,9 +418,6 @@ class RuntimeInstaller:
             running_binary=str(getattr(engine, "running_binary", "") or ""),
         )
 
-    # ------------------------------------------------------------------
-    # Jobs
-    # ------------------------------------------------------------------
     def jobs_snapshot(self) -> dict:
         if self._work is None:
             return {"type": "inference:install:jobs", "items": []}

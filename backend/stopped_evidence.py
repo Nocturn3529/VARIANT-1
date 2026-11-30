@@ -116,8 +116,6 @@ def reconcile_call(runtime, chat_id: str, run_id: str, action: dict) -> dict:
                            "visible_chars": len(visible), "truncated": len(text) > 12_000,
                            "recovered_cell_result": cell.result_ref}
         except (OSError, ValueError, KeyError, TypeError):
-            # A missing/corrupt result is evidence uncertainty, never evidence
-            # that the already-dispatched Python cell did not run.
             pass
     if outcome["status"] == "needs_reconciliation":
         refs = {"cells": [cell.execution_id for cell in cells[:8]],
@@ -180,8 +178,8 @@ def accept_stopped_evidence(runtime, chat_id: str, candidate) -> dict | None:
         marker = source.state.get("evidence_acceptance")
         if marker:
             if canonical_digest(existing) != marker.get("prior_projection_sha256"):
-                return None  # A later projection won; never replace it on retry.
-            accepted = source  # Recover a crash after derived snapshot, before pointer CAS.
+                return None
+            accepted = source
             covered = marker["canonical_coverage"]
         else:
             receipt = sessions.get_last_run_receipt(chat_id)
@@ -189,7 +187,7 @@ def accept_stopped_evidence(runtime, chat_id: str, candidate) -> dict | None:
                 return None
             covered = sessions.get_stopped_context_coverage(chat_id, source.run_id)
             if not covered:
-                return None  # Legacy Stop without coverage cannot replace a guessed prefix.
+                return None
             original = sessions.canonical_context(chat_id, head_node_id=covered["head_node_id"])
             if original.get("cursor") != covered:
                 return None

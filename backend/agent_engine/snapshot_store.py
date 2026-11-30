@@ -159,11 +159,7 @@ class SnapshotBoundaryCommitter:
         try:
             committed = await asyncio.shield(pending)
         except asyncio.CancelledError:
-            # ``to_thread``-backed SQLite work cannot be cancelled once it has
-            # started. Settle it and record the resulting cursor before the
-            # caller's cancellation propagates.
             committed = await pending
             self.cursor = committed
             raise
-        # Advance the fence only after the store confirms a successful commit.
         self.cursor = committed

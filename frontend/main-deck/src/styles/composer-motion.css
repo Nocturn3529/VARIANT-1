@@ -1,4 +1,3 @@
-/* Small SVG/CSS surfaces: no canvas, render loop, or permanent idle animation. */
 .composer-mic-glyph { display: grid; place-items: center; width: 24px; height: 24px; pointer-events: none; }
 .composer-mic-glyph svg { width: 24px; height: 24px; overflow: visible; }
 .mic-glyph__symbol, .mic-glyph__wave { transform-origin: 14px 14px; transition: opacity 150ms ease, transform 220ms ease; }

@@ -17,7 +17,6 @@ export function processStateLabel(process:ProcessSummary):string {
   return process.exitCode===null?process.state:`exited ${process.exitCode}`;
 }
 
-/** Keeps this chat's agent-started process list fresh while something is live. */
 export function useProcessRefresh(chatId:string,processes:readonly ProcessSummary[],connected:boolean):void {
   const live=processes.some(process=>!processFinished(process.state));
   useEffect(()=>{if(chatId && connected)refreshExecution(chatId);},[chatId,connected]);
@@ -28,7 +27,6 @@ export function useProcessRefresh(chatId:string,processes:readonly ProcessSummar
   },[chatId,connected,live]);
 }
 
-/** Streams one process's output only while its view is open. */
 function ProcessOutput({chatId,process,onBack}:{chatId:string;process:ProcessSummary;onBack:()=>void}) {
   const output=useTerminalState(chatId).processOutput;
   useEffect(()=>{

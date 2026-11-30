@@ -4,7 +4,6 @@ import {activityStatusLabel, normalizeActivityStatus, stepFailed} from "./activi
 import {traceActionLabel} from "./traceLabels";
 import {Icon} from "../ui/Icon";
 
-/** Only results observed for this assistant message belong in its end-of-run summary. */
 export function RunResults({steps}: {steps: readonly ChatTurnStep[]}) {
   const [open, setOpen] = useState(false);
   const results = useMemo(() => steps.filter(step => {

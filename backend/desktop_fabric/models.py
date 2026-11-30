@@ -276,8 +276,6 @@ class DesktopObservation:
 
     def require_scope(self, scope: Any) -> None:
         requested = coerce_work_scope(scope)
-        # Views remain reusable across turns/goal steps in their own chat.
-        # Legacy unowned observations cannot become evidence for a chat.
         if self.scope.chat_id != requested.chat_id:
             raise DesktopScopeMismatch("desktop observation belongs to a different chat")
 

@@ -25,9 +25,6 @@ class CuaToolError(CuaDriverError):
     """The driver explicitly rejected this JSON-RPC request."""
 
 
-# The driver is a third-party binary: it gets only what it needs to find the
-# desktop session and its own files, never VARIANT-1's provider keys or other
-# secrets from the backend environment.
 _DRIVER_ENV_KEYS = frozenset({
     "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
@@ -68,7 +65,6 @@ def bundled_cua_driver_path() -> str | None:
 
     root = os.path.join(APP_ROOT, "bin", "cua-driver")
     if sys.platform == "darwin":
-        # macOS ships trycua's signed app bundle, never a bare binary.
         candidate = os.path.join(root, "CuaDriver.app", "Contents", "MacOS", "cua-driver")
     else:
         candidate = os.path.join(root, "cua-driver.exe" if os.name == "nt" else "cua-driver")
@@ -82,7 +78,6 @@ def pinned_cua_driver_version(binary: str) -> str:
 
     path = os.path.abspath(binary)
     bundle, marker, _ = path.partition(os.path.join(".app", "Contents", "MacOS", ""))
-    # Inside CuaDriver.app the stamp sits next to the bundle.
     directory = os.path.dirname(bundle + ".app") if marker else os.path.dirname(path)
     stamp = os.path.join(directory, "VERSION")
     try:
@@ -252,8 +247,6 @@ class CuaDriverClient:
         process = self._process
         if process is None or process.stdin is None or self._closed or self._broken.is_set():
             raise CuaDriverError("cua-driver is not running")
-        # MCP stdio is one JSON-RPC message per line. Content-Length framing
-        # is not a message, so cua-driver 0.28 never answers it.
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         try:
             process.stdin.write(body + b"\n")
@@ -289,7 +282,6 @@ class CuaDriverClient:
         except (OSError, ValueError, RecursionError):
             pass
         finally:
-            # Publish sticky generation health before waking the in-flight request.
             broken.set()
             messages.put(None)
             stream.close()

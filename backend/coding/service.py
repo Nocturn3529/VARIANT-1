@@ -262,8 +262,6 @@ class CodingRuntime:
                 )
                 worktrees += 1
             except Exception:
-                # Dirty/conflicted worktrees are user evidence. Hard chat
-                # deletion cancels their workers but never destroys that data.
                 continue
         return {"checks_cancelled": checks, "worktrees_retired": worktrees}
 

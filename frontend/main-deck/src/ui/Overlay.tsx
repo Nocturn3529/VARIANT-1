@@ -1,7 +1,6 @@
 import {Icon} from "./Icon";
 import {useLayoutEffect, useRef, type KeyboardEvent, type ReactNode} from "react";
 
-/** Keep Tab within the app dialog instead of allowing Chromium chrome to take focus. */
 export function trapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
   if (event.key !== "Tab" || event.defaultPrevented) return;
   const dialog = event.currentTarget;
@@ -20,7 +19,6 @@ export function trapDialogFocus(event: KeyboardEvent<HTMLDialogElement>) {
   }
 }
 
-/** Native modal focus and stacking, including above detached chat panes. */
 export function Overlay({children, onClose, labelledBy, className = "", open = true, closeOnSurfaceClick = false}: {
   children: ReactNode;
   onClose: () => void;

@@ -114,8 +114,6 @@ def main_tool_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         else:
             ports.progressive_disclose(
                 executed_actions, live.engaged_groups, live.disclosed, messages)
-            # A terminating batch is a would-stop boundary, so steering still
-            # wins but a queued follow-up may also continue the same run.
             delivered = drain_active_input(
                 ports,
                 allow_follow_up=terminates,

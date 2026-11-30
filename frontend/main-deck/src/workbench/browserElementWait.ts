@@ -14,8 +14,6 @@ export async function waitForBrowserElement(
       || typeof timeout_ms !== "number" || !Number.isInteger(timeout_ms) || timeout_ms < 0 || timeout_ms > 20000) {
     throw new BrowserCommandError("INVALID_WAIT_ARGUMENT", "Invalid element wait state or timeout", "wait");
   }
-  // A navigation can destroy the old execution context before Electron resolves
-  // its promise. Release the request on the existing document/guest fence.
   const lifetime = new AbortController();
   const changed = () => { try { validate(); } catch (error) { lifetime.abort(error); } };
   const events = ["did-start-navigation", "destroyed", "render-process-gone"];

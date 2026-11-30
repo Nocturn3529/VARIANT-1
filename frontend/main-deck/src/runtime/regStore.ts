@@ -1,7 +1,3 @@
-/**
- * Compact Main Deck module registration for stores that only need:
- * setContext + connection + ingest (+ optional enter/settings refresh).
- */
 import type { DeckRuntimeModule } from "./DeckRuntime";
 import type { RuntimeContext } from "../types";
 import type { WsMessage } from "../protocol";
@@ -11,9 +7,7 @@ export type StoreRegHooks = {
   setContext: (ctx: RuntimeContext) => void;
   setConnection: (status: BackendConnectionState) => void;
   ingest: (message: Record<string, unknown>) => void;
-  /** Destination view id that should trigger refresh on enter (e.g. "memory"). */
   enterView?: string;
-  /** Settings categories that should trigger refresh (e.g. "skills"). */
   settingsCategory?: string | readonly string[];
   onEnter?: () => void;
   onSettings?: () => void;
@@ -24,7 +18,6 @@ export type StoreRegHooks = {
     text: string,
     state: "ready" | "working" | "idle" | "offline",
   ) => void;
-  /** Extra connection / handle behavior beyond setContext + setConnection/ingest. */
   onConnection?: (ctx: RuntimeContext, status: BackendConnectionState) => void;
   onHandle?: (ctx: RuntimeContext, message: WsMessage) => void;
 };
@@ -33,10 +26,6 @@ function online(ctx: RuntimeContext) {
   return !!ctx.isOpen?.();
 }
 
-/**
- * Build a DeckRuntimeModule that wires a typical store.
- * Callers still pass `id` and `messageTypes` when registering.
- */
 export function storeModuleHooks(hooks: StoreRegHooks): Omit<DeckRuntimeModule, "id" | "messageTypes"> {
   const {
     setContext,

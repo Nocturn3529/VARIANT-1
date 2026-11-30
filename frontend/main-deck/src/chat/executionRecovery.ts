@@ -1,4 +1,3 @@
-/** Read-only reconciliation for missed stream/result frames. */
 import {cachedChatStates,getChatContext,getChatState,getDisplayedChatState,notifyChat,patchChatState,sendChat,turnApi,withCachedChatState} from "./stateCore";
 import {parseInputQueueSnapshot} from "../protocol/chatQueue";
 import {applyInputQueue} from "./inputQueue";
@@ -8,14 +7,11 @@ import {confirmInitialAdmission,rejectOptimisticTurn} from "./composer";
 const pending = new Map<string,{requestId:string;runId:string;admissionId:string;sentAt:number}>();
 let timer:ReturnType<typeof setInterval>|null=null;
 
-/** Only the admission lookup or an exact terminal receipt can retire the optimistic submission. */
 export function reconcileInitialSubmission(status:unknown, runId:string, admissionId:string, delivery:unknown="initial"):void {
   const state=getChatState(), initial=state.initialSubmission, id=state.sessionId;
   if(!id || !initial)return;
   if(status==="admitted" && admissionId) {
     if(!runId) {
-      // Reservation precedes run binding. Keep its ticket until the start,
-      // a later lookup with both IDs, or an explicit terminal outcome.
       patchChatState({initialSubmission:{...initial,uncertain:true,checkFailed:false,readId:undefined}});
       return;
     }
@@ -23,7 +19,6 @@ export function reconcileInitialSubmission(status:unknown, runId:string, admissi
     turnApi().bind(admissionId,runId);
     confirmInitialAdmission();
     if(delivery==="steer" || delivery==="follow_up") {
-      // A concurrent turn accepted this submission at an input boundary.
       patchChatState({activeTurnId:null,messages:getChatState().messages.filter(row=>row.optimisticTurnId!==initial.id)});
     }
     patchChatState({turnActive:true,streaming:true});
@@ -92,11 +87,9 @@ export function executionConnection(connected:boolean): void {
   if(!connected)return;
   refreshExecutionStates();
   timer=setInterval(refreshExecutionStates,5_000);
-  // Node-based UI regressions must not be kept alive by a browser poll.
   (timer as unknown as {unref?:()=>void}).unref?.();
 }
 
-/** A terminal run is not proof that every tool succeeded. */
 export function settleMissedTurn(status:string): void {
   const state=getChatState();
   patchChatState({turnSteps:state.turnSteps.map(step=>step.status==="running" ? {
@@ -163,8 +156,6 @@ export function ingestExecutionState(message:Record<string,unknown>): void {
       turnApi().begin({sessionId:id,admissionId:nextAdmission,runId:nextRun});
       patchChatState({turnActive:true});
     }
-    // A snapshot provides the exact committed reply, rather than fabricating
-    // a successful completion from the partial stream cached by the UI.
     sendChat({type:"chat:session:get",id});
   });
 }

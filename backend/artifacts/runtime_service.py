@@ -565,8 +565,6 @@ class ArtifactRuntime:
                 validations.append(validation.to_dict())
                 valid = valid and validation.status in {"passed", "warning"}
         if require_valid and not valid:
-            # The failure manifest is durable evidence, but no public alias may
-            # move until the require-valid precondition has succeeded.
             artifact = self.repository.require_artifact(artifact_id)
             rejected_manifest = {
                 "schema": "variant1.artifact-publication.v1",

@@ -593,7 +593,6 @@ class ManagedPlaywrightAdapter(BrowserAdapter):
             await self.close()
             if isinstance(exc, BrowserUnavailable):
                 raise
-            # Connection errors can contain a signed remote endpoint.
             raise BrowserUnavailable(f"Browser connection failed: {connection_error_detail(exc)}") from exc
 
         pages = list(getattr(self._context, "pages", ()) or ())
@@ -604,7 +603,6 @@ class ManagedPlaywrightAdapter(BrowserAdapter):
         unclaimed = list(pages)
         markers = {id(page): await self._page_marker(page) for page in pages}
 
-        # First recover the explicit marker stored in that top-level tab.
         for record in wanted:
             matches = [
                 page for page in unclaimed
@@ -615,8 +613,6 @@ class ManagedPlaywrightAdapter(BrowserAdapter):
                 self._pages[record.backend_target_id] = page
                 unclaimed.remove(page)
 
-        # Old sessions predate markers. Use URL only when it is unique; an
-        # ambiguous pair must never be rebound by list position.
         for record in wanted:
             if record.backend_target_id in self._pages:
                 continue
@@ -631,7 +627,6 @@ class ManagedPlaywrightAdapter(BrowserAdapter):
                 self._pages[record.backend_target_id] = page
                 unclaimed.remove(page)
 
-        # Recreate any durable page that still has no unambiguous live owner.
         for record in wanted:
             if record.backend_target_id in self._pages:
                 continue
@@ -1088,13 +1083,10 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         return dict(nested) if isinstance(nested, Mapping) else dict(result)
 
     async def _call(self, action: str, **params: Any) -> dict[str, Any]:
-        # The run lets the Deck tie tabs it opens to that run (D1 cleanup).
         try:
             from run_context import current_run_context
 
             context = current_run_context()
-            # Tabs belong to the admitted attempt's run, the id run-end
-            # cleanup and active_runs use; Resume keeps an older graph run id.
             metadata = getattr(context, "metadata", None) or {}
             run_id = str(metadata.get("admission_run_id") or getattr(context, "run_id", "") or "")
         except Exception:
@@ -1135,8 +1127,6 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         return dict(result)
 
     async def launch(self, targets: Sequence[TargetRecord]) -> tuple[AdapterTarget, ...]:
-        # The renderer's owned tab inventory survives guest remounts independently
-        # of this Python adapter. Adopt it before considering durable restore IDs.
         live = await self.targets()
         if live:
             return live
@@ -1338,8 +1328,6 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
             if committed:
                 await self._call("ack_downloads", tab_id=backend_target_id,
                                  download_ids=[download_id])
-        # Completion and progress are separate native projections. A download
-        # can be active after the initiating browser action has returned.
         progress = await self._call("downloads", tab_id=backend_target_id)
         self._download_progress[backend_target_id] = [
             {key: row[key] for key in (
@@ -1452,8 +1440,6 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         )
 
     async def close(self) -> None:
-        # The workbench owns visible browser tabs. Releasing a Fabric lease
-        # must not close pages the user may still be inspecting.
         self._target_ids.clear()
         self._states.clear()
         self._active_id = ""

@@ -208,7 +208,6 @@ class WorktreeManager:
             selected_branch = f"variant1/{_slug(purpose or resolved_scope.goal_id)}-{worktree_id[-8:]}"
 
         with repository_mutation_lock(repository_id):
-            # Re-observe mutable refs only while holding the repository mutation lock.
             base_oid = self.git.resolve(repo.root, selected_base)
             live_head = self.git.resolve(repo.root, "HEAD", allow_missing=True)
             if expected_head_oid and live_head != str(expected_head_oid):
@@ -488,8 +487,6 @@ class WorktreeManager:
                 operation = resumed_operation
                 retiring = record
             try:
-                # Git owns deletion.  There is deliberately no --force and no
-                # recursive filesystem fallback.
                 self.git.run(
                     repo.root,
                     ["worktree", "remove", "--", root],
@@ -524,8 +521,6 @@ class WorktreeManager:
                     after_oid=head_oid,
                     result={"worktree_id": worktree_id}, diagnostic=str(exc)[:4000],
                 )
-                # Keep `retiring` and the exact path so startup reconciliation
-                # can distinguish applied from unapplied removal.
                 raise
 
     def reconcile(self, repository_id: str) -> tuple[WorktreeRecord, ...]:

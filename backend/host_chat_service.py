@@ -97,8 +97,6 @@ def launch_reserved_chat_turn(
             try:
                 settle_unstarted_ticket("cancelled_before_start")
             finally:
-                # Composer Stop/disconnect own a terminal writer fence. Inventory
-                # Stop has no such finalizer if the coroutine never entered.
                 if registry.active_admission(chat_id) == runtime_admission_id and registry.accepts_inputs(chat_id):
                     if session.active.runtime_admission_id == runtime_admission_id and turn_seq == session.latest_turn_seq:
                         session.busy = False
@@ -345,8 +343,5 @@ class ChatService:
             "chat_id": chat_id,
             "ticket_id": str(claimed.get("id") or ""),
             "admission_id": admission_id,
-            # Internal chaining receipt. This is never sent over a provider or
-            # renderer wire; the peer service awaits the canonical turn before
-            # deciding whether another durable peer ticket can run.
             "_task": task,
         }

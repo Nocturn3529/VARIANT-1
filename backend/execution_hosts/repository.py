@@ -625,8 +625,6 @@ class ExecutionRepository:
                     (clean,),
                 ).fetchall()
             )
-        # A failed reconcile kill remains an owner while that exact PID
-        # generation still exists. Once it disappears, worktree GC may proceed.
         for pid, started_at in ambiguous:
             observation = _probe_pid(pid, started_at)
             if observation.get("exists") and observation.get("identity_matches"):
@@ -882,8 +880,6 @@ class ExecutionRepository:
         self, conn: sqlite3.Connection, entity_kind: str, entity_id: str,
         table: str, key: str, *, live_bytes: int,
     ) -> None:
-        # Entity cursors are contiguous and updated in this transaction. Avoid
-        # scanning every retained frame for every short TUI output write.
         total = live_bytes
         if total <= self.live_spool_bytes:
             return
@@ -951,8 +947,6 @@ class ExecutionRepository:
         frame_limit = max(1, min(int(max_frames), 1000))
         table, key = self._entity_table(entity_kind)
         with self._read() as conn:
-            # A writer can move chunks to the archive between SELECTs. Read
-            # cursor, archived segments and live frames from one WAL snapshot.
             conn.execute("BEGIN")
             owner_row = conn.execute(
                 f"SELECT output_cursor FROM {table} WHERE {key}=?", (entity_id,)
@@ -1124,9 +1118,6 @@ class ExecutionRepository:
         result = {"terminals": [], "processes": []}
         probe = pid_probe or _probe_pid
         terminate = pid_terminator or _terminate_pid_tree
-        # Public list APIs are intentionally capped for UI callers. Recovery
-        # must scan every stale active owner, including records older than the
-        # newest 1000, before any PID can be treated as fenced.
         with self._read() as conn:
             terminal_rows = conn.execute(
                 "SELECT * FROM execution_terminal WHERE state IN ("

@@ -147,10 +147,6 @@ class WorkflowService:
                 )
             raise asyncio.CancelledError
         if status == "truncated":
-            # Tool effects may already have committed before the model ran out
-            # of output. Do not replay the whole automation as an ordinary
-            # transient failure; preserve the partial result as unknown-effect
-            # evidence for explicit reconciliation.
             raise UnknownJobEffect(detail)
         if status not in {"completed", "ok", "skipped"}:
             raise RuntimeError(detail)

@@ -179,8 +179,6 @@ class SpeechService:
         if identity:
             delivered[identity] = None
             if len(delivered) > 32:
-                # Keep the most recent terminal identity through a racing
-                # cancellation. set.pop() could discard the just-added ID.
                 delivered.pop(next(iter(delivered)))
         payload = {
             "type": "transcript",

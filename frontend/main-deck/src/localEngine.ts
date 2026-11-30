@@ -1,15 +1,9 @@
-/**
- * The llama.cpp engine is downloaded in-app, never shipped with the installer.
- * Chat surfaces use this to prompt for it when a local model is chosen.
- */
 import {navigateTo, selectSettingsCategory} from "./state/appStore";
 import {usePlatformState} from "./store";
 import type {InferencePlatform, InstallJob} from "./types";
 
 export type LocalEngine = Readonly<{
-  /** The platform supports local models but no engine is installed yet. */
   missing: boolean;
-  /** Install progress while an engine download runs. */
   installing: number | null;
 }>;
 

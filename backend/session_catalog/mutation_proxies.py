@@ -78,8 +78,6 @@ def build_proxy_contracts(
                 or binding.get("effect_class")
                 or "external_side_effect"
             ),
-            # Positional calls in the worker bind in the declared order,
-            # exactly as the kernel proxy does.
             "parameters": declared_parameter_order(
                 contract_params,
                 str(signature or binding.get("signature") or ""),
@@ -171,8 +169,6 @@ def build_proxy_contracts(
                     signature=str(method.get("signature") or ""),
                 )
 
-    # Activated session tools are finite slot versions, not a growing
-    # script list. They can be composed by later session mutations.
     for descriptor in overlays:
         same_slot = str(descriptor.get("slot_id") or "") == str(
             exclude_slot_id or ""
@@ -212,10 +208,6 @@ def build_proxy_contracts(
                 effect_class=str(descriptor.get("effect_class") or ""),
             )
 
-    # Remote handles remain host-owned and opaque inside the disposable
-    # mutation worker.  Give the worker one private broker route so a
-    # handle returned by any normal proxy can dispatch its declared
-    # methods without exposing connector credentials or live leases.
     if hidden_dispatch is not None:
         add(
             MUTATION_REMOTE_HANDLE_PROXY,

@@ -162,8 +162,6 @@ export function applyWorkbenchPreset(id: string): boolean {
   if(layout)layout=withLivePanes(layout,owner,id==="focus");
   if (!layout) return false;
   dockAllNativeWindows();
-  // Bare keys hide legacy placeholders. Explicit built-in presets reveal their
-  // current-chat tools; saved user visibility is remapped to owned IDs instead.
   replace({layout: structuredClone(layout), floating: {}, hidden: saved?.hidden ? {...presetHidden(saved.hidden, owner),[PANE.workspace]:false} : {[PANE.files]:true,[PANE.review]:true,[PANE.terminal]:true}});
   for (const placement of saved?.windows || []) {
     const isPane = placement.id.startsWith("pane:");
@@ -197,7 +195,7 @@ export function deleteWorkbenchPreset(id: string): void {
   const presets = userPresets();
   if (!presets[id]) return;
   delete presets[id];
-  try { window.localStorage?.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch { /* optional */ }
+  try { window.localStorage?.setItem(PRESETS_KEY, JSON.stringify(presets)); } catch {  }
 }
 
 function readLayout(): LayoutNode {
@@ -205,7 +203,6 @@ function readLayout(): LayoutNode {
     const value: unknown = JSON.parse(window.localStorage?.getItem(LAYOUT_KEY) || "null");
     if (isLayoutNode(value) && allPaneIds(value).includes(PANE.workspace)) { restoredLayout = true; return value; }
   } catch {
-    // Fall back to the tested default when persisted layout is unavailable.
   }
   return defaultLayout();
 }
@@ -218,7 +215,6 @@ function readHidden(): Record<string, boolean> {
       return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => key !== PANE.workspace).map(([key, hidden]) => [key, !!hidden]));
     }
   } catch {
-    // Storage is optional.
   }
   return {review: true,files:true,terminal:true};
 }
@@ -260,7 +256,6 @@ function persist(state: WorkbenchState): void {
     window.localStorage?.setItem(HIDDEN_KEY, JSON.stringify(state.hidden));
     window.localStorage?.setItem(CLOSED_KEY, JSON.stringify(state.lastClosed));
   } catch {
-    // Workbench remains usable when storage is unavailable.
   }
 }
 
@@ -298,8 +293,6 @@ export function detachWorkbenchPane(paneId: string): void {
   const rect = element?.getBoundingClientRect();
   const host = document.querySelector<HTMLElement>(".workbench")?.getBoundingClientRect();
   if (!rect || !host) return;
-  // A browser stacked with Chat still detaches through the shared native host.
-  // Split that tab into its own group before opening the host; Chat stays docked.
   if (groupValue.panes.includes(PANE.workspace) || groupValue.panes.includes(PANE.history) || groupValue.panes.some(id=>id.startsWith("chatview:"))) {
     if (!window.variant1Deck?.supportsNativeWindows) return;
     const layout = movePane(state.layout, paneId, {groupId: groupValue.id, position: "right"});
@@ -366,9 +359,6 @@ export function isWorkbenchPaneVisible(
   paneId=chatPaneId(paneId);
   const groupValue = findGroupOfPane(state.layout, paneId);
   if (groupValue && hasNativeWindow(nativePaneKey(groupValue.id))) return !state.hidden[paneId] && groupValue.active === paneId;
-  // The right-panel toggle hides a chat's panes as a set without changing
-  // their own flags. Such a pane is off screen, so its button must reveal it
-  // on the first press rather than "hide" it.
   const owner = paneOwner(paneId) || (paneId.startsWith("preview:") ? getPreviewState().tabs.find(tab => `preview:${tab.id}` === paneId)?.ownerChatId || "" : "");
   if (owner && state.hidden[`right:${owner}`]) return false;
   if (paneUsesDrawer(paneId, state)) return state.overlayPaneId === paneId;
@@ -445,17 +435,11 @@ function previewStackAnchor(tabId: string): string | undefined {
   return tab.target.kind === "directory" && findGroupOfPane(layout,files) ? files : anchor ? `preview:${anchor.id}` : undefined;
 }
 
-/** UI-created and host-created previews must use the same insertion policy. */
 export function revealPreviewPane(tabId: string): void {
   if (!getPreviewState().tabs.some(item => item.id === tabId)) return;
   revealPane(`preview:${tabId}`, "right", previewStackAnchor(tabId));
 }
 
-/**
- * The agent's own tabs join the layout hidden: the page loads and stays
- * mounted (browser panes are keep-alive) without replacing what the user is
- * looking at or focusing the window.
- */
 export function placePreviewPaneInBackground(tabId: string): void {
   if (!getPreviewState().tabs.some(item => item.id === tabId)) return;
   const paneId = `preview:${tabId}`;
@@ -465,7 +449,6 @@ export function placePreviewPaneInBackground(tabId: string): void {
   const group = stack ? findGroupOfPane(state.layout, stack) : null;
   const anchor = group ? {groupId: group.id, position: "center" as const} : insertionAnchor(state.layout, "right");
   const layout = insertAtGroup(state.layout, anchor.groupId, paneId, anchor.position) || state.layout;
-  // Inserting makes the pane its group's active one; keep the previous choice.
   const inserted = findGroupOfPane(layout, paneId);
   const previous = group?.active && group.active !== paneId ? group.active : "";
   replace({layout: inserted && previous ? setActivePane(layout, inserted.id, previous) : layout, hidden: {...state.hidden, [paneId]: true}});
@@ -625,7 +608,6 @@ export function resetWorkbenchLayout(): void {
   replace({
     floating: {},
     layout: withLivePanes(layout,owner),
-    // Match Default preset: hide obsolete bare panes, not the mapped tools.
     hidden: {files:true,review:true,terminal:true},
     activeGroupId: "group-workspace",
     hoveredGroupId: "",
@@ -635,29 +617,11 @@ export function resetWorkbenchLayout(): void {
 }
 
 
-/**
- * Adopt `owner` for any side pane the layout still names with a bare id.
- *
- * defaultLayout() writes "files"/"review"/"terminal", but pane descriptors are
- * registered per chat as chatPaneId(...) -> "owned:<kind>:<sessionId>", and both
- * revealPane and togglePane normalise their argument the same way. A layout
- * holding bare ids therefore matches no descriptor: GroupView filters with
- * `descriptors.has(id) && !hidden[id]`, so trackFor drops the whole right-hand
- * region and Files, Review, the browser view, and the terminal can never be
- * opened. keyboardPanes already treats a bare side pane as a legacy placeholder
- * shown only while no chat is displayed, so mapping once a chat exists is the
- * intended behaviour rather than a workaround.
- *
- * Idempotent: after mapping no bare side-pane id remains, so repeat calls return
- * early. Safe to run on every displayed-session change.
- */
 export function adoptWorkbenchOwner(owner: string): void {
   if (!owner) return;
   const current = store.getState().layout;
   const stale = allPaneIds(current).some(id => id === PANE.files || id === PANE.review || id === PANE.terminal);
   if (!stale) return;
-  // mapPresetLayout drops preview:/chatview: panes by design, so withLivePanes
-  // has to put them back -- the same pairing resetWorkbenchLayout uses.
   const mapped = normalize(mapPresetLayout(current, owner));
   if (!mapped) return;
   let hidden = store.getState().hidden;
@@ -670,7 +634,6 @@ export function adoptWorkbenchOwner(owner: string): void {
   replace({ layout: withLivePanes(mapped, owner), hidden }, true);
 }
 
-/** Reveal the first selected project without overriding an operator's layout choice. */
 export function revealInitialProjectPane(owner: string): boolean {
   if (!owner || automaticEmptyChat !== owner) return false;
   automaticEmptyChat = null;

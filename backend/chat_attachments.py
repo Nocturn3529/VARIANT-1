@@ -14,8 +14,7 @@ import os
 import re
 import tempfile
 
-# User-attached files on the chat WebSocket message (Main Deck composer).
-_MAX_ATTACH_IMAGE_B64 = 8_000_000   # ~6 MB decoded per frontend image
+_MAX_ATTACH_IMAGE_B64 = 8_000_000
 _MAX_ATTACH_TEXT_BODY_CHARS = 100_000
 MAX_ATTACH_TEXT_TOTAL_CHARS = 100_000
 _MAX_ATTACH_TEXT_TOTAL_CHARS = MAX_ATTACH_TEXT_TOTAL_CHARS
@@ -52,8 +51,6 @@ def normalize_image_b64(raw) -> str:
         return ""
     if s.lower().startswith("data:") and "," in s:
         s = s.split(",", 1)[1].strip()
-    # Browser encoders are whitespace-free. Accept harmless whitespace from
-    # legacy clients, then validate the actual alphabet and padding strictly.
     s = "".join(s.split())
     if not s or len(s) > _MAX_ATTACH_IMAGE_B64:
         return ""
@@ -116,8 +113,6 @@ def _encode_model_image(img, *, prefer_lossless: bool, max_edge: int) -> tuple[b
             data = buf.getvalue()
             if len(data) <= _IMAGE_OUTPUT_BYTES:
                 return data, "image/png"
-        # Very noisy screenshots can exceed the wire budget after a lossless
-        # resize. A high-quality JPEG is the bounded final fallback.
         fitted = _fit_image(img, min(max_edge, 1_600))
     rgb = _flatten_rgb(fitted)
     for quality in (92, 86, 78):
@@ -160,8 +155,6 @@ def prepare_image_observations(
         from PIL import Image, ImageOps, UnidentifiedImageError
 
         with Image.open(io.BytesIO(raw)) as opened:
-            # Header dimensions are available before pixel decode, so enforce
-            # VARIANT-1's stricter cap before ``load`` allocates the raster.
             width, height = opened.size
             if (
                 width < 1 or height < 1
@@ -280,9 +273,6 @@ def _load_path_attachment(
         or str(declared_mime or "").lower().startswith("image/")
         or ext in _IMAGE_EXTS
     )
-    # Unknown/extensionless files may still be camera or clipboard images.
-    # Pillow performs bounded header validation; ordinary known text files skip
-    # the probe entirely.
     probe_image = image_hint or (ext not in _TEXT_EXTS and size <= _MAX_PATH_IMAGE_BYTES)
     if image_hint and size > _MAX_PATH_IMAGE_BYTES:
         return PathAttachmentLoad(
@@ -315,11 +305,6 @@ def _load_path_attachment(
                     False, "image", name,
                 )
     if ext in _TEXT_EXTS or size <= _MAX_PATH_TEXT_BYTES:
-        # A path-backed file remains available through read_file/grep, so a
-        # large body must not consume the entire first model request.  Keep
-        # small convenience attachments inline and project larger ones as a
-        # retrievable reference.  Pathless uploads cannot use this policy and
-        # are instead caught by the final context-admission gate.
         if size > _MAX_PATH_TEXT_INLINE_BYTES:
             return PathAttachmentLoad((), (
                 f"\n\n[Attached file: {name} - path {path}; {size} bytes; "
@@ -446,8 +431,6 @@ def parse_chat_attachments(
             )
             continue
 
-        # Prefer server-side path load: no large base64 WebSocket copy and the
-        # backend owns format validation, orientation, and screenshot tiling.
         path_load: PathAttachmentLoad | None = None
         if path:
             path_load = _load_path_attachment(
@@ -482,14 +465,9 @@ def parse_chat_attachments(
             if path_load.ok:
                 if path_load.text:
                     text_parts.append(path_load.text)
-                # A successful path read/reference is authoritative. Never
-                # inline a renderer copy of the same file a second time.
                 continue
 
         if is_image and original_image_count < _MAX_USER_IMAGES:
-            # ``data`` is the sole pathless-image wire field. Disk-backed
-            # attachments use ``path``; the removed image/image_b64 aliases
-            # must not quietly keep a second frontend protocol alive.
             raw_bytes = _decode_image_b64(item.get("data") or "")
             prepared = prepare_image_observations(
                 raw_bytes,
@@ -555,12 +533,10 @@ def parse_chat_attachments(
     return images, text_suffix
 
 
-# Markers used when inlining attachments into the model prompt.
 _ATTACH_MARKER_RE = re.compile(
     r"\[Attached\s+(file|image|path):\s*([^\]\n]+?)(?:\s+[—-]\s+.*?)?\]",
     re.IGNORECASE,
 )
-# Split user text into composer part + optional inlined attachment dump.
 _ATTACH_SPLIT_RE = re.compile(
     r"\n\n\[Attached\s+(?:file|image|path):",
     re.IGNORECASE,
@@ -621,12 +597,10 @@ def display_user_message(
     Returns ``(display_text, attachment_labels)``. File bodies stay out of the
     transcript so drag-and-drop HTML/etc. does not explode the UI.
     """
-    # Peel any already-inlined model suffix off the composer field first.
     from tab_mentions import tab_mention_chips
 
     text, recovered = strip_inlined_attachments(composer_text)
     labels = attachment_labels_from_suffix(attach_suffix) or recovered
-    # A mentioned browser tab is a chip of its own, never message text.
     tabs = tab_mention_chips(attach_suffix)
     if text:
         return text, labels + tabs

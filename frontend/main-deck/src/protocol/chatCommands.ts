@@ -1,7 +1,3 @@
-/**
- * Outbound Chat WebSocket commands (composer / session / speech).
- * Other destinations keep using the open `WsCommand` envelope.
- */
 
 export type ChatWireAttachment = {
   name: string;
@@ -23,10 +19,8 @@ export type ChatSendCommand = {
   admission_id?: string;
   run_id?: string;
   delivery?: "steer" | "follow_up";
-  /** Stable client correlation id for active-turn input admission. */
   ticket_id?: string;
   attachments?: ChatWireAttachment[];
-  /** Browser tabs the user mentioned; each resolves only to that exact tab. */
   references?: ChatTabReference[];
   resume?: boolean;
 };

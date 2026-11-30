@@ -81,13 +81,9 @@ async def call_xai_responses(
     }
     public_summary = ResponsesSummary()
     if has_images:
-        # xAI documents image requests as non-storable. This also keeps image
-        # bytes out of provider-side conversational state.
         payload["store"] = False
     if instructions:
         payload["instructions"] = instructions
-    # Grok 4.5 Responses: reasoning.effort low|medium|high (default high at xAI;
-    # VARIANT-1 defaults to low for snappier agent loops).
     effort = project_reasoning_policy(
         router, profile, model, payload, reasoning_budget,
         effort_field="reasoning.effort", default_effort="low",
@@ -97,7 +93,6 @@ async def call_xai_responses(
     if rtools:
         payload["tools"] = rtools
         payload["tool_choice"] = "auto"
-    # json_mode is best-effort; Responses may ignore text.format on some models.
     if json_mode and not rtools:
         payload["text"] = {"format": {"type": "json_object"}}
     prepare_payload = getattr(router, "prepare_cloud_payload", None)
@@ -192,7 +187,6 @@ async def call_xai_responses(
                     if et.startswith("response.reasoning_summary_"):
                         continue
 
-                    # Text deltas
                     if "output_text.delta" in et or et.endswith("output_text.delta"):
                         delta = obj.get("delta")
                         if delta is None and isinstance(obj.get("text"), str):
@@ -214,7 +208,6 @@ async def call_xai_responses(
                             pass
                         continue
 
-                    # Completed output items (function calls)
                     if et == "response.output_item.done" or et.endswith("output_item.done"):
                         item = obj.get("item") or {}
                         if isinstance(item, dict) and str(item.get("type") or "") in (
@@ -224,7 +217,6 @@ async def call_xai_responses(
                                 fc_index += 1
                         continue
 
-                    # Some gateways embed function_call directly
                     if "function_call" in et and "delta" not in et:
                         item = obj.get("item") or obj
                         if isinstance(item, dict) and item.get("name"):
@@ -260,7 +252,6 @@ async def call_xai_responses(
                             )
                         break
 
-                    # Usage-only events
                     if isinstance(obj.get("usage"), dict):
                         usage = obj["usage"]
 
@@ -271,7 +262,6 @@ async def call_xai_responses(
                         status_code=503,
                     )
                 if not got_content and fc_index == 0:
-                    # Empty stream with 200 — surface softly
                     pass
 
         public_summary.publish(reasoning_sink)

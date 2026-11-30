@@ -59,8 +59,6 @@ def canonical_user_overlay(
     ):
         raise ValueError("invalid host-context extent revision")
     projected = [strip_recorded_host_context(row) for row in messages]
-    # A fully host-authored resume/state row becomes empty after extent removal
-    # and has no canonical user counterpart.
     projected = [
         row for row in projected
         if row.get("content") or row.get("tool_calls") or row.get("role") == "tool"

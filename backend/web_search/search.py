@@ -30,8 +30,6 @@ from urllib.parse import (
 
 import httpx
 
-# Public provider row: (title, url, snippet). Metadata stays internal so the
-# model-facing web_search schema and provider adapter remain small.
 Row = tuple[str, str, str]
 
 _UA = (
@@ -395,7 +393,6 @@ def resolve_engines(cfg: dict | None = None) -> list[str]:
         raise ValueError("unknown VARIANT-1 Search engine(s): " + ", ".join(unknown))
     if not names:
         raise ValueError("VARIANT-1 Search needs at least one configured engine")
-    # Stable dedupe without changing configured priority.
     return list(dict.fromkeys(names))
 
 
@@ -433,7 +430,6 @@ def _fuse_rows(
             record["best_rank"] = min(record["best_rank"], rank)
             if engine not in record["sources"]:
                 record["sources"].append(engine)
-            # Prefer a more informative snippet from corroborating engines.
             if len(_clip(snippet)) > len(record["snippet"]):
                 record["snippet"] = _clip(snippet)
 
@@ -607,9 +603,6 @@ def _cache_get(key: tuple) -> tuple[list[Row], dict[str, Any]] | None:
     out_meta = copy.deepcopy(metadata)
     out_meta["cache_hit"] = True
     out_meta["coalesced"] = False
-    # Report this lookup, not the latency/timestamp of the request that
-    # originally populated the cache. Engine health retains the live request
-    # timings separately.
     out_meta["last_latency_ms"] = 0
     out_meta["last_run_at"] = time.time()
     return list(rows), out_meta

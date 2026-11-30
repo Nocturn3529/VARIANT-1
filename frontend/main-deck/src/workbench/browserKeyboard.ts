@@ -1,7 +1,5 @@
 import {BrowserCommandError} from "./browserLifecycle";
 
-// Preserve Electron's existing accelerator vocabulary (v42 keyboard_util.cc).
-// Browser/Playwright arrow names are translated only at this native boundary.
 const namedKeys = new Map([
   "Alt", "AltGr", "Backspace", "CapsLock", "Cmd", "CmdOrCtrl", "Command", "CommandOrControl",
   "Control", "Ctrl", "Delete", "Down", "End", "Enter", "Esc", "Escape", "Home", "Insert", "Left",
@@ -21,7 +19,6 @@ const modifiers: Record<string, string> = {
   numlock:"numlock", left:"left", right:"right",
 };
 
-/** Validate before any host reveal, element focus, operation bind, or input. */
 export function browserKeyInput(value: unknown): {keyCode: string; modifiers: string[]} {
   const invalid = (detail: string): never => {
     throw new BrowserCommandError("UNSUPPORTED_BROWSER_KEY", `${detail}. Use a printable ASCII character, ArrowRight/Left/Up/Down, Home, End, Enter, Tab, or an Electron accelerator key; chords use modifiers such as Control+ArrowRight. Use fill for Unicode text.`, "keys");
@@ -29,7 +26,6 @@ export function browserKeyInput(value: unknown): {keyCode: string; modifiers: st
   if (typeof value !== "string" || !value || value.length > 500) return invalid("Keys must be a nonempty string of at most 500 characters");
   const parts = value.split("+");
   let key: string;
-  // A terminal '+' is itself a printable key: '+' or 'Control++'.
   if (value.endsWith("+") && (value === "+" || value.endsWith("++"))) {
     parts.pop(); parts.pop(); key = "+";
   } else {

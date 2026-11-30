@@ -1,8 +1,5 @@
 'use strict';
 
-/**
- * Overlay/settings JSON persistence for the Electron main process.
- */
 
 const path = require('path');
 const fs = require('fs');
@@ -51,8 +48,8 @@ function createSettingsStore({ configPath, log }) {
       if (typeof log === 'function') log('Failed to write settings: ' + err.message);
       throw err;
     } finally {
-      if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) { /* retain original failure */ } }
-      if (created) { try { fs.unlinkSync(temporary); } catch (_) { /* retain original failure */ } }
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {  } }
+      if (created) { try { fs.unlinkSync(temporary); } catch (_) {  } }
     }
   }
 

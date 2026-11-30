@@ -8,7 +8,6 @@ export function isDockedChat():boolean {
   return typeof window!=="undefined" && !!detachedChatId() && new URLSearchParams(window.location.search).get("docked")==="1";
 }
 
-/** A trusted same-origin chat iframe borrows only the main Deck's narrow bridge. */
 export function installDockedChatBridge():void {
   if(!isDockedChat() || window.parent===window || window.variant1Deck)return;
   try {
@@ -19,5 +18,5 @@ export function installDockedChatBridge():void {
       openDeckUpdates:()=>api.openDeckUpdates?.() || Promise.resolve({ok:false}),
       getPathForFile:file=>api.getPathForFile?.(file) || "",
       openExternal:url=>api.openExternal?.(url)};
-  } catch { /* A foreign frame never receives the desktop bridge. */ }
+  } catch {  }
 }

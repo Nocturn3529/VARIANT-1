@@ -45,8 +45,6 @@ def detect_image_media_type(data_b64: str) -> str:
     raw = str(data_b64 or "").strip()
     if not raw:
         return ""
-    # A short prefix is enough for every signature below.  Decode a complete
-    # multiple of four so a large screenshot is never copied unnecessarily.
     prefix = raw[:128]
     prefix += "=" * ((4 - len(prefix) % 4) % 4)
     try:
@@ -241,7 +239,6 @@ class MessageGraph:
             if result.name == "ipython" and result.truncated_before_execution
         }
         if refs:
-            # A signature on the first call can cover an entire parallel batch.
             for message in self.messages:
                 calls = [part for part in message.parts if isinstance(part, ToolCallPart)]
                 if any(call.provider_replay for call in calls):
@@ -371,8 +368,6 @@ def build_message_graph(
             elif content is None:
                 output = ""
             else:
-                # Tool results are provider-neutral strings at VARIANT-1's tool
-                # boundary.  Preserve structured results deterministically.
                 output = json.dumps(content, ensure_ascii=False, separators=(",", ":"))
             nodes.append(MessageNode(
                 id=node_id,
@@ -484,9 +479,6 @@ def build_message_graph(
             )
             nodes.insert(insert_at, image_node)
         else:
-            # A current-user observation belongs to the current user message.
-            # This is the only backwards scan allowed: the caller explicitly
-            # declared a user-origin image, rather than leaving adapters to guess.
             target = next(
                 (i for i in range(len(nodes) - 1, -1, -1)
                  if nodes[i].role == "user"),
@@ -518,8 +510,6 @@ def _wire_call_ids(graph: MessageGraph, provider: str) -> dict[str, str]:
                 candidate = str(gemini["id"])
         candidate = _clean_id(candidate, f"call_{ordinal}")
         if candidate in used:
-            # Signed Gemini calls must retain the exact provider id.  A duplicate
-            # signed id cannot be repaired without corrupting provider replay.
             gemini = call.provider_replay.get("gemini")
             if (
                 provider == "gemini"
@@ -745,9 +735,6 @@ def render_gemini_generate_content(
                 })
         if not parts:
             continue
-        # Consecutive user contents are one user turn on the Gemini wire.  Keep
-        # model contents separate because signed Gemini parts must retain their
-        # original response boundary.
         if role == "user" and out and out[-1].get("role") == "user":
             out[-1]["parts"].extend(parts)
         else:

@@ -86,7 +86,6 @@ import {
 } from "./workbenchStore";
 import {allPaneIds,findGroupOfPane, type DropPosition, type GroupNode, type LayoutNode, type SplitNode} from "./layoutModel";
 
-// The side panes are off the startup path; they load on first open.
 const FilesPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.FilesPanel})));
 const ReviewPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.ReviewPanel})));
 const PreviewPane = lazy(() => import("../deferred/destinations").then(module => ({default: module.PreviewPane})));
@@ -114,7 +113,6 @@ const AGENT_TAB_TITLE: Record<AgentTabState, string> = {
   handoff: "Kept for the next task",
 };
 
-/** Put a tab in the composer as an @ mention of its own chat. */
 function mentionInChat(tabId: string): void {
   const tab = workbenchBrowserTargets().find(row => row.id === tabId);
   if (!tab || !addBrowserReference({tabId, title: tab.title, url: tab.url}, tab.owner_chat_id)) return;
@@ -478,10 +476,6 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   const state = useWorkbenchState();
   const preview = usePreviewState();
   const knownProjects=useRef<Record<string,string>>({});
-  // The startup layout names its side panes with bare ids, while descriptors are
-  // registered per chat. Remap as soon as the owning chat is known, before the
-  // effect below looks for chatPaneId("files", chatId) -- otherwise the right-hand
-  // region never mounts and nothing in it can be opened. Idempotent.
   useEffect(()=>{ if(chatId)adoptWorkbenchOwner(chatId); },[chatId]);
   useEffect(()=>{
     const root=projects.projects[chatId]?.root;
@@ -606,16 +600,6 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     return rows;
   }, [api, preview.tabs, preview.pages, sessions.items, projects,chatViews,chatId]);
 
-  // Reflect the store's hidden map; do not restate its defaults here.
-  //
-  // This used to force `files:true, review:true, terminal:true` on every render.
-  // The store already owns that default for a fresh profile
-  // (workbenchStore seeds hidden with exactly those three when nothing is
-  // saved), so duplicating it here did not just restate the default, it
-  // overwrote every later change: revealPane and togglePane set hidden[files]
-  // to false in the store, and the next render put it straight back to true.
-  // The right-hand region was therefore unreachable, not merely collapsed --
-  // Files, Review, the browser view, and the terminal could never be opened.
   const hidden: Record<string, boolean> = {...state.hidden, [PANE.workspace]: false};
   if (state.historyDrawer && state.overlayPaneId === PANE.history) hidden[PANE.history] = false;
   for(const id of descriptors.keys()) {
@@ -666,8 +650,6 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     if (!trackFor(node, parentAxis, context)) return null;
     if (node.type === "group") return groupView(node, parentAxis);
     const visible = childTracks(node, node.orientation, context);
-    // Keep the wrapper identity when neighbors appear/disappear. Only the
-    // effective collapse axis passes through a single-child split.
     return <SplitView node={node} context={context} renderNode={child => renderNode(child, visible.length === 1 ? parentAxis : node.orientation)}/>;
   };
   const overlayId = state.overlayPaneId;

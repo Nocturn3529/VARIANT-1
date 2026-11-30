@@ -18,7 +18,7 @@ import {closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reop
 import {noteDisplayedSession,ingestSessions,setSessionContext,deleteSession} from "../frontend/main-deck/src/state/sessionStore";
 import {openChatView,getChatViews} from "../frontend/main-deck/src/workbench/chatViewStore";
 import {getTerminalSnapshot,ingestTerminal,disposeTerminalRuntime,setTerminalContext,setTerminalConnection} from "../frontend/main-deck/src/context/terminalStore";
-import {revealPaneForStep} from "../frontend/main-deck/src/workbench/activityRouting";
+import {revealPaneForStep, syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
 import {ingestChatProjects} from "../frontend/main-deck/src/state/chatProjectStore";
 import {getChatState, initialChatState, setChatState} from "../frontend/main-deck/src/chat/stateCore";
 import {ingestActivityMessage} from "../frontend/main-deck/src/chat/turn";
@@ -55,6 +55,22 @@ async function testEvidenceOrigin() {
   window.variant1Deck = api;
   noteDisplayedSession(null);
   setChatState(before);
+}
+
+async function testCommandActivityKeepsTerminalClosed() {
+  const chatId = "one-shot-command";
+  __resetWorkbenchForTests(true);
+  noteDisplayedSession(chatId);
+  adoptWorkbenchOwner(chatId);
+  const terminal = chatPaneId("terminal", chatId);
+  assert.equal(isWorkbenchPaneVisible(terminal), false);
+  for (const event of ["tool:start", "tool:activity", "tool:result"]) {
+    syncPaneFromActivity({chatId, event, tool: "run_command"});
+    assert.equal(isWorkbenchPaneVisible(terminal), false, `${event} for a one-shot command must keep the Terminal closed`);
+  }
+  await revealPaneForStep({id: "command", kind: "tool", tool: "run_command", label: "Run command", ts: 0}, chatId);
+  assert.equal(isWorkbenchPaneVisible(terminal), true, "the explicit trace action still reveals the Terminal");
+  noteDisplayedSession(null);
 }
 
 function testSizingAndCompactNavigation() {
@@ -199,6 +215,7 @@ async function testReadRaces() {
 
 export async function run() {
   await testEvidenceOrigin();
+  await testCommandActivityKeepsTerminalClosed();
   testSizingAndCompactNavigation();
   await testDraftLifetimeAndWrites();
   await testReadRaces();

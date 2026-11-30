@@ -9,7 +9,6 @@ export type KernelInventoryRow = Readonly<{
   ageSeconds: number | null; idleSeconds: number | null;
   memoryBytes: number | null; treeMemoryBytes: number | null; processes: number | null;
   treeComplete: boolean; measurementSource: string; sampledAt: number | null;
-  /** Interpreter CPU between the last two samples, percent of one core. */
   cpuPercent: number | null;
   currentCell: KernelCurrentCell | null; queuedCells: number;
   lastCell: KernelLastCell | null; lastExit: KernelExit | null;
@@ -26,7 +25,6 @@ type InventoryState = {connected: boolean; items: readonly KernelInventoryRow[];
 const store = createModuleStore<InventoryState>({initialState: {
   connected: false, items: [], requestId: "", closing: {}, error: "", capacity: null, history: {}, actions: {}}});
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Previous cumulative CPU sample per chat generation, for CPU% deltas. */
 const cpuSamples = new Map<string, {seconds: number; at: number}>();
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const amount = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
@@ -41,8 +39,6 @@ export function setKernelInventoryConnection(status: string) {
   if (!connected) {
     for (const id of timers.keys()) finish(id);
     staleHistory.clear();
-    // Their replies can no longer arrive, and a pending history id refuses
-    // every later load for that chat, so release it with the other requests.
     const history = Object.fromEntries(Object.entries(store.getState().history)
       .map(([chatId, entry]) => [chatId, entry.requestId ? {...entry, requestId: ""} : entry]));
     store.setState({requestId: "", closing: {}, actions: {}, history});
@@ -77,7 +73,6 @@ export function releaseKernel(chatId: string, expectedGeneration: number): boole
   store.setState({closing, error: "Backend disconnected"}); return false;
 }
 
-/** Interrupt the running cell, or restart the kernel, of any chat. */
 export function kernelCommand(chatId: string, kind: KernelActionKind): boolean {
   const state = store.getState();
   if (!state.connected || !chatId || state.actions[chatId]) return false;
@@ -96,15 +91,12 @@ export function kernelCommand(chatId: string, kind: KernelActionKind): boolean {
   finish(requestId); clear("Backend disconnected"); return false;
 }
 
-/** Stop the chat's whole turn, or reset its session tools. */
 export function chatRuntimeAction(chatId: string, action: "stop_cell" | "reset_session_tools"): boolean {
   return !!chatId && store.getState().connected && store.send({type: "chat:runtime:action", id: chatId, action});
 }
 
-/** Chats asked to reread while a read was in flight; that reply reads once more. */
 const staleHistory = new Set<string>();
 
-/** The newest cells from a kernel's durable ledger. */
 export function loadKernelHistory(chatId: string, tail = 12): boolean {
   const state = store.getState();
   if (!state.connected || !chatId) return false;
@@ -171,7 +163,6 @@ export function ingestKernelInventory(message: Record<string, unknown>): void {
     const closing = {...state.closing}; delete closing[chatId];
     const error = message.ok === true ? "" : String(message.error || "Kernel close failed");
     store.setState({closing});
-    // Do not remove an observation optimistically: refresh authoritative state.
     refreshKernelInventory();
     store.setState({error});
   } else if (message.type === "kernel:accepted" || message.type === "kernel:rejected") {
@@ -192,7 +183,6 @@ export function ingestKernelInventory(message: Record<string, unknown>): void {
         errorCode: text(item.error_code), label: text(item.label)};
     });
     store.setState({history: {...state.history, [entry[0]]: {requestId: "", items, error: ""}}});
-    // A cell finished while this read was in flight: catch up once.
     if (staleHistory.delete(entry[0])) loadKernelHistory(entry[0]);
   }
 }

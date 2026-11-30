@@ -20,9 +20,6 @@ from run_context import current_run_context
 if TYPE_CHECKING:
     from chat_pipeline import ChatPorts
 
-# Long reports are shown in full but spoken only up to here:
-# reading a multi-thousand-char cited report aloud is minutes of audio, and the
-# synthesis itself blocks the turn finalizer for that long too.
 _SPOKEN_MAX_CHARS = 600
 _LOG = logging.getLogger(__name__)
 
@@ -366,8 +363,6 @@ async def persist_unfinalized_turn(
                 goals=goals,
             )
         else:
-            # Empty/invalid setup requests have no genuine user row, but their
-            # visible handled response is still part of durable chat history.
             transcript = [{
                 "role": "assistant",
                 "text": reply,
@@ -380,9 +375,6 @@ async def persist_unfinalized_turn(
             )
         store_meta.pop("_canonical_head", None)
     except Exception as exc:
-        # The concrete chat store is injected and can fail with backend-specific
-        # errors. The visible terminal reply remains valid, but is not claimed
-        # durable when this boundary fails.
         _LOG.exception("terminal chat exchange could not be persisted")
         if runtimes is not None:
             runtimes.fail_transcript_commit(
@@ -497,7 +489,6 @@ async def finish_chat_turn(
     commit_transcript_terminal: Any = None,
 ) -> None:
     """Commit one terminal exchange, then release optional post-turn effects."""
-    # Late import avoids circular import with chat_pipeline (re-exports this module).
     from chat_pipeline import stream_meta
 
     reply_empty = not str(reply or "").strip()
@@ -508,9 +499,6 @@ async def finish_chat_turn(
     cause_class = terminal_cause_class(str(terminal_reason or ""))
     run_ctx = current_run_context()
     if run_ctx is not None:
-        # The outer chat-task boundary owns undelivered input settlement.  Set
-        # this directly so that contract does not depend on activity telemetry
-        # succeeding or on a particular emitter implementation.
         run_ctx.metadata["_terminal_status"] = terminal_status
         run_ctx.metadata["_terminal_stop_reason"] = str(stop_reason or "")
         run_ctx.metadata["_terminal_reason"] = str(terminal_reason or "")
@@ -528,9 +516,6 @@ async def finish_chat_turn(
         getattr(session.active, "runtime_admission_id", "") or ""
     )
     if runtimes is not None and admission_id:
-        # No steer/follow-up may enter after the graph has chosen its terminal
-        # answer. A post-done message is admitted as a new turn once this
-        # writer releases; it is never stranded in the completed loop.
         runtimes.begin_run_finalization(admission_id)
     if run:
         done_fields = {
@@ -548,11 +533,7 @@ async def finish_chat_turn(
         try:
             await ports.io.emit("task:done", **done_fields)
         except Exception as exc:
-            # Activity telemetry must not prevent the actual chat result from
-            # reaching the user and becoming durable.
             _LOG.exception("task completion activity event could not be emitted")
-    # Durable transcript: short display line + attachment chips, never the
-    # full inlined file dump that would explode the chat UI.
     display_text = getattr(session.active, "turn_display_user_text", None)
     display_atts = getattr(session.active, "turn_display_attachments", None)
     if display_text is None:
@@ -581,7 +562,6 @@ async def finish_chat_turn(
     sid = turn_chat_id(session)
     transcript_durable = bool(getattr(session.active, "turn_persisted", False))
     transcript_failed = False
-    # A terminal path may have already persisted via persist_unfinalized_turn.
     if getattr(session.active, "turn_persisted", False):
         meta = None
     else:
@@ -600,8 +580,6 @@ async def finish_chat_turn(
             if runtimes is not None:
                 runtimes.complete_transcript_commit(sid, delivered_inputs)
         except Exception as exc:
-            # Persistence errors are terminally significant for durability but
-            # cannot retract the reply already delivered to the user.
             _LOG.exception("completed chat exchange could not be persisted")
             if runtimes is not None:
                 runtimes.fail_transcript_commit(
@@ -623,9 +601,6 @@ async def finish_chat_turn(
                     router=ports.io.router, transcript_id=transcript_id,
                 )
         except Exception:
-            # The transcript remains authoritative. Keep the native head
-            # resumable so startup can reconcile it instead of falsely
-            # claiming a terminal snapshot that was never committed.
             _LOG.exception("terminal snapshot could not acknowledge transcript commit")
 
     done_msg = {
@@ -695,7 +670,4 @@ async def finish_chat_turn(
             name=f"chat-post-turn:{str(sid or 'unknown')[:48]}",
         )
         if not admission_id:
-            # Direct/unit callers have no chat writer to release. Preserve the
-            # synchronous helper contract while production admissions remain
-            # non-blocking after their durable terminal boundary.
             await session.active.post_turn_task

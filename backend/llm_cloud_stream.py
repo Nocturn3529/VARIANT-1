@@ -242,7 +242,7 @@ def _cloud_retry_delay(
             return None
         return requested
     if getattr(exc,'model_specific_rate_limit',False):
-        return 30.0  # Shared free upstream capacity gets a deliberate quiet interval.
+        return 30.0
     delay = CLOUD_RETRY_BASE_SECONDS * (2 ** max(0, int(failed_attempt)))
     return delay * random.uniform(.75, 1.25) if jitter else delay
 
@@ -464,7 +464,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     source_messages = messages
     messages = render_openai_chat(
         build_message_graph(source_messages, image_b64),
-        # Qualify compact replay separately for each provider protocol and model.
         compact_rejected_ipython=(label == "hermes" and model in {
             "meituan/longcat-2.5-preview:free", "meituan/longcat-2.5:free",
         }),
@@ -481,7 +480,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     )
     if label != "nvidia":
         payload["stream_options"] = {"include_usage": True}
-    # Provider tools and json_object response_format conflict on many providers.
     if tools:
         import tool_calling
         payload["tools"] = tool_calling.to_openai_tools(tools)
@@ -489,7 +487,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     elif json_mode:
         payload["response_format"] = {"type": "json_object"}
     if extra_body:
-        payload.update(extra_body)   # provider-specific knobs (e.g. NVIDIA thinking)
+        payload.update(extra_body)
     if profile:
         payload.update(dict(profile.request_defaults or {}))
     project_reasoning_policy(router, profile, model, payload, reasoning_budget)
@@ -541,8 +539,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                 router._observe_cloud_response(label, model, resp)
                 if resp.status_code != 200:
                     body = await resp.aread()
-                    # Surface the provider's reason in the log (not just the bubble)
-                    # so failures like a bad model id / unsupported field are visible.
                     print(f"[cloud] {label} {resp.status_code}: {body[:300]!r}", flush=True)
                     decoder.http_status = resp.status_code
                     raise _http_provider_error(label, resp, body)
@@ -572,7 +568,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                     if stream_diagnostics is not None:
                         stream_diagnostics.note_finish_reason(finish_reason)
                     delta = choice.get("delta") or {}
-                    # Read the provider's plaintext aliases, separate from replay metadata.
                     rc = next((value for value in (
                         delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"),
                     ) if isinstance(value, str) and value), "")
@@ -589,7 +584,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                             try:
                                 await show_thought(piece, source)
                             except Exception:
-                                pass  # A display failure cannot fail the provider request.
+                                pass
                     tok = delta.get("content")
                     if not tok and isinstance(delta.get("refusal"), str):
                         tok = delta.get("refusal")
@@ -597,7 +592,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                         got_content = True
                         out_chars += len(tok)
                         yield tok
-                    # Native tool-call deltas (OpenAI / xAI / compatible local).
                     if tool_call_sink is not None and delta.get("tool_calls"):
                         try:
                             tool_call_sink.add_openai_delta(delta.get("tool_calls"))
@@ -613,9 +607,6 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                     joined = "".join(reasoning)
                     out_chars += len(joined)
                     yield joined
-        # Some OpenAI-compatible servers (e.g. NVIDIA NIM) don't return a usage
-        # chunk, so fall back to a rough completion-token estimate rather than
-        # recording the call as 0 tokens.
         comp = usage.get("completion_tokens") or usage.get("output_tokens")
         if not comp and out_chars:
             comp = out_chars // 4
@@ -759,9 +750,6 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
     )
     base = base or (profile.base_url if profile else
                     "https://generativelanguage.googleapis.com/v1beta")
-    # alt=sse makes Gemini stream proper `data: {json}` SSE lines; without it
-    # the endpoint returns a single chunked JSON *array*, which can't be parsed
-    # line-by-line and yields no tokens.
     url = f"{base}/models/{model}:streamGenerateContent?alt=sse"
     api_key = headers.get("x-goog-api-key", "")
     subscription = label == 'google-antigravity'
@@ -879,7 +867,6 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
         raise ProviderRequestError(label, f"{label} request failed: {detail}") from (None if api_key else e)
 
 
-# ── Multi-provider cloud orchestration (fallback chain + credentials) ─────────
 
 
 async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = False,
@@ -894,9 +881,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
         if callable(getattr(router, "bound_model_route", None))
         else None
     )
-    # A durable chat route is an execution identity. Global Settings fallback
-    # may help unbound auxiliary calls, but it must never silently replace a
-    # chat-pinned provider/model without updating that durable route.
     route_is_bound = bool(
         isinstance(bound_route, dict)
         and str(bound_route.get("mode") or "") == "cloud"
@@ -918,12 +902,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
         if not profile:
             failures.append(f"{provider}: unknown provider")
             continue
-        # Internal vision-description calls need a route already known to be
-        # multimodal.  User-facing turns are native-first instead: every shared
-        # adapter projects the typed image and lets the selected model accept
-        # it, because provider-level flags cannot accurately describe every
-        # model served by OpenAI-compatible gateways.  A bounded text fallback
-        # is applied by the chat loop only after a native request is rejected.
         if image_b64 and internal_projection and not profile.supports_vision:
             failures.append(f"{provider}: provider does not support vision")
             continue
@@ -936,8 +914,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                 router,
                 {"mode": "cloud", "provider": provider, "model": model},
             )["adapter"]
-            # Qualification is a pre-request gate.  It must run before even an
-            # OAuth refresh so an unsupported route produces no provider I/O.
             validate_request(
                 provider=provider,
                 model=model,
@@ -1061,8 +1037,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                     last_error = exc
                     from model_runtime.image_fallback import looks_like_image_rejection
                     if looks_like_image_rejection(exc):
-                        # A rejected input modality is model/request evidence.
-                        # Rotating a healthy credential cannot make it support pixels.
                         if isinstance(exc, ProviderRequestError):
                             exc.failure_kind = "unsupported_modality"
                             exc.model_output_observed = yielded
@@ -1076,9 +1050,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                         )
                     except Exception:
                         pass
-                    # Visible text is streamed to the owning client and cannot be
-                    # rolled back. Private reasoning and tool fragments remain
-                    # attempt-local until success, so they are safe to discard.
                     failure = classify_provider_error(exc)
                     if yielded:
                         if isinstance(exc, ProviderRequestError):
@@ -1096,8 +1067,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                             router.invalidate_oauth_access_token(provider)
                         raise
                     if failure.kind in {"content_policy", "request", "context", "unsupported_modality", "upstream"}:
-                        # A deterministic request failure is not credential
-                        # exhaustion; don't rotate/invalidate healthy accounts.
                         raise
                     retry_delay = None
                     can_retry = (
@@ -1122,8 +1091,6 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                         await asyncio.sleep(retry_delay)
                         continue
                     if failure.model_specific:
-                        # Another API key cannot fix shared upstream capacity.
-                        # Preserve same-route backoff and explicit route recovery.
                         raise
                     if failure.kind != "upstream":
                         router.credential_pools.mark_failure(
@@ -1204,7 +1171,6 @@ async def call_cloud_once(router, profile, lease: CredentialLease, model: str,
                 stream_diagnostics=stream_diagnostics,
                 prompt_cache_identity=prompt_cache_identity,
                 reasoning_budget=reasoning_budget)
-        # Personal SuperGrok OAuth → Hermes-aligned /v1/responses.
         elif getattr(profile,"wire_transport","") == "responses" or (profile.name == "xai" and getattr(lease, "source", "") == "oauth"):
             from llm_xai_responses import call_xai_responses
             generator = call_xai_responses(

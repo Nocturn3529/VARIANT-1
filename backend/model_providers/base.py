@@ -19,49 +19,33 @@ class ProviderProfile:
 
     name: str
     display_name: str
-    api_style: str = "openai"  # openai | anthropic | gemini
+    api_style: str = "openai"
     aliases: tuple[str, ...] = ()
     base_url: str = ""
     models_url: str = ""
     env_vars: tuple[str, ...] = ()
-    auth_style: str = "bearer"  # bearer | x-api-key | x-goog-api-key | optional
+    auth_style: str = "bearer"
     default_model: str = ""
     fallback_models: tuple[str, ...] = ()
-    # Fail closed. Provider/model profiles must explicitly opt into image input;
-    # arbitrary compatible endpoints and text-only routes must not receive it.
     supports_vision: bool = False
     supports_reasoning: bool = False
     reasoning_efforts: tuple[str, ...] = ()
-    # Optional top-level field used by compatible chat-completions providers
-    # that accept an effort string (for example ``reasoning_effort``). Empty
-    # means the adapter must not invent a wire field.
     reasoning_effort_field: str = ""
-    # Ordered, first-match model capabilities for per-call minimum reasoning.
-    # Each rule declares patterns, optional supported efforts, and optional
-    # minimum_efforts (an internal call's floor without changing the picker),
-    # and minimum_fields (dotted native payload paths). None removes a conflicting
-    # native field. Unknown models retain the profile's declared effort floor.
     reasoning_model_rules: tuple[Mapping[str, Any], ...] = ()
     signup_url: str = ""
     description: str = ""
     default_headers: Mapping[str, str] = field(default_factory=dict)
     request_defaults: Mapping[str, Any] = field(default_factory=dict)
     omit_temperature: bool = False
-    # Declarative request-field compatibility. Transports resolve these once
-    # before dispatch, mirroring Hermes's profile-driven provider layer.
     sampling_fields: tuple[str, ...] = ("temperature",)
     sampling_forbidden_model_patterns: tuple[str, ...] = ()
-    completion_token_field: str = "max_tokens"  # max_tokens|max_completion_tokens|auto
+    completion_token_field: str = "max_tokens"
     max_completion_token_model_patterns: tuple[str, ...] = ()
     structured_output_style: str = ""
-    # One provider-neutral cache identity is resolved by the router. Profiles
-    # only declare a native wire projection when their protocol supports one;
-    # empty values mean the provider/runtime uses automatic prefix caching.
     prompt_cache_body_field: str = ""
     prompt_cache_header: str = ""
     wire_transport: str = ""
     wire_model_rules: tuple[Mapping[str, Any], ...] = ()
-    # Some OpenAI-compatible APIs already version their base by another path.
     versioned_base_url: str = ""
 
     def __post_init__(self) -> None:

@@ -15,7 +15,7 @@ export const useAppearance = store.useStore;
 export const getAppearance = store.getState;
 export function setAppearance(value: Partial<Appearance>): void {
   store.setState(value);
-  try { window.localStorage?.setItem(key, JSON.stringify(store.getState())); } catch { /* applies for this app lifetime */ }
+  try { window.localStorage?.setItem(key, JSON.stringify(store.getState())); } catch {  }
 }
 export function useReducedMotion(owner: Document = document): boolean {
   const preference = useAppearance();

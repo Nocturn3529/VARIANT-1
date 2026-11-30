@@ -21,9 +21,6 @@ import time
 from llm_usage import normalize_manifest_usage
 
 
-# USD per 1M tokens. Verified against provider docs on 2026-07-17.
-# These are standard synchronous rates; account discounts/free tiers cannot be
-# inferred from an ordinary API key, so non-xAI values are always "estimated".
 STANDARD_PRICING = {
     ("gemini", "gemini-3.5-flash"): (1.50, 9.00),
     ("anthropic", "claude-sonnet-4-6"): (3.00, 15.00),

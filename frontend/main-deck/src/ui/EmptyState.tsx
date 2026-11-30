@@ -4,14 +4,12 @@ export type EmptyStateProps = {
   title: string;
   description?: ReactNode;
   action?: ReactNode;
-  /** `panel` fills the remaining surface. `inline` sits inside a list or card. */
   tone?: "panel" | "inline";
   hidden?: boolean;
   id?: string;
   className?: string;
 };
 
-/** Shared blank for lists and panes. Chat welcome and chart overlays stay local. */
 export function EmptyState({
   title,
   description,

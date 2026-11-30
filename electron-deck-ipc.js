@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * Main Deck + Settings + Monitor IPC handlers for the Electron main process.
- * Backend discovery remains in the main-process composition root.
- */
 
 const path = require('path');
 const fs = require('fs');
@@ -270,7 +266,7 @@ function registerDeckIpc(deps) {
       applyLaunchAtLogin(next.openAtLogin, next.startHidden);
       if (readLaunchAtLogin(next.startHidden) !== next.openAtLogin) throw new Error('login_item_not_applied');
       settings.general = {...general, [key]: requested};
-      writeSettings(settings); // Atomic storage throws; success means both operations completed.
+      writeSettings(settings);
       return { ok: true, value: requested };
     } catch (err) {
       let reason = String(err && err.message || err);
@@ -357,9 +353,6 @@ function registerDeckIpc(deps) {
     }
   });
 
-  // Hermes-style workbench filesystem. These calls deliberately use the
-  // signed-in user's filesystem authority; normalization rejects malformed
-  // payloads but does not impose a product-level path sandbox.
   ipcMain.handle('workbench:root', async (event) => {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, error: 'untrusted_sender' };
     const explicit = String(process.env.VARIANT1_PROJECT_ROOT || '').trim();
@@ -382,7 +375,7 @@ function registerDeckIpc(deps) {
       const entries = await Promise.all(rows.filter(row => !WORKBENCH_HIDDEN_NAMES.has(row.name)).map(async row => {
         const fullPath = path.join(target, row.name);
         let stat = null;
-        try { stat = await fs.promises.stat(fullPath); } catch (_) { /* preserve the visible dirent */ }
+        try { stat = await fs.promises.stat(fullPath); } catch (_) {  }
         return {
           name: row.name,
           path: fullPath,
@@ -401,7 +394,6 @@ function registerDeckIpc(deps) {
   });
 
   const writeEditorFile = createEditorWriter(fs.promises);
-  // beforeunload requires a synchronous decision. A native dialog also works during reload.
   ipcMain.on('workbench:fs:confirmDiscard', (event, message) => {
     const owner = deckWin();
     event.returnValue = Boolean(owner && isTrustedIpcSender(event, owner) && typeof message === 'string'
@@ -511,7 +503,6 @@ function registerDeckIpc(deps) {
       if (!isTrustedIpcSender(event,deckWin())) return {ok:false,error:'untrusted_sender'};
       const target=normalizeAbsoluteLocalPath(rawPath);
       if (!target) return {ok:false,error:'invalid_path'};
-      // Forward only declared read fields, never a renderer-supplied Git argument list.
       const input=method==='diff'?rawOptions:fileOrOptions;
       const options=input && typeof input==='object' && !Array.isArray(input) ? {
         scope:input.scope,commits:input.commits,ref:input.ref,baseRef:input.baseRef,allBranches:input.allBranches,historyOids:input.historyOids,excludeOid:input.excludeOid,limit:input.limit,offset:input.offset,context:input.context,
@@ -541,7 +532,6 @@ function registerDeckIpc(deps) {
           const rename = status.files.find(row => row.status[0] === 'R' && (row.path === selected || row.originalPath === selected));
           if (rename) paths.push(repositoryFile(root, rename.path === selected ? rename.originalPath : rename.path).relative);
         }
-        // The path form only resets index entries, including on an unborn branch.
         args = ['reset', '--quiet', '--', ...paths];
       }
       else if (action === 'revert') {
@@ -551,7 +541,6 @@ function registerDeckIpc(deps) {
         const row = status.files.find(item => item.path === selected && item.status[1] !== ' ');
         if (!row) return { ok: true, root };
         if (row.status === '??') {
-          // A repository-relative item must not traverse a junction/symlink parent.
           const realRoot = await fs.promises.realpath(root);
           const realParent = await fs.promises.realpath(path.dirname(absolute));
           const parentRelative = path.relative(realRoot, realParent);
@@ -606,7 +595,6 @@ function registerDeckIpc(deps) {
     }
   });
 
-  // Updates install only from these explicit Deck requests.
   const updateAction = (name, run) => ipcMain.handle(name, async (event) => {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, reason: 'untrusted_sender' };
     return run();
@@ -665,7 +653,6 @@ function registerDeckIpc(deps) {
     return {ok: true, pinned: win.isAlwaysOnTop()};
   });
 
-  // Live Logs pop-out (session main0 buffer)
   ipcMain.handle('logs:getHistory', (event) => {
     if (!isTrustedIpcSender(event, monWin())) return [];
     return typeof getLogBuffer === 'function' ? getLogBuffer() : [];
@@ -673,8 +660,6 @@ function registerDeckIpc(deps) {
 
   ipcMain.handle('logs:clear', (event) => {
     if (!isTrustedIpcSender(event, monWin())) return [];
-    // clearLogBuffer resets main0 + ring; do not logToFile here — a live
-    // line event would race the returned snapshot and duplicate in the UI.
     if (typeof clearLogBuffer === 'function') clearLogBuffer();
     return typeof getLogBuffer === 'function' ? getLogBuffer() : [];
   });

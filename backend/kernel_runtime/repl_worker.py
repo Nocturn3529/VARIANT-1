@@ -115,10 +115,6 @@ class _EventTextStream(io.TextIOBase):
         return False
 
     def fileno(self) -> int:
-        # Bootstrap already redirects fd 1/2 into the existing raw-output
-        # drains. Libraries such as Playwright pass stderr to child processes;
-        # exposing those descriptors preserves capture without exposing the
-        # separate framed protocol pipe.
         return 2 if self.kind == "stderr" else 1
 
     def flush(self) -> None:
@@ -160,7 +156,6 @@ class _EventTextStream(io.TextIOBase):
                 offset += size
                 self._emit_raw(raw)
         finally:
-            # Only the small leftover is copied; never each remaining large tail.
             self._pending = pending[offset:]
 
     @staticmethod
@@ -176,18 +171,12 @@ class _EventTextStream(io.TextIOBase):
             if exc.reason == "unexpected end of data" and exc.end == len(candidate):
                 if exc.start > 0:
                     return exc.start
-                # A deliberately tiny test chunk may be shorter than one code
-                # point. Emit that complete point even if it exceeds the byte
-                # hint; normal production chunks are 64 KiB.
                 for size in range(cap + 1, min(len(raw), cap + 4) + 1):
                     try:
                         raw[:size].decode("utf-8", errors="strict")
                         return size
                     except UnicodeDecodeError:
                         continue
-            # Pending text is produced by UTF-8 encoding, while binary writes
-            # are normalized through replacement before entering this buffer.
-            # Keep progress if a future caller violates that invariant.
             return cap
 
     def write(self, value: Any) -> int:
@@ -286,7 +275,6 @@ class _CellStreamBudget:
                 raw = last_raw + raw
         self.tail.append((stream, position, raw))
         self.tail_size += len(raw)
-        # A run of tiny writes alternating stdout and stderr also stays bounded.
         while self.tail_size > self.tail_cap or len(self.tail) > 256:
             first_stream, first_position, first_raw = self.tail.popleft()
             self.tail_size -= len(first_raw)
@@ -302,8 +290,6 @@ class _CellStreamBudget:
             if not request_id or request_id != self.request_id:
                 return
             omitted = self.tail_seen - self.tail_size
-            # Samples are sent on settlement, with their original positions
-            # relative to display and clear-output frames sent live.
             pending = self.tail
             if omitted and not pending and self.current_stream is not None:
                 stream = self.current_stream
@@ -366,9 +352,6 @@ def _prepare_private_protocol_streams() -> tuple[
 
     control_fd = os.dup(0)
     protocol_fd = os.dup(1)
-    # Replacing sys.stdin alone leaves fd 0 (and inherited child stdin)
-    # attached to the control pipe. Move native stdin to EOF before any
-    # model code or subprocess can read it; explicit child pipes still work.
     null_stdin = os.open(os.devnull, os.O_RDONLY)
     try:
         os.dup2(null_stdin, 0)
@@ -382,7 +365,6 @@ def _prepare_private_protocol_streams() -> tuple[
     os.close(stderr_write)
     control = os.fdopen(control_fd, "rb", buffering=0)
     protocol = os.fdopen(protocol_fd, "wb", buffering=0)
-    # Give Python's text wrapper the same deterministic EOF behavior.
     sys.stdin = open(os.devnull, "r", encoding="utf-8")
     return control, protocol, stdout_read, stderr_read
 
@@ -508,8 +490,6 @@ def _safe_exception_text(exc: BaseException) -> str:
         value = str(exc)
     except BaseException:
         value = "<exception str() failed>"
-    # Lone surrogates are valid Python strings but cannot enter strict UTF-8
-    # JSONL. Preserve their spelling without letting diagnostics break a frame.
     return value.encode("utf-8", errors="backslashreplace").decode("utf-8")
 
 
@@ -924,9 +904,6 @@ class ReplWorker:
             "display": display,
             "clear_output": clear_output,
         })
-        # This process is a dedicated durable-chat worker.  Install one exact-
-        # request signal router on its main thread; the reader thread sets the
-        # target before raising SIGINT/interrupt_main.
         signal.signal(signal.SIGINT, self._sigint_handler)
         self.context._baseline_names = tuple(sorted(self.context.namespace))
         if self.context.capsule_runtime is not None:
@@ -1133,10 +1110,6 @@ class ReplWorker:
         try:
             await task
         except BaseException as exc:
-            # A handler normally emits its own terminal response. Catch failures
-            # in formatting/cleanup as well as cancellation before its first step.
-            # If even this minimal response cannot be written, propagate out of
-            # serve() so the host observes process death instead of waiting forever.
             cancelled = isinstance(
                 exc, (asyncio.CancelledError, KeyboardInterrupt)
             )
@@ -1306,8 +1279,6 @@ class ReplWorker:
         bridge = self.context.bridge
         if bridge is not None:
             with suppress(Exception):
-                # The bridge opens one socket per call, so shutdown only needs
-                # to clear retained task-local state.
                 bridge._execution_origin.set(None)
         return 0
 
@@ -1371,18 +1342,6 @@ def _report_boot_failure(inherited_stderr: int, exc: BaseException) -> None:
 
 
 def main() -> int:
-    # Keep a private handle on the inherited stderr, which is the host's
-    # worker.log. A boot failure is otherwise unreportable: the private protocol
-    # pipes installed below take over fd 2, and the thread that drains them into
-    # protocol events is a daemon the interpreter may kill during shutdown
-    # before it has flushed, so the tail of a traceback -- the lines naming the
-    # real exception -- is regularly lost. Writing the traceback here first
-    # makes the cause durable, and the lease prefers worker.log when both
-    # channels have something.
-    #
-    # Acquiring the handle is best-effort on purpose. It is only reporting
-    # sugar, so a worker must never fail to boot because the duplicate could not
-    # be taken; -1 simply means the traceback is left to the private pipe.
     inherited_stderr = -1
     with suppress(OSError):
         inherited_stderr = os.dup(2)

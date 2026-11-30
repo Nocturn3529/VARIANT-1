@@ -16,8 +16,6 @@ def vision_cfg_from_router(router) -> dict:
     """Build the public vision config snapshot from a live LLM router."""
     route = router.mode if router.mode in ("local", "cloud") else "local"
     engine = getattr(router, "engine", None)
-    # The managed server may drop an incompatible projector and restart
-    # text-only. Report the live projector, not merely a stale configured path.
     local_capable = bool(getattr(engine, "mmproj", ""))
     return {
         "route": route,

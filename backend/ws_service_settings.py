@@ -21,7 +21,5 @@ def register(on):
         except service_settings.SettingsValidation as exc:
             response['error'] = {'code': 'invalid_service_setting', 'message': str(exc)}
         except Exception:
-            # Persistence/adapter errors can contain sensitive inputs. Keep
-            # their exception text out of the settings response and transcript.
             response['error'] = {'code': 'service_setting_failed', 'message': 'The service setting could not be updated. Refresh and try again.'}
         await websocket.send_json(response)

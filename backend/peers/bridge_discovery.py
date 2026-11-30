@@ -57,7 +57,6 @@ class PublishedBridge:
         atomic_json(self.path, self.record)
 
     def close(self):
-        # The instance owns only its own rendezvous file.
         self.path.unlink(missing_ok=True)
 
 

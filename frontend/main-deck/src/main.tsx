@@ -190,12 +190,9 @@ function reg(
     stop?: (ctx: RuntimeContext) => void;
     enter?: (ctx: RuntimeContext, view: string) => void;
     settingsCategory?: (ctx: RuntimeContext, category: string) => void;
-    /** Optional edge parser; Chat uses parseChatWsMessage. */
     parse?: (message: WsMessage) => WsMessage;
     handle?: (ctx: RuntimeContext, message: WsMessage) => void;
-    /** Fired when the Deck WebSocket state changes: connected | connecting | offline. */
     connection?: (ctx: RuntimeContext, status: BackendConnectionState) => void;
-    /** Presence-line updates from runtime (turn/stream/offline). */
     subtitle?: (
       ctx: RuntimeContext,
       text: string,
@@ -214,7 +211,6 @@ function online(ctx: RuntimeContext) {
   return !!ctx.isOpen?.();
 }
 
-// â”€â”€ Settings â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 reg("react-runtime-platform", storeModuleHooks({
   setContext,
@@ -286,7 +282,6 @@ reg("react-runtime-about", storeModuleHooks({
   onSettings: refreshAbout,
 }));
 
-// â”€â”€ Destinations â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 reg("react-runtime-chat", {
   start(ctx) {
@@ -305,7 +300,6 @@ reg("react-runtime-chat", {
     setChatContext(ctx);
     applyChatSubtitle(text, (state as "ready" | "working" | "idle" | "offline") || "ready");
   },
-  // Shape high-churn chat events once at the runtime edge.
   parse: (raw) => parseChatWsMessage(raw) as WsMessage,
   handle(ctx, message) {
     setChatContext(ctx);

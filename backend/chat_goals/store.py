@@ -18,7 +18,6 @@ from core_invariants import (
 from work_fabric.repository import CHAT_GOAL_MIGRATION_VERSION
 
 STATUSES = ("active", "paused", "blocked", "budget_limited", "usage_limited", "complete")
-# Statuses the user can resume from. A budget-limited goal stays limited.
 RESUMABLE = frozenset({"paused", "blocked", "usage_limited"})
 MAX_OBJECTIVE = 32_000
 
@@ -122,7 +121,6 @@ class ChatGoalStore:
         self.path = path
         self._clock = clock
         self._lock = sqlite_writer_lock(path)
-        # executescript commits on its own, so the schema runs outside a unit of work.
         with self._lock, sqlite_read_connection(lambda: sqlite_wal_connection(path)) as conn:
             conn.executescript(
                 """
@@ -166,7 +164,6 @@ class ChatGoalStore:
                 conn.execute("ALTER TABLE chat_goal ADD COLUMN first_run_id TEXT NOT NULL DEFAULT ''")
             if "objective_revision" not in columns:
                 conn.execute("ALTER TABLE chat_goal ADD COLUMN objective_revision INTEGER NOT NULL DEFAULT 1")
-            # Also backfill if a prior additive upgrade was interrupted.
             conn.execute("UPDATE chat_goal SET submitted_objective=objective WHERE submitted_objective=''")
 
     @contextmanager
@@ -389,8 +386,6 @@ class ChatGoalStore:
                 return 0
             if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_goal'").fetchone():
                 return 0
-            # A completed goal can precede an unfinished one in the same chat.
-            # Prefer unfinished work, then the latest eligible item for that chat.
             rows = conn.execute(
                 "SELECT * FROM workflow_goal WHERE owner_chat_id<>'' "
                 "AND status NOT IN ('failed','cancelled','archived') AND json_valid(completion_policy_json) "

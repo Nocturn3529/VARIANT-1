@@ -37,8 +37,6 @@ def main() -> None:
                     persist_nous_credentials(grant)
                 emit("complete")
     except BaseException:
-        # Hermes/provider exceptions can contain response bodies and credentials.
-        # Never forward those across the process boundary.
         emit("error", error="Hermes could not complete the Nous account operation. Check your Hermes installation and retry sign-in.")
         sys.exit(1)
 

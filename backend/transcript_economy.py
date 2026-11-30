@@ -115,7 +115,6 @@ def approx_tokens(messages: list) -> int:
                     chars += len(p["text"])
                 elif isinstance(p, dict) and isinstance(p.get("content"), str):
                     chars += len(p["content"])
-        # Native tool_calls argument blobs count toward context too.
         for tc in m.get("tool_calls") or []:
             if not isinstance(tc, dict):
                 continue
@@ -169,11 +168,6 @@ async def count_prompt_tokens(
             chunks.append(str(fn.get("name") or ""))
             chunks.append(str(fn.get("arguments") or ""))
     if tools:
-        # This is the last-resort path for llama.cpp builds without either
-        # native chat input counting or /apply-template. Tool definitions are
-        # still prompt material and can outweigh the transcript itself, so keep
-        # their stable JSON representation in the approximation rather than
-        # silently treating them as free context.
         try:
             chunks.append(json.dumps(
                 tools,
@@ -210,9 +204,6 @@ def ctx_compress_threshold(
         if mode == "cloud":
             if ctx <= 0:
                 ctx = 32768
-            # Leave at least 8K for tools, the current turn, and output. Large
-            # windows cap at 96K so compaction remains useful rather than
-            # forwarding an ever-growing transcript forever.
             return max(4096, min(96000, int(ctx * 0.70), ctx - 8192))
         if ctx <= 0:
             ctx = 8192
@@ -452,8 +443,6 @@ def _summary_labels(messages: list[dict]) -> tuple[dict, dict]:
         elif message.get("role") == "tool":
             call_id = str(message.get("tool_call_id") or "")
             label = by_id.get(call_id)
-            # A single contiguous anonymous call/result is defensible. Parallel
-            # anonymous batches remain explicitly unpaired rather than guessed.
             if not call_id and len(pending) == 1:
                 label = pending.pop()
             results[id(message)] = "tool result " + (label or call_id or "unpaired")
@@ -576,7 +565,7 @@ def _collect_file_state(messages: list[dict], *, resolve_state: Callable | None 
                     if isinstance(complete, dict):
                         absorb_state(complete)
                 except Exception:
-                    pass  # Omission remains explicit; never fabricate recovery.
+                    pass
             absorb_state(prior)
 
         for match in _READ_RESULT_RE.finditer(content):
@@ -657,9 +646,6 @@ async def compress_messages(
     head_end = min(max(0, protect_first), n)
     tail_start = max(head_end, n - protect_last) if protect_last else n
 
-    # Assistant tool calls and their contiguous role:tool outputs are one
-    # protocol turn. Never let a protection boundary split that turn: doing so
-    # can leave provider-invalid orphan outputs after compaction.
     for i, message in enumerate(messages):
         if message.get("role") != "assistant" or not message.get("tool_calls"):
             continue
@@ -680,14 +666,6 @@ async def compress_messages(
     if len(middle) < 3:
         return messages
 
-    # User intent is not evidence for a model-authored recap. Preserve every
-    # genuine user message byte-for-byte and in its original user chronology,
-    # including earlier setup and correction turns. Only assistant/tool
-    # trajectory is lossy. This deliberately bounds how much context compaction
-    # can reclaim: if verbatim user intent itself cannot fit the provider window,
-    # the later admission check must reject it instead of silently deleting or
-    # paraphrasing a requirement. Legacy recap projections incorrectly stored as
-    # role:user remain recap evidence and are not elevated to user authority.
     preserved_users = [
         message for message in middle if _is_genuine_user_message(message)
     ]
@@ -715,8 +693,6 @@ async def compress_messages(
     if not entries:
         return messages
 
-    # Capture the whole current transcript, not just the summarized middle, so
-    # exact file-read progress survives the lossy model-authored recap.
     complete_state = _collect_file_state(messages, resolve_state=resolve_file_state)
     state_ref = ""
     if retain_file_state is not None and len(_render_file_state(complete_state, max_chars=10**12)) > 6_000:
@@ -833,8 +809,6 @@ async def compress_messages(
             )
     except Exception as e:
         from llm_profiles import IncompleteInternalResponseError
-        # Enlarge only a later scheduled retry of a host-confirmed length stop.
-        # Keep route, effort, validation, backoff and source transcript unchanged.
         note_failure(length_limited=isinstance(e, IncompleteInternalResponseError)
                      and str(e).endswith(': length'))
         print(f"[compress] failed, keeping full history: {e}", flush=True)
@@ -861,9 +835,6 @@ async def compress_messages(
             + compacted_summary
         ),
     }
-    # The caller's canonical messages remain the fallback authority. Build the
-    # disposable projection from copies so lineage annotations on an accepted
-    # recap cannot mutate the source transcript either.
     compacted = copy.deepcopy(head)
     compacted.extend(copy.deepcopy(preserved_users))
     compacted.append(note)

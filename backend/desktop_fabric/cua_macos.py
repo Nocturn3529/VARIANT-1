@@ -31,12 +31,9 @@ from .cua_client import CuaDriverClient, CuaDriverError, CuaToolError, cua_drive
 
 
 BUNDLE_ID = "com.trycua.driver"
-# Teams that sign trycua's official releases. Exact matches only.
 TEAM_IDS = ("4YEC26S9KF", "YCK386LBJ7")
 _START_TIMEOUT_S = 15.0
 _GRANT_TIMEOUT_S = 300.0
-# Only these reach the LaunchServices-started daemon (``open --env``); it does
-# not inherit VARIANT-1's environment.
 _DAEMON_ENV_KEYS = ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "DO_NOT_TRACK")
 PERMISSION_HINT = (
     "Allow CuaDriver in System Settings > Privacy & Security under Accessibility "
@@ -74,7 +71,7 @@ def verify_app_signature(app_path: str, *, run: Run = subprocess.run) -> None:
             "repair or reinstall VARIANT-1"
         )
     fields: dict[str, str] = {}
-    for line in (shown.stderr or "").splitlines():  # codesign -dv reports on stderr
+    for line in (shown.stderr or "").splitlines():
         key, sep, value = line.partition("=")
         if sep and key.strip() not in fields:
             fields[key.strip()] = value.strip()
@@ -105,7 +102,6 @@ class MacDriverDaemon:
         self.env = dict(env)
         self.gate = gate
         token = uuid.uuid4().hex[:12]
-        # Unix sockets allow ~104 bytes on macOS; the temp dir keeps it short.
         self.socket_path = os.path.join(socket_dir or tempfile.gettempdir(), f"v1cua-{token}.sock")
         self._run = run
         self._sleep = sleep
@@ -115,8 +111,6 @@ class MacDriverDaemon:
 
     def serve_arguments(self) -> list[str]:
         if self.gate:
-            # Standalone with its permission gate: CuaDriver asks macOS for
-            # the grants and opens the socket once they are given.
             return ["serve", "--socket", self.socket_path, "--no-overlay"]
         return ["serve", "--embedded", "--socket", self.socket_path,
                 "--no-permissions-gate", "--no-overlay"]
@@ -130,7 +124,6 @@ class MacDriverDaemon:
                 "--args", *self.serve_arguments()]
 
     def proxy_command(self) -> list[str]:
-        # --embedded: the proxy never launches a daemon of its own by app name.
         return [self.binary, "mcp", "--embedded", "--socket", self.socket_path]
 
     def launch(self) -> None:
@@ -181,8 +174,6 @@ class MacDriverDaemon:
             self._launched = False
             for argv in (
                 [self.binary, "stop", "--socket", self.socket_path],
-                # A daemon still waiting at its permission gate has no socket
-                # to receive stop; its unique socket path names its process.
                 ["/usr/bin/pkill", "-f", "--", self.socket_path],
             ):
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -201,11 +192,9 @@ class MacPermissionRequest:
         self._factory = daemon_factory
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
-        # The gate daemon this request launched, owned until it is stopped.
         self._daemon: MacDriverDaemon | None = None
         self._cancel = threading.Event()
         self.granted = threading.Event()
-        # The last grant status the driver reported (None: not known yet).
         self.last_status: dict[str, bool | None] = {"accessibility": None, "screen_recording": None}
 
     def active(self) -> bool:
@@ -247,10 +236,8 @@ class MacPermissionRequest:
             if self._cancel.is_set():
                 return
             daemon.launch()
-            # A cancel that arrived while launching finds the daemon here.
             if not self._cancel.is_set() and daemon.wait_listening(_GRANT_TIMEOUT_S) \
                     and not self._cancel.is_set():
-                # The gate opens its socket only once both grants are given.
                 self.last_status = {"accessibility": True, "screen_recording": True}
                 self.granted.set()
         except CuaDriverError:
@@ -319,7 +306,6 @@ class MacDriverClient:
             daemon.stop()
             raise
         self.permissions.last_status = grants
-        # Only a reported missing grant blocks; an unknown status never does.
         if False in grants.values():
             client.close()
             daemon.stop()
@@ -341,7 +327,6 @@ class MacDriverClient:
         except CuaDriverError as exc:
             daemon = self.daemon
             if daemon is not None and not daemon.listening():
-                # The proxy outlived its daemon; the host starts a new pair.
                 self._dead = True
             text = str(exc).lower()
             if "accessibility" in text or "screen recording" in text or "not granted" in text:

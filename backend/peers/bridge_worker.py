@@ -61,8 +61,6 @@ class BridgeClient:
         request = Request(descriptor["url"], data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + descriptor["token"]})
         with urlopen(request, timeout=timeout) as response:
-            # Fifty maximum-sized messages can exceed 2 MiB after JSON escaping.
-            # Keep the wire cap consistent with the public inbox limit.
             raw = response.read(32 * 1024 * 1024 + 1)
             if len(raw) > 32 * 1024 * 1024:
                 raise ValueError("Peer response exceeds the transport limit")
@@ -90,8 +88,6 @@ class BridgeClient:
         return descriptor
 
     def call(self, name, arguments):
-        # Only registration is retried automatically. A send whose response was
-        # lost must be inspected by its original request ID, never blindly replayed.
         entered = False
         try:
             with self.lock:

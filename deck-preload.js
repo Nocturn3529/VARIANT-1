@@ -1,14 +1,5 @@
 'use strict';
 
-/**
- * VARIANT-1 — Main Deck preload bridge.
- *
- * The Main Deck is a separate normal BrowserWindow. It talks to the same
- * Python backend over its own WebSocket, so it needs the backend
- * connection details; it also needs a few main-process-only capabilities
- * (launch-at-login, app version/paths, manual update check). All exposed
- * through a minimal, explicit API — contextIsolation on, nodeIntegration off.
- */
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
@@ -39,31 +30,24 @@ contextBridge.exposeInMainWorld('variant1Deck', {
     return () => ipcRenderer.removeListener('workbench:window:closed', handler);
   },
   openMonitor: () => ipcRenderer.invoke('deck:openMonitor'),
-  // Backend (Python FastAPI) connection details for the WS.
   getBackendInfo: () => ipcRenderer.invoke('backend:getInfo'),
   onBackendStatus: cb => {const listener=(_event,payload)=>cb(payload);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},
 
-  // General settings persisted by the main process (settings.json).
   getSettings: () => ipcRenderer.invoke('settings:get'),
   getLaunchAtLogin: () => ipcRenderer.invoke('settings:getLaunchAtLogin'),
   setLaunchAtLogin: (on) => ipcRenderer.invoke('settings:setLaunchAtLogin', !!on),
   setStartHidden: (on) => ipcRenderer.invoke('settings:setStartHidden', !!on),
 
-  // Native folder picker used by settings workflows.
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
-  // Electron 32+ removed File.path. Resolve a real disk-backed Web File inside
-  // the isolated preload without exposing general filesystem APIs.
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch (_) { return ''; }
   },
 
-  // About: app version, key paths, and the update channel.
   getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
   openAppPath: (key) => ipcRenderer.invoke('app:openPath', String(key || '')),
   openLocalPath: (localPath) => ipcRenderer.invoke('localPath:open', localPath),
   openExternal: (url) => ipcRenderer.invoke('external:open', String(url || '')),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
-  // Updates download and install only when the user asks.
   getUpdateState: () => ipcRenderer.invoke('update:getState'),
   openDeckUpdates: () => ipcRenderer.invoke('chat-window:openUpdates'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
@@ -76,7 +60,6 @@ contextBridge.exposeInMainWorld('variant1Deck', {
     return () => ipcRenderer.removeListener('update:state', listener);
   },
 
-  // IDE-style workbench filesystem and Git surfaces.
   getWorkbenchRoot: () => ipcRenderer.invoke('workbench:root'),
   readWorkbenchDirectory: (localPath) => ipcRenderer.invoke('workbench:fs:readDir', localPath),
   readWorkbenchFile: (localPath) => ipcRenderer.invoke('workbench:fs:readFile', localPath),
@@ -105,7 +88,6 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   ),
 
 
-  // Main Deck navigation and frameless window controls.
   onNavigate: cb => {
     const listener = (_event, view) => cb(view);
     ipcRenderer.on('deck:navigate', listener);

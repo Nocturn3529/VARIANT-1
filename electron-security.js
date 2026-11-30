@@ -1,9 +1,5 @@
 'use strict';
 
-/**
- * Pure app-window security helpers shared by Electron's main process and the
- * Node test suite. Workbench guests may load only http(s) and about:blank.
- */
 
 const TRUSTED_APP_SCHEME = 'variant1:';
 const TRUSTED_APP_HOST = 'app';

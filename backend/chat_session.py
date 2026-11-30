@@ -56,8 +56,8 @@ class ActiveTurn:
     ``apply_chat_turn_plan``.
     """
 
-    task: Any = None  # agent_task.Task for the graph path
-    turn_task: Any = None  # owning asyncio.Task
+    task: Any = None
+    turn_task: Any = None
     turn_session_id: Optional[str] = None
     turn_client_id: str = ""
     turn_source: str = ""
@@ -70,24 +70,14 @@ class ActiveTurn:
     turn_persisted: bool = False
     delivered_inputs: list[dict] = field(default_factory=list)
     provider_summaries: list[dict] = field(default_factory=list)
-    # One per model call in this run; token/thinking frames carry it so the
-    # Deck can split text parts. Calls that also request tools keep their text
-    # here as narration steps for the saved turn.
     model_segment: int = 0
     text_segments: list[dict] = field(default_factory=list)
     runtime_admission_id: str = ""
     runtime_chat_id: str = ""
-    # Exact assistant text produced by the graph. This is populated before the
-    # transcript commit begins so disconnect/cancellation in that narrow
-    # window can persist the answer instead of replacing it with a stop stub.
     terminal_reply: str = ""
     transcript_id: str = ""
     commit_transcript_terminal: Any = None
     post_turn_task: Any = None
-    # The visible terminal reply can precede final persistence/memory cleanup by
-    # a few milliseconds or seconds.  The WebSocket dispatcher uses this bit to
-    # wait for the owning task to release the durable writer instead of
-    # stranding an immediately submitted next turn as late steering.
     terminal_sent: bool = False
 
     def clear(self) -> None:
@@ -128,33 +118,20 @@ class ConnectionSession:
     turn_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     turn_seq: int = 0
     latest_turn_seq: int = 0
-    # Correlates a cancellation finalized inside ``chat_task`` with the
-    # WebSocket stop handler that requested it. This stays connection-scoped so
-    # clearing ActiveTurn cannot make the handler finalize (or wipe) a newer
-    # turn that began after the writer fence was released.
     last_cancelled_turn_seq: Optional[int] = None
-    # THIS connection's viewed/write chat session (per-client sessions).
     viewed_session_id: Optional[str] = None
-    # Renderer role is fixed at WebSocket admission. Detached chat windows are
-    # durable observers/controllers for one pinned chat, not lifecycle owners.
     view_role: str = "main"
-    # One socket attachment identity. It can move between durable chats without
-    # changing the ownership of another window attached to the same chat.
     attachment_id: str = field(
         default_factory=lambda: "attach_" + uuid.uuid4().hex
     )
-    # In-flight STT transcription task (cancel on stop).
     transcribe_task: Any = None
     transcribe_request_id: str = ""
     transcribe_session_id: str = ""
     transcribe_terminal_ids: dict[str, None] = field(default_factory=dict)
-    # One request-scoped TTS preview per socket. Reply auto-speak is owned by
-    # the completed chat turn and does not use this preview slot.
     tts_preview_task: Any = None
     tts_preview_request_id: str = ""
     tts_preview_session_id: str = ""
     tts_preview_terminal_ids: set[str] = field(default_factory=set)
-    # Active turn bag (one at a time).
     active: ActiveTurn = field(default_factory=ActiveTurn)
     def request_interrupt(self) -> None:
         self.interrupt = True

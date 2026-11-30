@@ -49,9 +49,6 @@ if TYPE_CHECKING:
     from .manager import KernelRuntimeManager
 
 
-# How many native-output frames to keep from the tail of a boot. Bounded so a
-# chatty worker cannot grow the lease's footprint, and a tail rather than a
-# prefix because the cause is printed last.
 _BOOT_OUTPUT_FRAMES = 64
 _BACKGROUND_TAIL_BYTES = 64 * 1024
 _TRANSPORT_PENDING_FRAMES = 8
@@ -106,8 +103,6 @@ class _ReplTransport:
         self.max_frame_bytes = max(1024, int(max_frame_bytes))
         self.loop = asyncio.get_running_loop()
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(_TRANSPORT_PENDING_FRAMES)
-        # Own a credit before scheduling on the event loop. Bounding just the
-        # asyncio queue would leave an unlimited backlog of thread callbacks.
         self._credits = threading.Semaphore(_TRANSPORT_PENDING_FRAMES)
         self._background = background
         self._ready = False
@@ -344,7 +339,6 @@ class KernelLease:
         self.execution_lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
         self.transport: _ReplTransport | None = None
-        # Includes cells waiting for the ledger, execution lock or settlement.
         self.admitted_cells = 0
         self.process: subprocess.Popen | None = None
         self.job: KernelJobObject | None = None
@@ -357,10 +351,6 @@ class KernelLease:
         self._refs: dict[str, CapabilityRef] = {}
         self._admissions: dict[str, ExecutionAdmission] = {}
         self._cell_cancellations: dict[str, asyncio.Event] = {}
-        # Host-originated cell interrupts retain their user intent.  A Steer
-        # interrupts only the current cell and must never destroy this durable
-        # generation merely because the cell cannot acknowledge quickly.  A
-        # terminal Stop may still escalate after its bounded soft attempt.
         self._external_interrupts: dict[str, str] = {}
         self._namespace_key: tuple[str, int, int, int, bool] | None = None
         self._namespace_sync_count = 0
@@ -375,7 +365,6 @@ class KernelLease:
         self._background_bytes = 0
         self._unreported_background_frames = 0
         self._worker_diagnostics: list[str] = []
-        # Display-only view of the cell holding execution_lock.
         self.current_cell: dict[str, Any] | None = None
         self.close_reason = ""
         self._auto_restore_lock = asyncio.Lock()
@@ -428,9 +417,6 @@ class KernelLease:
                     "message": "This capability call is outside the currently admitted cell.",
                 },
             }
-        # The socket listener was created during an earlier run. Its Tasks must
-        # not supply the run, transport, perception sinks or other ambient state
-        # for this cell. Copy the admission snapshot for each concurrent request.
         callback_context = admission.callback_context
         if callback_context is None:
             from contextvars import Context
@@ -545,8 +531,6 @@ class KernelLease:
         )
         raw_deadline = request.get("deadline_ms")
         if raw_deadline is None:
-            # Transport silence is not an operation deadline. The capability
-            # may supply its own default; callers may request a positive limit.
             deadline_ms = 0
         else:
             try:
@@ -601,8 +585,6 @@ class KernelLease:
             )
             control = await self.manager.broker.admits_control(ref, args, context)
         except Exception:
-            # Resolution failures still pass through the broker for a receipt,
-            # but they use the exclusive lane because their policy is unknown.
             parallel_safe = False
         await self._capability_gate.acquire(parallel_safe, control=control)
         try:
@@ -646,8 +628,6 @@ class KernelLease:
                         self._namespace_key = next_key
                         refreshed_document = document
                 except Exception:
-                    # The capability result remains authoritative. A failed live
-                    # remount is recovered by the normal pre-cell namespace sync.
                     refreshed_document = None
             if receipt.ok:
                 response = {
@@ -835,8 +815,6 @@ class KernelLease:
             cancellation=call_cancelled,
             user_wait=request.get('_bridge_user_wait') if raw_deadline is None else None,
         )
-        # One batch owns the exclusive lane while the broker applies its own
-        # per-method parallel-safety policy inside that ordered batch.
         await self._capability_gate.acquire(False)
         try:
             receipts = await self.manager.broker.invoke_many(
@@ -881,12 +859,6 @@ class KernelLease:
         self.state = "starting"
         os.makedirs(self.root, exist_ok=False)
         _restrict_path(self.root, directory=True)
-        # Declared before the startup try, not inside it. The except handlers
-        # below read this to report native output, and the failure they handle
-        # can arrive long before the worker exists -- a descriptor write, a
-        # bridge bind, an env build, the spawn itself. Initialising it at the
-        # boot loop turned every one of those into an UnboundLocalError, which
-        # is not a KernelUnavailable and so also escaped the manager's retry.
         boot_output: deque[str] = deque(maxlen=_BOOT_OUTPUT_FRAMES)
         try:
             _write_private_json(os.path.join(self.root, "owner.json"), self.manager._storage_owner.identity)
@@ -914,8 +886,6 @@ class KernelLease:
                     )
                 ):
                     continue
-                # The filter removes GIT_CONFIG_KEY_<n>. Drop the rest of the
-                # indexed overrides together so Git sees a complete environment.
                 if name == "GIT_CONFIG_COUNT" or name.startswith("GIT_CONFIG_VALUE_"):
                     continue
                 env[key] = value
@@ -972,8 +942,6 @@ class KernelLease:
             })
             command = self.manager.worker_command("")
             if self.manager.worker_executable or getattr(sys, "frozen", False):
-                # Windows frozen/packaged PATH rewrite only. On POSIX keep the
-                # inherited PATH and only prepend the worker directory.
                 worker_dir = os.path.dirname(os.path.abspath(command[0]))
                 if sys.platform.startswith("win"):
                     windows_root = str(env.get("SystemRoot") or r"C:\Windows")
@@ -994,8 +962,6 @@ class KernelLease:
                     "CONDA_DEFAULT_ENV",
                 ):
                     env.pop(inherited, None)
-            # KernelJobObject is OwnedProcessTree: Win32 Job Object on Windows,
-            # POSIX process-group ownership on Linux/macOS (no Job Object abort).
             self.job = KernelJobObject(
                 max_processes=self.manager.limits.max_processes,
                 process_memory_bytes=self.manager.limits.process_memory_bytes,
@@ -1015,15 +981,11 @@ class KernelLease:
                     "close_fds": True,
                 }
                 if os.name == "nt":
-                    # Hide the console window and start suspended: the launcher
-                    # must enter its Job Object before it can start interpreter
-                    # children (same ownership fix as the mutation worker).
                     popen_kwargs["creationflags"] = (
                         getattr(subprocess, "CREATE_NO_WINDOW", 0)
                         | CREATE_SUSPENDED
                     )
                 else:
-                    # POSIX process-group seam (OwnedProcessTree / KernelJobObject).
                     popen_kwargs["start_new_session"] = True
                 self.process = subprocess.Popen(command, **popen_kwargs)
             finally:
@@ -1037,9 +999,6 @@ class KernelLease:
                     self.job.terminate_and_close()
                 raise
             if attached is None:
-                # The launcher exited before Job assignment; its pipes may hold
-                # buffered output but no live worker remains. Retire the job
-                # and fail the lease instead of waiting on a dead worker gate.
                 with suppress(Exception):
                     self.process.kill()
                 with suppress(Exception):
@@ -1058,19 +1017,6 @@ class KernelLease:
             )
             deadline = time.monotonic() + self.manager.limits.boot_timeout_s
             ready: dict[str, Any] | None = None
-            # Native output produced while booting is the only place a
-            # dependency, profile, or import failure can surface. The worker
-            # replaces fd 1 and fd 2 with private pipes before serve() runs, so
-            # its traceback never reaches worker.log; _drain_raw_fd re-emits it
-            # as protocol events instead. Those events used to be discarded
-            # here, so a real RuntimeError reached the host as nothing more
-            # than "REPL worker closed its output". Keep them, and report them
-            # with the failure, so the lease names the actual cause.
-            #
-            # The buffer is a bounded tail declared above: the cause is the last
-            # thing a failing worker prints, so one that stopped collecting once
-            # full would keep the chatter and drop the reason. That matters most
-            # in the fallback case where the durable worker.log copy is absent.
             while ready is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -1084,11 +1030,6 @@ class KernelLease:
                         raise KernelUnavailable("VARIANT-1 CPython REPL exited before ready")
                     continue
                 except BaseException:
-                    # The worker is gone, but the transport queue can still hold
-                    # the frames it managed to flush first. The final lines of a
-                    # boot traceback -- the ones naming the actual exception --
-                    # routinely arrive in that backlog, so drain it before
-                    # propagating, or the cause is lost with the process.
                     _drain_boot_output(self.transport, boot_output)
                     raise
                 if str(event.get("type") or "") == "ready":
@@ -1118,9 +1059,6 @@ class KernelLease:
                 transport="variant1.repl-protocol.v1",
             )
         except asyncio.CancelledError as cancellation:
-            # Cancellation is caller intent, not a retryable boot failure.
-            # Own the entire close (including its lock acquisition) so repeated
-            # cancellation cannot return while a partial generation is live.
             cleanup = asyncio.create_task(
                 self.close(reason="boot_cancelled", hard=True),
                 name=f"kernel-boot-cancel:{self.chat_id}:{self.generation}",
@@ -1156,10 +1094,6 @@ class KernelLease:
                     errors="replace",
                 ) as handle:
                     worker_detail = handle.read()[-4000:].strip()
-            # worker.log only covers failures raised before the worker swapped
-            # fd 2 for its private pipe. Past that point the worker's own stderr
-            # arrives as protocol events, so report whichever channel has
-            # something rather than neither.
             reported = worker_detail or _boot_output_detail(boot_output)
             await self.close(reason="boot_failed", hard=True)
             if isinstance(exc, KernelUnavailable):
@@ -1493,10 +1427,6 @@ class KernelLease:
                 execution_id=execution_id,
             )
 
-        # Settle admitted host effects before unwinding Python.  Otherwise a
-        # KeyboardInterrupt can abandon a dispatched effect whose outcome is
-        # still unknown.  Steer waits for this safe boundary; explicit Stop is
-        # allowed to fall back to generation replacement after the soft grace.
         if self.bridge is not None:
             settled = await self.bridge.cancel_execution(
                 execution_id,
@@ -1508,8 +1438,6 @@ class KernelLease:
                 emit_safe_boundary_wait()
                 while not settled:
                     if promote_terminal_intent():
-                        # A later terminal request receives its own soft bridge
-                        # settlement window before destructive escalation.
                         settled = await self.bridge.cancel_execution(
                             execution_id,
                             timeout_s=grace_s,
@@ -1539,9 +1467,6 @@ class KernelLease:
         while (terminal is None or (submission is not None and not submission.done())
                or any(not pending.done() for pending in interrupt_writes)):
             if promote_terminal_intent():
-                # The prior Steer may have been caught or deferred by a
-                # blocking call.  Give terminal Stop one fresh targeted soft
-                # interrupt and one grace window before replacing the worker.
                 send_interrupt()
                 deadline = time.monotonic() + grace_s
             if may_hard_kill and time.monotonic() >= deadline:
@@ -1567,7 +1492,7 @@ class KernelLease:
             elif event_id == execution_id and event_type == "done":
                 terminal = event
                 for pending in interrupt_writes:
-                    pending.cancel()  # No further interrupt is needed for a settled cell.
+                    pending.cancel()
             elif event_id == execution_id:
                 collector.accept_event(event)
             elif event_type in {"stdout", "stderr"}:
@@ -1580,9 +1505,6 @@ class KernelLease:
                 return await retire(reason)
             self.state = "ready"
             return terminal, False
-        # Only an explicit terminal intent reaches this escalation.  A Steer
-        # remains attached to the active cell until its safe terminal boundary
-        # or until the user separately requests Stop.
         return await retire("terminal_interrupt" if terminal_intent_requested() else reason)
 
     async def execute(
@@ -1679,8 +1601,6 @@ class KernelLease:
                     if configured_timeout > 0
                     else None
                 )
-                # Read output and watch Stop while the ordered writer is still
-                # sending. A terminal reply may arrive before flush returns.
                 while terminal is None or write is not None:
                     if write is not None and write.done() and (
                         terminal is not None or not transport.terminal_buffered(admission.execution_id)
@@ -1753,16 +1673,11 @@ class KernelLease:
                     elif event_type in {"stdout", "stderr"}:
                         self._record_background_event(event)
                         collector.stale()
-                # Retiring a failed writer after a witnessed terminal sets
-                # the lease's cancellation events as part of teardown.
                 if terminal is not None and not hard_restarted and status == "ok" and (
                     admission.cancelled()
                     or admission.execution_id in self._external_interrupts
                     or str(terminal.get("status") or "") == "cancelled"
                 ):
-                    # Interrupt and done can cross while receive() is suspended.
-                    # The already received terminal frame does not settle this
-                    # cell's independently dispatched host calls.
                     status = "cancelled"
                     error_code = "kernel_cell_cancelled"
                     error_message = "Cell cancelled by the host."
@@ -2007,8 +1922,6 @@ class KernelLease:
                 except asyncio.CancelledError as exc:
                     cancelled = exc
                     force_close.set()
-                    # Wake the graceful pipe/process waits promptly, while the
-                    # shielded owner continues through every remaining cleanup.
                     process = self.process
                     if process is not None and process.poll() is None:
                         with suppress(Exception):

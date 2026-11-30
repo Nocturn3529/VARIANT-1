@@ -22,7 +22,6 @@ export const nativePaneKey = (groupId: string) => `pane:${groupId}`;
 export const nativeUtilityKey = (kind: string) => `utility:${kind}`;
 export const useNativeWindows = store.useStore;
 export function hasNativeWindow(id: string): boolean { return !!store.getState()[id]; }
-/** A requested popout has no target document while its new window is opening. */
 export function nativeSurfaceDocument(id: string): Document | null {
   const record = store.getState()[id];
   return record ? record.document : document;
@@ -35,8 +34,6 @@ export function updateNativeWindow(id: string, value: {title?: string; pinned?: 
 export async function nativeWindowPlacements(): Promise<NativeWindowPlacement[]> {
   const placements = await Promise.all(Object.entries(store.getState()).map(async ([id, value]) => {
     if (value.window.closed) return [];
-    // BrowserWindow bounds include Windows' invisible resize frame. DOM
-    // outerWidth/screenX use different edges and drift on each restoration.
     const result = await window.variant1Deck?.controlNativeWindow?.(id, "bounds");
     if (!result?.ok || !result.bounds) throw new Error("Could not read native window placement");
     const {x, y, width, height} = result.bounds;
@@ -86,7 +83,6 @@ export function focusNativeWindow(id: string): boolean {
   return true;
 }
 
-/** Restore the original mount synchronously before the child document goes away. */
 export function closeNativeWindow(id: string, dock = false): boolean {
   if(closing.has(id))return true;
   const value = store.getState()[id];

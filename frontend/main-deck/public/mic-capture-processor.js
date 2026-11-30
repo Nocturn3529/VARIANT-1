@@ -1,11 +1,3 @@
-/**
- * AudioWorklet processor for Main Deck voice capture.
- * Runs on the audio rendering thread (not the UI thread).
- *
- * Posts { type: "frame", samples: Float32Array, rms: number, frames: number }
- * for each input quantum. Transferable sample buffers avoid an extra copy
- * on the main thread when possible.
- */
 class Variant1MicCaptureProcessor extends AudioWorkletProcessor {
   process(inputs) {
     const channel = inputs[0] && inputs[0][0];

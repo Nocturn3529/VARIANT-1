@@ -1,15 +1,5 @@
 'use strict';
 
-/**
- * Update detection and the user-driven install path.
- *
- * The installed app checks its configured release feed at start and every 24 hours.
- * Nothing downloads or installs until the user asks: "Download update" fetches
- * it, and "Restart and install" stops the backend before handing over to the
- * installer. Where a platform can't replace itself in place (an unsigned macOS
- * build, an AppImage we can't write, a deb without a graphical sudo) the same
- * button opens the release page instead.
- */
 
 const fs = require('fs');
 const path = require('path');
@@ -18,12 +8,10 @@ const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const RELEASES_URL = 'https://github.com/Nocturn3529/VARIANT-1/releases';
 const LINUX_SUDO = ['gksudo', 'kdesudo', 'pkexec', 'beesu'];
 const PROGRESS_INTERVAL_MS = 250;
-// An installer that can't start reports it within a tick or two; quit only after this.
 const INSTALLER_LAUNCH_GRACE_MS = 1500;
 
 function errorText(error) {
   const text = String((error && error.message) || error || 'Update failed');
-  // electron-updater appends request dumps and stacks; the first line is the reason.
   return text.split('\n')[0].slice(0, 300);
 }
 
@@ -45,14 +33,8 @@ function onPath(command, env, fileSystem) {
   });
 }
 
-/**
- * How an available update can be applied on this install.
- * 'in-app': download and restart into the installer.
- * 'release-page': open the release so the user installs it as they did first.
- */
 function installModeFor({platform, env, resourcesPath, fileSystem}) {
   if (platform === 'win32') return 'in-app';
-  // Squirrel.Mac only installs into a signed app; preview builds are unsigned.
   if (platform === 'darwin') return 'release-page';
   if (platform !== 'linux') return 'release-page';
   const appImage = String(env.APPIMAGE || '');
@@ -68,7 +50,6 @@ function installModeFor({platform, env, resourcesPath, fileSystem}) {
   let packageType = '';
   try { packageType = fileSystem.readFileSync(path.join(resourcesPath || '', 'package-type'), 'utf8').trim(); } catch (_) {}
   if (!packageType) return 'release-page';
-  // deb/rpm/pacman installs ask for the admin password through a graphical sudo.
   return LINUX_SUDO.some(command => onPath(command, env, fileSystem)) ? 'in-app' : 'release-page';
 }
 
@@ -95,7 +76,6 @@ function createUpdateService(deps) {
     stopEvery = clearInterval,
     after = (ms, fn) => { const id = setTimeout(fn, ms); return () => clearTimeout(id); },
     loadUpdater = () => require('electron-updater').autoUpdater,
-    // Resolved through electron-updater so a nested copy is used if npm nests it.
     newCancellation = () => new (require(require.resolve('builder-util-runtime',
       {paths: [path.dirname(require.resolve('electron-updater'))]})).CancellationToken)(),
   } = deps;
@@ -135,7 +115,6 @@ function createUpdateService(deps) {
       updater = loadUpdater();
       updater.autoDownload = false;
       updater.autoInstallOnAppQuit = false;
-      // With no override, electron-updater loads the provider and its options from app-update.yml.
       if (overrideUrl) updater.setFeedURL({provider: 'generic', url: overrideUrl});
       updater.on('download-progress', progress => {
         const at = now();
@@ -155,9 +134,7 @@ function createUpdateService(deps) {
   async function check() {
     const up = getUpdater();
     if (!up) return {...state};
-    // A fetched update, or one in flight, stays as it is until the user acts.
     if (['checking', 'downloading', 'downloaded', 'installing'].includes(state.status)) return {...state};
-    // A known update stays on screen while it is re-checked.
     if (state.status !== 'available') set({status: 'checking', error: ''});
     try {
       const result = await up.checkForUpdates();
@@ -206,17 +183,6 @@ function createUpdateService(deps) {
     return {ok: true};
   }
 
-  /**
-   * Start the installer and report whether it launched.
-   *
-   * electron-updater's quitAndInstall() quits even when the installer then
-   * fails to start, because that failure arrives later as an 'error' event.
-   * So install() runs here directly and the app quits only after a launch error
-   * had time to arrive. Silent: the assisted installer would otherwise reopen
-   * its whole wizard (install scope, folder); it upgrades the existing install
-   * in place, still asks for elevation when that install is per-machine, and
-   * relaunches the app.
-   */
   function launchInstaller(up) {
     return new Promise(resolve => {
       let settled = false;
@@ -240,9 +206,7 @@ function createUpdateService(deps) {
 
   async function failInstall(up, reason, message) {
     log(`[updates] install stopped (${reason}): ${message}`);
-    // electron-updater ignores further installs once one was attempted.
     if (up && 'quitAndInstallCalled' in up) up.quitAndInstallCalled = false;
-    // The downloaded update stays, so "Restart and install" can simply be tried again.
     set({status: 'downloaded', error: message});
     try { await resumeAfterFailedInstall(); } catch (error) { log('[updates] restart after the failed install failed: ' + errorText(error)); }
     return {ok: false, reason, error: message};
@@ -252,8 +216,6 @@ function createUpdateService(deps) {
     const up = getUpdater();
     if (!up || state.status !== 'downloaded') return {ok: false, reason: 'not_downloaded'};
     set({status: 'installing', error: ''});
-    // The installer can't replace a running backend's files, and Chromium writes
-    // tab lists and cookies lazily; both have to settle before we hand over.
     try {
       if (await prepareInstall() === false) {
         set({status: 'downloaded', error: ''});

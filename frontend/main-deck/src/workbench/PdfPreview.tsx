@@ -1,6 +1,5 @@
 import {useEffect, useState} from "react";
 
-/** Blob-backed frames avoid Chromium's large data-URL PDF viewer limit. */
 export function PdfPreview({source, label}: {source: string; label: string}) {
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");

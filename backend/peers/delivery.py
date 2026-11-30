@@ -38,7 +38,6 @@ def message_envelope(row):
                 "variant_chat" if row["sender_peer_id"].startswith("chat:") else "external_harness"
             ),
         },
-        # Kind controls attention/wake, not permissions or the provider role.
         "origin": {"kind": "agent", "peer_id": row["sender_peer_id"],
                    "message_id": row["message_id"], "authority": "peer"},
     }

@@ -1,6 +1,5 @@
 import {createExternalStore} from "../state/createModuleStore";
 
-/** The Overview's selected tab, shared so other surfaces can open a tab. */
 export type OverviewTab = "python" | "inference" | "system" | "cloud" | "models";
 
 const store = createExternalStore<{tab: OverviewTab}>({tab: "python"});

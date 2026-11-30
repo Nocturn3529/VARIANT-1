@@ -29,13 +29,10 @@ import heapq
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-# Priority tiers (lower = served first).
-INTERACTIVE = 0        # the person is waiting on this reply
-SERVICE = 1            # user-requested work that isn't the live turn
-BACKGROUND = 2         # unprompted background upkeep
+INTERACTIVE = 0
+SERVICE = 1
+BACKGROUND = 2
 
-# Run source -> priority. Unbound/interactive chat maps to INTERACTIVE; anything
-# unknown defaults to SERVICE (safer to slightly under- than over-prioritize).
 KIND_PRIORITY = {
     "chat": INTERACTIVE, "user": INTERACTIVE, "interactive": INTERACTIVE,
     "subagent": SERVICE, "automation": SERVICE,
@@ -87,7 +84,7 @@ class LLMScheduler:
     def __init__(self):
         self._busy = False
         self._active: Principal | None = None
-        self._waiters: list = []          # heap of (priority, seq, future, principal)
+        self._waiters: list = []
         self._seq = 0
         self._served = 0
 
@@ -104,14 +101,8 @@ class LLMScheduler:
             await fut
         except asyncio.CancelledError:
             if fut.done() and not fut.cancelled():
-                # release() already handed us the slot, but we're cancelled
-                # before we can hold it. Dropping it now would leave the engine
-                # busy with no holder (permanent deadlock), so pass the slot on
-                # to the next waiter instead of leaking it.
                 self.release()
             else:
-                # Still queued — drop our slot from the heap so a release()
-                # never hands the engine to a gone waiter.
                 self._waiters = [w for w in self._waiters if w[2] is not fut]
                 heapq.heapify(self._waiters)
             raise
@@ -123,7 +114,7 @@ class LLMScheduler:
             _pri, _seq, fut, _principal = heapq.heappop(self._waiters)
             if fut.cancelled():
                 continue
-            fut.set_result(None)          # hand off; stays busy for the next holder
+            fut.set_result(None)
             return
         self._busy = False
         self._active = None

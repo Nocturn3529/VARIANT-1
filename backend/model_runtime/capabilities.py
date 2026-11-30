@@ -16,8 +16,8 @@ class ModelCapabilities:
         self.tools = bool(tools)
         self.thinking = bool(thinking)
         self.ctx_size = int(ctx_size or 0)
-        self.source = source          # "local" | "cloud"
-        self.model = model            # path or provider:model label
+        self.source = source
+        self.model = model
 
     def to_dict(self):
         return {

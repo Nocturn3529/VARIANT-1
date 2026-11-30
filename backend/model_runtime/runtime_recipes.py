@@ -431,8 +431,6 @@ class RuntimeRecipeManager:
                     and os.path.normcase(os.path.realpath(loaded)) == os.path.normcase(os.path.realpath(recipe["model_path"])))
 
     async def _begin_remote_launch(self, node: dict, remote_recipe_id: str) -> None:
-        # The controller owns the request once sent. Wait for its acknowledgement
-        # even if the user stops, so cleanup knows whether this launch owns eviction.
         task = asyncio.create_task(self.remote_nodes.launch_node(node, remote_recipe_id))
         stopped = None
         while not task.done():
@@ -551,8 +549,6 @@ class RuntimeRecipeManager:
         async with self._lock:
             if self.process is not process:
                 return
-            # A process that exits before readiness is still owned by _launch.
-            # Let that path clean it up and count the failure exactly once.
             if self.active_recipe_id != recipe_id:
                 return
             owner, self._process_job = self._process_job, None
@@ -680,8 +676,6 @@ class RuntimeRecipeManager:
 
     def _poll_process(self) -> None:
         if self.process is not None and self.process.returncode is not None:
-            # During readiness probing _launch owns this process. Clearing it
-            # here would hide the exit code and make the probe wait to timeout.
             if not self.active_recipe_id:
                 return
             code = self.process.returncode

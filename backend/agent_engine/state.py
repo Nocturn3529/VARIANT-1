@@ -16,9 +16,6 @@ from .run_contract import RUN_STATE_SCHEMA_VERSION, graph_revision_for_source
 from session_catalog.profiles import IPYTHON_SCHEMA_REVISION
 
 
-# Detailed operational events live in the append-only trace stream.  Keep only
-# a compact causal tail in checkpoint state so long autonomous runs do not
-# repeatedly serialize an ever-growing observability history.
 OBSERVABILITY_TAIL_LIMIT = 64
 
 
@@ -202,9 +199,6 @@ class RunState(TypedDict, total=False):
     config_name: str
     model_recovery: Dict[str, Any]
     worker: WorkerRunState
-    # Loop routing + disclosure mirrors only (JSON-serializable). Live Task is
-    # sole authority on MainChatLive; task top-level fields are
-    # checkpoint projections via project_live_task_bundle.
     main: Any
 
 
@@ -304,7 +298,6 @@ def queue_event(state: RunState, event: str, **fields: Any) -> List[Observabilit
 
         record_trace_event(event, **fields)
     except Exception:
-        # Tracing is operational evidence, never a graph control dependency.
         pass
     keep_prior = max(0, OBSERVABILITY_TAIL_LIMIT - 1)
     events = list(state.get("observability") or [])[-keep_prior:]

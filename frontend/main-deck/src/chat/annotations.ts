@@ -1,4 +1,3 @@
-/** Bounded, run-correlated delivery of client trace enrichment. */
 import type {ChatSessionAnnotateCommand} from "../protocol/chatCommands";
 import {getChatState, patchChatState, sendChat, withCachedChatState} from "./stateCore";
 import {registerChatProjectionCleanup,registerChatProjectionRetention} from "../state/chatProjectionLifecycle";
@@ -34,7 +33,6 @@ function dispatch(entry: Pending) {
 }
 
 export function persistTrace(command: ChatSessionAnnotateCommand): void {
-  // Legacy rows without a run identity cannot be retried against "latest".
   if (!command.run_id) return;
   const identity = key(command.id, command.run_id), prior = pending.get(identity);
   if (prior?.timer) clearTimeout(prior.timer);
@@ -44,9 +42,6 @@ export function persistTrace(command: ChatSessionAnnotateCommand): void {
     if (evicted.timer) clearTimeout(evicted.timer);
     mark(evicted, "failed");pending.delete(oldest);
   }
-  // The backend records each model call's narration itself, including for
-  // chats nobody watched, so the client annotation carries only its own rows.
-  // An inbound peer message is a transcript row of its own.
   const steps = command.steps?.filter(step => {
     const row = step as {kind?: unknown; peerInbound?: unknown} | null;
     return row?.kind !== "text" && !row?.peerInbound;

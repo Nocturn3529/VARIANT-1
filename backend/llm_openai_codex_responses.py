@@ -35,8 +35,6 @@ from model_runtime.responses_protocol import (
 
 
 STREAM_TIMEOUT = httpx.Timeout(None, connect=20.0, read=300.0)
-# Transport protection is independent of a model's token target. The private
-# consumer endpoint rejects max_output_tokens; bytes are not a token counter.
 MAX_RESPONSE_OUTPUT_BYTES = 16 * 1024 * 1024
 
 
@@ -108,10 +106,6 @@ async def call_openai_codex_responses(
     )
     if effort and effort not in {"none", "off"} and (reasoning_budget != 0 or tools):
         payload["reasoning"]["summary"] = "auto"
-        # Codex reasoning models require the opaque reasoning item to be
-        # replayed with a later function_call_output. It remains in VARIANT-1's
-        # bounded in-memory provider-replay registry and is never persisted in
-        # the transcript or request manifest.
         payload["include"] = ["reasoning.encrypted_content"]
 
     response_tools = responses_tools(tools)
@@ -122,9 +116,6 @@ async def call_openai_codex_responses(
     elif json_mode:
         payload["text"] = {"format": {"type": "json_object"}}
 
-    # The consumer Codex endpoint rejects max_output_tokens even though the
-    # public Responses API accepts it. Sampling.max_tokens remains a VARIANT-1
-    # local/API-provider control and is deliberately absent on this wire.
     prepare_payload = getattr(router, "prepare_cloud_payload", None)
     if callable(prepare_payload):
         payload = prepare_payload(
@@ -409,7 +400,6 @@ async def call_openai_codex_responses(
                         "OpenAI Codex stream ended without a terminal event",
                         status_code=503,
                     )
-        # A tool-only turn legitimately has no visible text.
         public_summary.publish(reasoning_sink)
         if not got_content and function_index == 0:
             pass

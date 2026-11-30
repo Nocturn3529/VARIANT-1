@@ -1,13 +1,3 @@
-/**
- * Main Deck WebSocket boundary.
- *
- * The Python backend remains the protocol authority. Envelope types keep
- * commands/messages honest at the TypeScript boundary, while the module map
- * prevents every inbound event from being broadcast to every React store.
- *
- * High-churn Chat events are shaped via `parseChatWsMessage` (see
- * `protocol/chatEvents.ts`) at the DeckRuntime edge before stores see them.
- */
 
 export type WsCommand<T extends string = string> = {
   type: T;
@@ -96,7 +86,6 @@ export const REACT_MODULE_MESSAGE_TYPES = {
 
 export type ReactRuntimeModuleId = keyof typeof REACT_MODULE_MESSAGE_TYPES;
 
-// Chat family (high-churn) — re-export for a single import surface.
 export type {
   ChatAppendedMessage,
   ChatHelloMessage,

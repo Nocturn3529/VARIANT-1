@@ -68,7 +68,6 @@ class InputQueue:
         try:
             self.on_result(receipt)
         except Exception:
-            # Delivery status stays queryable even if auxiliary action logging fails.
             import logging
             logging.getLogger(__name__).exception("stdin receipt logging failed")
 

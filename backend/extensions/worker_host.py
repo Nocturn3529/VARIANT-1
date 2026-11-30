@@ -309,8 +309,6 @@ class _WorkerProcess:
             line = await process.stderr.readline()
             if not line:
                 return
-            # A worker trusted with messaging credentials can echo them to
-            # stderr, including from another call or an earlier credential.
             if self.capture_diagnostics:
                 self._diagnostics.append(line.decode("utf-8", errors="replace").rstrip()[:4096])
 
@@ -379,9 +377,6 @@ class _WorkerProcess:
             self._pending.pop(correlation_id, None)
             raise PluginWorkerDeadline("plugin invocation exceeded its deadline") from exc
         except asyncio.CancelledError:
-            # The worker still owns the request even though wait_for cancelled
-            # its local future. Send cancellation while that ownership is
-            # addressable, before releasing it from the pending map.
             try:
                 with suppress(Exception):
                     await asyncio.wait_for(
@@ -576,8 +571,6 @@ class PluginWorkerHost:
                 package = {**dict(row), "contribution_kind": "messaging_adapters"}
                 contribution = str(row["contribution_id"])
                 public = _messaging_public_arguments(arguments)
-                # An empty fingerprint cannot match a later invocation.
-                # Scrub every gateway row and preserve retry identity only for a verified receipt.
                 fingerprint = ""
                 if _invocation_fingerprint(package, contribution, arguments, context) == row["request_fingerprint"]:
                     fingerprint = _invocation_fingerprint(package, contribution, public, context)
@@ -1153,8 +1146,6 @@ class PluginWorkerHost:
                 return self._receipt(row, replayed=True)
             self._raise_terminal(row)
             if row["status"] == "dispatched":
-                # A concurrent process cannot own this row while its per-operation
-                # lock is held.  Conservatively apply startup recovery semantics.
                 target = "prepared" if row["effect_class"] in _SAFE_EFFECTS else "unknown_effect"
                 row = await asyncio.to_thread(
                     self._transition, operation_id, ("dispatched",), target,
@@ -1217,8 +1208,6 @@ class PluginWorkerHost:
                 except asyncio.CancelledError:
                     if worker is not None:
                         worker.retire_requested = True
-                        # request() has already cancelled and removed this
-                        # invocation. Every remaining pending call is a peer.
                         if worker.pending_count == 0:
                             with suppress(BaseException):
                                 await self._drop_worker(
@@ -1320,9 +1309,6 @@ class PluginWorkerHost:
             await asyncio.gather(task, return_exceptions=True)
             return True
         worker, correlation_id = current
-        # A response can arrive while the host is committing its operation.
-        # That completed request no longer contributes to pending_count; a
-        # late cancellation must not terminate the worker's remaining peers.
         if not worker.has_pending_request(correlation_id):
             return False
         self._cancelled_requests.add(identity)

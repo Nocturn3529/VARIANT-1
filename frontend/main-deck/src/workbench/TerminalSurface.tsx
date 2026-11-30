@@ -82,9 +82,6 @@ function TerminalInstance({id,active,live,output,outputStart,cols,rows,chatId,on
     const snapshot=snapshots.get(snapshotKey);
     const terminal = new Terminal({
       cols:snapshot?.cols || cols || 120,rows:snapshot?.rows || rows || 30,
-      // Unicode11 is an xterm proposed API. Hermes enables this explicitly;
-      // without it the add-on throws during mount and can take down the whole
-      // workbench when a durable terminal is restored.
       allowProposedApi: true,
       cursorBlink: active && live,
       disableStdin: !live,
@@ -108,8 +105,6 @@ function TerminalInstance({id,active,live,output,outputStart,cols,rows,chatId,on
       void window.variant1Deck?.openExternal?.(uri);
     }));
     terminal.open(host);
-    // Electron defaults to software graphics. The DOM renderer avoids an extra
-    // software WebGL context per terminal and remains stable across documents.
     terminalRef.current=terminal;fitRef.current=fit;serializeRef.current=serialize;
     const retainedEnd=snapshot?.end ?? outputStart;
     const initialEnd=Math.max(retainedEnd,outputStart+output.length);
@@ -198,7 +193,7 @@ function TerminalInstance({id,active,live,output,outputStart,cols,rows,chatId,on
           if(terminal.cols!==size.cols || terminal.rows!==size.rows)terminal.resize(size.cols,size.rows);
           resizeTerminalFor(id,size.cols,size.rows,chatId);
         }
-      }catch{/* hidden or detached during layout */}
+      }catch{ }
     };
     const schedule=()=>{if(!timer)timer=setTimeout(()=>{frame=ownerWindow.requestAnimationFrame(fit);},50);};
     const observer=new (ownerWindow as Window & typeof globalThis).ResizeObserver(schedule);

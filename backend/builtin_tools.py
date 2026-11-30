@@ -31,10 +31,6 @@ from file_paths import effective_path as _canonical_effective_path
 from file_paths import is_reparse_or_link as _is_reparse_or_link
 from file_paths import normalize_path as _canonical_normalize_path
 
-# Pi-style reads paginate by human/model-meaningful line numbers and always
-# return a deterministic continuation cursor.  VARIANT-1's tool runner projects at
-# most 10K characters to the model, so keep the read payload below that outer
-# ceiling; otherwise the runner could clip off the continuation instruction.
 DEFAULT_READ_LINES = 2_000
 MAX_READ_LINES = 2_000
 MAX_READ_BYTES = 8_000
@@ -66,7 +62,6 @@ async def _thread(fn):
     return await asyncio.get_event_loop().run_in_executor(None, fn)
 
 
-# -- files -------------------------------------------------------------------
 async def read_file(args):
     path = (args.get("path") or "").strip()
     if not path:
@@ -131,11 +126,6 @@ async def read_file(args):
                 line_bytes = len(encoded)
                 if selected_bytes + line_bytes > MAX_READ_BYTES:
                     if not selected:
-                        # Exception for pathological minified/generated files:
-                        # a single physical line cannot fit under the outer tool
-                        # result ceiling. Return a clearly marked prefix so the
-                        # model can identify it, then advance to avoid a permanent
-                        # same-line loop.
                         prefix = line.encode("utf-8", errors="replace")[:MAX_READ_BYTES]
                         line = prefix.decode("utf-8", errors="ignore")
                         selected.append(line)
@@ -343,8 +333,6 @@ async def glob_files(args):
     """List a folder, or recursively find files with real glob matching."""
     path = (args.get("path") or ".").strip()
     pattern = (args.get("pattern") or args.get("query") or "").strip()
-    # An omitted pattern, ``*``, or ``.`` is a one-level directory listing.
-    # Recursive patterns always use the recursive file matcher below.
     if not pattern or pattern in ("*", "."):
         rp = _check(path)
 
@@ -860,12 +848,10 @@ def _remove_patch_staging(path: str, *, expected_sha256: str) -> bool:
             raise
         info = os.lstat(path)
         if not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-            raise  # A share lock or an ACL failure still needs recovery.
+            raise
         if (not expected_sha256 or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
                 or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
             return False
-        # An open CRT read handle keeps this Windows pathname from being
-        # replaced between checking the WAL copy and clearing its read-only bit.
         with open(path, "rb") as staged:
             if (not os.path.samestat(info, os.fstat(staged.fileno()))
                     or hashlib.file_digest(staged, "sha256").hexdigest() != expected_sha256
@@ -938,8 +924,6 @@ def _restore_patch_journal(document: dict, journal_path: str) -> None:
         parent = os.path.dirname(path) or "."
         deleted = item.get("deleted")
         if deleted:
-            # A same-directory rename leaves proof even if the process stopped
-            # before the journal recorded its next position.
             if os.path.isfile(deleted) and not os.path.lexists(path):
                 try:
                     if os.name == "nt":
@@ -1000,7 +984,6 @@ def _recover_patch_journal(journal_path: str) -> bool:
     state = document.get("state")
     if (document["schema"] in _LEGACY_PATCH_JOURNAL_SCHEMAS and state not in {"preparing", "committed"}
             or not _owns_patch_staging_paths(document, journal_path)):
-        # Never roll back an older ambiguous publication or remove an unowned path.
         _retain_patch_journal(journal_path)
     elif state == "committed":
         _finish_committed_patch(document, journal_path)
@@ -1214,8 +1197,6 @@ async def apply_patch(args):
                 **identity,
             }
     except Exception:
-        # Direct/programmatic use remains supported; it receives a random WAL
-        # identity but never becomes a second semantic operation authority.
         broker_operation = {}
     cancel_requested = threading.Event()
     transaction = asyncio.create_task(
@@ -1231,9 +1212,6 @@ async def apply_patch(args):
         result = await asyncio.shield(transaction)
     except asyncio.CancelledError as cancellation:
         cancel_requested.set()
-        # Do not return control while the filesystem transaction still owns
-        # candidates or rollback evidence. Repeated cancellation only delays
-        # the join; it cannot expose a partially committed batch as idle.
         while not transaction.done():
             try:
                 await asyncio.shield(transaction)
@@ -1247,12 +1225,8 @@ async def apply_patch(args):
     return result
 
 
-# -- registration ------------------------------------------------------------
-# (name, handler, category, params, description, meta?)
-# meta: optional dict with when / avoid / prefer_over / hidden
 def _defs():
     return [
-        # Unified file spine only — no hidden list/search/append/move aliases.
         ("read_file", read_file, "files",
          {"path": {"type": "string", "required": True,
                    "desc": "exact path of an already-known text file"},
@@ -1360,8 +1334,6 @@ def register(registry):
     try:
         _recover_patch_transactions()
     except Exception as exc:
-        # Keep startup available but leave the durable journal in place. A new
-        # patch refuses to proceed until recovery succeeds.
         print(f"[apply_patch] transaction recovery pending: {exc}", flush=True)
 
     for row in _defs():
@@ -1369,4 +1341,3 @@ def register(registry):
         meta = row[5] if len(row) > 5 else {}
         registry.register(tools.Tool(
             name, desc, fn, category=cat, params=params, **(meta or {})))
-# end of builtin tool registrations

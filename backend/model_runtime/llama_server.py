@@ -27,7 +27,6 @@ def _default_llama_relpath() -> str:
     return "bin/" + name
 
 
-# Only these packaged pins are rewritten to the host default under bin/.
 _BUNDLED_LLAMA_RELPATHS = frozenset({
     "bin/llama-server",
     "bin/llama-server.exe",
@@ -53,8 +52,6 @@ def resolve_llama_binary_relpath(configured: object | None = None) -> str:
         return _default_llama_relpath()
     return norm
 
-# LLMScheduler currently admits one local generation at a time. Keep the
-# server's KV allocation aligned instead of accepting its auto slot count.
 _LOCAL_PARALLEL_SLOTS = 1
 _FLAG_RE = re.compile(r"(?<![\w-])(--[a-z0-9][a-z0-9-]*|-[a-z][a-z0-9]*)", re.I)
 _RUNTIME_FLAG_CACHE: dict[tuple[str, int, int], frozenset[str] | None] = {}
@@ -132,15 +129,6 @@ class LlamaServer:
         self.threads = int(cfg.get("threads", 0))
         self.backend = str(cfg.get("backend", "auto") or "auto").strip().lower()
         self.device = str(cfg.get("device", "") or "").strip()
-        # VRAM/throughput tuning. The exact binary's help surface is probed at
-        # startup, so unsupported options are omitted independently.
-        #  - flash_attn: FlashAttention — less KV-cache VRAM + faster prefill on
-        #    Ampere+ (RTX 3060 qualifies). Required for V-cache quantization below.
-        #  - cache_type_k/v: quantize the KV cache (q8_0 ≈ half the f16 footprint),
-        #    which is what lets a 12GB card hold a larger context. Omitted only when
-        #    Flash Attention is explicitly off (quantized V-cache requires it).
-        #  - ubatch: physical batch for prompt processing; lower trims the compute
-        #    buffer's VRAM on a tight card (0 = leave the llama.cpp default).
         self.parallel = _LOCAL_PARALLEL_SLOTS
         self.requested_parallel = max(
             1, int(cfg.get("parallel", _LOCAL_PARALLEL_SLOTS)))
@@ -157,17 +145,14 @@ class LlamaServer:
         self.fit_min_ctx = max(2048, int(cfg.get("fit_min_ctx", 4096)))
         self.metrics = bool(cfg.get("metrics", True))
         self.extra_args = list(cfg.get("extra_args", []))
-        # 0 disables the model's "thinking"/reasoning pass (thinking models like
-        # Gemma-4 otherwise spend the whole token budget reasoning and emit no
-        # answer). Set null in config to leave the model default.
         self.reasoning_budget = cfg.get("reasoning_budget", 0)
         self._runtime_probe_complete = False
         self._runtime_flags: frozenset[str] | None = None
         self._runtime_probe_error = ""
         self._startup_degraded_options: list[str] = []
         self._effective_args: list[str] = []
-        self.supports_reasoning = True  # detected from /props after the model loads
-        self._running_reasoning_budget = None   # what the LIVE process was launched with
+        self.supports_reasoning = True
+        self._running_reasoning_budget = None
         self._wanted_port = int(cfg.get("port", 8080))
         self.port = self._wanted_port
         self.proc = None
@@ -356,8 +341,6 @@ class LlamaServer:
                 args += [flash_flag, self.flash_attn]
             elif flash_flag == "-fa" and self.flash_attn == "on":
                 args += [flash_flag]
-            # Quantized V-cache needs Flash Attention. ``auto`` lets llama.cpp
-            # make the hardware decision while preserving the requested type.
             if self.flash_attn != "off":
                 cache_k_flag = self._supported_flag("--cache-type-k", "-ctk")
                 cache_v_flag = self._supported_flag("--cache-type-v", "-ctv")
@@ -394,16 +377,12 @@ class LlamaServer:
                 args += ["--reasoning-budget", str(self.reasoning_budget)]
             if self.metrics and self._supports_flag("--metrics"):
                 args += ["--metrics"]
-            # The first launch always honors explicit developer overrides. The
-            # unprobeable-runtime retry must be genuinely core-only, otherwise
-            # an unsupported extra flag deterministically defeats the fallback.
             args += self.extra_args
         return args
 
     def preflight(self) -> None:
         """Validate the binary + model exist before spawning."""
         if not os.path.isfile(self.binary):
-            # llama.cpp is not bundled; the user installs it once in the app.
             raise LocalEngineError(
                 "The local llama.cpp engine is not installed. Download it in "
                 "Settings > Providers > Local models, or choose your own "
@@ -436,8 +415,6 @@ class LlamaServer:
         self._proc_job = None
         if job is not None:
             try:
-                # The managed process has already exited, so closing the empty
-                # Job is sufficient and avoids a redundant termination call.
                 dispose_process_tree(job, terminate=False)
             except Exception as exc:
                 print(f"[llama] failed to close exited-process Job Object: {exc}",
@@ -480,7 +457,6 @@ class LlamaServer:
         fails = 0
         async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
             while asyncio.get_event_loop().time() < deadline:
-                # If we own the process and it died, stop waiting.
                 if self.proc is not None and self.proc.returncode is not None:
                     code = self.proc.returncode
                     print(f"[llama] exited code={code} during health wait", flush=True)
@@ -518,16 +494,11 @@ class LlamaServer:
 
     async def start(self, ready_timeout_s: float = 180.0) -> None:
         """Spawn llama-server (or attach if autostart is off) and wait for ready."""
-        # ``start`` is an ownership boundary, not a blind spawn primitive. A
-        # prior request may have marked the endpoint unready while its managed
-        # process is still alive (for example after a transport failure). Never
-        # overwrite that process/job handle and leak a second GPU owner.
         if self.proc is not None or self._proc_job is not None:
             await self.stop()
         self.ready = False
 
         if not self.autostart:
-            # Attach mode: a llama-server is expected to be running already.
             self.port = self._wanted_port
             if not await self._wait_healthy(min(ready_timeout_s, 15.0)):
                 raise LocalEngineError(
@@ -547,7 +518,6 @@ class LlamaServer:
             )
         core_only = False
 
-        # Choose a port: honour the configured one if free, else pick another.
         self.port = self._wanted_port if tcp_port_is_free(self.host, self._wanted_port) \
             else find_free_tcp_port(self.host)
 
@@ -556,8 +526,6 @@ class LlamaServer:
             self._effective_args = list(args[1:])
             print(f"[llama] starting: {' '.join(args)}", flush=True)
             try:
-                # Inherit stdout/stderr so llama-server logs flow into the backend
-                # log (which Electron captures).
                 self.proc = await asyncio.create_subprocess_exec(
                     *args,
                     creationflags=_NO_WINDOW,
@@ -568,8 +536,6 @@ class LlamaServer:
                     self._proc_job = await attach_process_and_reap(
                         self._proc_job, self.proc)
                 except Exception as exc:
-                    # attach_process_and_reap has already killed and settled the
-                    # unowned child. Do not retain a dead process across retry.
                     self.proc = None
                     self.running_binary = ""
                     raise LocalEngineError(
@@ -579,12 +545,10 @@ class LlamaServer:
             try:
                 return await self._wait_healthy(ready_timeout_s)
             except LocalEngineError:
-                return False  # exited early; caller may use a bounded fallback
+                return False
 
         healthy = await _spawn_and_wait()
         if not healthy and self._runtime_flags is None:
-            # Only an unprobeable legacy runtime gets the compatibility retry.
-            # The degradation is local to this start, never sticky across models.
             print(
                 "[llama] startup failed with unknown flag support; "
                 "retrying core options",
@@ -596,12 +560,6 @@ class LlamaServer:
             self.port = self._wanted_port if tcp_port_is_free(self.host, self._wanted_port) else find_free_tcp_port(self.host)
             healthy = await _spawn_and_wait()
         if not healthy and self.mmproj:
-            # The vision projector may be incompatible with this model (e.g. a 12B
-            # mmproj left paired with an E4B model) — that makes llama-server fail to
-            # load entirely. Retry once text-only so the user gets a WORKING engine
-            # instead of a dead one; vision just stays off until a matching projector
-            # is supplied. restart() re-sets self.mmproj for the next model, so this
-            # only drops the projector that actually failed.
             print("[llama] startup failed; retrying text-only (dropping the vision projector)", flush=True)
             await self.stop()
             self.mmproj = ""
@@ -768,8 +726,6 @@ class LlamaServer:
         code = None
         proc = self.proc
         job = self._proc_job
-        # Clear public ownership state regardless of which cleanup operation
-        # fails. The local references below remain available for final cleanup.
         self.proc = None
         self._proc_job = None
         self.running_binary = ""
@@ -824,8 +780,5 @@ class LlamaServer:
         self.model = selected
         self.mmproj = projector
         await self.start(ready_timeout_s)
-
-
-# Named internal completion profiles live in ``llm_profiles``.
 
 

@@ -1,4 +1,3 @@
-/** Unified patch parsing; all content remains text, never executable markup. */
 export type DiffRow = {
   id: number; type: "meta" | "hunk" | "add" | "remove" | "context" | "notice" | "plain";
   text: string; oldLine?: number; newLine?: number; hunk?: number;

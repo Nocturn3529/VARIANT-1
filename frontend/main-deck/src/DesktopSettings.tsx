@@ -1,6 +1,3 @@
-/**
- * Settings › Desktop control: CuaDriver status and what each OS needs.
- */
 import {useEffect} from "react";
 import {Button} from "./ui/Button";
 import {refreshDesktopStatus, requestDesktopPermissions, useDesktopStatus, type DesktopStatus} from "./desktopStore";
@@ -17,7 +14,6 @@ function grant(value: boolean | null): string {
   return value === true ? "Allowed" : value === false ? "Not allowed" : "Checked when CuaDriver first starts";
 }
 
-/** What this platform needs from the user, in the OS's own words. */
 function PlatformNotes({status}: {status: DesktopStatus}) {
   if (status.platform === "darwin") {
     return <p className="platform-note">VARIANT-1 controls apps through CuaDriver. Allow CuaDriver under System Settings › Privacy &amp; Security › Accessibility and Screen Recording. The permissions belong to CuaDriver, so they stay in place when VARIANT-1 updates.</p>;
@@ -37,7 +33,6 @@ export function DesktopSettings() {
   const waiting = status?.driver.state === "waiting_permissions";
 
   useEffect(() => { if (connected) refreshDesktopStatus(); }, [connected]);
-  // No push events: check again while macOS waits on the user's answer.
   useEffect(() => {
     if (!waiting || !connected) return;
     const id = setInterval(() => refreshDesktopStatus(), 2000);

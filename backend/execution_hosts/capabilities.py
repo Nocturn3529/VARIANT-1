@@ -198,10 +198,6 @@ async def _handle_router(
                 prefer_artifact_refs=bool(arguments.get("prefer_artifact_refs")),
             ).to_dict()
         if method == "wait":
-            # Waiting is an observation of the current lifecycle state. A
-            # terminal may naturally advance its revision by exiting between
-            # model cells; requiring the pre-exit revision would make the
-            # operation intended to observe that exit unusable.
             updated = await asyncio.to_thread(
                 runtime.terminals.wait,
                 record.terminal_id,
@@ -270,8 +266,6 @@ async def _handle_router(
                 prefer_artifact_refs=bool(arguments.get("prefer_artifact_refs")),
             ).to_dict()
         if method == "wait":
-            # Process exit is itself a revision change. Keep wait safe across
-            # that expected race while retaining stale fencing for effects.
             updated = await asyncio.to_thread(
                 runtime.processes.wait,
                 record.process_id,

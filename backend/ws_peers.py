@@ -63,7 +63,7 @@ def register(on):
                 text = _text(message.get("text"), "text")
                 target = _text(message.get("peer_id" if operation == "send" else "message_id"),
                                "peer_id" if operation == "send" else "message_id")
-                delivery = message.get("delivery") or None  # omitted: service default
+                delivery = message.get("delivery") or None
                 if delivery not in {None, "follow_up", "steer"}:
                     raise ValueError("delivery must be follow_up or steer")
                 entered_service = True
@@ -103,5 +103,4 @@ def register(on):
                               "message": str(error),
                               "commit_state": str(getattr(error, "commit_state",
                                   "unknown" if entered_service else "not_committed"))}
-        # A transport failure after success cannot become a contradictory rejection.
         await websocket.send_json(reply)

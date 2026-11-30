@@ -556,9 +556,6 @@ async def _managed_boundary_committer(
         if str(head.status or "").lower() in {
             "completed", "failed", "cancelled", "error", "truncated",
         }:
-            # Stable automation/subagent thread IDs may host multiple runs. A
-            # new generation appends after the prior terminal boundary while
-            # retaining the same optimistic writer fence.
             return SnapshotBoundaryCommitter(store=store, cursor=head.cursor)
         raise DurableCheckpointUnavailable(
             f"fresh native run would fork incomplete thread {thread_id}"
@@ -599,9 +596,6 @@ async def _authoritative_resume_snapshot(
     _validate_resume_boundary(head, worker=worker)
     authoritative = dict(head.state)
     if worker:
-        # Headless callers refresh only the system prefix before execution.
-        # Preserve that refresh while proving the provider-visible tail is the
-        # exact authoritative transcript.
         requested_messages = list(resume_snap.get("messages") or [])
         stored_messages = list(authoritative.get("messages") or [])
         if requested_messages != stored_messages:
@@ -925,9 +919,6 @@ async def run_main_state_machine(
                 )
                 return state
     finally:
-        # Chat-owned Browser Fabric sessions persist with the conversation and
-        # kernel binding. Only headless run-owned bindings close at their
-        # terminal edge.
         _merge_live_run_observability(parent_context, context)
 
 

@@ -28,8 +28,6 @@ function createDocument() {
   };
 }
 
-// Buffers belong to open tabs, not to a particular mounted pane or destination.
-// They deliberately stay in memory; localStorage only retains tab metadata.
 const documents = new Map<string, ReturnType<typeof createDocument>>();
 function documentFor(id: string) {
   let value = documents.get(id);
@@ -73,8 +71,6 @@ export async function loadFileDocument(
     const mtimeMs = Number(result.mtimeMs || 0);
     const editable = !result.binary && result.editable !== false && typeof result.text === "string";
     const kind = editable ? "text" : "binary";
-    // A read that started before Edit, or while the pane was hidden, must not
-    // replace the user's buffer. The original mtime remains the save fence.
     if (state.editing && !discard) {
       owner.store.setState({loading: false, kind, editable,
         conflict: !editable || mtimeMs !== state.mtimeMs || result.revision !== state.revision || text !== state.original,

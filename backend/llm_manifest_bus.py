@@ -33,10 +33,6 @@ class ModelRequestManifestBus:
         self._response_identities: OrderedDict[str, dict] = OrderedDict()
         self._pending_partial: dict[str, dict] = {}
         self._partial_lock = threading.Lock()
-        # The receipt window is intentionally small, but usage is cumulative
-        # for the lifetime of this router. Keeping totals separately prevents a
-        # long agent run from losing its early Responses cache/reasoning usage
-        # when the 33rd structural manifest arrives.
         self._usage_manifest_ids: set[str] = set()
         self._usage_manifest_order: deque[str] = deque(maxlen=8_192)
         self._usage_totals = {
@@ -353,9 +349,6 @@ class ModelRequestManifestBus:
     async def flush_ledger(self):
         """Finish pending patches before the next model/budget boundary."""
         if self._ledger_queue is not None:
-            # A fence covers preceding writes, not an indefinitely busy
-            # swarm's future requests. It cannot starve waiting for an empty
-            # queue while other sessions continue streaming.
             fence = asyncio.get_running_loop().create_future()
             await self._ledger_queue.put(fence)
             await fence

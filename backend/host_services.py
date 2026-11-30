@@ -96,8 +96,6 @@ def build_astb_services(host, *, registry: Any, chat_sessions: Any) -> AstbServi
         register_ipython_tool,
     )
 
-    # The handler resolves the installed runtime only when invoked. Registration
-    # is safe before HostRuntime publication; execution is not.
     register_ipython_tool(registry, host.require_runtime)
     from peers.capabilities import register_peers_tool
 
@@ -122,9 +120,6 @@ def build_astb_services(host, *, registry: Any, chat_sessions: Any) -> AstbServi
         desktop_action_lock=host.desktop_action_lock,
     )
 
-    # Cloud-model content is sanitized only after each adapter has assembled
-    # its final wire payload. Resolve secrets from the installed or pending
-    # extension service without publishing that service twice.
     def host_managed_model_secrets():
         rows = []
         messaging = getattr(host, "messaging_credentials", None)

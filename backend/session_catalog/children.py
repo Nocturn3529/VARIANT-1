@@ -378,8 +378,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         for record in self.runtimes.repository.list_runtimes(include_deleted=True):
             if not str(record.creation_saga_state or "").startswith("child:"):
                 continue
-            # Recheck the handle and fence the orphan in one transaction. A
-            # completed birth after the inventory read must never be reclaimed.
             with self._lock, closing(self._connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
                 current = self.runtimes.repository.get_runtime(record.chat_id, connection=conn)
@@ -402,8 +400,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     continue
                 if (current.lifecycle_state == "deleted"
                         and not current.deletion_saga_state.startswith("orphan_child_creation:")):
-                    # Parent deletion removes handles after draining the runtime.
-                    # That explicit tombstone is not an unpublished birth.
                     retained += 1
                     continue
                 if current.lifecycle_state in {"active", "creating"}:
@@ -649,9 +645,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         route = json.loads(row["model_route_json"] or "{}")
         if route:
             return route
-        # Pre-upgrade handles have no historical route evidence. Pin the
-        # parent's current selection once, rather than follow global defaults
-        # on every later restart.
         candidate = self._parent_model_route(row["parent_chat_id"])
         revision = None
         with self._lock, self._connect() as conn:
@@ -842,10 +835,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
     async def _enqueue(self, child_id: str) -> str:
         work = self._require_work()
         job_id = self._admit_job(child_id)
-        # Narrow embedded/test compositions can drive one scheduler turn
-        # without installing a second scheduler loop. Do not await that turn
-        # here: spawn() must return while the handle is still queued so a
-        # same-tick cancel can win the queued CAS before the worker runs.
         if not work.started:
             self._schedule_unstarted_pump(child_id)
         return job_id
@@ -964,7 +953,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         live = self.runtimes.pause_snapshot(parent_chat_id)
         if (live["admission_id"], live["run_id"]) != (admission, run_id):
             return ""
-        # A child generation carries its origin even if the root has since settled.
         return meta.get("_child_receipt_origin", json.dumps([parent_chat_id, run_id, admission]))
 
     def receipt_descendants(self, chat_id: str, run_id: str, admission_id: str) -> dict:
@@ -997,10 +985,7 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             raise ValueError("children.spawn requires a task")
         parent_runtime = self.runtimes.ensure_runtime(str(parent_chat_id))
         model_route = self._parent_model_route(str(parent_chat_id))
-        # Attribution is inherited from host admission, never model arguments.
         invocation = current_capability_invocation()
-        # A live parent's kernel can still be bound to an earlier project.
-        # Only the spawning cell can attest which roots it actually used.
         project_roots = (
             invocation.workspace_root_ids
             if invocation is not None and invocation.chat_id == str(parent_chat_id) else ()
@@ -1017,8 +1002,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
             raise RuntimeError("parent continuation budget is exhausted")
         created_revision = None
         with self._lock, closing(self._connect()) as conn, conn:
-            # Runtime identity, inherited budget and handle are one durable birth.
-            # Production composes both repositories over this same ASTB database.
             conn.execute("BEGIN IMMEDIATE")
             selected_child_id = str(child_id or "").strip()
             selected_chat_id = str(child_chat_id or "").strip()
@@ -1079,8 +1062,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 overlay_revision=0,
             )
             if fresh_catalog:
-                # A new explicit goal gets today's base APIs without rebasing
-                # or restarting its parent chat's pinned Python environment.
                 from .service import environment_digest
                 catalog=self.host.require_runtime().catalog
                 if catalog is None:raise RuntimeError('Current goal catalog is unavailable')
@@ -1168,9 +1149,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                 (started, started, child_id),
             )
             if claimed.rowcount != 1:
-                # Cancellation can durably win before this coroutine receives
-                # its first event-loop turn. Never execute a child whose
-                # queued -> running claim lost that compare-and-set.
                 return
             claimed_revision = self._clock_revision(conn)
         self._notify_committed_change(
@@ -1437,7 +1415,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         restart_revision = None
         restart_origin = self._turn_origin(str(parent_chat_id))
         with self._lock, self._connect() as conn:
-            # Fence concurrent restart callers again under the write lock.
             latest=conn.execute('SELECT * FROM astb_child_handle WHERE child_id=?',(child_id,)).fetchone()
             if request_id and latest['restart_request_id']==request_id:
                 if latest['restart_message']!=message:
@@ -1569,8 +1546,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         )
         cancelled_revision = None
         with self._lock, self._connect() as conn:
-            # A queued Work job is terminal immediately. Running work observes
-            # cancel_requested and owns final child cleanup.
             changed = conn.execute(
                 "UPDATE astb_child_handle SET status='cancelled', "
                 "error='cancelled by parent', "
@@ -1594,9 +1569,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
         return self.inspect(parent_chat_id, child_id)
 
     async def delete_chat(self, chat_id: str) -> None:
-        # Internal cleanup is not capped by the model-facing list limit. Each
-        # handle remains a durable retry owner until its runtime, kernel,
-        # snapshots, and descendants have all been removed successfully.
         with self._lock, self._connect() as conn:
             children = conn.execute(
                 "SELECT * FROM astb_child_handle WHERE parent_chat_id=? "
@@ -1655,8 +1627,6 @@ class ChildSessionManager(ChildOutcomes,ChildInspection,ChildObservations):
                     if deleted.rowcount == 1:
                         deleted_revision = self._clock_revision(conn)
                 if deleted_revision is not None:
-                    # The row no longer exists, so retain its committed owner
-                    # from the pre-delete record in the invalidation event.
                     self._notify_committed_change(
                         parent_chat_id, child_id, deleted_revision
                     )
@@ -1816,7 +1786,6 @@ async def _child_handle_router(
             try:
                 await work.jobs.wait(job_id, timeout_s=timeout_s)
             except TimeoutError:
-                # A bounded observation expiring is pending work, not failure.
                 pass
         return _child_handle(
             manager, context, manager.inspect(context.chat_id, child_id)

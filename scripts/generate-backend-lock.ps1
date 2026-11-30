@@ -1,4 +1,3 @@
-# Generate the complete closure from the configured backend environment.
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $backendPython = Join-Path $projectRoot "backend\.venv\Scripts\python.exe"

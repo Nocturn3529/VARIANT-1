@@ -74,7 +74,6 @@ async def start_critical_services(h: Any) -> None:
             hub.broadcast, loop=asyncio.get_running_loop()
         )
     runtime.lifecycle.dev_reset_on_launch()
-    # The transcript store is ready before Work Fabric admits background jobs.
     summary = await runtime.session_runtimes.startup_reconcile(
         runtime.sessions
     )
@@ -85,11 +84,8 @@ async def start_critical_services(h: Any) -> None:
         f"deletions_deferred={summary.get('deletions_deferred', 0)}",
         flush=True,
     )
-    # All job handlers are installed by host composition before lifespan entry.
     if children is not None:
         await children.reconcile_runtime_sagas()
-    # Start the scheduler only after the durable stores above have been
-    # recovered and validated, so no queued work can observe a partial runtime.
     await runtime.work.start()
 
 
@@ -109,11 +105,7 @@ async def start_optional_services(h: Any) -> None:
                 flush=True,
             )
     except Exception as e:
-        # Package and skill catalog reads remain available when a configured
-        # MCP transport cannot reconnect; its durable status exposes failure.
         print(f"[variant1-backend] extension runtime v2 degraded: {e}", flush=True)
-    # Local mode requires the engine; local.prewarm keeps it loaded while the
-    # selected route is cloud.
     if router is not None and router.wants_local_engine():
         try:
             await runtime.models.reconcile_local_engine()
@@ -130,11 +122,8 @@ async def start_optional_services(h: Any) -> None:
         await peers.start()
     goals = getattr(runtime, "goals", None)
     if goals is not None:
-        # Carries old composer goals over and continues active goals when idle.
         await goals.start()
 
-    # Internal runtime telemetry remains available to Overview, but it is not
-    # persisted as a user-facing configuration surface.
     try:
         loop0 = asyncio.get_event_loop()
         hardware = await loop0.run_in_executor(None, runtime.lifecycle.detect_hardware)
@@ -150,8 +139,6 @@ async def start_optional_services(h: Any) -> None:
     if hub is not None:
         await hub.broadcast(h.engine_status_message())
 
-    # A saved recipe opts into startup explicitly. Only one is honored because
-    # the supervisor has a one-active-model invariant.
     try:
         recipes = getattr(h, "runtime_recipes", None)
         autostart = next(
@@ -165,11 +152,6 @@ async def start_optional_services(h: Any) -> None:
         print(f"[variant1-backend] inference recipe autostart failed: {e}", flush=True)
 
     await runtime.lifecycle.check_orphaned_task()
-    # Voice engines are intentionally lazy: Whisper starts on the first mic
-    # request and Kokoro loads on the first synthesis/voice-list request.
-    #
-    # Managed SearXNG (Docker): autostart when provider is searxng and
-    # web_search.searxng.autostart is true. Manual Start from Settings when off.
     try:
         ws = getattr(h, "tools_cfg", None)
         mgr = getattr(h, "searxng", None)
@@ -213,8 +195,6 @@ async def start_workers(h: Any) -> list:
     h.startup_error = ""
     h.startup_failures = []
     try:
-        # Runtime reconciliation must finish before the application advertises
-        # readiness.
         await lifecycle.start_critical_services()
         tasks = [
             _supervise_task(

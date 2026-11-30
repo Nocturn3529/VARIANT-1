@@ -41,7 +41,6 @@ async def _messaging_write(
 
 
 def register(on):
-    # ---- Messaging gateway ------------------------------------------------------------
 
     @on("messaging:get")
     async def _messaging_get(srv, websocket, session, msg):

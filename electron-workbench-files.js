@@ -11,8 +11,6 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const runFile = promisify(execFile);
 const linkedFileError = 'This file has multiple hard links. Use an editor that updates all linked names together.';
 
-// File.Replace uses ReplaceFileW, which transfers the destination's named streams
-// and security metadata. Keep a same-directory recovery copy until it succeeds.
 const replaceWindowsFile = [
   "$ErrorActionPreference = 'Stop'",
   '$dst = $env:VARIANT1_EDITOR_TARGET',
@@ -34,8 +32,6 @@ const replaceWindowsFile = [
   '}',
 ].join('\n');
 
-// Text editing must round-trip the bytes as UTF-8. An extension is only a
-// preview hint; it cannot make a binary/UTF-16 payload safe for the text writer.
 function isEditableText(bytes) {
   return isUtf8(bytes) && !bytes.some(byte => byte < 32 && ![9, 10, 13].includes(byte));
 }
@@ -63,7 +59,6 @@ async function readFileSnapshot(target, io = fs.promises) {
   }
 }
 
-/** The textarea uses LF. Preserve original separators on unchanged lines, including a trailing newline. */
 function editorBytes(draft, original) {
   const normalized = draft.replace(/\r\n?/g, '\n');
   if (!original.includes('\r')) return Buffer.from(normalized);
@@ -134,8 +129,6 @@ function createEditorWriter(io = fs.promises) {
       published = true;
       const receipt = {ok: true, revision: createHash('sha256').update(bytes).digest('hex'), mtimeMs: committed.mtimeMs};
       if (process.platform === 'win32') {
-        // Merging named streams can advance the published file's last-write time.
-        // A concurrent replacement still leaves our committed revision authoritative.
         const actual = await io.stat(physical).catch(() => null);
         receipt.mtimeMs = actual && actual.dev === committed.dev && actual.ino === committed.ino ? actual.mtimeMs : 0;
         try { await io.unlink(temp + '.original'); }

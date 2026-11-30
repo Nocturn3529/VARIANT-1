@@ -111,8 +111,6 @@ class OpenTelemetryTraceExporter:
         trace_id = int(str(envelope.get("trace_id") or "0"), 16)
         parent_text = str(envelope.get("parent_span_id") or "")
         if not parent_text:
-            # A stable synthetic root groups independently exported event spans
-            # under the same trace without storing a long-lived root object.
             parent_text = str(envelope.get("span_id") or "1")
         span_id = int(parent_text, 16)
         if not trace_id or not span_id:

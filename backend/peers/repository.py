@@ -170,7 +170,6 @@ class PeerRepository:
                     "claim_connection_id TEXT NOT NULL DEFAULT ''"
                 )
             if "message_kind" not in columns:
-                # Existing messages retain their originally requested wake semantics.
                 conn.execute("ALTER TABLE peer_message ADD COLUMN message_kind TEXT NOT NULL DEFAULT 'request'")
             conn.execute("CREATE INDEX IF NOT EXISTS peer_message_reply ON peer_message(in_reply_to,sequence)")
             conn.execute(
@@ -636,8 +635,6 @@ class PeerRepository:
                         **{key: value for key, value in (
                             dict(evidence) if evidence is not None else _object(row["evidence_json"])
                         ).items() if key not in SENDER_EVIDENCE_FIELDS},
-                        # Sender attribution belongs to the committed send.
-                        # Later delivery receipts cannot replace or erase it.
                         **{key: value for key, value in _object(row["evidence_json"]).items()
                            if key in SENDER_EVIDENCE_FIELDS},
                     }
@@ -857,9 +854,6 @@ class PeerRepository:
             "ORDER BY runtime_id",
             (item["peer_id"], now),
         ).fetchall()
-        # Ownership is runtime-scoped. Multiple bridge processes under the
-        # same proven harness actor may race this SQLite claim safely; the
-        # message CAS admits exactly one. Different actors are conflicted.
         item["delivery_owner"] = (
             item["status"] == "active"
             and item["last_seen"] + item["lease_seconds"] > now

@@ -25,13 +25,8 @@ export function setBrowserHostConnection(status: string) {
   if (status === "connected") context?.send({type: "browser:host:register"});
 }
 
-/** The tab the agent last worked in, per chat; the user's selection is theirs. */
 const agentTabs = new Map<string, string>();
 
-/**
- * Put a tab in front of the user, only when the agent explicitly asks to show
- * it. It never focuses the window or switches away from another chat.
- */
 function showSurface(tabId: string): boolean {
   const tab=getPreviewState().tabs.find(t=>t.id===tabId);
   if(!tab || (tab.ownerChatId || "") !== (getSessionState().displayedSessionId || "") || rightPanelsHidden(tab.ownerChatId || ""))return false;
@@ -39,11 +34,6 @@ function showSurface(tabId: string): boolean {
   return isWorkbenchPaneVisible(`preview:${tabId}`);
 }
 
-/**
- * Browser work runs in the background: waiting for a tab never shows it.
- * Only a plain <webview> fallback (no native view host) must be on screen to
- * lay out and take input, so it alone is still revealed.
- */
 async function readySurface(tabId: string, signal: AbortSignal, requireDocument = true): Promise<void> {
   checkBrowserRequest(signal);
   if (!context?.api?.workbenchBrowser) {
@@ -76,7 +66,6 @@ async function ensureCommandSurface(command: Record<string, unknown>, signal: Ab
 export function ingestBrowserHost(message: Record<string, unknown>) {
   if (message.type === "browser:host:registered") {
     if (connection === "connected" && typeof document !== "undefined") document.body.dataset.browserHost = "registered";
-    // Runs that ended while the Deck was away; null means unknown, so keep everything.
     if (Array.isArray(message.active_runs)) reconcileAgentTabs(new Set(message.active_runs
       .map(run => String((run as Record<string, unknown> | null)?.run_id || "")).filter(Boolean)));
     return;
@@ -91,7 +80,6 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
   const command = message.command && typeof message.command === "object" ? {...message.command as Record<string, unknown>} : {};
   const action = String(command.action || "state");
   const ownerChatId=String(command.owner_chat_id || "");
-  // Older backends send no run: their tabs are never closed automatically.
   const runId = String(command.run_id || "");
   const targets=()=>workbenchBrowserTargets(ownerChatId);
   const started = Date.now();
@@ -111,7 +99,6 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
       const mark = String(command.mark || "");
       if (mark !== "deliverable" && mark !== "handoff") throw new BrowserCommandError("INVALID_MARK", "mark must be deliverable or handoff");
       if (!existing || existing.target.kind !== "url") throw new BrowserCommandError("TAB_NOT_FOUND", "Browser tab is not open");
-      // A tab the user owns already stays; marking it changes nothing.
       return {ok: true, marked: markAgentTab(existing.id, mark, runId), target: targets().find(tab => tab.id === existing.id)};
     }
     if (action === "keys") browserKeyInput(command.keys);
@@ -139,7 +126,6 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
     if (action === "activate_page") {
       const tabId = String(command.tab_id || command.target_id || "");
       if (!getPreviewState().tabs.some(tab => tab.id === tabId && tab.target.kind === "url")) throw new BrowserCommandError("TAB_NOT_FOUND", "Browser tab is not open");
-      // Activating picks the agent's working tab; only visible:true shows it.
       agentTabs.set(ownerChatId, tabId);
       const shown = command.visible === true && showSurface(tabId);
       await readySurface(tabId, signal, false);
@@ -161,8 +147,6 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
   }).then(result => {
     const receipt = {...result, diagnostics: {...diagnostics, host_generation: receivedGeneration, elapsed_ms: Date.now() - started, end: browserCommandDiagnostics(command)}};
     const current = receivedGeneration === generation && connection === "connected" && !signal.aborted;
-    // The socket owner may have reconnected while Electron awaited a frame.
-    // Never send an old completion through the new transport or replay input.
     if (current) owner.send({type: "browser:host:result", id, result: receipt});
     owner.api?.log?.(`[browser-host] ${JSON.stringify({id, action, ...receipt.diagnostics, ok: result.ok, delivered: current, ...("code" in result ? {code: result.code} : {})})}`);
   }).finally(() => { pending.delete(controller); controller.abort(); });

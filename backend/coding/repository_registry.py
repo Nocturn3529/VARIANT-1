@@ -43,9 +43,6 @@ class RepositoryRegistry:
             != os.path.normcase(os.path.realpath(observation.root))
             and os.path.isdir(existing.root)
         ):
-            # Linked worktrees share repository identity but must not silently
-            # replace the registry's stable display/primary root or project its
-            # branch head as the repository head.
             primary = self.git.repository(existing.root, timeout_s=timeout_s)
             if (
                 os.path.normcase(os.path.realpath(primary.common_dir))

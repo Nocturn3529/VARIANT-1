@@ -88,8 +88,6 @@ def push_function_call(
     if not isinstance(arguments, str):
         arguments = json.dumps(arguments or {}, ensure_ascii=False)
 
-    # Argument-completion events can precede the authoritative output item.
-    # Waiting for provider identity prevents duplicate side effects.
     call_id = str(item.get("call_id") or item.get("id") or "")
     if not call_id:
         return

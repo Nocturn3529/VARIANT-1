@@ -85,8 +85,6 @@ def register(on):
             active = srv.require_runtime().session_runtimes.active_runs()
         except Exception:
             active = None
-        # The Deck closes temporary tabs of runs that ended while it was away.
-        # None means unknown, so it must not close anything.
         await websocket.send_json({
             "type": "browser:host:registered",
             "available": True,

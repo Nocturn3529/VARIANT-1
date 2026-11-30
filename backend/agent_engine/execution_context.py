@@ -86,7 +86,6 @@ def run_context_from_state(
         meta["tool_catalog"] = tool_catalog.public_dict()
         meta["tool_names"] = sorted(tool_catalog.names)
     if isinstance(runtime, MainTaskRuntime):
-        # Same object as runtime.live - not a second bag.
         from .main_live import MAIN_LIVE_KEY
 
         meta[MAIN_LIVE_KEY] = runtime.live
@@ -110,7 +109,6 @@ def run_context_from_state(
             browser_binding.owner_id = state_run_id or str(thread_id or "")
     parent_id = ""
     if parent is not None and getattr(parent, "run_id", None):
-        # Same id as the outer chat turn means this is not a nested child.
         if str(parent.run_id) != state_run_id:
             parent_id = str(parent.run_id)
     return Variant1RunContext.create(
@@ -125,7 +123,6 @@ def run_context_from_state(
             or str(getattr(parent, "session_id", "") or "") if parent
             else state_chat_id
         ),
-        # Prefer the live chat session from the outer turn when rebinding.
         chat_session=(getattr(parent, "chat_session", None) if parent else None),
         chat_transport=(getattr(parent, "chat_transport", None) if parent else None),
         desktop_binding=desktop_binding,

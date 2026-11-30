@@ -12,7 +12,6 @@ function time(value:number):string {
 }
 const label=(value:string)=>value?value.replaceAll("_"," "):"unknown";
 const ms=(value:number)=>value<1e12?value*1000:value;
-/** Compact duration: 12s, 4m, 1h 3m. */
 export function shortDuration(value:number):string {
   const seconds=Math.max(0,Math.floor(value/1000));
   if(seconds<60)return `${seconds}s`;
@@ -38,7 +37,6 @@ function activityMark(status:string):MarkState {
   return "idle";
 }
 
-/** One quiet row: mark, name · task, then the live step (or status) beneath. */
 function AgentRow({agent,parent,onSelect}:{agent:AgentSummary;parent:string;onSelect:(id:string)=>void}) {
   const running=agent.status==="running";
   const elapsed=useElapsed(running && !!agent.startedAt,ms(agent.startedAt));
@@ -74,7 +72,6 @@ export function AgentTeamView({agents,total,activeCount,blockedCount,truncated,c
     <header hidden={!!selected}><strong><Icon name="tree"/>Agent team <span>{total}{truncated && total<=agents.length?"+":""}</span></strong><span>{activeCount} working{blockedCount?` · ${blockedCount} blocked`:""}</span>
       {!synced?<small>Checking status</small>:null}<button type="button" aria-label="Refresh agent team" disabled={!connected} onClick={onRefresh}><Icon name="refresh"/></button></header>
     {error?<p role="alert">{error}</p>:null}
-    {/* The roster stays mounted under an open detail so selection is a view change, not a remount. */}
     <div className="agent-team__roster-view" hidden={!!selected}>
       {working.length?<div className="agent-team__roster">{working.map(row)}</div>:null}
       {finished.length?<details className="agent-team__finished" open={!working.length || undefined}>

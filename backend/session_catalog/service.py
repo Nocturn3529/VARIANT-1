@@ -102,8 +102,6 @@ _AUTO_MOUNT_EXPLICIT_SCORE = 28.0
 _AUTO_MOUNT_LIVE_SCORE = 36.0
 _AUTO_MOUNT_MIN_MARGIN = 10.0
 
-# Hidden transport handlers resolve admitted refs but never appear in model
-# discovery or a mounted Python namespace.
 INTERNAL_BROKER_HANDLER_NAMES = frozenset({
     MUTATION_HANDLER,
     "remote_handle_dispatch",
@@ -141,8 +139,6 @@ def _query_tokens(value: str) -> set[str]:
         for prefix, suffix in _OPAQUE_LABELS.findall(text)
         if any(character.isdigit() for character in suffix)
     }
-    # Opaque values such as CHILD-4BC0... are task data, not evidence that the
-    # task needs the children capability. Keep them out of semantic disclosure.
     return _tokens(text) - _DISCOVERY_STOPWORDS - opaque_prefixes
 
 
@@ -203,8 +199,6 @@ class CatalogService:
             enabled_resolver=enabled_resolver,
             worker_root=os.path.join(os.path.dirname(database_path), "mutation-workers"),
             child_outcome_available=self._child_outcome_available,
-            # Composition must inject host policy explicitly. Missing policy is
-            # fail-closed so a partial graph cannot silently enable mutation.
             mutation_allowed=(
                 mutation_allowed if callable(mutation_allowed)
                 else (lambda: False)
@@ -849,14 +843,10 @@ class CatalogService:
                 method_matches.append((method_score, method_alias, method))
             method_matches.sort(key=lambda match: (-match[0], match[1]))
             if method_matches:
-                # A root still owns one discovery result/slot. A method query
-                # must find that root without filling the top-k with siblings.
                 score = max(score, method_matches[0][0])
             if row.get("live_connector") and terms & (
                 alias_tokens | description_tokens
             ):
-                # A connected manifest is stronger evidence than a generic
-                # seed description, while still requiring semantic overlap.
                 score += 24.0
             if score <= 0.0:
                 continue
@@ -1181,8 +1171,6 @@ class CatalogService:
                     "capability_id": ref.capability_id,
                     "schema_revision": ref.schema_revision,
                     "handler_revision": ref.handler_revision,
-                    # The cell is fenced to its pinned mount. The opaque ref
-                    # identifies the actual verified infrastructure contract.
                     "catalog_release_id": loaded.release_id,
                     "contract_catalog_release_id": contract_release,
                     "category_id": category_id,
@@ -1531,7 +1519,6 @@ class CatalogService:
             ],
             "category_options": category_options,
             "capabilities": descriptors,
-            # Empty by contract: ASTB has no parallel service-descriptor layer.
             "services": {},
             "mounted_objects": mounted_objects,
             "python_apis": python_apis,
@@ -1698,9 +1685,6 @@ class CatalogService:
                     reason="dev_reset_structural_cutover",
                 ))
             except (CatalogError, RuntimeError, LookupError) as exc:
-                # Dev reset is a best-effort cutover over disposable state. A
-                # concurrent runtime CAS cannot invalidate the independent
-                # context-memory reset that already committed.
                 skipped.append({"chat_id": chat_id, "error": str(exc)})
         return {
             "schema": "variant1.astb.dev-structural-cutover.v1",
@@ -1718,9 +1702,6 @@ class CatalogService:
             dict(row) for row in (document.get("mount_history") or ())
             if isinstance(row, dict)
         ]
-        # A handler-only catalog follow is host maintenance, not a prior
-        # category decision. It may advance the mount revision before the
-        # first user prompt and must not consume that prompt's one auto-mount.
         user_mount_history = [
             row for row in history
             if str(row.get("reason") or "") != "catalog_handler_follow"
@@ -1808,9 +1789,6 @@ class CatalogService:
                 )
                 document, _ = self.namespace_document(chat_id, query=query)
             except CatalogError as exc:
-                # Another admitted action may have selected a category after
-                # prompt assembly began. Preserve that newer state instead of
-                # turning deterministic disclosure into a provider failure.
                 _LOG.info(
                     "ASTB auto-mount skipped for chat_id=%s category=%s: %s",
                     chat_id,
@@ -1875,9 +1853,6 @@ class CatalogService:
             and row.get("alias") == "run_command"
             for row in document.get("catalog_index") or ()
         )
-        # Discovery stopwords remove broad nouns such as "server". Lifecycle
-        # disclosure needs those nouns, and "background" alone is not evidence
-        # of an OS process: ordinary asyncio work uses the same word.
         process_terms = _tokens(query_text)
         process_subject = bool(process_terms & {
             "application", "app", "program", "process", "service", "server",
@@ -2181,10 +2156,6 @@ class CatalogService:
         ).combined()
 
     def register_infrastructure_tools(self) -> None:
-        # The thin Build seed owns both chat-scoped CAS access and the
-        # versioned artifact runtime behind one broker capability. Runtime
-        # composition may not be complete yet; its handler resolves the host
-        # runtime lazily when a versioned method is called.
         from artifacts.capabilities import register_artifact_tools
 
         register_artifact_tools(

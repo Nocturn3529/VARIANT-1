@@ -191,8 +191,6 @@ async def manage_account(*, logout: bool = False, on_verification=None, can_comm
     worker = Path(__file__).with_name("hermes_auth_worker.py")
     if not worker.is_file():
         raise HermesProxyError("The Nous account helper is missing from this build.")
-    # Windows installation: <root>/venv/Scripts/hermes.exe. The helper imports
-    # Hermes packages explicitly from its root, with the installed venv runtime.
     root = executable.parent.parent.parent if os.name == "nt" else executable.parent.parent
     env = dict(os.environ, PYTHONPATH=str(root), PYTHONUNBUFFERED="1")
     process = await asyncio.create_subprocess_exec(

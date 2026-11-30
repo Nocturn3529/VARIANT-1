@@ -16,8 +16,6 @@ from .contracts import KernelUnavailable
 
 
 OWNER_SCHEMA = "variant1.kernel-owner.v1"
-# An abandoned manager must not surrender storage while its workers might
-# remain alive. Only explicit settled shutdown or process exit releases it.
 _LIVE_OWNERS: set["KernelStorageOwnership"] = set()
 
 
@@ -42,7 +40,7 @@ def owner_state(owner: Any) -> str:
     try:
         process = psutil.Process(pid)
         if abs(process.create_time() - float(created)) > .001:
-            return "dead"  # The PID now belongs to another process.
+            return "dead"
         return "dead" if process.status() == psutil.STATUS_ZOMBIE else "live"
     except psutil.NoSuchProcess:
         return "dead"
@@ -68,8 +66,6 @@ class KernelStorageOwnership:
                     raise KernelUnavailable("Kernel storage is already owned or inaccessible: " + path) from exc
                 self._streams.append(stream)
                 restrict(path)
-                # Byte zero is the Windows lock region; metadata starts after it
-                # so diagnostics do not need to read a rival's locked byte.
                 stream.seek(1)
                 prior_raw = stream.read(8192)
                 try:
@@ -79,9 +75,6 @@ class KernelStorageOwnership:
                 if (isinstance(prior, dict) and prior.get("schema") == OWNER_SCHEMA
                         and prior.get("instance_id") and (prior.get("state") == "released"
                         or owner_state(prior) == "dead")):
-                    # Acquiring the same lifetime resource lock proves the prior
-                    # cooperating owner released it (or exited), even if its PID
-                    # is still live because it closed a manager in this process.
                     self.prior_instances.add(str(prior["instance_id"]))
                 self._write(stream, {**self.identity, "state": "owned", "acquired_at": time.time()})
             _LIVE_OWNERS.add(self)
@@ -113,6 +106,6 @@ class KernelStorageOwnership:
         for stream in reversed(self._streams):
             with suppress(Exception):
                 self._write(stream, {**self.identity, "state": "released", "released_at": time.time()})
-            stream.close()  # Closing releases the OS lock; never unlink its inode.
+            stream.close()
         self._streams.clear()
         _LIVE_OWNERS.discard(self)

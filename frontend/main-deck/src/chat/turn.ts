@@ -1,6 +1,3 @@
-/**
- * Live turn: STEPS strip, activity ingest, and stream finish.
- */
 import type {
   ChatAppendedMessage,
   StreamActivityMessage,
@@ -49,7 +46,6 @@ function activityTimeMs(value: number | undefined): number {
   return numeric < 1_000_000_000_000 ? numeric * 1_000 : numeric;
 }
 
-/** Upsert a turn step (tool start/result merge on the same key). */
 export function pushTurnStep({appendDetail, ...partial}: Omit<ChatTurnStep, "ts" | "id"> & {id?: string; appendDetail?: boolean}) {
   const state = getChatState();
   if (!sharedTurnActive() && !state.turnActive && !state.streaming) return;
@@ -57,7 +53,6 @@ export function pushTurnStep({appendDetail, ...partial}: Omit<ChatTurnStep, "ts"
   const steps = [...state.turnSteps];
   if (key) {
     for (let i = steps.length - 1; i >= 0; i -= 1) {
-      // A later thought belongs after the intervening cell, not in a completed thought.
       const exactIdentity = !!partial.callId || !!partial.id || key.startsWith("loop:");
       if (steps[i].key === key && (exactIdentity || steps[i].status === "running")) {
         if (exactIdentity && steps[i].status !== "running" && steps[i].completedAt && partial.status === "running") return;
@@ -114,12 +109,6 @@ export function pushTurnStep({appendDetail, ...partial}: Omit<ChatTurnStep, "ts"
   patchChatState({turnSteps: retainTurnSteps(steps)});
 }
 
-/**
- * A model call that streamed text and then called tools was narrating its
- * work, not answering. Keep that text in the timeline, in order, and let the
- * next call stream fresh. The final call has no tools, so its text stays the
- * reply.
- */
 export function flushNarration(): void {
   const state = getChatState();
   const text = state.streamText.trim();
@@ -132,15 +121,9 @@ export function flushNarration(): void {
   patchChatState({streamText: ""});
 }
 
-/**
- * Main-chat STEPS show tools and named task rows. Loop internals stay off
- * the transcript even though they share the same activity feed.
- */
 function activityShowsOnMainChat(message: StreamActivityMessage): boolean {
   const event = message.event;
   if (event === "loop:detail") return false;
-  // The legacy activity placement tags tool lifecycle as side. Exact call
-  // events still belong to this chat's trace; generic side noise does not.
   if (message.surface.toLowerCase() === "side") return !!message.call_id && ["tool:start","tool:result","tool:activity"].includes(event);
   return event !== "task:step" || !!(message.text || message.title) || (!!message.tool.trim() && message.status.toLowerCase() === "running");
 }
@@ -184,16 +167,11 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
     text: [message.text, message.title].filter(Boolean).join(" "),
   });
 
-  // The targeted `tool:activity` frame is the Chat authority for starts. The
-  // shared operational activity hub broadcasts the same start without a call
-  // identity; rendering both would create a second, unpairable row.
   if (message.type === "activity" && event === "tool:start" && !message.call_id) {
     return;
   }
 
-  // Side-only events never enter the main-chat STEPS strip.
   if (!activityShowsOnMainChat(message)) {
-    // Still update subtitle lightly for tool activity so the header isn't frozen.
     if ((event === "tool:start" || event === "tool:result") && text) {
       setSubtitle(text.slice(0, 90), "working");
       emit();
@@ -282,8 +260,6 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
     return;
   }
   if (event === "task:step") {
-    // Bare step counters (no text) just noise the STEPS strip when tools already
-    // log real rows — only surface steps that carry a human-readable label.
     if (!text) return;
     flushNarration();
     const stepNo = message.step || "";
@@ -299,7 +275,6 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
     return;
   }
   if (event === "task:done") {
-    // Finalize any still-running rows so the committed strip is not stuck on "Live".
     const state = getChatState();
     const completedAt = activityTimeMs(message.ts);
     const terminalStatus = normalizeActivityStatus(statusRaw, event);
@@ -313,7 +288,6 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
         ts: completedAt,
       } : s
     ));
-    // Successful task:done text is a clipped copy of the final chat reply.
     if (text && terminalStatus !== "ok" && terminalStatus !== "done") {
       steps.push({
         id: newStepId(),
@@ -345,7 +319,6 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
   }
 }
 
-/** Replay enriches an existing exact call only; it cannot create work or reveal UI. */
 function enrichReplayedActivity(message:StreamActivityMessage):void {
   const callId=message.call_id;
   const runId=message.run_id;
@@ -397,7 +370,6 @@ export function finishStream(message: StreamDoneMessage) {
   const cancelled = message.cancelled;
   const nowMs = Date.now();
   const now = nowMs / 1000;
-  // Finalize still-running rows so the committed expander is not stuck on Live.
   const steps = state.turnSteps.length
     ? state.turnSteps.map(s => (
       s.status === "running" || s.summaryState === "running" ? {
@@ -410,10 +382,7 @@ export function finishStream(message: StreamDoneMessage) {
       } : s
     ))
     : undefined;
-  // Commit the assistant turn optimistically. The later chat:appended replaces
-  // this local turn group with the backend's ordered durable transcript.
   const nextMessages = [...state.messages];
-  // Drop any residual streaming placeholder markers.
   const cleaned = nextMessages.filter(m => !m.streaming);
   cleaned.push({
     role: "assistant",
@@ -440,14 +409,10 @@ export function finishStream(message: StreamDoneMessage) {
     streamSegment: undefined,
     turnSteps: [],
     pendingTurnCommit: undefined,
-    // Active-input bubbles remain provisional until chat:appended proves
-    // delivery or chat:queue_settled rejects them and restores their drafts.
     queuedFollowUps: state.queuedFollowUps,
     pendingActiveInputs: state.pendingActiveInputs,
   });
   endSharedTurn(cancelled ? "cancelled" : "complete");
-  // An explicit modern commit confirmation proves the run's assistant row
-  // exists even if the later appended notification is lost during a crash.
   if(message.commitConfirmed && message.run_id && state.sessionId && steps?.length)persistTrace({
     type:"chat:session:annotate",id:state.sessionId,run_id:message.run_id,steps,
     receipt: cleaned.at(-1)?.receipt,
@@ -457,7 +422,6 @@ export function finishStream(message: StreamDoneMessage) {
   emit();
 }
 
-/** Replace the provisional done meter with the authoritative run aggregate. */
 export function applySettledReceipt(
   raw: Readonly<Record<string, unknown>>,
   sessionId = "",
@@ -492,7 +456,6 @@ export function applySettledReceipt(
   return true;
 }
 
-/** Mark the history row that owns the in-flight turn (working badge). */
 export function isForeignStream(message: {
   client_id?: string;
   source?: string;
@@ -523,12 +486,8 @@ export function handleAppended(message: ChatAppendedMessage) {
   const sessionId = message.session_id || "";
   if (state.sessionId && sessionId && sessionId !== state.sessionId) return;
 
-  // Non-chat voice surfaces persist to history but must not inject a second
-  // copy into the live Chat transcript while Chat is open.
   if (isForeignStream(message)) return;
 
-  // De-duplicate against the Chat client id and shared turn client id so a
-  // committed exchange is not appended again after its live stream finishes.
   const eventClient = message.client_id || "";
   const user = parseMessage(message.user);
   const assistant = parseMessage(message.assistant);
@@ -559,8 +518,6 @@ export function handleAppended(message: ChatAppendedMessage) {
   const now = Date.now() / 1000;
 
   if (sameClient || goalRun) {
-    // Replace exactly this optimistic turn with the backend's genuine ordered
-    // transcript, including intermediate assistant and queued-user boundaries.
     if (authoritative.length) {
       const current = getChatState();
       const turn = turnApi().snapshot();
@@ -592,9 +549,6 @@ export function handleAppended(message: ChatAppendedMessage) {
             current.queuedFollowUps - deliveredActiveInputs,
           ),
         });
-        // The backend assistant row now exists. Persist local STEPS/receipt
-        // only after this correlated durable append, never on the earlier
-        // visible `done` boundary where it could annotate the prior turn.
         const committedAssistant = reconciled.committedAssistant;
         if (
           sessionId
@@ -615,7 +569,6 @@ export function handleAppended(message: ChatAppendedMessage) {
     return;
   }
 
-  // Remote append from another chat surface such as an overlay.
   const extra: ChatMessage[] = authoritative.length ? authoritative : [];
   if (!extra.length && user?.text) extra.push({...user, ts: user.ts ?? now});
   if (!extra.length && assistant?.text) extra.push({...assistant, ts: assistant.ts ?? now});

@@ -225,9 +225,6 @@ def _local_models_msg(srv, *, current: str | None = None,
         "type": "models",
         "items": items,
         "folder": os.path.join(srv.data_dir, "models", "user"),
-        # Full path is the stable identity now that multiple repositories may
-        # contain the same GGUF basename. Keep a basename projection for older
-        # display-only consumers.
         "current": str(current or ""),
         "current_name": os.path.basename(str(current or "")),
         "switching": switching,
@@ -249,8 +246,6 @@ async def _switch_local_model(srv, path: str, mmproj: str, generation: int) -> N
     except Exception as exc:
         failure = str(exc)
     finally:
-        # A newer request may be queued behind the engine lock. Its pending
-        # snapshot must remain visible until that newest restart completes.
         if generation == getattr(srv, "_local_model_switch_generation", 0):
             srv._local_model_switching = False
             current = str(
@@ -277,7 +272,6 @@ async def _switch_local_model(srv, path: str, mmproj: str, generation: int) -> N
 
 
 def register(on):
-    # ---- Engine / model / voice config --------------------------------------------
 
     @on("config:get")
     async def _config_get(srv, websocket, session, msg):
@@ -285,7 +279,6 @@ def register(on):
 
     @on("hardware:telemetry")
     async def _hardware_telemetry(srv, websocket, session, msg):
-        # Live per-device snapshot for Hardware + Overview widgets.
         snap = await asyncio.to_thread(hardware.telemetry)
         if isinstance(snap, dict):
             snap = {**snap, "type": "hardware:telemetry"}
@@ -496,8 +489,6 @@ def register(on):
                     with srv.router.bind_model_route(target):
                         await engine_manager.ensure_local_engine(srv.router)
                 except Exception:
-                    # The pinned route remains valid; the normal engine status
-                    # and next-turn gate explain missing local runtime/model.
                     pass
             from model_runtime.context import model_route_configured
             context = estimated_session_context(
@@ -600,8 +591,6 @@ def register(on):
 
     @on("tts:preview")
     async def _tts_preview(srv, websocket, session, msg):
-        # purpose/request_id are echoed so Main Deck can route chat "Play"
-        # responses without clobbering Settings voice samples (and vice versa).
         purpose = str(msg.get("purpose") or "preview").strip() or "preview"
         request_id = str(msg.get("request_id") or "").strip() or (
             "tts-" + uuid.uuid4().hex
@@ -666,9 +655,6 @@ def register(on):
             wav = None
         if wav is not None:
             await voice.cancel_transcription(websocket, session)
-            # Run as a background task so the receive loop stays free to
-            # handle a cancel/stop message (or a new chat turn) while
-            # whisper.cpp is still working.
             session.transcribe_request_id = request_id
             session.transcribe_session_id = origin_session
             session.transcribe_task = asyncio.create_task(
@@ -688,9 +674,7 @@ def register(on):
         )
 
 
-    # ---- Feature toggles ------------------------------------------------------------
 
-    # ---- Local / cloud models --------------------------------------------------------
 
     @on("model:list")
     async def _model_list(srv, websocket, session, msg):
@@ -1310,7 +1294,6 @@ def register(on):
 
     @on("doctor:run")
     async def _doctor_run(srv, websocket, session, msg):
-        # Doctor: one-shot "is my setup safe/sane?" health check.
         try:
             res = doctor.run_checks(srv.require_runtime().models.doctor_snapshot())
         except Exception as e:

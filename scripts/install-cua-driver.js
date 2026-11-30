@@ -1,13 +1,5 @@
 'use strict';
 
-/**
- * Download the pinned cua-driver build into bin/cua-driver during setup.
- * Desktop control has no separate toggle, so the driver is a normal dependency.
- *
- * macOS installs trycua's signed CuaDriver.app, not the bare binary: macOS
- * gives Accessibility and Screen Recording to that app, so the user's grants
- * survive VARIANT-1 updates. The bundle must keep trycua's signature.
- */
 
 const crypto = require('crypto');
 const fs = require('fs');
@@ -57,7 +49,6 @@ function binaryName(platform) {
   return platform === 'win32' ? 'cua-driver.exe' : 'cua-driver';
 }
 
-/** The driver executable inside bin/cua-driver for a platform. */
 function driverEntry(platform) {
   if (platform === 'darwin') return path.join(APP_NAME, 'Contents', 'MacOS', 'cua-driver');
   return binaryName(platform);
@@ -82,10 +73,6 @@ function findBinary(directory, name, wantDirectory = false) {
   return '';
 }
 
-/**
- * Windows' own bsdtar, which reads zips and drive-letter paths. A GNU tar
- * earlier on PATH (Git Bash, MSYS) takes "C:" for a remote host.
- */
 function tarCommand() {
   if (process.platform === 'win32') {
     const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
@@ -94,7 +81,6 @@ function tarCommand() {
   return 'tar';
 }
 
-/** Refuse anything but trycua's intact, signed CuaDriver.app. */
 function verifyMacApp(app) {
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], {stdio: 'pipe'});
   const shown = spawnSync('codesign', ['-dv', app], {encoding: 'utf8'});
@@ -128,7 +114,6 @@ async function installCuaDriver(options = {}) {
   fs.mkdirSync(destinationDir, {recursive: true});
   const archive = path.join(destinationDir, asset.name);
   const url = BASE + asset.name;
-  // An archive left by an interrupted setup is reused only if it matches the pin.
   if (!fs.existsSync(archive) || sha256(archive) !== asset.sha256) {
     console.log('downloading cua-driver ' + VERSION + ' (' + asset.name + ')');
     await downloadPinnedAsset(url, archive, {
@@ -155,7 +140,6 @@ async function installCuaDriver(options = {}) {
     verifyMacApp(app);
     const target = path.join(destinationDir, APP_NAME);
     fs.rmSync(target, {recursive: true, force: true});
-    // ditto keeps the bundle's symlinks and metadata, so its signature holds.
     execFileSync('ditto', [app, target], {stdio: 'inherit'});
     verifyMacApp(target);
     fs.rmSync(path.join(destinationDir, 'cua-driver'), {force: true});

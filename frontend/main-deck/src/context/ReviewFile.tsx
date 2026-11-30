@@ -6,9 +6,7 @@ import {openFilePreview} from "../workbench/previewStore";
 import type {WorkbenchGitFile,WorkbenchReviewOptions,WorkbenchReviewDiff,RuntimeApi} from "../types";
 
 const IMAGE=/.(png|jpe?g|gif|webp|svg|ico|bmp)$/i,DOCUMENT=/.(md|mdx|txt|rst|pdf|docx?)$/i;
-/** File-type glyph for a changed path: images, prose, or code. */
 export function reviewFileIcon(path:string):IconName{return IMAGE.test(path)?"image":DOCUMENT.test(path)?"file":"code";}
-/** Emphasize the file name; its folder stays quieter and truncates first. */
 export function ReviewPath({path}:{path:string}){
   const cut=path.lastIndexOf("/");
   return <span className="workbench-review__path">{cut>=0?<span className="workbench-review__dir">{path.slice(0,cut+1)}</span>:null}<span className="workbench-review__name">{path.slice(cut+1)}</span></span>;
@@ -18,7 +16,6 @@ export function ReviewCounts({file}:{file:WorkbenchGitFile}){
   return <small>{file.binary?"Binary":file.added==null || file.removed==null ? file.untracked?"New":"Counts unavailable":<><span className="is-added">+{file.added}</span> <span className="is-removed">−{file.removed}</span></>}</small>;
 }
 
-/** Retain only nearby patches; offscreen cards keep their measured scroll geometry. */
 export function ReviewFile({file,root,options,api,scrollParent,revision,collapsed,onToggle,onMenu,chatId,eager}: {
   file:WorkbenchGitFile;root:string;options:WorkbenchReviewOptions;api:RuntimeApi|undefined;scrollParent:HTMLElement|null;
   revision:number;collapsed:boolean;onToggle:()=>void;onMenu:(event:MouseEvent<HTMLButtonElement>)=>void;chatId:string;eager:boolean;

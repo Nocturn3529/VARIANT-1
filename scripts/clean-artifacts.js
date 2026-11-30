@@ -1,12 +1,5 @@
 'use strict';
 
-/**
- * Remove generated development artifacts that are safe to recreate.
- *
- * This intentionally does not remove user data, logs, models, node_modules, or
- * the backend virtualenv. It is meant for trimming stale build/cached output
- * from a working tree before packaging, sharing, or archiving.
- */
 
 const fs = require('fs');
 const path = require('path');
@@ -22,7 +15,6 @@ const explicitTargets = [
   path.join(root, 'backend', 'dist'),
   path.join(root, 'frontend', 'main-deck', 'dist'),
   path.join(root, 'backend', '.pytest_cache'),
-  // Removed product feature: safe derived desktop index cache, never source text.
   path.join(root, 'data', 'desktop_index'),
 ];
 
@@ -74,8 +66,6 @@ const targets = packageOnly
     : [
     ...explicitTargets,
     ...generatedTargets,
-    // Explicit clean-break/dev recovery only. Plugin source remains under
-    // config/plugins and is re-imported on the next startup.
     ...(resetExtensions ? [path.join(root, 'data', 'extensions')] : []),
     ];
 for (const target of targets) {
