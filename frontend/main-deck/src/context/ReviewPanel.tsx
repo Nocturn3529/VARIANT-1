@@ -1,5 +1,6 @@
 import {useEffect,useMemo,useRef,useState,type MouseEvent} from "react";
 import {Icon} from "../ui/Icon";
+import {AnimatedInt} from "../ui/AnimatedInt";
 import {ConfirmDialog} from "../ui/ConfirmDialog";
 import {PopupMenu} from "../ui/PopupMenu";
 import {VirtualList} from "../ui/VirtualList";
@@ -16,7 +17,7 @@ import type {WorkbenchGitFile,WorkbenchGitBranch,WorkbenchGitCommit,WorkbenchRev
 type Menu={kind:"scope"|"branch"|"options"|"file";x:number;y:number;file?:WorkbenchGitFile};
 const labels={uncommitted:"Uncommitted",staged:"Staged",unstaged:"Unstaged",commit:"Selected commits",branch:"All commits"};
 const reviewError=(value:unknown)=>({invalid_commit_selection:"Select between 1 and 100 commits.",comparison_base_unavailable_select_explicit_base:"Choose a comparison base in the branch menu.",ambiguous_default_base_select_explicit_base:"Multiple default branches are available. Choose a comparison base in the branch menu.",review_status_changed_retry:"Files changed while reading Git status. Refresh changes to retry."}[String(value)] || String(value || "Unable to read changes."));
-function Counts({added,removed,complete=true}:{added:number;removed:number;complete?:boolean}){return <small title={complete?"Added and removed lines":"Partial counts"}>{!complete?"≥":""}<span className="is-added">+{added}</span> <span className="is-removed">−{removed}</span></small>;}
+function Counts({added,removed,complete=true}:{added:number;removed:number;complete?:boolean}){return <small title={complete?"Added and removed lines":"Partial counts"}>{!complete?"≥":""}<span className="is-added"><AnimatedInt value={added} prefix="+"/></span> <span className="is-removed"><AnimatedInt value={removed} prefix="−"/></span></small>;}
 
 export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:string}) {
   const ownerDocument=useSurfaceDocument(),ownerWindow=ownerDocument.defaultView || window;

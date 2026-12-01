@@ -1,4 +1,5 @@
 import {Icon, type IconName} from "../ui/Icon";
+import {Tip} from "../ui/Tip";
 /**
  * Input, attachment, context, model, and microphone controls for Chat.
  */
@@ -410,6 +411,9 @@ export function ChatComposer() {
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
   const [commandIndex,setCommandIndex]=useState(0);
   const [dismissedCommand,setDismissedCommand]=useState("");
+  const [committing, setCommitting] = useState(false);
+  const commitTimerRef = useRef<number | null>(null);
+  useEffect(() => () => { if (commitTimerRef.current != null) window.clearTimeout(commitTimerRef.current); }, []);
   const composing=useRef(false);
   const draftLength = useMemo(() => goalComposing ? goalLength(draft.trim()) : draft.length, [draft, goalComposing]);
   const draftLimit = goalComposing ? MAX_GOAL_OBJECTIVE : 8000;
@@ -497,7 +501,12 @@ export function ChatComposer() {
 
   const send = (delivery: "steer" | "follow_up" = "steer") => {
     if(!(turnActive ? canActiveInput : canSend)) return;
-    if(submitUserInput({source:"composer",text:draft,sessionId,revision:composerRevision,attachments},delivery)) textareaRef.current?.focus();
+    if(submitUserInput({source:"composer",text:draft,sessionId,revision:composerRevision,attachments},delivery)) {
+      setCommitting(true);
+      if (commitTimerRef.current != null) window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = window.setTimeout(() => { setCommitting(false); commitTimerRef.current = null; }, 240);
+      textareaRef.current?.focus();
+    }
   };
 
   const chooseCommand = (command: ComposerCommand) => {
@@ -583,7 +592,14 @@ export function ChatComposer() {
     <ActivityDock/>
     <ComposerGoalStatus/>
     <GoalReplaceDialog/>
-    <div className="composer" id="composer" data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"}>
+    {engineNote ? <div className="composer-engine" role="status">
+      <i className="composer-engine__dot" aria-hidden="true"/>
+      <span>{engine.installing !== null
+        ? `Installing the local engine… ${engine.installing}%`
+        : "Local models need the llama.cpp engine."}</span>
+      {engine.installing === null ? <button type="button" onClick={openLocalEngine}>Install the local engine</button> : null}
+    </div> : null}
+    <div className="composer" id="composer" data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"} data-mutation={runtime?.mutationEffectiveEnabled ? "on" : undefined}>
       {composerContext.settingsError && !modelMenuOpen ? <SettingNotice
         label={composerContext.settingsErrorLabel}
         error={composerContext.settingsError}
@@ -597,9 +613,6 @@ export function ChatComposer() {
         </div> : null}
         {composerStatus ? <p className="composer-status" id="composer-status" role="status">{composerStatus}
           {waitingForMessage && waitingForMessage.checkFailed && connected && <button type="button" onClick={()=>checkInitialSubmission(true)}>Check delivery</button>}</p> : null}
-        {engineNote ? <p className="composer-engine" role="status">{engine.installing!==null
-          ? <>Installing the local engine… {engine.installing}%</>
-          : <>Local models need the llama.cpp engine. <button type="button" onClick={openLocalEngine}>Install the local engine</button></>}</p> : null}
         <ComposerChips attachments={attachments} references={references} disabled={turnActive} />
         {attachmentsPreparing>0 ? <div className="composer-preparation" role="status"><i className="composer-spinner" aria-hidden="true"/><span>Preparing {attachmentsPreparing} {attachmentsPreparing===1 ? "attachment" : "attachments"}…</span><button type="button" onClick={invalidatePendingChatAttachments}>Cancel</button></div> : null}
         {!inputQueue.snapshot && (queued.length || queuedFollowUps) && turnActive ? <details className="composer-input-queue">
@@ -612,8 +625,8 @@ export function ChatComposer() {
         {micPhase === "error" && micError ? <p className="composer-mic-error" role="alert">{micError}</p> : null}
       </div>
       {turnActive && !goalComposing ? <div className="composer-delivery-choice" role="group" aria-label="Active task delivery">
-        <button type="button" aria-pressed={deliveryMode === "steer"} title="Wait for the current model or tool step to finish; does not interrupt Python" onClick={() => setChatDelivery("steer",sessionId)}><Icon name="send"/>Steer current task</button>
-        <button type="button" aria-pressed={deliveryMode === "follow_up"} onClick={() => setChatDelivery("follow_up",sessionId)}><Icon name="queue"/>Queue next message</button>
+        <button type="button" data-short="Steer" aria-pressed={deliveryMode === "steer"} title="Wait for the current model or tool step to finish; does not interrupt Python" onClick={() => setChatDelivery("steer",sessionId)}><Icon name="send"/><span>Steer current task</span></button>
+        <button type="button" data-short="Queue" aria-pressed={deliveryMode === "follow_up"} onClick={() => setChatDelivery("follow_up",sessionId)}><Icon name="queue"/><span>Queue next message</span></button>
       </div> : null}
       <div className="composer__body">
         <ComposerCommandMenu items={menuItems} label={commandMatches.length ? "Commands" : "Browser tabs"} activeIndex={commandIndex} onHighlight={setCommandIndex} onChoose={chooseItem} />
@@ -708,40 +721,42 @@ export function ChatComposer() {
       </div>
       <div className="composer__toolbar">
           <div className="composer__primary-tools" role="group" aria-label="Input tools">
-            <button
-              type="button"
-              className="composer-icon-button"
-              id="attach-button"
-              aria-label="Attach file"
-              title="Attach an image or file. You can drag folders onto the composer."
-              disabled={turnActive || navigating || !sessionId}
-              onClick={attachFiles}
-            >
-              <Icon name="attach"/>
-            </button>
-            <button
-              type="button"
-              className={`voice-button${micPhase === "recording" ? " recording" : ""}${micPhase === "encoding" || micPhase === "transcribing" || micPhase === "requesting" ? " processing" : ""}`}
-              id="composer-voice"
-              aria-label={micPhase==="recording" ? "Finish recording" : micPhase==="transcribing" ? "Cancel transcription" : micPhase==="requesting" ? "Cancel microphone request" : "Use voice"}
-              aria-pressed={micPhase === "recording"}
-              title={micPhase === "recording"
-                ? "Listening — click to stop"
-                : micPhase === "transcribing"
-                  ? "Transcribing — click to cancel"
-                  : micPhase === "encoding"
-                    ? "Encoding audio…"
-                  : micPhase === "requesting"
-                    ? "Requesting microphone — click to cancel"
-                    : "Use voice"}
-              disabled={
-                !connected || navigating || !sessionId
-                || !["idle", "error", "recording", "requesting", "transcribing"].includes(micPhase)
-              }
-              onClick={toggleMic}
-            >
-              <MicGlyph phase={micPhase}/>
-            </button>
+            <Tip side="top" label="Attach file or drag folder">
+              <button
+                type="button"
+                className="composer-icon-button"
+                id="attach-button"
+                aria-label="Attach file"
+                disabled={turnActive || navigating || !sessionId}
+                onClick={attachFiles}
+              >
+                <Icon name="attach"/>
+              </button>
+            </Tip>
+            <Tip side="top" label={micPhase === "recording"
+              ? "Listening — click to stop"
+              : micPhase === "transcribing"
+                ? "Transcribing — click to cancel"
+                : micPhase === "encoding"
+                  ? "Encoding audio…"
+                : micPhase === "requesting"
+                  ? "Requesting microphone — click to cancel"
+                  : "Use voice"}>
+              <button
+                type="button"
+                className={`voice-button${micPhase === "recording" ? " recording" : ""}${micPhase === "encoding" || micPhase === "transcribing" || micPhase === "requesting" ? " processing" : ""}`}
+                id="composer-voice"
+                aria-label={micPhase==="recording" ? "Finish recording" : micPhase==="transcribing" ? "Cancel transcription" : micPhase==="requesting" ? "Cancel microphone request" : "Use voice"}
+                aria-pressed={micPhase === "recording"}
+                disabled={
+                  !connected || navigating || !sessionId
+                  || !["idle", "error", "recording", "requesting", "transcribing"].includes(micPhase)
+                }
+                onClick={toggleMic}
+              >
+                <MicGlyph phase={micPhase}/>
+              </button>
+            </Tip>
             <PeerControl chatId={sessionId}/>
             <input
               ref={fileInputRef}
@@ -788,7 +803,7 @@ export function ChatComposer() {
           />
           {turnActive ? (
             <>
-              <button className="composer-delivery-send" type="button" disabled={!canActiveInput}
+              <button className={`composer-delivery-send${committing ? " is-committing" : ""}`} type="button" disabled={!canActiveInput}
                 aria-label={goalComposing ? "Set goal" : deliveryMode === "steer" ? "Send steering message" : "Queue next message"}
                 title={goalComposing ? "Save the goal; it starts after the current turn" : deliveryMode === "steer" ? "Wait for the current model or tool step to finish; does not interrupt Python" : "Queue after the current task"}
                 onClick={() => send(deliveryMode)}><Icon name={goalComposing ? "goal" : deliveryMode === "steer" ? "send" : "queue"}/>{goalComposing ? "Set goal" : deliveryMode === "steer" ? "Steer" : "Queue"}</button>
@@ -817,7 +832,7 @@ export function ChatComposer() {
             </>
           ) : (
             <button
-              className="send-button"
+              className={`send-button${committing ? " is-committing" : ""}`}
               id="send-button"
               type="button"
               aria-label={goalComposing ? "Set goal" : "Send message"}

@@ -53,6 +53,8 @@ const paths = {
   process: "M3 12h4l2.5-6 5 12L17 12h4",
   refresh: "M20 10a8 8 0 1 0-2 8M20 3v7h-7",
   command: "M8 8h8v8H8Zm0 0H5a3 3 0 1 1 3-3Zm8 0V5a3 3 0 1 1 3 3Zm0 8h3a3 3 0 1 1-3 3Zm-8 0v3a3 3 0 1 1-3-3Z",
+  grip: "M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01",
+  sparkle: "M12 3 14.3 9.7 21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3Z",
 } as const;
 export type IconName = keyof typeof paths;
 

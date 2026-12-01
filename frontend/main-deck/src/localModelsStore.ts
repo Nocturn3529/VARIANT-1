@@ -17,6 +17,7 @@ type State = {
 const store = createModuleStore<State>({initialState: {connected: false, snapshot: null, pending: {}, errors: {}, results: [], files: null}});
 const nextId = createRequestIdFactory("local-models-ui");
 const timers = new Map<ModelOperation, ReturnType<typeof setTimeout>>();
+const mutationWaiters = new Map<string, {operation: ModelOperation; resolve: () => void; reject: (error: Error) => void}>();
 export const useLocalModels = store.useStore;
 export const getLocalModels = store.getState;
 export const setLocalModelsContext = (context: RuntimeContext) => store.setContext(context);
@@ -25,7 +26,17 @@ export const modelMutationPending = (state: State) => mutations.some(operation =
 
 function finish(operation: ModelOperation, error = "") {
   clearTimeout(timers.get(operation)); timers.delete(operation);
-  const pending = {...store.getState().pending}; delete pending[operation];
+  const pending = {...store.getState().pending};
+  const requestId = pending[operation];
+  delete pending[operation];
+  if (requestId) {
+    const waiter = mutationWaiters.get(requestId);
+    if (waiter) {
+      mutationWaiters.delete(requestId);
+      if (error) waiter.reject(new Error(error));
+      else waiter.resolve();
+    }
+  }
   store.setState({pending, errors: {...store.getState().errors, [operation]: error}});
 }
 export function setLocalModelsConnection(status: string) {
@@ -50,6 +61,23 @@ export function requestLocalModels(operation: ModelOperation, payload: Record<st
   return true;
 }
 export function refreshLocalModels() {return requestLocalModels("get");}
+export function deleteLocalModel(modelId: string): Promise<void> {
+  const ok = requestLocalModels("delete", {model_id: modelId});
+  if (!ok) {
+    const state = store.getState();
+    return Promise.reject(new Error(
+      state.errors.delete || (!state.connected ? "Backend offline." : "Could not delete this local model right now."),
+    ));
+  }
+  const requestId = store.getState().pending.delete;
+  if (!requestId) {
+    const err = store.getState().errors.delete;
+    return err ? Promise.reject(new Error(err)) : Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    mutationWaiters.set(requestId, {operation: "delete", resolve, reject});
+  });
+}
 export function ingestLocalModels(message: Record<string, unknown>) {
   if (message.type !== "local-models:result") return;
   const operation = message.operation as ModelOperation;

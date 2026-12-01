@@ -200,6 +200,7 @@
 .local-inference-metric__label span { color: var(--deck-text-muted); }
 .local-inference-metric__label b { font-weight: 450; }
 .local-inference-metric > strong {
+  font-variant-numeric: tabular-nums;
   grid-column: 1 / -1;
   display: flex;
   align-items: baseline;
@@ -304,11 +305,11 @@
 }
 .local-inference-trace-line.is-decode {
   stroke: var(--deck-chart-blue);
-  filter: drop-shadow(0 0 4px rgba(54, 191, 232, .24));
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--deck-chart-blue) 28%, transparent));
 }
 .local-inference-trace-line.is-prefill {
   stroke: var(--deck-chart-violet);
-  filter: drop-shadow(0 0 4px rgba(129, 153, 255, .22));
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--deck-chart-violet) 26%, transparent));
 }
 .local-inference-trace-area.is-decode {
   fill: url("#local-decode-fill");
@@ -713,7 +714,7 @@
   margin-right: 7px;
   border-radius: 50%;
   background: var(--deck-signal-lime);
-  box-shadow: 0 0 8px rgba(169, 207, 90, .65);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--deck-signal-lime) 45%, transparent);
 }
 
 .live-performance-chart-wrap {
@@ -788,6 +789,7 @@
   overflow: hidden;
   color: var(--deck-text-primary);
   font: 400 16px var(--font-mono);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -865,7 +867,7 @@
 }
 .api-cost-live-label i {
   background: var(--deck-signal-lime);
-  box-shadow: 0 0 10px rgba(169, 207, 90, .3);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--deck-signal-lime) 35%, transparent);
 }
 .api-cost-telemetry-label {
   justify-self: end;
@@ -903,6 +905,7 @@
   text-transform: uppercase;
 }
 .api-cost-summary strong {
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   color: var(--deck-text-primary);
   font: 400 19px var(--font-mono);
@@ -1039,8 +1042,9 @@
   border-bottom: 1px solid var(--deck-line-soft);
   background: var(--deck-canvas);
   font-family: var(--font-mono);
-  cursor: crosshair;
-  transition: opacity .14s ease;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: opacity var(--deck-motion-fast) ease;
 }
 .api-cost-provider:last-child { border-bottom: 0; }
 .api-cost-provider > i { width: 7px; height: 7px; }
@@ -1346,8 +1350,8 @@
   background: var(--deck-canvas);
   font: var(--deck-text-xs) var(--font-mono);
   white-space: nowrap;
-  cursor: crosshair;
-  transition: color .12s ease, opacity .12s ease;
+  cursor: pointer;
+  transition: color var(--deck-motion-fast) ease, opacity var(--deck-motion-fast) ease;
 }
 .model-usage-legend button:hover,
 .model-usage-legend button:focus-visible,
@@ -1402,6 +1406,7 @@
   background: var(--deck-surface-subtle);
 }
 .model-usage-segment {
+  transition: height var(--deck-motion-slow) var(--deck-ease-out), opacity var(--deck-motion-fast) ease;
   width: 100%;
   min-height: 1px;
   background: var(--model-usage-color);
@@ -1577,11 +1582,12 @@
   padding: 0;
   border: 1px solid var(--deck-line-soft);
   background: var(--deck-surface-subtle);
-  cursor: crosshair;
+  cursor: pointer;
+  transition: border-color var(--deck-motion-fast) ease, background-color var(--deck-motion-fast) ease;
 }
 .model-usage-heatmap-row button.has-activity {
-  border-color: rgba(129, 153, 255, calc(.12 + var(--activity-strength) * .24));
-  background: rgba(129, 153, 255, var(--activity-strength));
+  border-color: color-mix(in srgb, var(--deck-chart-violet) calc(12% + var(--activity-strength) * 24%), transparent);
+  background: color-mix(in srgb, var(--deck-chart-violet) calc(var(--activity-strength) * 100%), transparent);
 }
 .model-usage-heatmap-row button:hover,
 .model-usage-heatmap-row button:focus-visible {

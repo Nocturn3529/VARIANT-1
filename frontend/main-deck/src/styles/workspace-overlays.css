@@ -53,7 +53,7 @@
   border-radius: var(--deck-radius-lg);
   background: var(--deck-surface-panel);
   color: var(--deck-text-primary);
-  box-shadow: 0 24px 90px #0009;
+  box-shadow: var(--deck-shadow-elevated);
   font: var(--deck-text-md)/1.5 var(--font-ui);
   -webkit-app-region: no-drag;
 }
@@ -68,7 +68,7 @@
 .overview-shell { container: overview / inline-size; }
 .deck-overlay .settings-overlay__surface { flex: 1; border: 0; border-radius: 0; box-shadow: none; background: var(--deck-surface-panel); }
 .deck-overlay .settings-overlay__layout { grid-template-columns: 180px minmax(0, 1fr); }
-.deck-overlay .settings-rail { background: #101010; padding: 46px 8px 12px; }
+.deck-overlay .settings-rail { background: var(--deck-void-raised); padding: 18px 8px 12px; }
 .deck-overlay .settings-rail button { min-height: 30px; font-size: 13px; border-radius: 3px; }
 .deck-overlay .settings-overlay__chrome { -webkit-app-region: no-drag; }
 .deck-overlay .settings-overlay__main { padding: 36px 22px 20px; }
@@ -136,7 +136,7 @@
 .section-footer .footer-runtime { width: auto; flex: none; padding: 0 8px; gap: 7px; }
 .section-footer .footer-runtime > span { display: inline; }
 .footer-runtime small { font-size: 11px; color: var(--deck-text-faint); }
-.titlebar-workbench-tools { top: 3px; height: 25px; border: 0; border-radius: 3px; }
+.titlebar-workbench-tools { top: 4px; height: 28px; border: 1px solid var(--deck-line-soft); border-radius: var(--deck-radius-md); background: var(--deck-surface-panel); }
 .titlebar-workbench-tools button { width: 27px; border: 0; background: transparent; }
 .workbench { --wb-strip: 30px; }
 .workbench-tabs__detach { flex: none; width: 26px; padding: 0; border: 0; background: transparent; color: var(--deck-text-muted); }
@@ -155,9 +155,8 @@
 .workbench-group.is-floating .history-panel__header { display: none; }
 .workbench-group.is-floating .history-panel { padding-top: 8px; }
 .workbench-group.is-floating .workbench-tabs__collapse { display: none; }
-.app-shell button:not(:disabled) { cursor: pointer; transition: background-color 100ms ease, color 100ms ease, border-color 100ms ease; }
+.app-shell button:not(:disabled) { cursor: pointer; }
 .app-shell button:disabled { cursor: default; }
-.app-shell button:not(:disabled):active { filter: brightness(.85); }
 @media (max-width: 830px) {
   .footer-runtime small { display: none; }
   .deck-overlay, .deck-overlay.settings-overlay, .utility-overlay--overview, .utility-overlay--automations { width: calc(100vw - 24px); max-height: calc(100dvh - 48px); }
@@ -171,8 +170,5 @@
   .section-footer__button:not(.footer-runtime) span { display: none; }
   .section-footer__button svg { width: 15px; height: 15px; }
   .utility-overlay--automations .automation-builder__grid { grid-template-columns: minmax(0, 1fr); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .app-shell button { transition: none; }
 }
 .kernel-release-confirm { padding: 10px; margin-top: 8px; border: 1px solid var(--deck-line); border-radius: 6px; }

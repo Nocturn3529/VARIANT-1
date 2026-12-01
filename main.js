@@ -13,6 +13,7 @@ const { createLogger } = require('./electron-logging');
 const { createSettingsStore } = require('./electron-settings-store');
 const { createTray } = require('./electron-tray');
 const { createAppWindows } = require('./electron-app-windows');
+const { resolveWindowIcon, applyDockIcon } = require('./electron-app-icon');
 const { registerDeckIpc } = require('./electron-deck-ipc');
 const { registerBrowserCapture } = require('./electron-browser-capture');
 const { registerBrowserDownloads } = require('./electron-browser-downloads');
@@ -244,11 +245,19 @@ chatWindows = require('./electron-chat-windows').createChatWindows({appRoot:APP_
   getBackendInfo:()=>backend.getInfo(),isTrustedIpcSender,hardenAppWindow});
 
 // --- Deck / Monitor windows ------------------------------------------------
+// Decoded once, lazily (after ready); undefined means "use the executable icon".
+let windowIcon = null;
+function getWindowIcon() {
+  if (windowIcon === null) windowIcon = resolveWindowIcon({ appRoot: APP_ROOT }) || undefined;
+  return windowIcon;
+}
+
 function ensureAppWindows() {
   if (appWindows) return appWindows;
   appWindows = createAppWindows({
     appRoot: APP_ROOT,
     hardenAppWindow,
+    getWindowIcon,
     onDeckCreated: win => nativePopouts.attach(win),
     onDeckClosed: () => {
       deckWindow = null;
@@ -278,6 +287,8 @@ function openMonitorWindow() {
 
 // --- Tray ------------------------------------------------------------------
 function installTray() {
+  // Dev runs only: a packaged .app keeps its crisp bundle icon in the Dock.
+  applyDockIcon({ app, appRoot: APP_ROOT, log: logToFile });
   tray = createTray({
     appRoot: APP_ROOT,
     openDeckWindow: (view) => openDeckWindow(view || 'chat'),

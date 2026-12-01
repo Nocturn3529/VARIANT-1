@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useMemo, useRef, useState, type CSSProperties} from "react";
 import {notifyToast} from "./state/toastStore";
 import {selectSettingsCategory} from "./state/appStore";
 import {
@@ -18,7 +18,10 @@ import type {
 } from "./types";
 import {ProviderKeyRow} from "./ProviderCredentialPool";
 import {Button} from "./ui/Button";
+import {CopyButton} from "./ui/CopyButton";
+import {Icon} from "./ui/Icon";
 import {Overlay} from "./ui/Overlay";
+import {BrailleSpinner} from "./motion/BrailleSpinner";
 import {activeEngineJob} from "./localEngine";
 import {useSaveRecovery} from "./state/useSaveRecovery";
 
@@ -527,6 +530,60 @@ function backendLabel(value: string): string {
   return BACKEND_LABEL[value] || value;
 }
 
+type RuntimeStageId = "prepare" | "download" | "extract" | "verify";
+type RuntimeStageState = "pending" | "running" | "succeeded" | "failed";
+
+const RUNTIME_STAGES: ReadonlyArray<{id: RuntimeStageId; label: string}> = [
+  {id: "prepare", label: "Prepare"},
+  {id: "download", label: "Download"},
+  {id: "extract", label: "Extract"},
+  {id: "verify", label: "Verify"},
+];
+
+export function inferRuntimeStageIndex(job: InstallJob | undefined): number | null {
+  if (!job) return 0;
+  const step = String(job.step || "").toLowerCase();
+  // Explicit backend stage labels take strict precedence over percentage thresholds
+  // (runtime_installer.py reports up to 80% during download, 80-94% during extract).
+  if (/\b(?:verif|validat|activat|health|finish|complet|ready)/.test(step)) return 3;
+  if (/\b(?:extract|unpack|unzip|archive|copy|staging)/.test(step)) return 2;
+  if (/\b(?:download|fetch|stream|transfer|bytes)/.test(step)) return 1;
+  if (/\b(?:prepar|resolv|check|detect|select|start|init)/.test(step)) return 0;
+  if (job.status === "error") return null;
+  const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
+  if (progress >= 95) return 3;
+  if (progress >= 81) return 2;
+  if ((job.done_bytes || 0) > 0 || progress >= 5) return 1;
+  return 0;
+}
+
+function formatRuntimeElapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s - m * 60).padStart(2, "0")}`;
+}
+
+function splitRuntimeError(job: InstallJob): {headline: string; detail: string} {
+  const raw = String(job.error || job.step || "The last engine installation failed.").trim();
+  const marker = raw.search(/\n?\s*Details:\s*/);
+  if (marker >= 0) {
+    const headline = raw.slice(0, marker).trim() || "The last engine installation failed.";
+    const detail = raw.slice(marker).replace(/^\s*Details:\s*/, "").trim();
+    return {headline, detail};
+  }
+  const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length > 1) return {headline: lines[0], detail: lines.slice(1).join("\n")};
+  const technical = /net::|ECONN|ENOTFOUND|ETIMEDOUT|EACCES|EPERM|ERR_|HTTP\s+\d{3}|\bexit code\b|[A-Za-z]+Error:|[/\\]/i.test(raw);
+  if (technical) {
+    return {
+      headline: job.step && job.step !== raw ? job.step : "The local engine installation didn't finish.",
+      detail: raw,
+    };
+  }
+  return {headline: raw, detail: ""};
+}
+
 export function LocalRuntimePanel() {
   const {config} = usePlatformState();
   const platform = (config.inference_platform || {}) as unknown as InferencePlatform;
@@ -536,6 +593,29 @@ export function LocalRuntimePanel() {
   const latestJob = jobs.find(item => item.runtime_id === "llamacpp");
   const failedJob = latestJob?.status === "error" ? latestJob : undefined;
   const [backend, setBackend] = useState("auto");
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const jobTimingRef = useRef<{id: string; startedAt: number} | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  if (activeJob) {
+    if (jobTimingRef.current?.id !== activeJob.id) {
+      jobTimingRef.current = {id: activeJob.id, startedAt: Date.now()};
+    }
+  } else {
+    jobTimingRef.current = null;
+  }
+
+  useEffect(() => {
+    if (!activeJob) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [activeJob?.id]);
+
+  useEffect(() => {
+    if (failedJob) setDetailsOpen(true);
+  }, [failedJob?.id, failedJob?.error]);
+
   const known = !!platform.local_runtime;
   const supported = status.supported !== false;
   const backends = Array.isArray(status.available_backends) ? status.available_backends : LEGACY_BACKENDS;
@@ -559,6 +639,28 @@ export function LocalRuntimePanel() {
     : installed ? "Runs local models on this computer. Manage model files and downloads below."
     : "VARIANT-1 doesn't include a local engine. Install llama.cpp once to run models on this computer; cloud models work without it.";
 
+  const stageJob = activeJob || failedJob;
+  const stageIndex = inferRuntimeStageIndex(stageJob);
+  const activeStageIndex = stageIndex ?? 0;
+  const rawProgress = Math.max(0, Math.min(100, Math.round(Number(activeJob?.progress || 0))));
+  // Half-step fill (+0.5) so the visual bar never sits frozen at 0% while a stage runs.
+  const stageFillPct = Math.round(((activeStageIndex + (activeJob ? 0.5 : 0)) / RUNTIME_STAGES.length) * 100);
+  const visualFillPct = activeJob ? Math.max(rawProgress, stageFillPct) : rawProgress;
+  const elapsed = activeJob && jobTimingRef.current ? formatRuntimeElapsed(Math.max(0, now - jobTimingRef.current.startedAt)) : "";
+  const jobLogs = useMemo(() => {
+    const src = stageJob;
+    if (!src) return [] as string[];
+    if (Array.isArray(src.logs) && src.logs.length) return src.logs;
+    return [
+      src.target_label ? `Target: ${src.target_label}` : "",
+      src.backend ? `Backend: ${backendLabel(src.backend)}` : "",
+      src.tag ? `Release: ${src.tag}` : "",
+      src.step ? `Step: ${src.step}` : "",
+      src.error ? `Error: ${src.error}` : "",
+    ].filter(Boolean);
+  }, [stageJob]);
+  const splitErr = failedJob ? splitRuntimeError(failedJob) : null;
+
   return <section className="provider-runtime deck-instrument">
     <header className="deck-instrument__header">
       <div><span className="deck-instrument__eyebrow">LOCAL ENGINE</span><h3 className="deck-instrument__title">llama.cpp</h3></div>
@@ -571,12 +673,71 @@ export function LocalRuntimePanel() {
       {pendingRestart && selectedBinary && selectedBinary !== runningBinary ? <div className="deck-data-row"><span><strong>Next binary</strong><small><code>{selectedBinary}</code></small></span><em>Restart pending</em></div> : null}
     </div> : null}
     {activeJob ? <div className="provider-runtime__progress" role="status">
-      <div><strong>{activeJob.step || "Installing the local engine"}</strong><span>{activeJob.progress || 0}%</span></div>
+      <div className="provider-runtime__progress-header">
+        <strong>{activeJob.step || "Installing the local engine"}</strong>
+        <span className="provider-runtime__progress-readout">
+          {elapsed ? <em className="provider-runtime__elapsed">{elapsed}</em> : null}
+          <span className="provider-runtime__pct">{rawProgress}%</span>
+        </span>
+      </div>
+      <div className="provider-runtime__track" aria-hidden="true">
+        <span className="provider-runtime__fill" style={{"--runtime-progress": `${visualFillPct}%`} as CSSProperties}/>
+      </div>
       <progress max="100" value={activeJob.progress || 0}/>
-      <small>{activeJob.done_bytes ? `${humanBytes(activeJob.done_bytes)}${activeJob.total_bytes ? ` of ${humanBytes(activeJob.total_bytes)}` : ""}` : activeJob.target_label}</small>
-      <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", id: activeJob.id})}>Cancel</Button>
+      <small className="provider-runtime__bytes">{activeJob.done_bytes ? `${humanBytes(activeJob.done_bytes)}${activeJob.total_bytes ? ` of ${humanBytes(activeJob.total_bytes)}` : ""}` : activeJob.target_label}</small>
+      <ol className="provider-runtime__stages" aria-label="Engine installation stages">
+        {RUNTIME_STAGES.map((stage, index) => {
+          const state: RuntimeStageState = index < activeStageIndex ? "succeeded" : index === activeStageIndex ? "running" : "pending";
+          return <li key={stage.id} className={`provider-runtime__stage is-${state}`} data-stage-state={state}>
+            <span className="provider-runtime__stage-gutter" aria-hidden="true">
+              {state === "running" ? <BrailleSpinner className="provider-runtime__stage-spinner"/> : state === "succeeded" ? <Icon name="check"/> : <i className="provider-runtime__stage-dot"/>}
+            </span>
+            <span className="provider-runtime__stage-name">{stage.label}</span>
+            <span className="provider-runtime__stage-meta">
+              {state === "running" ? (elapsed ? `Running · ${elapsed}` : "Running") : state === "succeeded" ? "Done" : "Pending"}
+            </span>
+          </li>;
+        })}
+      </ol>
+      <div className="provider-runtime__progress-footer">
+        <button type="button" className="provider-runtime__details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(open => !open)}>
+          <Icon name={detailsOpen ? "down" : "chevron"}/>
+          <span>{detailsOpen ? "Hide technical details" : "Technical details"}</span>
+          {jobLogs.length ? <span className="provider-runtime__log-count">({jobLogs.length})</span> : null}
+        </button>
+        <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", id: activeJob.id})}>Cancel</Button>
+      </div>
+      {detailsOpen && jobLogs.length ? <pre className="provider-runtime__log" aria-label="Engine install output"><code>{jobLogs.join("\n")}</code></pre> : null}
     </div> : known && supported ? <div className="provider-runtime__actions">
-      {failedJob ? <p className="runtime-error" role="alert">{failedJob.error || failedJob.step || "The last engine installation failed."}</p> : null}
+      {failedJob && splitErr ? <div className="provider-runtime__failure" role="alert">
+        <div className="provider-runtime__failure-head">
+          <p className="runtime-error">{splitErr.headline}</p>
+          {splitErr.detail ? <pre className="provider-runtime__error-detail"><code>{splitErr.detail}</code></pre> : null}
+        </div>
+        <ol className="provider-runtime__stages provider-runtime__stages--failed" aria-label="Failed engine installation stages" data-stage-known={stageIndex === null ? "false" : "true"}>
+          {RUNTIME_STAGES.map((stage, index) => {
+            const state: RuntimeStageState = stageIndex === null ? "pending" : index < stageIndex ? "succeeded" : index === stageIndex ? "failed" : "pending";
+            return <li key={stage.id} className={`provider-runtime__stage is-${state}`} data-stage-state={state}>
+              <span className="provider-runtime__stage-gutter" aria-hidden="true">
+                {state === "failed" ? <Icon name="error"/> : state === "succeeded" ? <Icon name="check"/> : <i className="provider-runtime__stage-dot"/>}
+              </span>
+              <span className="provider-runtime__stage-name">{stage.label}</span>
+              <span className="provider-runtime__stage-meta">{state === "failed" ? "Failed" : state === "succeeded" ? "Done" : stageIndex === null ? "Unknown" : "Pending"}</span>
+            </li>;
+          })}
+        </ol>
+        {jobLogs.length ? <div className="provider-runtime__log-drawer">
+          <div className="provider-runtime__log-bar">
+            <button type="button" className="provider-runtime__details-toggle" aria-expanded={detailsOpen} onClick={() => setDetailsOpen(open => !open)}>
+              <Icon name={detailsOpen ? "down" : "chevron"}/>
+              <span>{detailsOpen ? "Hide technical details" : "Technical details"}</span>
+              <span className="provider-runtime__log-count">({jobLogs.length})</span>
+            </button>
+            {detailsOpen ? <CopyButton text={jobLogs.join("\n")} label="Copy log"/> : null}
+          </div>
+          {detailsOpen ? <pre className="provider-runtime__log" aria-label="Engine install output"><code>{jobLogs.join("\n")}</code></pre> : null}
+        </div> : null}
+      </div> : null}
       {backends.length > 1 ? <label className="platform-field"><span>Compute backend</span><select value={choice} onChange={event => setBackend(event.target.value)}>
         <option value="auto">Auto ({status.recommended_backend ? backendLabel(status.recommended_backend) : "best available"})</option>
         {backends.map(value => <option key={value} value={value}>{backendLabel(value)}</option>)}

@@ -56,7 +56,7 @@ function SessionMenu({
   const ownerWindow = ownerDocument.defaultView || window;
   const menuRef = useRef<HTMLDivElement>(null);
   const restoreFocusRef = useRef(false);
-  const [measuredPosition, setMeasuredPosition] = useState(position);
+  const [measuredPosition, setMeasuredPosition] = useState<{left: number; top: number; placement: "top" | "bottom"}>({...position, placement: "bottom"});
 
   useLayoutEffect(() => {
     const menu = menuRef.current;
@@ -64,11 +64,15 @@ function SessionMenu({
     const place = () => {
       const rect = menu.getBoundingClientRect();
       const anchor = returnFocus?.getBoundingClientRect();
+      const rawTop = anchor ? anchor.bottom + 4 : position.top;
+      const top = Math.max(8, Math.min(rawTop, ownerWindow.innerHeight - rect.height - 8));
+      const placement: "top" | "bottom" = anchor && top < anchor.top ? "top" : "bottom";
       const next = {
         left: Math.max(8, Math.min((anchor?.right ?? position.left) - rect.width, ownerWindow.innerWidth - rect.width - 8)),
-        top: Math.max(8, Math.min(anchor ? anchor.bottom + 4 : position.top, ownerWindow.innerHeight - rect.height - 8)),
+        top,
+        placement,
       };
-      setMeasuredPosition(previous => previous.left === next.left && previous.top === next.top ? previous : next);
+      setMeasuredPosition(previous => previous.left === next.left && previous.top === next.top && previous.placement === next.placement ? previous : next);
     };
     const resize = new ResizeObserver(place);
     resize.observe(menu); ownerWindow.addEventListener("resize", place); ownerWindow.addEventListener("scroll", place, true);
@@ -109,9 +113,10 @@ function SessionMenu({
     <div
       ref={menuRef}
       id="runtime-session-menu"
-      className="runtime-session-menu"
+      className="runtime-session-menu deck-pop"
+      data-placement={measuredPosition.placement}
       role="menu"
-      style={measuredPosition}
+      style={{left: measuredPosition.left, top: measuredPosition.top}}
       onPointerDown={event => event.stopPropagation()}
       onKeyDown={event => {
         const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
@@ -226,10 +231,9 @@ function SessionButton({
       aria-label={`Actions for ${title}`}
       aria-haspopup="menu"
       aria-expanded={menuOpen}
-      title={`Actions for ${title}`}
       onClick={event => onMenu(event.currentTarget)}
     >
-      •••
+      <Icon name="more"/>
     </button>
   </div>;
 }
@@ -311,7 +315,7 @@ export function HistoryRail() {
       />
     </label>
 
-    <div className="history-scroll" id="history-list" data-fixture-root="history">
+    <div className="history-scroll scroll-fade-y" id="history-list" data-fixture-root="history">
       {sessionState.navigationError ? <section role="alert" className="history-group">
         <p>{sessionState.navigationError}</p>
         <button type="button" className="history-utility-button" onClick={retrySessionNavigation}>Retry opening</button>
