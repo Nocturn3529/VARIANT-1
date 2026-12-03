@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 import os
 import signal as signal_module
 import subprocess
+import sys
 import threading
 import time
 from typing import Callable, Sequence
@@ -267,18 +269,37 @@ class PosixPtyProcess:
         on_output: OutputCallback,
     ) -> None:
         import pty
-        master, slave = pty.openpty()
-        self._master = master
+        self._master = -1
         self._write_lock = threading.Lock()
         self._closed = False
         self._on_output = on_output
-        self.process = subprocess.Popen(
-            list(argv), cwd=cwd, env=env, shell=False,
-            stdin=slave, stdout=slave, stderr=slave,
-            start_new_session=True, close_fds=True,
-        )
-        self._process_tree = attach_process(None, self.process)
-        os.close(slave)
+        with ExitStack() as cleanup:
+            master, slave = pty.openpty()
+            cleanup.callback(os.close, master)
+            with ExitStack() as child_fds:
+                child_fds.callback(os.close, slave)
+                read_fd, write_fd = os.pipe()
+                child_fds.callback(os.close, write_fd)
+                error_stream = cleanup.enter_context(os.fdopen(read_fd, "rb"))
+                launcher = ["--pty-exec"] if getattr(sys, "frozen", False) else [
+                    os.path.join(os.path.dirname(__file__), "pty_exec.py")]
+                self.process = subprocess.Popen(
+                    [sys.executable, *launcher, str(write_fd), *argv], cwd=cwd, env=env,
+                    stdin=slave, stdout=slave, stderr=slave, pass_fds=(write_fd,),
+                    start_new_session=True, close_fds=True,
+                )
+            try:
+                failure = error_stream.read(4096)
+                if failure:
+                    number = int(failure)
+                    raise OSError(number, os.strerror(number), argv[0])
+                self._process_tree = attach_process(None, self.process)
+                self._master = os.dup(master)
+            except BaseException:
+                if self.process.poll() is None:
+                    self.process.kill()
+                self.process.wait()
+                raise
         self.pid = int(self.process.pid)
         self.pid_started_at = process_started_at(self.pid)
         self.resize(cols, rows)
@@ -314,8 +335,10 @@ class PosixPtyProcess:
     def signal(self, name: str) -> bool:
         normalized = str(name or "").strip().lower()
         if normalized in {"interrupt", "ctrl_c", "sigint"}:
-            os.killpg(self.process.pid, signal_module.SIGINT)
-            return True
+            import termios
+            attributes = termios.tcgetattr(self._master)
+            control = attributes[6][termios.VINTR]
+            return self.write(control if isinstance(control, bytes) else bytes([control])) == 1
         if normalized in {"terminate", "kill"}:
             self.terminate()
             return True

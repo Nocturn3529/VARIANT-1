@@ -113,6 +113,9 @@ def register(on):
         except AutomationCreateConflict:
             await persistence_error(websocket, msg, "add", code="automation_create_conflict")
             return
+        except ValueError as exc:
+            await persistence_error(websocket, msg, "add", code=str(exc))
+            return
         except AutomationPersistenceError:
             await persistence_error(websocket, msg, "add")
             return
@@ -140,6 +143,9 @@ def register(on):
                 msg.get("id", ""),
                 {key: msg[key] for key in keys if key in msg},
             )
+        except ValueError as exc:
+            await persistence_error(websocket, msg, "update", code=str(exc))
+            return
         except AutomationPersistenceError:
             await persistence_error(websocket, msg, "update")
             return

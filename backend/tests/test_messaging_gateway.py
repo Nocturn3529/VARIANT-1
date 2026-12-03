@@ -859,3 +859,19 @@ async def test_recovery_does_not_reset_a_live_route_or_submit_it_twice(tmp_path)
         release.set()
         await task
         await gateway.stop()
+
+
+@pytest.mark.asyncio
+async def test_outbound_delivery_releases_completed_ticket_locks(tmp_path):
+    gateway = MessagingGateway(str(tmp_path / "messaging.json"))
+    adapter = FakeAdapter(gateway)
+    gateway.register(adapter)
+    gateway.update(enabled=True)
+    gateway.update(adapter="fake", values={"enabled": True, "allowed_users": ["7"]})
+    async def route(envelope, text):
+        return "reply"
+    gateway.set_router(route)
+    for index in range(20):
+        assert await gateway.receive(_envelope(message_id=str(index)))
+    assert len(gateway._outbound_locks) == 0
+    await gateway.stop()

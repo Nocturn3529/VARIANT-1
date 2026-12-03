@@ -1236,3 +1236,31 @@ def test_cwd_and_string_command_contracts_prevent_implicit_rebinding(tmp_path):
             runtime.terminals.attach("not-real")
     finally:
         runtime.shutdown()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX controlling terminal")
+def test_terminal_interrupts_its_foreground_job_and_closes_failed_launch_fds(tmp_path):
+    import psutil
+    from execution_hosts.local import PosixPtyProcess
+
+    options = dict(cwd=str(tmp_path), env=dict(os.environ), cols=80, rows=24, on_output=lambda *_: None)
+    terminal = PosixPtyProcess(["/bin/sh", "-i"], **options)
+    try:
+        terminal.write(b"sleep 23\n")
+        shell = psutil.Process(terminal.pid)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not shell.children():
+            time.sleep(0.02)
+        child = shell.children()[0]
+        assert terminal.signal("interrupt")
+        child.wait(timeout=5)
+        assert terminal.process.poll() is None
+    finally:
+        terminal.terminate()
+        terminal.close()
+    proc = psutil.Process()
+    before = proc.num_fds()
+    for _ in range(3):
+        with pytest.raises(FileNotFoundError):
+            PosixPtyProcess([str(tmp_path / "missing")], **options)
+    assert proc.num_fds() == before
