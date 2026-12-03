@@ -20,6 +20,20 @@ const png = Buffer.alloc(24);
 png.writeUInt32BE(1280, 16); png.writeUInt32BE(720, 20);
 const image = {isEmpty:()=>false,toPNG:()=>png};
 guest.capturePage=async (rect,options)=>{assert.deepEqual({...rect},{x:0,y:0,width:1280,height:720});assert.equal(options.stayHidden,true);captures++;return image};
+
+function measureLayout(width, height, scale, globals = {}) {
+  return expression => vm.runInNewContext(expression, {
+    innerWidth: Math.round(width), innerHeight: Math.round(height), devicePixelRatio: scale,
+    matchMedia(query) {
+      const [, axis, threshold] = /^\(min-(width|height):\s*([\d.e+-]+)px\)$/.exec(query);
+      return {matches: (axis === 'width' ? width : height) >= Number(threshold)};
+    },
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {}, clearTimeout() {},
+    setTimeout(callback, ms) { assert.equal(ms, 200); queueMicrotask(callback); return 1; },
+    ...globals,
+  });
+}
+
 (async()=>{
   assert.equal((await handler({trusted:false},7)).ok,false);
   assert.equal((await handler({trusted:true},'7')).ok,false);
@@ -33,11 +47,7 @@ guest.capturePage=async (rect,options)=>{assert.deepEqual({...rect},{x:0,y:0,wid
   assert.equal(captured.image_width,1280); assert.equal(captured.image_height,720);
   assert.equal(captured.image_css_width,1280);assert.equal(captured.image_css_height,720);
   const originalViewport=guest.executeJavaScript;
-  guest.executeJavaScript=async expression=>vm.runInNewContext(expression,{
-    innerWidth:1280,innerHeight:720,devicePixelRatio:1,
-    requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},clearTimeout:()=>{},
-    setTimeout:(callback,ms)=>{assert.equal(ms,200);queueMicrotask(callback);return 1},
-  });
+  guest.executeJavaScript=measureLayout(1280,720,1);
   assert.equal((await handler({trusted:true},7)).ok,true,'an occluded guest whose animation frames never fire is still capturable');
   guest.executeJavaScript=originalViewport;
   const originalCapture=guest.capturePage;let surfaceAttempts=0;
@@ -49,6 +59,37 @@ guest.capturePage=async (rect,options)=>{assert.deepEqual({...rect},{x:0,y:0,wid
   const clippedPng=Buffer.from(png);clippedPng.writeUInt32BE(444,16);
   guest.capturePage=async()=>({isEmpty:()=>false,toPNG:()=>clippedPng});
   assert.match((await handler({trusted:true},7)).error,/browser_capture_clipped/,'a cropped frame cannot be reported as a complete viewport');
+  for (const [scale, cssWidth, cssHeight, width, height, complete, globals] of [
+    [1.25, 800, 665.6, 1000, 832, true],
+    [1.25, 800, 666.4, 1000, 833, true],
+    [1.25, 800, 666.4, 1000, 832, false],
+    [1.25, 800, 665.6, 1000, 831, false],
+    [1.25, 800, 665.6, 1000, 833, false],
+    [1.25, 801.6, 665.6, 1002, 832, true],
+    [1.25, 802.4, 665.6, 1002, 832, false],
+    [1.25, 1024, 640, 1280, 800, true],
+    [1.25, 1024, 640, 1279, 800, false],
+    [1.25, 800, 665.6, 800, 666, true],
+    [1.25, 800, 665.6, 1000, 666, false],
+    [1.25, 800, 666.4, 1000, 833, true, {matchMedia:undefined}],
+    [1.5, 800, 832 / 1.5, 1200, 832, true],
+    [3, 2401 / 3, 666, 2401, 1998, true],
+  ]) {
+    guest.executeJavaScript = measureLayout(cssWidth, cssHeight, scale, globals);
+    const frame = Buffer.from(png);
+    frame.writeUInt32BE(width, 16); frame.writeUInt32BE(height, 20);
+    guest.capturePage = async () => ({isEmpty: () => false, toPNG: () => frame});
+    const result = await handler({trusted:true}, 7);
+    assert.equal(result.ok, complete, JSON.stringify({scale, cssWidth, cssHeight, width, height}));
+    if (complete) {
+      assert.equal(result.image, frame.toString('base64'));
+      assert.deepEqual([result.image_width, result.image_height, result.device_scale_factor], [width, height, scale]);
+      assert.deepEqual([result.image_css_width, result.image_css_height], [Math.round(cssWidth), Math.round(cssHeight)]);
+    } else {
+      assert.match(result.error, /browser_capture_clipped/);
+    }
+  }
+  guest.executeJavaScript=originalViewport;
   let finish;
   guest.capturePage=()=>new Promise(resolve=>{finish=resolve});
   const navigation=handler({trusted:true},7);
