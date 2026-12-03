@@ -656,6 +656,11 @@ function createBackendManager(deps) {
       if (backendStopping || signal.aborted) return;
     }
     const existing = readPortFile();
+    if (backendProc && (!existing || (backendInfo && !infoMatchesRecord(backendInfo, existing)))) {
+      if (!await retireBeforeRestart(backendProc, backendInfo)) return scheduleRestart();
+      if (backendStopping || signal.aborted) return;
+      return startBackendOnce(controller);
+    }
     if (existing) {
       try {
         await healthCheck(existing.port, Math.min(4000, timings.healthTimeoutMs), existing, signal);

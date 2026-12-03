@@ -878,6 +878,14 @@ async function testReplacementWaitsForAChildIgnoringTerm(tempDir) {
     assert.equal(children.length, 2);
     assert.equal(previousAliveAtSpawn, false);
     assert.equal(children[0].signalCode, 'SIGKILL');
+    await manager.startBackend();
+    assert.equal((await manager.getInfo()).pid, children[1].pid);
+    fs.unlinkSync(file);
+    await manager.startBackend();
+    assert.equal(children.length, 3);
+    assert.equal(previousAliveAtSpawn, false);
+    assert.equal(children[1].signalCode, 'SIGKILL');
+    assert.equal((await manager.getInfo()).pid, children[2].pid);
   } finally {
     for (const child of children) if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
     await manager.stopBackend();
