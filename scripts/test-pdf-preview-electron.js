@@ -6,6 +6,7 @@ const {spawnSync} = require("node:child_process");
 const assert = require("node:assert/strict");
 const {setTimeout: delay} = require("node:timers/promises");
 const esbuild = require("esbuild");
+const {inspectSrgbPng} = require("./native-screenshot-pixels");
 const root = path.resolve(__dirname, "..");
 
 function pdfData() {
@@ -40,17 +41,20 @@ async function prepareRenderer(temp) {
   fs.writeFileSync(path.join(deck, "fixture.css"), 'html,body,#variant1-react-root,iframe {width:100%;height:100%;margin:0;border:0}');
 }
 
-function firstPageVisible(bitmap, width, height) {
-  if (width < 24 || bitmap.length !== width * height * 4) return false;
+function firstPageVisible(bitmap, width, height, viewport = {width, height}) {
+  const scaleX = width / viewport.width, scaleY = height / viewport.height;
+  if (viewport.width < 24 || Math.abs(scaleX - scaleY) > 0.01 || bitmap.length !== width * height * 4) return false;
   let matchingRows = 0;
-  for (let y = 0; y < height; y += 2) {
+  for (let y = 0; y < viewport.height; y += 2) {
+    const row = Math.floor(y * scaleY) * width;
     let pink = 0, greenRun = 0, edge = 0;
-    for (let x = 0; x < width; x++) {
-      const offset = (y * width + x) * 4;
-      const blue = bitmap[offset], green = bitmap[offset + 1], red = bitmap[offset + 2];
-      if (Math.abs(red - 224) < 25 && Math.abs(green - 16) < 25 && Math.abs(blue - 224) < 25) {
+    for (let x = 0; x < viewport.width; x++) {
+      const offset = (row + Math.floor(x * scaleX)) * 4;
+      const red = bitmap[offset], green = bitmap[offset + 1], blue = bitmap[offset + 2];
+      const opaque = bitmap[offset + 3] === 255;
+      if (opaque && Math.abs(red - 224) < 25 && Math.abs(green - 16) < 25 && Math.abs(blue - 224) < 25) {
         pink++; greenRun = 0; edge = 0;
-      } else if (pink >= 10 && Math.abs(red - 32) < 25 && Math.abs(green - 208) < 25 && Math.abs(blue - 32) < 25) {
+      } else if (opaque && pink >= 10 && Math.abs(red - 32) < 25 && Math.abs(green - 208) < 25 && Math.abs(blue - 32) < 25) {
         if (++greenRun >= 10) break;
       } else if (++edge > 2 || greenRun || pink < 10) {
         pink = 0; greenRun = 0; edge = 0;
@@ -79,13 +83,13 @@ async function runWindow(temp, screenshot) {
   const errors = [];
   win.webContents.on('console-message', event => { if (/PDF_CSP|Error/.test(event.message || '')) errors.push(event.message); });
   await win.loadURL('variant1://app/frontend/main-deck/index.html');
+  const [width, height] = win.getContentSize();
   const deadline = Date.now() + 20000;
   do {
-    const image = await win.webContents.capturePage();
-    const {width, height} = image.getSize(1);
-    if (firstPageVisible(image.toBitmap({scaleFactor:1}), width, height)) {
+    const png = (await win.webContents.capturePage()).toPNG();
+    if (await inspectSrgbPng(win.webContents, png, firstPageVisible, {width, height})) {
       assert.deepEqual(errors, [], 'PDF rendering must respect the application CSP');
-      fs.writeFileSync(screenshot, image.toPNG());
+      fs.writeFileSync(screenshot, png);
       console.log('PDF preview rendered the two first-page markers through the production Blob frame.');
       app.quit();
       return;
