@@ -8,6 +8,7 @@ const owner = {}, native = {}, outsider = {};
 const guest = new EventEmitter();
 let throttled=false;
 Object.assign(guest, {hostWebContents:owner, isDestroyed:()=>false, getType:()=> 'webview', executeJavaScript:async()=>({width:1280,height:720})});
+guest.getZoomFactor = () => 1;
 guest.getBackgroundThrottling=()=>throttled;guest.setBackgroundThrottling=value=>{throttled=value;};
 let handler, captures = 0, deadline;
 const exported = {exports:{}};
@@ -89,6 +90,27 @@ function measureLayout(width, height, scale, globals = {}) {
       assert.match(result.error, /browser_capture_clipped/);
     }
   }
+  for (const [zoom, layoutWidth, layoutHeight, rasterWidth, rasterHeight, dipWidth, dipHeight, complete = true] of [
+    [1.25, 819.2, 512, 1280, 800, 1024, 640],
+    [1.25, 640, 832 / 1.5625, 1000, 832, 800, 666],
+    [0.8, 1280, 800, 1280, 800, 1024, 640],
+    [2, 3000, 1600, 4800, 2700, 3840, 2160, false],
+  ]) {
+    guest.getZoomFactor = () => zoom;
+    guest.executeJavaScript = measureLayout(layoutWidth, layoutHeight, 1.25 * zoom);
+    const frame = Buffer.from(png);
+    frame.writeUInt32BE(rasterWidth, 16); frame.writeUInt32BE(rasterHeight, 20);
+    guest.capturePage = async (rect, options) => {
+      assert.deepEqual({...rect}, {x:0, y:0, width:dipWidth, height:dipHeight});
+      assert.equal(options.stayHidden, true);
+      return {isEmpty: () => false, toPNG: () => frame};
+    };
+    const result = await handler({trusted:true}, 7);
+    assert.equal(result.ok, complete, result.error);
+    if (complete) assert.deepEqual([result.image_width, result.image_height], [rasterWidth, rasterHeight]);
+    else assert.match(result.error, /browser_capture_clipped/);
+  }
+  guest.getZoomFactor = () => 1;
   guest.executeJavaScript=originalViewport;
   let finish;
   guest.capturePage=()=>new Promise(resolve=>{finish=resolve});

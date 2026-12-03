@@ -1,5 +1,7 @@
 'use strict';
 const {ipcMain, webContents} = require('electron');
+const MAX_CAPTURE_WIDTH = 3840;
+const MAX_CAPTURE_HEIGHT = 2160;
 
 function readLayoutViewport() {
   const width = innerWidth, height = innerHeight;
@@ -95,12 +97,19 @@ function registerBrowserCapture({getDeckWindow, isTrustedIpcSender, isNativeHost
           if (abandoned) throw new Error('browser_capture_cancelled');
           if (changed || guest.isDestroyed() || !sameAttachment()) throw new Error('browser_document_changed_during_capture');
           if (!viewport || !Number.isInteger(viewport.width) || !Number.isInteger(viewport.height)
-            || viewport.width < 1 || viewport.width > 3840 || viewport.height < 1 || viewport.height > 2160) throw new Error('browser_capture_invalid_viewport');
+            || viewport.width < 1 || viewport.width > MAX_CAPTURE_WIDTH || viewport.height < 1 || viewport.height > MAX_CAPTURE_HEIGHT) throw new Error('browser_capture_invalid_viewport');
           capturedViewport = viewport;
+          const rect = {x:0, y:0, width:viewport.width, height:viewport.height};
+          const zoom = guest.getZoomFactor();
+          if (zoom !== 1) {
+            const pixelsPerDip = viewport.scale / zoom;
+            rect.width = Math.min(MAX_CAPTURE_WIDTH, Math.ceil(viewport.rasterWidth / pixelsPerDip));
+            rect.height = Math.min(MAX_CAPTURE_HEIGHT, Math.ceil(viewport.rasterHeight / pixelsPerDip));
+          }
           while (!abandoned) {
             if (changed || guest.isDestroyed() || !sameAttachment()) throw new Error('browser_document_changed_during_capture');
             try {
-              return await guest.capturePage({x:0,y:0,width:viewport.width,height:viewport.height}, {stayHidden:true});
+              return await guest.capturePage(rect, {stayHidden:true});
             } catch (error) {
               if (!/Current display surface not available for capture/.test(String(error?.message || error))) throw error;
               await new Promise(resolve => setTimeout(resolve, 50));
