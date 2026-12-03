@@ -251,3 +251,29 @@ def test_corrupt_download_history_does_not_prevent_model_inventory(tmp_path):
     library, _, _ = stack(tmp_path)
     assert library.state_warning
     assert library.installed() == []
+
+
+@pytest.mark.asyncio
+async def test_active_model_identity_on_the_host_volume(tmp_path):
+    library, _, _ = stack(tmp_path)
+    job = await library.download('owner/model', ['tiny.gguf'])
+    await finish(library, job)
+    row = library.installed()[0]
+    selected = Path(row['path'])
+    alias_root = library.root.with_name(library.root.name.swapcase())
+    alias = alias_root / selected.relative_to(library.root)
+    same = alias.exists() and alias.samefile(selected)
+    if not same:
+        alias.parent.mkdir(parents=True)
+        alias.write_bytes(PAYLOAD)
+    engine = library.host.router.engine
+    engine.model, engine.ready = str(alias), True
+    assert next(item for item in library.installed() if item['id'] == row['id'])['active'] is same
+    if same:
+        with pytest.raises(ValueError, match='Eject'):
+            await library.delete(row['id'])
+        assert selected.exists()
+    else:
+        await library.delete(row['id'])
+        assert not selected.exists()
+    assert alias.exists()

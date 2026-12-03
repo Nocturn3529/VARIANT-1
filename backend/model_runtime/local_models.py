@@ -175,7 +175,7 @@ class LocalModelLibrary:
 
     def installed(self):
         engine = self.host.router.engine
-        active = os.path.normcase(os.path.abspath(getattr(engine, 'model', '') or '.'))
+        active = getattr(engine, 'model', '') if getattr(engine, 'ready', False) else ''
         rows = []
         for row in engine_manager.scan_models(str(self.root.parent)):
             path = Path(row['path'])
@@ -189,7 +189,7 @@ class LocalModelLibrary:
                     if projector.is_file() and projector.resolve().is_relative_to(manifest.parent.resolve()):
                         row = {**row, 'mmproj': str(projector), 'vision': True}
             rows.append({**row, 'id': _model_id(path), 'managed_download': bool(owned),
-                         'source': owned or {}, 'active': bool(getattr(engine, 'ready', False)) and os.path.normcase(str(path)) == active})
+                         'source': owned or {}, 'active': engine_manager.same_model_path(path, active)})
         return rows
 
     async def snapshot(self):

@@ -13,11 +13,16 @@ from typing import Any, Mapping
 from run_context import current_run_context
 
 
+def _input_path(value: Any) -> str:
+    text = str(value or "")
+    if os.path.isabs(text):
+        return text
+    return os.path.expandvars(os.path.expanduser(text.strip()))
+
+
 def _path(value: Any) -> str:
-    text = str(value or "").strip()
-    if not text:
-        return ""
-    return os.path.realpath(os.path.abspath(os.path.expandvars(os.path.expanduser(text))))
+    text = _input_path(value)
+    return os.path.realpath(os.path.abspath(text)) if text else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +49,7 @@ def canonical_project_binding(value: Any) -> dict[str, str] | None:
         raise ProjectBindingError(
             "invalid_project_root", "project root must be a string or null",
         )
-    supplied = os.path.expandvars(os.path.expanduser(value.strip()))
+    supplied = _input_path(value)
     if not supplied:
         return None
     if not os.path.isabs(supplied):
@@ -69,11 +74,11 @@ def stored_project_binding(value: Any) -> dict[str, str] | None:
 
     if not isinstance(value, Mapping):
         return None
-    root = str(value.get("root") or "").strip()
+    root = str(value.get("root") or "")
     if not root or not os.path.isabs(root):
         return None
     canonical = os.path.realpath(os.path.abspath(root))
-    name = str(value.get("name") or "").strip()
+    name = str(value.get("name") or "")
     if not name:
         name = os.path.basename(os.path.normpath(canonical)) or canonical
     return {"root": canonical, "name": name}
@@ -81,7 +86,7 @@ def stored_project_binding(value: Any) -> dict[str, str] | None:
 
 def _explicit_host_root() -> str:
     """Return the optional deployment-level working-directory override."""
-    explicit = _path(os.environ.get("VARIANT1_PROJECT_ROOT"))
+    explicit = _path(os.path.expandvars(os.environ.get("VARIANT1_PROJECT_ROOT", "").strip()))
     if explicit and os.path.isdir(explicit):
         return explicit
     return ""
@@ -130,7 +135,7 @@ def chat_project_context(host: Any, chat_id: str) -> ProjectContext:
             "project_binding_unavailable",
             f"could not resolve the chat project: {exc}",
         ) from exc
-    root = str((project or {}).get("root") or "").strip()
+    root = str((project or {}).get("root") or "")
     if project is None:
         return fallback
     if root and os.path.isdir(root):

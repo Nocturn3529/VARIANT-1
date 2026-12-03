@@ -167,3 +167,24 @@ def test_active_packaged_runtime_is_reported_as_usable_not_missing(tmp_path):
     assert result["bundled_active"] is True
     assert result["install_source"] == "bundled"
     assert result["active_binary"] == str(binary)
+
+
+@pytest.mark.parametrize(("message", "accept"), [
+    ("version: 0.3.0-dev (build 10679, commit 50f068fff)", True),
+    ("version: 10679 (50f068fff)", True),
+    ("version b10679", True),
+    ("version: 0.3.0-dev (build 10678, commit 10679)", False),
+    ("version: 106790", False),
+    ("version: 10679.4", False),
+])
+def test_verify_reported_build(tmp_path, monkeypatch, message, accept):
+    from subprocess import CompletedProcess
+
+    monkeypatch.setattr(llama_runtime, "server_binary", lambda folder: folder / "llama-server")
+    result = CompletedProcess([], 0, f"device initialized\n{message}\nbuilt with compiler")
+    monkeypatch.setattr(llama_runtime.subprocess, "run", lambda *args, **kwargs: result)
+    if accept:
+        assert llama_runtime.verify_install(tmp_path, "b10679") == message
+    else:
+        with pytest.raises(llama_runtime.LlamaRuntimeError, match="version mismatch"):
+            llama_runtime.verify_install(tmp_path, "b10679")
