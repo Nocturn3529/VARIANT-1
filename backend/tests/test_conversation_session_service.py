@@ -110,12 +110,16 @@ def test_chat_project_binding_is_durable_and_new_chats_are_unbound(tmp_path):
 
     reopened = build_chat_sessions(path=path)
     assert reopened.get_project(session_id) == expected
+    assert reopened.get_session(session_id)["project_revision"] == 1
+    assert reopened.list_sessions()[0]["project_revision"] == 1
+    assert reopened.set_project_snapshot(session_id, str(project_root)) == {"project": expected, "project_revision": 1}
     assert reopened.get_session(session_id)["project"] == expected
     assert reopened.list_sessions()[0]["project"] == expected
     independent = reopened.create_session("Independent")
     assert reopened.get_session(independent)["project"] is None
 
     assert reopened.set_project(session_id, None) is None
+    assert reopened.get_session(session_id)["project_revision"] == 2
     assert build_chat_sessions(path=path).get_project(session_id) is None
 
 
