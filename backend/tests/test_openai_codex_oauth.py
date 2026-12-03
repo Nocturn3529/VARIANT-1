@@ -87,6 +87,7 @@ def test_expired_managed_access_remains_linked_for_preflight_refresh(
     home = tmp_path / "codex"
     _write_codex_auth(home, _access_token(expires_in=-60))
     monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.setattr(codex_oauth, "_codex_executable", lambda: str(tmp_path / "codex"))
 
     status = codex_oauth.codex_cli_status()
     assert status["connected"] is True
@@ -147,3 +148,20 @@ async def test_variant1_owned_account_id_is_used_when_token_omits_claim():
         assert await codex_oauth.list_models(
             access, account_id="acct-from-device-flow", client=client
         ) == []
+
+
+def test_missing_mac_cli_exposes_direct_account_reconnect(tmp_path, monkeypatch):
+    home = tmp_path / "codex"
+    _write_codex_auth(home, _access_token(expires_in=-60))
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.delenv("VARIANT1_CODEX_CLI", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setattr(codex_oauth.sys, "platform", "darwin")
+    monkeypatch.setattr(codex_oauth.shutil, "which", lambda name: None)
+    status = codex_oauth.codex_cli_status()
+    assert not status["connected"]
+    assert status["reconnect_required"] and "Settings" in status["error"]
+    from model_runtime.provider_accounts import account_snapshot
+    from types import SimpleNamespace
+    snapshot = account_snapshot(SimpleNamespace(oauth_status=lambda _: status), "openai-codex")
+    assert snapshot["state"] == "refresh_needed" and snapshot["detail"] == status["error"]

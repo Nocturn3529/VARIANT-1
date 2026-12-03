@@ -140,7 +140,7 @@ function ProviderAccountRow({
       aria-label={`${providerMethods(provider).includes("oauth") ? "Connect or reconnect" : "Manage"} ${provider.display_name}`}>
       <span className="provider-account-row__copy">
         <span className="provider-account-row__title"><strong>{provider.display_name}</strong><em className="deck-status" data-tone={connected ? "positive" : "neutral"}>{stateLabel}</em></span>
-        <small>{provider.description || (external ? "Managed by its desktop service." : "Connect your account in the browser.")}</small>
+        <small>{provider.connection?.state === "refresh_needed" && provider.connection.detail || provider.description || (external ? "Managed by its desktop service." : "Connect your account in the browser.")}</small>
       </span>
       <span className="provider-account-row__trail" aria-hidden="true">{external ? "↗" : "›"}</span>
     </button>

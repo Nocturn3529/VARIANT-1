@@ -22,6 +22,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 import webbrowser
 from dataclasses import dataclass, field
@@ -46,6 +47,10 @@ DEFAULT_TIMEOUT = 30.0
 
 class OpenAICodexOAuthError(RuntimeError):
     """A bounded, user-safe Codex OAuth or credential error."""
+
+
+class CodexReconnectRequired(OpenAICodexOAuthError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -198,6 +203,8 @@ def codex_cli_status() -> dict[str, Any]:
         tokens = load_codex_cli_tokens(allow_expired=True)
         now = int(time.time())
         expired = bool(tokens.expires_at and tokens.expires_at <= now)
+        if expired and sys.platform == "darwin":
+            _codex_executable()
         return {
             "connected": bool(tokens.access_token) and (
                 not expired or bool(tokens.refresh_token)
@@ -224,6 +231,7 @@ def codex_cli_status() -> dict[str, Any]:
             "account_id_present": False,
             "refresh_managed_by": "codex",
             "error": str(exc),
+            "reconnect_required": isinstance(exc, CodexReconnectRequired),
         }
 
 
@@ -448,6 +456,8 @@ def _codex_executable() -> str:
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
             return candidate
+    if sys.platform == "darwin":
+        raise CodexReconnectRequired("Reconnect OpenAI Codex in Settings → Accounts to sign in directly to VARIANT-1.")
     raise OpenAICodexOAuthError("Codex CLI was not found on this machine")
 
 
