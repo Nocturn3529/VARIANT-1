@@ -25,7 +25,13 @@ function sampleEdges(pixels, width, height) {
 async function checkFractionalCapture({command, evaluate, views, deck, base, readable}) {
   const foreground = 'native-a', background = 'fractional-edges';
   async function send(tabId, action, fields = {}) {
-    const result = await command({action, tab_id:tabId, ...fields});
+    const request = {action, tab_id:tabId, ...fields};
+    const deadline = Date.now() + 2000;
+    let result = await command(request);
+    while (tabId === background && action === 'screenshot' && result.code === 'VIEWPORT_NOT_APPLIED' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      result = await command(request);
+    }
     assert.equal(result.ok, true, action + ' ' + tabId + ': ' + (result.error || ''));
     return result;
   }
