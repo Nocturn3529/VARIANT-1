@@ -418,6 +418,17 @@ function registerDeckIpc(deps) {
   });
 
   const writeEditorFile = createEditorWriter(fs.promises);
+  ipcMain.handle('workbench:terminal:paste', async event => {
+    const deck = deckWin();
+    if (!isTrustedIpcSender(event, deck)) return false;
+    const host = BrowserWindow.getFocusedWindow();
+    if (!host || (host !== deck && !deps.isNativeHost?.(host.webContents))) return false;
+    const contents = host.webContents;
+    const focused = await contents.executeJavaScript("Boolean(document.activeElement?.closest('.workbench-terminal-instance.is-active .xterm'))");
+    if (!focused || contents.isDestroyed() || !contents.isFocused() || host !== BrowserWindow.getFocusedWindow()) return false;
+    contents.paste();
+    return true;
+  });
   ipcMain.on('workbench:fs:confirmDiscard', (event, message) => {
     const owner = deckWin();
     event.returnValue = Boolean(owner && isTrustedIpcSender(event, owner) && typeof message === 'string'

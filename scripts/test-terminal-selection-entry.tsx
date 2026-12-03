@@ -17,8 +17,6 @@ setTerminalContext({notify(){},send(message){
 setTerminalConnection("connected");
 ingestTerminal({type:"execution:snapshot",terminals:[record("archived","exited"),record("live")]});
 const root=createRoot(document.getElementById("variant1-react-root")!);
-// Keep both gestures inside the fixture, including the keyboard handler's mount-time clipboard.
-Object.defineProperty(navigator, "clipboard", {configurable:true, value:{readText:async()=>"first line\nsecond line"}});
 root.render(<div className="app-shell" style={{height:"100vh",display:"flex",flexDirection:"column"}}><TerminalPanel/></div>);
 Object.assign(window,{runTerminalSelection:async()=>{
   const pause=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));

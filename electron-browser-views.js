@@ -43,7 +43,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
   function watchHost(host) {
     if (hosts.has(host)) return;
     hosts.add(host);
-    host.on('close', () => { for (const row of tabs.values()) if (row.host === host) park(row); });
     host.once('closed', () => { hosts.delete(host); for (const row of tabs.values()) if (row.host === host) park(row); });
   }
   function create(owner, tabId) {

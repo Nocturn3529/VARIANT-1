@@ -117,6 +117,7 @@ function createUpdateService(deps) {
       updater.autoInstallOnAppQuit = false;
       if (overrideUrl) updater.setFeedURL({provider: 'generic', url: overrideUrl});
       updater.on('download-progress', progress => {
+        if (state.status !== 'downloading') return;
         const at = now();
         if (at - lastProgressAt < PROGRESS_INTERVAL_MS && progress.percent < 100) return;
         lastProgressAt = at;
@@ -135,7 +136,7 @@ function createUpdateService(deps) {
     const up = getUpdater();
     if (!up) return {...state};
     if (['checking', 'downloading', 'downloaded', 'installing'].includes(state.status)) return {...state};
-    if (state.status !== 'available') set({status: 'checking', error: ''});
+    set({status: 'checking', error: ''});
     try {
       const result = await up.checkForUpdates();
       const info = result && result.updateInfo;

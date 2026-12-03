@@ -283,6 +283,7 @@ registerDeckIpc({
   getDeckWindow: () => deckWindow,
   getMonitorWindow: () => monitorWindow,
   openMonitorWindow,
+  isNativeHost: nativePopouts.isHost,
   isTrustedIpcSender,
   readSettings: () => readSettings(),
   writeSettings: (s) => writeSettings(s),

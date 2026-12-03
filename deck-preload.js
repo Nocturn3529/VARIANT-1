@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   writeWorkbenchFile: (localPath, text, expectedMtimeMs, revision) => (
     ipcRenderer.invoke('workbench:fs:writeFile', localPath, text, expectedMtimeMs, revision)
   ),
+  pasteInTerminal: () => ipcRenderer.invoke('workbench:terminal:paste'),
   confirmFileDiscard: message => ipcRenderer.sendSync('workbench:fs:confirmDiscard', message),
   renameWorkbenchPath: (localPath, name) => ipcRenderer.invoke('workbench:fs:rename', localPath, name),
   trashWorkbenchPath: (localPath) => ipcRenderer.invoke('workbench:fs:trash', localPath),

@@ -61,6 +61,11 @@ app.whenReady().then(async()=>{
   assert.equal(clip.getVisible(),true);
   assert.equal(guest.getBackgroundThrottling(),false);
   result.checks.hide_overlay_and_scroll_offset_preserve_document=true;
+  detached.once('close', event => event.preventDefault());
+  detached.close();
+  assert.equal(detached.isDestroyed(), false);
+  assert.equal(manager.getGuest(guestId).host, detached);
+  await command({action:'layout',attachmentId:'detached-1',...layout});
   detached.close();await until(()=>detached.isDestroyed());
   assert.equal(guest.isDestroyed(),false);assert.equal(manager.getGuest(guestId).host,null);
   assert.equal(guest.getBackgroundThrottling(),true,'parked guest keeps its document with normal throttling');
