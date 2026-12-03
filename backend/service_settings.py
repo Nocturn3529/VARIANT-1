@@ -48,8 +48,6 @@ def public_row(router, definition):
         source = 'environment'
     else:
         source = ''
-    # Key replacement changes its random ID even when the masked status stays
-    # configured. This also observes edits through the original service pages.
     identity = [[row.get('id'), row.get('enabled'), row.get('priority')] for row in records]
     revision = hashlib.sha256(json.dumps([key, identity, source], sort_keys=True).encode()).hexdigest()
     return {'id': f'{service}:{provider}', 'service': service, 'provider': provider,

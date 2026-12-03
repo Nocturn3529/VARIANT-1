@@ -2,7 +2,6 @@
 const {BrowserWindow, WebContentsView, View, ipcMain} = require('electron');
 const {isAllowedGuestUrl} = require('./electron-security');
 
-/** Retain each tab's WebContents while only its native presentation moves. */
 function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcSender, hardenGuestContents, log = () => {}}) {
   const tabs = new Map(), owners = new Set(), hosts = new Set();
   let generation = 0;
@@ -44,8 +43,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
   function watchHost(host) {
     if (hosts.has(host)) return;
     hosts.add(host);
-    // A closed popout does not own the guest lifetime. Remove native children
-    // before destruction; the renderer decides whether to dock or close tabs.
     host.on('close', () => { for (const row of tabs.values()) if (row.host === host) park(row); });
     host.once('closed', () => { hosts.delete(host); for (const row of tabs.values()) if (row.host === host) park(row); });
   }
@@ -101,12 +98,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     row.visible = visible !== false && clipped.width > 0 && clipped.height > 0;
     present(row, row.visible ? clipped : null);
   }
-  /**
-   * A hidden tab lent out for a capture shows through a 1x1 clip: Chromium only
-   * paints views it considers shown, and an unpainted or hidden view captures
-   * empty or stale. The view moves to the clip's origin at its own viewport
-   * size; an off-screen background pane would otherwise leave it out of reach.
-   */
   function present(row, clip) {
     const lent = !clip && row.lent > 0;
     const bounds = clip || (lent ? {x:0,y:0,width:1,height:1} : row.hiddenClip || {x:0,y:0,width:0,height:0});
@@ -114,16 +105,8 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     if (JSON.stringify(row.view.getBounds()) !== JSON.stringify(guest)) row.view.setBounds(guest);
     if (JSON.stringify(row.clip.getBounds()) !== JSON.stringify(bounds)) row.clip.setBounds(bounds);
     row.clip.setVisible(!!clip || lent);
-    // Change this after the native attachment/geometry is published. Static
-    // unthrottling during hidden guest creation can leave no capture surface.
-    // Parked/hidden pages retain their document with normal idle throttling.
     row.view.webContents.setBackgroundThrottling(!clip && !lent);
   }
-  /**
-   * The agent working a hidden tab: a hidden view drops input and a never-shown
-   * one has no layout, so it keeps the 1x1 surface until it has been idle for
-   * `ms`. Nothing becomes visible to the user.
-   */
   async function lease(row, ms) {
     if (row.visible || !alive(row.host)) return;
     clearTimeout(row.leaseTimer);
@@ -134,7 +117,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     if (row.leased) return;
     row.leased = true; row.lent = (row.lent || 0) + 1;
     present(row, null);
-    // A never-shown page reports its size with its first painted frame.
     for (let attempt = 0; attempt < 20; attempt++) {
       const width = await row.view.webContents.executeJavaScript('innerWidth').catch(() => 0);
       if (width > 0 || !row.leased) return;

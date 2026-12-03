@@ -54,8 +54,6 @@ def projection_model_route(router, sessions, sid: str, *, selected: dict | None 
         engine = getattr(router, "engine", None)
         identity = {"adapter": str(getattr(engine, "request_adapter", "") or ""),
                     "endpoint": str(getattr(engine, "base_url", "") or "")}
-    # No raw endpoint/account value is persisted. Effort alone does not change
-    # replay compatibility; endpoint or native wire changes do.
     if identity:
         route["wire_identity"] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
     return route
@@ -112,13 +110,9 @@ def _snapshot_tail(snapshot, state: dict, sid: str, model_route: dict | None) ->
     if model_route is None or state.get("model_route") != {
         key: str(model_route.get(key) or "") for key in ("mode", "provider", "model", "wire_identity")
     }:
-        # Opaque replay belongs to the original provider/model. Route changes
-        # use canonical text rather than replaying another model's internals.
         return None
     messages = copy.deepcopy(graph.get("messages") or [])
     if _legacy_compaction(messages):
-        # Rebuild the disposable view from canonical user history once after
-        # upgrading. Never label an old lossy projection lossless retroactively.
         return None
     if not any(isinstance(row, dict) and row.get("role") == "assistant"
                and row.get("variant1_compaction") is True
@@ -193,7 +187,7 @@ def _clear_invalid(sessions, session_id, state) -> None:
         try:
             clear(session_id, expected=state)
         except Exception:
-            pass  # Optional cache cleanup cannot block canonical history.
+            pass
 
 
 def _apply_projection(sessions, session_id, state, snapshot=None, model_route=None):
@@ -222,10 +216,6 @@ def _apply_projection(sessions, session_id, state, snapshot=None, model_route=No
                 else None
             ),
         )
-        # The canonical graph parser proves call/result adjacency, IDs, JSON
-        # arguments and a settled terminal boundary without executing any
-        # action. Text caches use the same parser even though their accepted
-        # form cannot contain native tool history.
         build_message_graph(projected)
         return copy.deepcopy(projected) + view["suffix"], view["count"], view["cursor"]
     if isinstance(covered, dict) and not view["valid"]:
@@ -308,13 +298,8 @@ async def project_session_conversation(
         return projected
     compacted = await _call_compressor(compress_messages, projected)
     if len(compacted) >= len(projected):
-        # A missing/offline summarizer must not make a route switch destructive.
-        # Keep the canonical projection and let the normal turn surface a model
-        # capacity error instead of silently dropping context.
         return projected
     setter = getattr(sessions, "set_context_projection", None)
-    # Native tool history is already owned by its checkpoint. A new accepted
-    # graph is promoted after the normal terminal commit, never flattened here.
     has_native_history = any(row.get("role") == "tool" or row.get("tool_calls") for row in compacted)
     if callable(setter) and not has_native_history:
         stored = await asyncio.to_thread(

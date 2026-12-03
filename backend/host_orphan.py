@@ -14,8 +14,6 @@ def orphaned_task_payload(h, chat_id: str = '') -> dict | None:
         result=run_state_resume_summary(state)
         if result.get('session_id') and result['session_id']!=owner:
             return None
-        # Scoped native lookup may prove a legacy snapshot through its thread
-        # index even when that snapshot predates the chat_id field.
         result['session_id']=owner
         return result if owner else None
     except Exception as e:
@@ -52,8 +50,6 @@ def snapshot_resume_state(h, chat_id: str = ""):
                 runtime.session_runtimes.repository.thread_refs(scoped_chat_id)
             )
         except Exception:
-            # Native snapshots normally carry chat_id. The thread index keeps
-            # lookup scoped if a run was admitted without chat metadata.
             thread_ids = ()
     state, error = load_main_chat_resume_state(
         current_model=h.active_model_name(),
@@ -78,9 +74,6 @@ def snapshot_resume_state(h, chat_id: str = ""):
                     covered=covered,
                 )
         except Exception:
-            # Resume authority belongs to the durable snapshot. A failed
-            # disposable projection repair must not fabricate a safe revision
-            # or discard an otherwise valid interrupted task.
             pass
     return state, error
 
@@ -137,7 +130,7 @@ async def check_orphaned_task(h) -> None:
 def chat_sessions_msg(h) -> dict:
     """The session-list payload used by Main Deck connections."""
     sessions = h.require_runtime().sessions
-    return {"type": "chat:sessions",  # active_id = default for NEW connections
+    return {"type": "chat:sessions",
             "items": sessions.list_sessions(),
             "active_id": sessions.get_active()}
 

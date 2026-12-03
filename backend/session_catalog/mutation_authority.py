@@ -171,9 +171,6 @@ class MutationAuthorityController:
         requested = bool(enabled)
         current_enabled = bool(record.mutation_write_enabled)
         if current_enabled == requested:
-            # Even an idempotent request must prove that it was composed from
-            # the current authority snapshot. Otherwise an old Deck click can
-            # silently settle after another window changed the authority.
             selected = self.runtimes.set_mutation_write_enabled(
                 str(chat_id),
                 requested,

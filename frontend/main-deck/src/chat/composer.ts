@@ -1,6 +1,3 @@
-/**
- * Composer: draft, optimistic send, active-turn delivery, cancel, refresh.
- */
 import type {ChatSendCommand} from "../protocol";
 import {getSessionState} from "../state/sessionStore";
 import type {ChatAttachment, ChatBrowserReference, ChatMessage, PendingActiveInput} from "./types";
@@ -48,7 +45,6 @@ function attachmentOnlyDisplayText(items: ChatMessage["attachments"]): string {
   return `Attached ${attachments.length} files: ${names}${more}`;
 }
 
-/** Request one correlated, between-turn mutation write-authority change. */
 export function setMutationWriteEnabled(enabled: boolean, expectedSessionId = getChatState().sessionId): boolean {
   const state = getChatState();
   if (!state.sessionId || state.sessionId!==expectedSessionId || state.mutationTogglePending || getSessionState().pendingAction) return false;
@@ -83,10 +79,8 @@ export function setChatDraft(value: string, expectedSessionId = getChatState().s
   patchChatState({draft: value});
 }
 
-/** The backend reads at most this many tab mentions per message. */
 const MAX_BROWSER_REFERENCES = 8;
 
-/** Mention one of this chat's browser tabs in the next message. */
 export function addBrowserReference(reference: ChatBrowserReference, expectedSessionId = getChatState().sessionId): boolean {
   const state = getChatState();
   if (!expectedSessionId || state.sessionId !== expectedSessionId) return false;
@@ -115,11 +109,9 @@ function pendingInputIndex(
   const exact = ticketId
     ? pending.findIndex(item => item.optimisticTurnId === ticketId)
     : -1;
-  // A supplied ticket must match exactly; it cannot acknowledge another input.
   return ticketId ? exact : (pending.length ? 0 : -1);
 }
 
-/** Settle the admission receipt without removing the optimistic bubble. */
 export function acknowledgeActiveInput(ticketId = ""): PendingActiveInput | null {
   const state = getChatState();
   const index = pendingInputIndex(state.pendingActiveInputs, ticketId);
@@ -143,7 +135,6 @@ export function acknowledgeActiveInput(ticketId = ""): PendingActiveInput | null
   return item;
 }
 
-/** Mark the exact durable input as delivered at a safe agent boundary. */
 export function markActiveInputDelivered(ticketId: string): boolean {
   const id = String(ticketId || "");
   if (!id) return false;
@@ -166,7 +157,6 @@ export function markActiveInputDelivered(ticketId: string): boolean {
   return true;
 }
 
-/** Roll back the exact active-input bubble rejected by the backend. */
 export function rejectActiveInput(ticketId = ""): PendingActiveInput | null {
   const state = getChatState();
   const index = pendingInputIndex(state.pendingActiveInputs, ticketId);
@@ -182,7 +172,6 @@ export function rejectActiveInput(ticketId = ""): PendingActiveInput | null {
   return item;
 }
 
-/** Remove accepted/unaccepted active-input bubbles cancelled at turn teardown. */
 export function settleActiveInputTickets(ticketIds: readonly string[]): number {
   const ids = new Set(ticketIds.filter(Boolean));
   if (!ids.size) return 0;
@@ -217,7 +206,6 @@ export function settleActiveInputTickets(ticketIds: readonly string[]): number {
   return rejectedMessages.length + pendingOnly.length;
 }
 
-/** Admission failed before a turn started; restore the initial composer input. */
 function submissionContents(text:string, attachments:ChatAttachment[], references:ChatBrowserReference[]) {
   return JSON.stringify([text.trim(),attachments.map(item=>item.id),references]);
 }
@@ -288,7 +276,6 @@ export function sendUserMessage(text: string, delivery: "steer" | "follow_up" = 
     revision: getComposerRevision(), attachments: state.attachments}, delivery);
 }
 
-/** Only a matching composer bundle can consume its draft and attachments. */
 export function submitUserInput(input: UserInputBundle, delivery: "steer" | "follow_up" = "steer"): boolean {
   const state = getChatState();
   const ownsComposer = input.source === "composer";
@@ -311,7 +298,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     return false;
   }
   const value = String(input.text || "").trim();
-  // Goal mode (or a literal /goal line) sets the chat goal instead of sending a message.
   const goalObjective=!ownsComposer ? null : state.goal.composing ? value : parseGoalCommand(value)?.objective ?? null;
   if ((goalObjective !== null || (!state.turnActive && !sharedTurnActive())) && currentCatalogModel(getContextForSession(state.sessionId))?.selectable === false) {
     notifyChat("Saved model unavailable. Choose a model to send. Your draft is kept.");
@@ -325,8 +311,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
   const pending = input.source === "composer" ? input.attachments : [];
   const references = ownsComposer ? state.references : [];
   if (!value && !pending.length && !references.length) return false;
-  // The backend owns the active-turn queues. Send steering/follow-up input
-  // immediately instead of holding a second client-side work queue.
   if (sharedTurnActive() || state.turnActive) {
     if (pending.length || references.length) {
       notifyChat(pending.length ? "Wait for VARIANT-1 to finish before attaching files" : "Wait for VARIANT-1 to finish before mentioning browser tabs");
@@ -334,8 +318,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     }
     if (!value) return false;
     const now = Date.now() / 1000;
-    // Each active input owns its own optimistic group/ticket. The initial
-    // turn id remains reserved for its user + final assistant pair.
     const turnId = newOptimisticTurnId();
     const localId = `active-input-${now}-${Math.random().toString(36).slice(2, 7)}`;
     const queuedMessage: ChatMessage = {
@@ -391,13 +373,7 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     return ok;
   }
   const now = Date.now() / 1000;
-  // Keep attachment-only optimistic text byte-for-byte aligned with the
-  // backend's durable transcript label. Attachment metadata remains a second
-  // reconciliation key for older/mixed backend versions.
   const displayText = value || (pending.length ? attachmentOnlyDisplayText(pending) : "");
-  // Transcript bubbles retain display metadata only. Base64/text/path payloads
-  // belong to this single send call and must not sit in renderer state for the
-  // whole turn (or indefinitely if an append acknowledgement is lost).
   const bubbleAtts = pending.map(a => ({
     id: a.id,
     name: a.name,
@@ -439,7 +415,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
   if (references.length) payload.references = references.map(item => ({
     kind: "browser_tab", tab_id: item.tabId, owner_chat_id: state.sessionId!, title: item.title, url: item.url,
   }));
-  // Uvicorn's WebSocket limit applies to the entire UTF-8 JSON frame.
   const limit=16 * 1024 * 1024;
   const imageBytes=wireAttachments.reduce((sum,item)=>sum+(item.data?.length || 0),0);
   if (imageBytes>limit || new Blob([JSON.stringify(payload)]).size>limit) {
@@ -470,13 +445,11 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     source: "chat",
     sessionId: getChatState().sessionId,
   });
-  // Fresh STEPS strip for this send.
   patchChatState({turnSteps: []});
   const ok = sendChat(payload);
   if (!ok) {
     endSharedTurn("error");
     const cur = getChatState();
-    // Restore draft attachments for retry.
     replaceChatState({
       ...cur,
       turnActive: false,
@@ -536,7 +509,6 @@ export function cancelChatTurn(expectedSessionId?: string | null, expectedAdmiss
 export function refreshChat() {
   const state = getChatState();
   if (getSessionState().pendingAction) return;
-  // Prefer the current session; fall back to active session from backend.
   if (state.sessionId) {
     sendChat({type: "chat:session:get", id: state.sessionId});
   } else {

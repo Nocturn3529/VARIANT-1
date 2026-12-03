@@ -1,4 +1,3 @@
-/** Registry-driven web-search Settings surface. */
 import {useEffect, useMemo, useRef, useState, type FormEvent} from "react";
 import {
   notifyAgentTools,

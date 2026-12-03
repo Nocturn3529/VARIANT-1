@@ -16,12 +16,6 @@ _IMAGE_SINK = contextvars.ContextVar("variant1_image_sink", default=None)
 _IMAGE_PROVENANCE = contextvars.ContextVar(
     "variant1_image_provenance", default=None)
 
-# Kernel capabilities return to the host over a loopback RPC task.  That task
-# intentionally has its own ContextVar context, so it cannot inherit the outer
-# provider-tool image sink/provenance binding.  The outer call id is already an
-# authenticated part of every kernel invocation; retain a short-lived binding
-# by that id so a nested screenshot can rejoin the exact model call that caused
-# it.  Entries exist only while the outer tool is executing.
 _ACTIVE_IMAGE_BINDINGS: dict[str, dict[str, Any]] = {}
 _ACTIVE_IMAGE_BINDINGS_LOCK = threading.RLock()
 
@@ -151,9 +145,6 @@ def deliver_image(
         else ""
     )
     nested_call_id = ""
-    # A task spawned during a tool call inherits that call's ContextVar. It may
-    # outlive the call and emit a later desktop frame with a stale causal id.
-    # Accept images only while the exact originating binding is still active.
     direct_binding_active = bool(
         isinstance(holder, dict)
         and isinstance(provenance, dict)

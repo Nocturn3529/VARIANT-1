@@ -182,8 +182,6 @@ class InferenceObservability:
             "variant1_rss_mb": _num(snapshot.get("variant1_rss_mb")),
         }
         with self._lock:
-            # Overview can poll faster than the graph needs. One point/second is
-            # sufficient and keeps a 15-minute history inside a small payload.
             if self._hardware and sample["ts"] - _num(self._hardware[-1].get("ts")) < 0.75:
                 self._hardware[-1] = sample
             else:

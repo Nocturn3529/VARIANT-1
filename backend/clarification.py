@@ -286,8 +286,6 @@ async def tool_ask_user(interactions: Any, args: dict) -> ToolProjectionResult:
     finally:
         if waiter is not None:
             waiter.clear()
-        # An interrupted waiter must not leave an orphan question available
-        # after the owning cell has ended. A racing submitted answer wins.
         from work_fabric.models import WorkConflict
         try:
             current = interactions.get(pending.interaction_id)
@@ -297,7 +295,6 @@ async def tool_ask_user(interactions: Any, args: dict) -> ToolProjectionResult:
         except WorkConflict:
             pass
         except Exception:
-            # Cleanup failures must not replace the original answer or Stop.
             import logging
             logging.getLogger(__name__).exception("failed to retire interrupted clarification")
         try:

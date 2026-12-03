@@ -24,7 +24,6 @@ PROVIDER = 'google-antigravity'
 BASE_URL = 'https://daily-cloudcode-pa.googleapis.com'
 AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
-# Supply an authorized OAuth application configuration; no third-party identity is bundled.
 CLIENT_ID = os.environ.get('VARIANT1_GOOGLE_OAUTH_CLIENT_ID', '').strip()
 CLIENT_SECRET = os.environ.get('VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET', '').strip()
 SCOPES = ' '.join('https://www.googleapis.com/auth/' + name for name in (

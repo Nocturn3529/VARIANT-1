@@ -45,8 +45,6 @@ class IgnoreMatcher:
             patterns = []
             for name in (".gitignore", ".variant1ignore"):
                 try:
-                    # Preserve escaped spaces and literal !/# characters. npm ignore
-                    # defaults to case-insensitive matching on the desktop.
                     patterns.extend(Path(directory, name).read_text(encoding="utf-8").casefold().splitlines())
                 except (OSError, UnicodeError):
                     pass

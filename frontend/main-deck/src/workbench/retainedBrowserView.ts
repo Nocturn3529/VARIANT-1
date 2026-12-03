@@ -14,7 +14,7 @@ function applyState(id:string,browser:RetainedBrowser,state:Record<string,unknow
 }
 function emit(browser:RetainedBrowser,name:string,details:Record<string,unknown>={}) {
   const event=new Event(name,{cancelable:true});
-  for(const [key,value] of Object.entries(details))if(!["type","target","currentTarget","isTrusted"].includes(key))try{Object.defineProperty(event,key,{value});}catch{/* readonly browser event field */}
+  for(const [key,value] of Object.entries(details))if(!["type","target","currentTarget","isTrusted"].includes(key))try{Object.defineProperty(event,key,{value});}catch{ }
   browser.guest.dispatchEvent(event);
 }
 function listen(api:RuntimeApi) {
@@ -54,8 +54,6 @@ export function retainedBrowser(id:string,url:string,api:RuntimeApi,navigationRe
     const surface = settleTransfer && browser.attachment?.host.closest<HTMLElement>("[data-native-surface]")?.dataset.nativeSurface;
     if (surface) {
       const deadline = Date.now() + 1600;
-      // A popout is opened before its document can adopt the existing guest. Avoid starting
-      // the read on an attachment that the requested presentation is about to replace.
       while (browsers.get(id) === browser) {
         const target = nativeSurfaceDocument(surface), current = browser.attachment;
         if (target && current?.host.ownerDocument === target && current.windowId === (target === document ? "" : surface)) break;
@@ -80,7 +78,6 @@ export function retainedBrowser(id:string,url:string,api:RuntimeApi,navigationRe
   return browser;
 }
 
-/** An attachment is a presentation lease; replacing it never replaces the page. */
 export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi):()=>void {
   const browser=browsers.get(id);if(!browser)return()=>{};
   browser.attachment?.cleanup();
@@ -98,7 +95,6 @@ export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi)
     const style=win.getComputedStyle(host);
     const visible=host.isConnected && !owner.hidden && style.visibility!=="hidden" && guestRect.width>0 && right>left && bottom>top && !owner.querySelector("dialog[open],.workbench-browser__menu,.popup-menu,.workbench-menu");
     const previous=browser.state.viewport as {width?:number;height?:number}|undefined;
-    // A hidden tab has no layout; a size the agent requested still applies natively.
     const fixed=browser.guest.dataset.viewportMode==="fixed" ? {width:parseFloat(host.style.width),height:parseFloat(host.style.height)} : null;
     const payload={tabId:id,attachmentId:attachment.id,windowId,url:String(browser.state.url || "about:blank"),bounds:{x:Math.round(left),y:Math.round(top),width:Math.max(0,Math.round(right-left)),height:Math.max(0,Math.round(bottom-top))},viewport:{width:Math.round(guestRect.width || fixed?.width || previous?.width || 800),height:Math.round(guestRect.height || fixed?.height || previous?.height || 480)},scroll:{x:Math.max(0,Math.round(left-guestRect.left)),y:Math.max(0,Math.round(top-guestRect.top))},visible};
     const signature=JSON.stringify(payload);if(signature===attachment.signature)return;
@@ -114,7 +110,6 @@ export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi)
   const schedule=()=>{
     if(attachment.frame || attachment.timer)return;
     attachment.frame=win.requestAnimationFrame(layout);
-    // Visibility events still hide native content when animation frames pause.
     attachment.timer=setTimeout(()=>{if(attachment.frame)win.cancelAnimationFrame(attachment.frame);layout();},100);
   };
   const resize=new ResizeObserver(schedule);resize.observe(host);if(host.parentElement)resize.observe(host.parentElement);

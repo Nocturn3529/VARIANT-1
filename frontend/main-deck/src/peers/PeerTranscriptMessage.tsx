@@ -4,11 +4,8 @@ import {useChatState} from "../chatStore";
 import {peerRequestKey,requestPeer,usePeers} from "./peerStore";
 import {Icon} from "../ui/Icon";
 
-/** Model-facing envelopes and receipt diagnostics never become chat content. */
 export function PeerTranscriptMessage({message,displayName="",waiting="",index}:{message:ChatMessage & {origin:NonNullable<ChatMessage["origin"]>};index?:number;
-  /** Sender name known before the message itself loads (a queued input). */
   displayName?:string;
-  /** Set while the message waits in this chat's input queue. */
   waiting?:string}) {
   const {sessionId}=useChatState(),state=usePeers(),origin=message.origin;
   const [expanded,setExpanded]=useState(false);

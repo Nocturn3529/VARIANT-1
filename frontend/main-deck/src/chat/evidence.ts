@@ -1,8 +1,3 @@
-/**
- * Pull files, URLs, screenshots, searches, and commands out of tool activity
- * (and assistant markdown) so Chat can show evidence cards without a new
- * backend contract. args_preview is a 160-char JSON dump or desktop kv line.
- */
 import type {ChatEvidence, ChatEvidenceKind} from "./types";
 
 const MAX_STEP_EVIDENCE = 8;
@@ -20,7 +15,6 @@ const SCREEN_TOOLS = new Set([
 const FOLDER_HINT = /[/\\]$|[/\\](?:src|lib|app|dist|docs|frontend|backend|scripts)$/i;
 const JSON_FIELD = /"(path|file|filename|filepath|file_path|url|href|link|uri|query|q|pattern|command|cmd|cwd|directory|dir|target|root)"\s*:\s*"((?:\\.|[^"\\])*)/gi;
 const URL_RE = /(?:https?|file):\/\/[^\s<>"'`)\]},]+/gi;
-// A URL's s:/ or /C:/ path segment is not a Windows drive reference.
 const WIN_PATH_RE = /(?<![A-Za-z0-9_:\\/])[A-Za-z]:[\\/][^\s"'<>|*?]{1,220}/g;
 const UNIX_PATH_RE = /(?:^|[\s`'"(])((?:\.{1,2}\/|\/)(?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]{1,8})/g;
 const PATCH_FILE_RE = /\*\*\*\s+(?:Add|Update|Delete) File:\s+(\S+)/g;
@@ -33,7 +27,6 @@ export type EvidenceSource = {
   projectRoot?: string;
 };
 
-/** Resolve on observation so reopening a turn cannot rebase its files onto a different project. */
 export function evidenceFilePath(value: string, root?: string): string {
   const absolute = (path: string) => /^(?:\/|[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path);
   if (absolute(value)) return value;

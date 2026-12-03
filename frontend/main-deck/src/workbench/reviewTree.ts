@@ -2,7 +2,6 @@ import type {WorkbenchGitFile} from "../types";
 export type ReviewTreeRow={kind:"folder";path:string;name:string;depth:number;count:number}|{kind:"file";file:WorkbenchGitFile;name:string;depth:number};
 type Folder={path:string;name:string;folders:Map<string,Folder>;files:WorkbenchGitFile[];count:number};
 
-/** Repository-relative paths are grouped without losing their identity to basenames. */
 export function reviewTree(files:readonly WorkbenchGitFile[],closed:ReadonlySet<string>,query=""):ReviewTreeRow[]{
   const root:Folder={path:"",name:"",folders:new Map(),files:[],count:0};
   for(const file of files){

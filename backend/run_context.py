@@ -50,13 +50,7 @@ class Variant1RunContext:
     thread_id: str = ""
     parent_run_id: str = ""
     session_id: str = ""
-    # The interactive ConnectionSession this run belongs to (or None for background
-    # runs). Run-scoped live object, like desktop_binding — the concurrency-safe
-    # replacement for the old process-global _ACTIVE_SESSION.
     chat_session: Any = None
-    # Interactive transport used by structured clarification. It is copied
-    # explicitly when the chat graph rebinds this live context and is never
-    # placed in serializable RunState or the generic metadata bag.
     chat_transport: Any = None
     desktop_binding: Any = None
     browser_binding: Any = None
@@ -64,13 +58,8 @@ class Variant1RunContext:
     activity_sink: ActivitySink | None = None
     cancellation: Any = None
     run_config: Any = None
-    # Complete task catalog plus the provider-visible subset for this run.
-    # These live schemas intentionally stay out of checkpoints.
     available_tool_specs: tuple[dict, ...] = field(default_factory=tuple)
     disclosed_tool_specs: tuple[dict, ...] = field(default_factory=tuple)
-    # Live metadata-only sidecar describing how model-visible context was
-    # selected and transformed. It is deliberately separate from checkpointed
-    # snapshot state and never contains prompt/tool/image values.
     model_input_receipt: dict[str, Any] | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 

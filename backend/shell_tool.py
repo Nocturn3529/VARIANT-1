@@ -214,7 +214,6 @@ def resolve_cwd(cwd: str | None) -> str:
         if not os.path.isabs(candidate):
             relative = candidate.lstrip("\\/") if os.name == "nt" else candidate
             literal = os.path.join(roots[0], relative)
-            # Resolve an existing literal path before trying the project-name shorthand.
             candidate = literal if os.path.lexists(literal) else os.path.join(
                 roots[0], _strip_redundant_root_name(candidate, roots),
             )
@@ -331,9 +330,6 @@ def _execution_handle(record, invocation):
 
 
 def _execution_seed_result(value, invocation):
-    # Inside the Python worker the bridge must receive typed dictionaries so it can
-    # reconstruct terminal/process handles. Direct tool calls receive readable
-    # JSON, matching the browser seeds' host-versus-kernel result behavior.
     if invocation is not None:
         return value
     return json.dumps(value, ensure_ascii=False, indent=2, default=str)
@@ -415,8 +411,6 @@ async def _run_execution_mode(mode: str, args: dict):
         )
         argv = _exact_argv(args, command_required=False)
         command = str(args.get("command") or "").strip()
-        # A command without explicit argv is written into the selected
-        # interactive profile so the shell remains available afterward.
         launch_argv = argv if args.get("argv") else None
         record = await runtime.open_terminal(
             owner=owner,
@@ -553,9 +547,6 @@ async def _run_once(args: dict):
             "schema": "variant1.command-result.v1",
             "ok": record.exit_code in (0, None),
             "text": text,
-            # Keep the structured kernel contract aligned with the public
-            # capability description.  Models should not have to parse the
-            # human-readable transcript to recover ordinary process output.
             "stdout": stdout,
             "stderr": stderr,
             "cwd": workdir,
@@ -578,9 +569,6 @@ async def run_command(args: dict):
     command = str(payload.get("command") or "").strip()
     argv = payload.get("argv")
     if command and isinstance(argv, list) and argv:
-        # Accept the common subprocess-like spelling
-        # run_command(command="git", argv=["diff", ...]).  The exact argv
-        # remains unambiguous and bypasses shell parsing.
         payload["argv"] = [command, *(str(item) for item in argv)]
         payload.pop("command", None)
     mode = str(payload.get("mode") or "once").strip().casefold()

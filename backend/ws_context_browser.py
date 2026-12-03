@@ -34,8 +34,6 @@ async def _export(service, chat_id, view_id, message):
         return await asyncio.shield(task)
     except asyncio.CancelledError:
         cancelled.set()
-        # The thread owns the staging file. Wait for its cleanup before the
-        # handler releases ownership; cancellation never publishes a partial file.
         try:
             await asyncio.shield(task)
         except Exception:

@@ -41,8 +41,6 @@ from session_catalog.mutation_contracts import MUTATION_REMOTE_HANDLE_ROLE
 
 PROTOCOL = "variant1.astb.mutation-worker.v2"
 MAX_OUTPUT_BYTES = 32 * 1024
-# The source contract lives in kernel_runtime.candidate_contract so host
-# registration and worker execution check exactly the same rules.
 __all__ = ["CandidateContractError", "MAX_SOURCE_BYTES", "validate_source", "main"]
 
 
@@ -144,8 +142,6 @@ class _ProxyMethod:
         self.remote_handles = remote_handles
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        # The same rules as the kernel proxy, so a promoted helper calls
-        # mounted capabilities exactly as it did in the persistent kernel.
         arguments = normalize_call_arguments(
             self.qualified_name, self.signature, self.param_specs, args, kwargs,
         )

@@ -43,7 +43,6 @@ def _identity(payload):
     expected = f"grok:{runtime_pid}:{float(payload['runtime_started_at']):.6f}"
     if payload["runtime_id"] != expected:
         raise ValueError("The runtime generation differs from its process evidence")
-    # Derive a leader endpoint only from the proven runtime's own evidence.
     command = runtime.cmdline()
     leader_socket = ""
     if "agent" in command and "leader" in command:
@@ -51,12 +50,10 @@ def _identity(payload):
             at = command.index("--leader-socket")
             leader_socket = command[at + 1] if at + 1 < len(command) else ""
         else:
-            # Derive the native default from the proven runtime process, not
-            # from the connecting MCP client's suggested endpoint.
             try:
                 environment = runtime.environ()
             except psutil.Error:
-                environment = None  # Inbox remains usable without ACP attachment.
+                environment = None
             if environment is not None:
                 home = environment.get("GROK_HOME")
                 if not home:

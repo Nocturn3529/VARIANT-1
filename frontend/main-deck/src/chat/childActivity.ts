@@ -5,11 +5,6 @@ import type {AgentSummary, ChildActivityHint} from "../protocol/children";
 import {normalizeActivityStatus} from "./activityModel";
 import {traceActionLabel} from "./traceLabels";
 
-/*
- * Live subagent steps. Child runs broadcast `activity` frames whose session_id
- * is the child's chat id; those frames never enter the parent transcript, so
- * the roster keeps only the latest display-safe step per child chat.
- */
 export type ChildActivity = ChildActivityHint & Readonly<{text: string; callId: string}>;
 const MAX_CHILDREN = 256;
 const store = createExternalStore<Readonly<Record<string, ChildActivity>>>({});
@@ -17,7 +12,6 @@ const store = createExternalStore<Readonly<Record<string, ChildActivity>>>({});
 export function noteChildActivity(message: StreamActivityMessage): void {
   const chatId = message.session_id || "";
   if (message.source !== "subagent" || !chatId) return;
-  // The UI notification repeats tool:start without call_id; the authoritative frame carries it.
   if (message.event === "tool:start" && !message.call_id) return;
   const ts = typeof message.ts === "number" && message.ts > 0 ? message.ts : Date.now() / 1000;
   const current = store.getState(), prior = current[chatId];
@@ -31,7 +25,6 @@ export function noteChildActivity(message: StreamActivityMessage): void {
   store.replaceState(next);
 }
 
-/** Newest step for this child's current run: live frames win over the snapshot hint. */
 export function useChildActivity(agent: AgentSummary): ChildActivityHint | ChildActivity | null {
   const live = useSyncExternalStore(store.subscribe, () => store.getState()[agent.chatId], () => undefined);
   if (agent.status !== "running") return null;
@@ -49,7 +42,6 @@ const compact = (value: string, limit = 120) => {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
 };
 
-/** One short present-tense line describing what a running child is doing. */
 export function childStepLabel(activity: ChildActivityHint | ChildActivity): string {
   const text = "text" in activity ? activity.text : "";
   switch (activity.event) {

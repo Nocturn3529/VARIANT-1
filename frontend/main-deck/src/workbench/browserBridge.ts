@@ -6,7 +6,6 @@ import {browserKeyInput} from "./browserKeyboard";
 import {waitForBrowserElement} from "./browserElementWait";
 
 export type WorkbenchWebview = HTMLElement & {
-  /** A retained tab's native presentation; hidden ones are captured and driven in place. */
   getBrowserPresentation?:()=>{visible:boolean;attached:boolean;viewport?:{width:number;height:number}};
   flushLayout?:(settleTransfer?:boolean)=>Promise<void>;
   loadURL?: (url: string) => Promise<void>;
@@ -25,7 +24,6 @@ export type WorkbenchWebview = HTMLElement & {
   isDevToolsOpened?: () => boolean;
   getWebContentsId?: () => number;
   getZoomFactor?: () => number;
-  /** Keep a hidden retained tab laid out and accepting input while the agent works it. */
   lease?: () => Promise<void>;
   inspectElement?: (x: number, y: number) => void;
   findInPage?: (text: string, options?: Record<string, unknown>) => number;
@@ -82,7 +80,7 @@ export function registerWorkbenchBrowser(
     try {
       const guestId = webview.getWebContentsId?.();
       if (guestId) void window.variant1Deck?.bindWorkbenchBrowser?.(id, guestId).catch(() => {});
-    } catch { /* did-attach/dom-ready will retry after the native guest exists. */ }
+    } catch {  }
   };
   const ready = () => { handle.ready = true; handle.failure = ""; handle.committedUrl=page().url; bind(); mark(); };
   const stopped = () => {
@@ -94,7 +92,7 @@ export function registerWorkbenchBrowser(
       if (retained?.url === handle.committedUrl && ["interactive", "complete"].includes(String(retained.ready))) {
         handle.ready=true;handle.failure="";mark();
       }
-    }).catch(() => { /* Recovery controls remain available for an unreadable document. */ });
+    }).catch(() => {  });
   };
   const gone = () => { handle.ready = false; handle.epoch = 0; handle.failure = "Browser renderer stopped; reload the tab"; mark(); };
   webview.addEventListener("did-start-navigation", navigate);
@@ -292,7 +290,6 @@ function elementScript(ref: string, body: string): string {
   })()`;
 }
 
-/** The size a hidden retained tab keeps natively: its last laid-out viewport. */
 function backgroundViewport(guest: WorkbenchWebview, viewport?: {width?: number; height?: number}) {
   const width = Math.round(Number(viewport?.width) || 800), height = Math.round(Number(viewport?.height) || 480);
   return {width, height, visible_width: width, visible_height: height,
@@ -308,8 +305,6 @@ export async function runWorkbenchBrowserCommand(command: Record<string, unknown
   checkBrowserRequest(options.signal);
   if (isDownloadCommand(String(command.action))) return runBrowserDownloadCommand(command, options.signal);
   const handle = selectedHandle(command);
-  // Commands share a guest queue. A later read cannot replace references while
-  // an earlier click is locating its target.
   const run = handle.tail.catch(() => undefined).then(() => executeCommand(handle, command, options.signal));
   handle.tail = run;
   return run;
@@ -327,8 +322,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     if (requiresDocument && !handle.ready) throw new BrowserCommandError(handle.failure ? "GUEST_STOPPED" : "GUEST_NOT_READY", handle.failure || "Browser document is not ready; navigate or reload this tab to recover", "ready");
   };
   valid();
-  // A background tab drops input and has no layout while fully hidden; the
-  // main process keeps it painting, unseen, until the agent goes idle.
   if (handle.webview.lease && handle.webview.getBrowserPresentation && !handle.webview.getBrowserPresentation().visible && !["state", "tabs"].includes(action)) {
     await browserDeadline(handle.webview.lease(), 3000, "ready", signal);
     valid();
@@ -350,8 +343,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   };
   const executeElement = async (ref: string, body: string) => {
     const value = await execute(elementScript(ref, body), true);
-    // Electron can erase guest exception messages. Return a serializable stale
-    // receipt from our resolver and translate it before any native input.
     if (value && typeof value === "object" && "__variant1StaleElement" in value) {
       throw new BrowserCommandError("STALE_ELEMENT_REFERENCE", "Element reference is stale; read the page again", "element");
     }
@@ -375,11 +366,8 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     }
     setBrowserViewport(handle.id, requested);
     applyBrowserViewport(webview, requested);
-    // A background tab has no on-screen layout to wait for; its native view
-    // takes the requested size directly.
     const hidden = webview.getBrowserPresentation && !webview.getBrowserPresentation().visible;
     const owner = webview.ownerDocument.defaultView || window;
-    // A hidden tab has no frames to wait for; its native view applies the size.
     if (!hidden) await browserDeadline((async () => {await nextBrowserLayoutFrame(owner); await nextBrowserLayoutFrame(owner);})(), 2000, "viewport", signal);
     if(webview.flushLayout)await browserDeadline(webview.flushLayout(),2000,"viewport",signal);
     valid();
@@ -393,7 +381,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   if (action === "state" || action === "tabs") return {ok: true, state: current(), tabs: workbenchBrowserTargets(typeof command.owner_chat_id === "string" ? command.owner_chat_id : undefined)};
   if (action === "navigate" || action === "open") {
     const url = normalizedUrl(command.url);
-    // Already there: report the page rather than reload it and lose its state.
     if (handle.ready && command.reload !== true && webview.getURL?.() === url) return {ok: true, navigated: false, already_current: true, state: current()};
     if (!webview.loadURL) throw new Error("Browser tab is not ready");
     const started = Date.now();
@@ -445,14 +432,10 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   }
   if (action === "wait") return waitForBrowserElement(command, webview, valid, execute, signal);
   if (action === "screenshot") {
-    // Retained tabs are native views the main process captures in place. A
-    // hidden one keeps its native size and nothing is revealed for it.
     const retained = !!webview.getBrowserPresentation;
     const presented = webview.getBrowserPresentation?.();
     const background = !!presented && !presented.visible;
     if (!background) {
-      // Revealing a retained tab schedules its automatic layout in the next
-      // frame. Settle that layout before fixing the capture's size provenance.
       applyBrowserViewport(webview, getPreviewState().tabs.find(tab => tab.id === handle.id)?.viewport);
       let settling = true;
       const settle = async () => {
@@ -475,8 +458,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     const rect = webview.getBoundingClientRect();
     const measure = () => background ? backgroundViewport(webview, presented?.viewport) : measureBrowserViewport(webview);
     const viewport = measure();
-    // A native view captures even when the window is covered; only a plain
-    // <webview> has to be on screen.
     if (!retained && (webview.ownerDocument.visibilityState === "hidden" || rect.width < 1 || rect.height < 1)) {
       throw new BrowserCommandError("CAPTURE_NOT_VISIBLE", "Reveal the browser window before capturing it", "capture");
     }
@@ -495,8 +476,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
       throw new BrowserCommandError("VIEWPORT_CHANGED", "The browser resized during capture; inspect its current viewport before another capture", "capture");
     }
     if (!result.ok || !result.image) throw new BrowserCommandError(result.error?.startsWith("browser_capture_clipped") ? "VIEWPORT_CLIPPED" : "CAPTURE_FAILED", `Browser capture failed: ${result.error || "empty image"}`, "capture");
-    // A hidden native view can retain a different painted viewport from the
-    // pane's next layout. Coordinates must describe the actual captured DOM.
     const actualViewport=result.image_css_width && result.image_css_height ? {...viewport,width:result.image_css_width,height:result.image_css_height,
       device_scale_factor:result.device_scale_factor ?? viewport.device_scale_factor} : viewport;
     if(viewport.mode==="fixed" && (actualViewport.width!==viewport.width || actualViewport.height!==viewport.height))
@@ -562,8 +541,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
       throw new BrowserCommandError(`INVALID_${pointer}_GEOMETRY`, "Element has no usable pointer geometry", action);
     }
     if ((webview.getZoomFactor?.() ?? 1) !== zoom) throw new BrowserCommandError("VIEWPORT_CHANGED", "Browser zoom changed while locating the target", action);
-    // Electron input uses widget coordinates; page zoom converts CSS pixels to
-    // widget DIP. OS devicePixelRatio must not be applied a second time.
     const x = Math.round(location.x * zoom), y = Math.round(location.y * zoom);
     if (location.x < 0 || location.y < 0 || x < 0 || y < 0
       || x >= location.viewportWidth * zoom || y >= location.viewportHeight * zoom) {

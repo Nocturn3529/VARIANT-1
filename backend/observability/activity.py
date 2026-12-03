@@ -31,23 +31,13 @@ _LOG = logging.getLogger(__name__)
 _JSON_ENCODING_ERRORS = (TypeError, ValueError, OverflowError, RecursionError)
 
 
-# The avatar overlay is a presence surface, not a second application client.
-# Its dedicated subscribers receive only this small, data-minimised projection
-# of the process-wide hub.  In particular, chat/session/configuration payloads
-# and proactive message text never cross into the overlay renderer.
 _PRESENCE_TYPES = frozenset({"activity", "engine", "proactive"})
 _MAX_TOOL_RESULT_OBSERVATIONS = 256
 _MAX_TOOL_RESULT_VALUE_CHARS = 80
-# Latest display-safe step per chat session, so a roster opened mid-run can show
-# what a child is doing before its next live frame. Process-local and bounded;
-# it is a display hint, never durable evidence.
 _LAST_SESSION_ACTIVITY_LIMIT = 512
 _LAST_SESSION_ACTIVITY_CHARS = 200
 _LAST_SESSION_ACTIVITY: "OrderedDict[str, dict]" = OrderedDict()
 _LAST_SESSION_ACTIVITY_LOCK = threading.Lock()
-# The current run's steps per chat, so a Deck that opens the chat mid-run can
-# rebuild its live timeline (chat:session run_snapshot). Same bounds and
-# guarantees as the latest-step hint: process-local and display-only.
 _RUN_STEP_LIMIT = 64
 _LIVE_RUNS: "OrderedDict[str, dict]" = OrderedDict()
 
@@ -110,8 +100,6 @@ def _put_run_step(run: dict, step: dict) -> None:
 
 
 def _remember_run_step(message: dict) -> None:
-    """Fold tool start/result events into the chat's live-run record."""
-
     session_id = str(message.get("session_id") or "").strip()
     run_id = str(message.get("run_id") or "").strip()
     event = str(message.get("event") or "")
@@ -138,7 +126,6 @@ def _remember_run_step(message: dict) -> None:
         tool = str(message.get("tool") or step.get("tool") or "")[:80]
         step.update(tool=tool, label=tool or "Tool")
         if event == "tool:start":
-            # A delayed start for this call must not undo its result.
             if "completed_at" in step:
                 return
             step["status"] = "running"
@@ -185,8 +172,6 @@ def remember_run_display_step(step: dict, *, admission_id: str = "") -> None:
         _put_run_step(run, row)
         live = run["live"]
         if step.get("kind") == "text" and live is not None and live[0] == step.get("segment"):
-            # That call's text is now this completed narration step, not a
-            # reply still being written.
             run["live"] = None
 
 
@@ -266,8 +251,6 @@ class WSHub:
     def __init__(self, *, send_timeout_s: float = 1.0, max_queued: int = 2048):
         self.active = set()
         self.presence_subscribers = set()
-        # broadcast() waits at most this long for delivery; slower sockets
-        # keep their queue and catch up in order.
         self.send_timeout_s = max(0.01, float(send_timeout_s))
         self.max_queued = max(1, int(max_queued))
         self._outboxes: dict = {}
@@ -308,7 +291,7 @@ class WSHub:
                 try:
                     await closer()
                 except Exception:
-                    pass  # The socket is already gone or closing.
+                    pass
             task = asyncio.create_task(_close())
             self._closing.add(task)
             task.add_done_callback(self._closing.discard)
@@ -316,8 +299,6 @@ class WSHub:
     def _enqueue(self, ws, payload):
         outbox = self._outboxes.setdefault(ws, deque())
         if len(outbox) >= self.max_queued:
-            # Too far behind to catch up: close so the client resyncs on
-            # reconnect instead of silently missing messages.
             self._drop(ws, close=True)
             return None
         future = asyncio.get_running_loop().create_future()
@@ -337,8 +318,6 @@ class WSHub:
                     await ws.send_json(payload)
                     delivered = True
                 except _JSON_ENCODING_ERRORS:
-                    # Verify the payload separately. A serializable frame can
-                    # still fail because the transport itself is broken.
                     try:
                         json.dumps(payload, ensure_ascii=False).encode("utf-8")
                     except _JSON_ENCODING_ERRORS:
@@ -351,7 +330,6 @@ class WSHub:
         except asyncio.CancelledError:
             raise
         except Exception:
-            # A failed send means the socket is closed or broken.
             self._drop(ws, close=True)
         finally:
             if self._drainers.get(ws) is asyncio.current_task():
@@ -401,10 +379,8 @@ def new_run(source, title):
     if ctx is not None:
         ctx.source = source
         ctx.metadata["title"] = title_s
-        # Optional mirror for debugging / Activity Monitor correlation.
         ctx.metadata["_activity_run"] = run
     else:
-        # Soft fail: production paths bind Variant1RunContext before new_run.
         print(
             f"[activity] new_run without Variant1RunContext source={source!r}",
             flush=True,
@@ -487,13 +463,7 @@ async def emit_activity(event: str, **fields) -> None:
         _remember_run_step(msg)
     except Exception:
         pass
-    # Graph events are recorded by agent_engine.state.queue_event so their
-    # checkpoint-tail projection and external trace share one source.  Record
-    # all other activity here, including tool call/result lifecycle events.
     trace_activity = not str(event or "").startswith("agent_runtime:")
-    # The tool runner records the authoritative start with call_id and an
-    # argument hash.  The UI's older start notification intentionally omits
-    # that identity and would otherwise create a duplicate trace span.
     if str(event or "") == "tool:start" and not fields.get("call_id"):
         trace_activity = False
     if trace_activity:

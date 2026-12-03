@@ -8,7 +8,6 @@ has no screen-capture path; Desktop Fabric is the sole capture authority.
 
 import base64
 
-# Structured description format (spec 4.5).
 VISION_PROMPT = (
     "You are the eyes of a desktop assistant. Describe what is on this screen "
     "concisely, in EXACTLY this format, one line each:\n"
@@ -20,9 +19,6 @@ VISION_PROMPT = (
 )
 
 
-# --------------------------------------------------------------------------
-# Describe (image -> text)
-# --------------------------------------------------------------------------
 class VisionUnavailable(RuntimeError):
     pass
 

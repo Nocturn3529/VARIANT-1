@@ -58,8 +58,6 @@ class _StreamResources:
         if self._close_task is None:
             self._close_task = asyncio.create_task(self._close())
         cancelled = False
-        # Starlette disconnects use an AnyIO cancellation scope. Shield both
-        # that scope and direct asyncio cancellation until ownership is settled.
         with anyio.CancelScope(shield=True):
             while True:
                 try:
@@ -82,7 +80,6 @@ class _GatewayStreamingResponse(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            # The response-start send can fail before the generator is entered.
             await self._resources.close()
 
 

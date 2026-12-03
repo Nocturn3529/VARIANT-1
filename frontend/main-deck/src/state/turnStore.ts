@@ -15,8 +15,6 @@ let eventSession: string | undefined;
 registerChatProjectionRetention(id=>!!turns.get(id)?.active);
 registerChatProjectionCleanup((id,reason)=>{
   const prior=turns.get(id);turns.delete(id);
-  // Small settled identity fences survive idle view eviction to reject late
-  // events when the user returns; confirmed deletion releases them too.
   if(reason==="deleted")settledIdentities.delete(id);
   if(prior?.active)publish({...prior,active:false,lastEndStatus:"cancelled"},prior);
 });
@@ -35,7 +33,6 @@ function publish(snapshot: TurnSnapshot, previous: TurnSnapshot): void {
   }
 }
 export function focusTurnSession(id: string): void { focusedSession = id; }
-/** Scope synchronous event projection without changing the chat the user sees. */
 export function withTurnSession(id: string, callback: () => void): void {
   const prior = eventSession; eventSession = id;
   try { callback(); } finally { eventSession = prior; }
@@ -66,10 +63,7 @@ export function endTurn(options: EndTurnOptions = {}): boolean {
     ...(options.force ? {clientId:"", sessionId:"", admissionId:"", runId:"", startedAt:0} : {})};
   turns.set(key(), snapshot);publish(snapshot, previous);return true;
 }
-/** Preserve terminal provenance for durable commits, but never restart its live stream. */
 export function isSettledTurnEvent(message:{admission_id?:string;run_id?:string}):boolean {
-  // Run-only frames cannot distinguish generations of a deliberately resumed
-  // logical run; the currently active fresh admission remains their owner.
   if(!message.admission_id && message.run_id && current().active && current().runId===message.run_id)return false;
   const identity=message.admission_id?`admission:${message.admission_id}`:message.run_id?`run:${message.run_id}`:"";
   return !!identity && !!settledIdentities.get(key())?.includes(identity);

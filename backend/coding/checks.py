@@ -189,8 +189,6 @@ class CheckService:
         if truncated:
             diagnostic = (diagnostic + "; " if diagnostic else "") + "log exceeded its bound"
 
-        # A nominally passing command is evidence only for the exact snapshot
-        # it began on.  Any mutation during the command stales the review.
         after = self.reviews.git.status(
             review.root, repository_id=review.repository_id, paths=review.summary.get("paths"),
         )

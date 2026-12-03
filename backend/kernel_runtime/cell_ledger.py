@@ -100,7 +100,6 @@ class KernelCellRecord:
             "work_scope": dict(self.work_scope),
             "source_ref": self.source_ref,
             "source_sha256": self.source_sha256,
-            # Compatibility name used by v1 capsule ledgers.
             "code_sha256": self.source_sha256,
             "result_ref": self.result_ref,
             "result_sha256": self.result_sha256,

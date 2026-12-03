@@ -1,6 +1,5 @@
 import {useLayoutEffect,useRef,useState,type ReactNode} from "react";
 
-/** The file tree can grow, but always leaves room for the diff at narrow widths. */
 export function ReviewSidebar({width,onResize,children}:{width:number|null;onResize:(width:number|null)=>void;children:ReactNode}){
   const host=useRef<HTMLElement>(null),drag=useRef<{x:number;width:number}|null>(null);
   const [available,setAvailable]=useState(900);

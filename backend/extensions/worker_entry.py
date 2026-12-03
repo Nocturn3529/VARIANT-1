@@ -58,9 +58,6 @@ def _object(value: Any, *, label: str) -> dict[str, Any]:
 class _JsonlWriter:
     def __init__(self, stream=None) -> None:
         self._lock = threading.Lock()
-        # Keep the protocol stream even after plugin stdout is redirected to the
-        # diagnostic channel.  A plugin's ordinary ``print`` must never corrupt
-        # correlated JSONL framing.
         self._stream = stream if stream is not None else sys.stdout
 
     def send(self, value: Mapping[str, Any]) -> None:
@@ -262,9 +259,6 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = json.loads(Path(args.config).read_text(encoding="utf-8"))
-        # Move the host JSONL channel off public fds before any package code is
-        # imported. Python print is diagnostic; direct os.read(0)/os.write(1)
-        # from a plugin or dependency cannot consume or forge protocol frames.
         protocol_input_fd = os.dup(0)
         protocol_output_fd = os.dup(1)
         null_fd = os.open(os.devnull, os.O_RDWR)

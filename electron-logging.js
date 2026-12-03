@@ -1,12 +1,5 @@
 'use strict';
 
-/**
- * Source-aware local logging for the Electron host and backend streams.
- *
- * main0.log: concise operational session view.
- * main1.log: filtered diagnostic history.
- * data/traces/events.jsonl: full structured model/tool/runtime trajectory.
- */
 
 const path = require('path');
 const fs = require('fs');
@@ -63,7 +56,6 @@ function sourceAlias(value) {
   return aliases[source] || source.replace(/[^a-z0-9_.:-]+/g, '_').slice(0, 100);
 }
 
-/** Convert legacy prefixes and new [op] records into one source/severity row. */
 function classifyLogMessage(message) {
   const raw = oneLine(message);
   let body = raw;
@@ -178,9 +170,9 @@ function rotateHistoryIfNeeded(historyPath) {
       .filter(Boolean)
       .sort((a, b) => b.mtime - a.mtime);
     for (const row of extras.slice(HISTORY_KEEP_ROTATED)) {
-      try { fs.unlinkSync(row.full); } catch (_) { /* ignore */ }
+      try { fs.unlinkSync(row.full); } catch (_) {  }
     }
-  } catch (_) { /* logging must never crash the app */ }
+  } catch (_) {  }
 }
 
 function createLogger(logDirOrGetter) {
@@ -192,7 +184,7 @@ function createLogger(logDirOrGetter) {
 
   function notify(line) {
     for (const fn of listeners) {
-      try { fn(line); } catch (_) { /* never break logging */ }
+      try { fn(line); } catch (_) {  }
     }
   }
 
@@ -231,7 +223,7 @@ function createLogger(logDirOrGetter) {
         fs.appendFileSync(path.join(logDir, LOG_SESSION), line + '\n', 'utf-8');
         pushBuffer(line);
       }
-    } catch (_) { /* logging must never crash the app */ }
+    } catch (_) {  }
   }
 
   function beginSessionLog() {
@@ -247,7 +239,7 @@ function createLogger(logDirOrGetter) {
       buffer = banner.slice();
       streamRemainders.clear();
       recentInfo.clear();
-    } catch (_) { /* logging must never crash the app */ }
+    } catch (_) {  }
   }
 
   function logBackendStream(prefix, chunk) {
@@ -285,7 +277,7 @@ function createLogger(logDirOrGetter) {
       fs.mkdirSync(logDir, {recursive: true});
       fs.writeFileSync(path.join(logDir, LOG_SESSION), bannerLines.join('\n') + '\n', 'utf-8');
       fs.appendFileSync(path.join(logDir, LOG_HISTORY), bannerLines.join('\n') + '\n', 'utf-8');
-    } catch (_) { /* ignore */ }
+    } catch (_) {  }
     buffer = bannerLines.slice();
     return buffer.slice();
   }

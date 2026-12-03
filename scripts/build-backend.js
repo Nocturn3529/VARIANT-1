@@ -1,20 +1,5 @@
 'use strict';
 
-/**
- * Freeze the Python backend into a self-contained executable with PyInstaller,
- * so a packaged VARIANT-1 install needs NO Python on the target machine.
- *
- *   npm run build:backend
- *
- * Output: backend/dist/Variant1Backend/ with Variant1Backend.exe and
- * Variant1Kernel.exe sharing one _internal/.
- * The electron-builder step (package.json `extraResources`) copies that folder
- * into <resources>/backend/, where main.js launches Variant1Backend.exe.
- *
- * Uses the project venv's interpreter (created by `npm run setup:backend`) so
- * PyInstaller sees exactly the runtime deps the app uses. Installs PyInstaller
- * into that venv on first run if it's missing.
- */
 
 const { execFileSync } = require('child_process');
 const path = require('path');
@@ -44,8 +29,6 @@ try {
   if (!fs.existsSync(venvPy)) {
     throw new Error('backend/.venv is required; run `npm run setup:backend` first');
   }
-  // The bootloader and hook set affect the executable, so do not silently
-  // accept whichever PyInstaller happens to be installed on the build host.
   try {
     execFileSync(py, ['-c',
       `import PyInstaller; assert PyInstaller.__version__ == '${PYINSTALLER_VERSION}', PyInstaller.__version__`],
@@ -56,15 +39,11 @@ try {
       path.join(backendDir, 'requirements-build.lock')]);
   }
 
-  // Clean previous output so stale files never ship.
   for (const d of ['build', 'dist']) {
     const p = path.join(backendDir, d);
     try { fs.rmSync(p, { recursive: true, force: true }); } catch (_) {}
   }
 
-  // One spec freezes both independently audited entry points (separate module
-  // archives) into one folder that shares native libraries. Run from backend/
-  // so pathex='.' resolves to the modules.
   run(py, ['-m', 'PyInstaller', '--noconfirm', '--clean', 'variant1_backend.spec'], backendDir);
 
   const exe = path.join(backendDir, 'dist', 'Variant1Backend',
@@ -77,8 +56,6 @@ try {
   if (!fs.existsSync(kernelExe)) {
     throw new Error('expected kernel output missing: ' + kernelExe);
   }
-  // Notices use this platform's pinned lock when present, else requirements.txt;
-  // collect-python-notices.py also validates a CPython LICENSE(.txt).
   run(py, [path.join(root, 'scripts', 'collect-python-notices.py')]);
   console.log('\nBackend frozen: ' + exe);
   console.log('Kernel frozen: ' + kernelExe);

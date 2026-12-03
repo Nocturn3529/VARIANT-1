@@ -95,14 +95,11 @@ def recommended_backend(system: str | None = None, arch: str | None = None) -> s
     if host == "macos":
         return "metal" if architecture == "arm64" else "cpu"
     if host == "linux":
-        # Vulkan covers NVIDIA, AMD and Intel GPUs with the vendor driver.
         return "vulkan" if _linux_has_vulkan() else "cpu"
     if host != "windows":
         return "cpu"
     if shutil.which("nvidia-smi.exe") or shutil.which("nvidia-smi"):
         return "cuda"
-    # A present Vulkan loader is a useful non-invasive signal for Intel/AMD
-    # graphics.  If it is absent, the CPU package is the reliable baseline.
     system_root = os.environ.get("SystemRoot", r"C:\Windows")
     if architecture == "x64" and os.path.isfile(os.path.join(system_root, "System32", "vulkan-1.dll")):
         return "vulkan"
@@ -144,7 +141,6 @@ def resolve_assets(
         if selected == "vulkan":
             return selected, [f"llama-{tag}-bin-ubuntu-vulkan-{architecture}.tar.gz"]
         return selected, [f"llama-{tag}-bin-ubuntu-{architecture}.tar.gz"]
-    # macOS: the arm64 build includes Metal; the Intel build runs on the CPU.
     return selected, [f"llama-{tag}-bin-macos-{architecture}.tar.gz"]
 
 
@@ -271,8 +267,6 @@ def _safe_extract_tar(
             target = (root / member.name).resolve()
             if os.path.commonpath([str(root), str(target)]) != str(root):
                 raise LlamaRuntimeError(f"unsafe path in runtime archive: {member.name}")
-            # The "data" filter refuses absolute paths, links that leave the
-            # destination, and device files; it keeps the executable bit.
             try:
                 bundle.extract(member, root, filter="data")
             except tarfile.FilterError as exc:

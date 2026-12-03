@@ -1,4 +1,3 @@
-/** Disclosure choices survive virtualization, scoped to their chat and run. */
 import {useCallback, useLayoutEffect, useReducer} from "react";
 import {registerChatProjectionCleanup} from "../state/chatProjectionLifecycle";
 const choices = new Map<string, boolean>();
@@ -10,7 +9,6 @@ export function rememberDisclosure(key: string, open: boolean): void {
   choices.set(key, open);
 }
 
-/** Before a run is bound, the generated step ID still identifies this particular row. */
 export function useTraceDisclosure(scope: readonly [string, string], row: string, localRow: string) {
   const provisional = disclosureKey(scope[0], "", localRow);
   const key = scope[1] ? disclosureKey(scope[0], scope[1], row) : provisional;

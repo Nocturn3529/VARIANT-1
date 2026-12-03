@@ -173,7 +173,7 @@ def _compact_steps(raw_steps: Any, *, limit: int = MAX_TURN_STEPS) -> list[dict[
         status = str(raw.get("status") or "done").strip().lower() or "done"
         public_summary = kind == "thinking" and raw.get("source") in DISPLAY_THOUGHT_SOURCES
         if public_summary and status == "running":
-            status = "cancelled"  # A persisted unfinished snapshot is not a live provider stream.
+            status = "cancelled"
         if status not in ({"ok", "error", "done", "cancelled", "discarded"} if public_summary else {
             "ok", "error", "done", "cancelled", "interrupted", "timed_out",
             "skipped", "degraded", "unknown",
@@ -388,8 +388,6 @@ class ChatSessionService:
                 if display is not None:
                     row["peer_display"] = display
         if callable(self._peer_sent_display):
-            # One projection on the last assistant row of each exact run; a
-            # steer can create several transcript pairs within that run.
             for (owner, run_id), row in run_rows.items():
                 sent = self._peer_sent_display(owner, run_id)
                 if sent and sent["messages"]:
@@ -538,8 +536,6 @@ class ChatSessionService:
                     elif overlay.get(f"clear_{key}"):
                         message.pop(key, None)
             messages.append(message)
-        # The application view is bounded; durable transcript rows remain
-        # available for rehydration and local search.
         return self.project_messages_for_display(messages[-self.max_messages:])
 
     def _full_session(
@@ -568,7 +564,6 @@ class ChatSessionService:
     def _summary(
         self, conversation: ConversationRecord, branch: BranchRecord
     ) -> dict[str, Any]:
-        # Append receipts describe the exact head committed by that writer.
         target = (branch.runtime_chat_id, conversation.conversation_id, branch.head_node_id,
                   conversation.title, conversation.created_at, max(conversation.updated_at, branch.updated_at),
                   conversation.pinned, conversation.archived)
@@ -887,8 +882,6 @@ class ChatSessionService:
                              or (not count and not covered.get("head_node_id")))
                     valid = valid and digest_rows(prefix) == covered.get("prefix_sha256")
                     prefix_count = count if valid else 0
-            # Exact digest comparison makes unusual/nonchronological ancestry
-            # conservative: it falls back rather than attaching a wrong prefix.
             cursor = dict(covered) if valid and prefix_count == len(rows) else coverage(owner, rows)
             count = 0
             for row in rows:
@@ -1017,8 +1010,6 @@ class ChatSessionService:
                 if not isinstance(item, Mapping):
                     continue
                 if item.get("kind") == "browser_tab":
-                    # A browser tab the user mentioned: history shows it as
-                    # a reference, never as a file.
                     tab_id = str(item.get("tab_id") or "").strip()[:200]
                     if tab_id and len(references) < 8:
                         references.append({
@@ -1081,8 +1072,6 @@ class ChatSessionService:
             resolved = self._resolve(sid)
             return self._summary(*resolved) if resolved is not None else None
 
-        # Snapshot display names/body at append time; the canonical peer store
-        # also resolves historical rows that predate this metadata.
         if callable(self._peer_display):
             for row in clean:
                 origin = _peer_origin(row["metadata"].get("origin"))
@@ -1100,8 +1089,6 @@ class ChatSessionService:
         conversation, branch, inserted = appended
         meta = self._summary(conversation, branch)
         if inserted:
-            # Exact head returned by the append transaction, not a later read
-            # of a mutable branch. The finalizer consumes this local receipt.
             meta["_canonical_head"] = branch.head_node_id
         return meta
 
@@ -1130,9 +1117,6 @@ class ChatSessionService:
                     f"conversation owner disappeared for runtime chat: {sid}"
                 )
 
-            # A native run keeps the same transcript identity across crash and
-            # resume. If its append committed before the snapshot terminal CAS,
-            # replay is an acknowledgement—not a second conversation turn.
             transcript_ids = {
                 str((row.get("metadata") or {}).get("transcript_id") or "")
                 for row in clean

@@ -187,8 +187,6 @@ class InputTicket:
             "message_id": self.client_id[len("peer-message:"):],
             "display_name": display_name,
         }
-        # The body peers/service.py wraps between its header block and the
-        # reply hint; omitted when the envelope does not have that shape.
         header, separator, rest = self.text.partition("\n\n")
         if separator and "\nExchange ID: " in header:
             for hint in (PEER_REPLY_HINT, LEGACY_PEER_REPLY_HINT):

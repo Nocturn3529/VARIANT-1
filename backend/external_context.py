@@ -47,8 +47,6 @@ def _visible_messages(messages: list) -> list[dict]:
             continue
         content = raw.get("content", "")
         if isinstance(content, dict):
-            # A native structured content block is not arbitrary printable
-            # state. Unknown/signed/reasoning blocks have no text projection.
             content = _text([content])
         row = {"role": raw["role"], "content": _text(content)}
         for key in ("tool_call_id", "is_error"):
@@ -156,8 +154,6 @@ class SessionContextService:
             raise ToolError('Session context source owner is unavailable')
         view_id = 'context_' + uuid.uuid4().hex
         with self._lock, self._connect() as conn:
-            # Serialize captures across service instances before examining shared
-            # stream bounds. A failed capture publishes neither rows nor a view.
             conn.execute('BEGIN IMMEDIATE')
             conn.execute('PRAGMA temp_store=FILE')
             head = self.sessions.context_head(owner)
@@ -288,7 +284,6 @@ class SessionContextService:
                               folded=query.casefold(), indexed=self._search_indexed)
             gaps = json.loads(view["watermarks_json"]).get("cell_search_incomplete_count")
             if gaps is None:
-                # Views captured before per-view coverage was persisted.
                 gaps = conn.execute("""
                     SELECT count(*) FROM context_record r CROSS JOIN context_member m CROSS JOIN context_view_span v
                     WHERE r.source_chat_id=? AND r.kind='cell' AND json_extract(r.descriptor_json,'$.search_incomplete')=1
@@ -298,8 +293,6 @@ class SessionContextService:
         for row in rows[:cap]:
             text = row["search_text"]
             folded_position = text.casefold().find(query.casefold())
-            # Case folding can expand characters (e.g. German sharp s -> ss). Map back to
-            # the original source so offsets agree with expand().
             folded_length, position = 0, 0
             for position, char in enumerate(text):
                 next_length = folded_length + len(char.casefold())
@@ -383,8 +376,6 @@ class SessionContextService:
                     buffer = buffer[cap:]
             buffer += decoder.decode(b'', final=True)
         else:
-            # Native codecs and structured canonical records currently decode
-            # one retained payload. Never materialize the complete archive.
             text = self._expansion_text(view, descriptor, part)
             for start in range(0, max(0, len(text)-cap), cap):
                 self._view(chat_id, view_id)

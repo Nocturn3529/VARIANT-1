@@ -241,8 +241,6 @@ class CredentialPoolStore:
         legacy = self._cloud().get('keys') or {}
         if credential_id != 'legacy-primary' or provider not in legacy:
             return None
-        # Preserve the existing encrypted bytes and public identity. The outer
-        # transaction restores the legacy key if migrating its metadata fails.
         item = {'id': 'legacy-primary', 'label': 'Primary', 'secret': legacy.pop(provider),
                 'priority': -1000, 'enabled': True, 'status': 'ready', 'failures': 0, 'cooldown_until': 0}
         self._pools().setdefault(provider, []).append(item)
@@ -336,7 +334,6 @@ class CredentialPoolStore:
     def mark_failure(self, lease: CredentialLease, *, status_code: int = 0,
                      detail: str = "") -> None:
         if status_code in {400, 404, 413, 415, 422}:
-            # Invalid model/input requests do not change credential usability.
             return
         if status_code in {401, 403}:
             cooldown = 3600
@@ -351,9 +348,6 @@ class CredentialPoolStore:
             cooldown = 30
             status = "error"
         if lease.source != "pool":
-            # OAuth authorization failures are token lifecycle signals, not a
-            # one-hour provider outage. The router invalidates the rejected
-            # access generation so the next preflight can refresh it.
             if status_code in {401, 403} and "oauth" in lease.source:
                 cooldown = 0
             key = (lease.provider, lease.credential_id)

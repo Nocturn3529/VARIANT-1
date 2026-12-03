@@ -41,7 +41,7 @@ from durable_document import DocumentLoadError, load_document
 try:
     from croniter import croniter
     HAS_CRONITER = True
-except Exception:                       # optional dependency — cron triggers degrade
+except Exception:
     croniter = None
     HAS_CRONITER = False
 
@@ -201,21 +201,17 @@ def is_due(task: dict, now_ts: float) -> bool:
         if day not in _DAYS:
             return False
         hh, mm = _parse_hhmm(tr.get("time", "09:00"))
-        # Most recent occurrence of (target weekday at HH:MM) at/before now. Using
-        # that (rather than requiring today == target weekday) gives free CATCH-UP:
-        # if the app was off all of the target day, the next tick still runs it
-        # once, like the cron path -- instead of silently skipping the whole week.
         days_since = (now.weekday() - _DAYS.index(day)) % 7
         occ = (now - timedelta(days=days_since)).replace(
             hour=hh, minute=mm, second=0, microsecond=0)
-        if occ > now:                       # today is the day but before the time
+        if occ > now:
             occ -= timedelta(days=7)
         if _misfire_policy(task) == "skip":
             if now.weekday() != _DAYS.index(day) or occ.date() != now.date():
                 return False
         return now >= occ and last < occ.timestamp()
 
-    return False  # webhook or unknown -> not time-triggered
+    return False
 
 
 def describe_trigger(tr: dict) -> str:
@@ -357,8 +353,6 @@ class AutomationStore:
                 ) from self._load_failure
             receipt = {}
             if create_request_id:
-                # The initial chat supplies the default route. A reconnect can
-                # change that default while replaying the same form submission.
                 fingerprint = hashlib.sha256(json.dumps(
                     definition, sort_keys=True, separators=(",", ":"),
                 ).encode()).hexdigest()
@@ -594,9 +588,6 @@ class AutomationStore:
             next_tasks = copy.deepcopy(self.tasks)
             claims: list[dict] = []
             for task in next_tasks:
-                # An accepted occurrence remains the owner until the runner
-                # records its terminal disposition. A later interval must not
-                # overwrite the only restart-recovery pointer.
                 if isinstance(task.get("scheduled_claim"), dict):
                     continue
                 if not is_due(task, now_ts):

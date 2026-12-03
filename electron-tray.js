@@ -1,8 +1,5 @@
 'use strict';
 
-/**
- * System tray icon + context menu for VARIANT-1.
- */
 
 const { Tray, Menu, nativeImage } = require('electron');
 const { resolveTrayIcon } = require('./electron-app-icon');

@@ -62,8 +62,6 @@ def effective_path(path: str, *, default_cwd: str = "") -> str:
         is_unc = value.startswith(("\\\\", "//"))
         if drive or is_unc:
             return normalize_path(value)
-        # Models commonly emit POSIX-looking project paths. On Windows a
-        # drive-less slash makes ntpath.join discard the selected project.
         if value.startswith("/"):
             value = value[1:]
     elif os.path.isabs(value):

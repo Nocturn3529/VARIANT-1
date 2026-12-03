@@ -123,8 +123,6 @@ class WorkEventService:
             try:
                 await self._deliver(item)
             except asyncio.CancelledError:
-                # Leave the lease to recovery. Marking it delivered or pending
-                # while a handler is being cancelled could lose an effect.
                 raise
             except Exception as exc:
                 delay = min(60.0, 0.5 * (2 ** min(item.attempts, 7)))
@@ -138,8 +136,6 @@ class WorkEventService:
                     retry_delay_s=delay,
                 )
                 _LOG.exception("Work Fabric event delivery failed: %s", item.event.event_id)
-                # Preserve global event order: do not acknowledge later items
-                # after a failed earlier event in the same claim.
                 break
             else:
                 await asyncio.to_thread(

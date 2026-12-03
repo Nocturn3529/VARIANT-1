@@ -104,7 +104,7 @@ def import_failures(names: list[str]) -> tuple[list[tuple[str, str, str]], list[
         for module in primary or modules:
             try:
                 import_module(module)
-            except Exception as exc:  # report every failure, keep checking
+            except Exception as exc:
                 errors[module] = f"{type(exc).__name__}: {exc}"
         imported = [module for module in (primary or modules) if module not in errors]
         if primary and errors:

@@ -44,7 +44,6 @@ def verify_operation(
     }
     checks: list[dict[str, Any]] = evidence["checks"]
     explicit = bool(expectation)
-    # Compact IPython contract: {"property": "value", "equals": "..."}.
     if "property" in expectation and "equals" in expectation:
         property_name = str(expectation.get("property") or "")
         current = _find(after, target.element_ref) if target else None
@@ -113,8 +112,6 @@ def verify_operation(
             evidence["verification"] = "explicit_expectation_satisfied"
             return VerificationResult("verified", evidence)
         evidence["verification"] = "explicit_expectation_not_satisfied"
-        # If nothing changed, no effect is stronger and more useful than a
-        # generic failed verification. A changed but wrong state is failed.
         return VerificationResult("failed" if changed else "no_effect", evidence)
 
     normalized = action.casefold()

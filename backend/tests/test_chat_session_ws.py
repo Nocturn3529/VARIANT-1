@@ -12,28 +12,45 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.support.websocket import receive_until
+
 pytest.importorskip("httpx")  # TestClient needs httpx; skip cleanly if absent.
 
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock, Mock, patch
 
-import server
-
-
-def _drain_until(ws, mtype, limit=40):
-    for _ in range(limit):
-        m = ws.receive_json()
-        if m.get("type") == mtype:
-            return m
-    raise AssertionError(f"did not receive a {mtype!r} message")
-
 
 def _request_sessions(ws):
     ws.send_json({"type": "chat:sessions"})
-    return _drain_until(ws, "chat:sessions")
+    return receive_until(ws, "chat:sessions")
 
 
-def test_execution_reconciliation_is_correlated_and_scoped_to_requested_calls():
+@pytest.mark.parametrize("prior", [None, "activity"])
+def test_receive_deadline_releases_the_reader_and_reports_prior_frames(prior):
+    from starlette.applications import Starlette
+    from starlette.routing import WebSocketRoute
+    from starlette.websockets import WebSocketDisconnect
+
+    async def echo(ws):
+        await ws.accept()
+        try:
+            while True:
+                await ws.send_json(await ws.receive_json())
+        except WebSocketDisconnect:
+            return
+
+    app = Starlette(routes=[WebSocketRoute("/ws", echo)])
+    with TestClient(app).websocket_connect("/ws") as ws:
+        if prior:
+            ws.send_json({"type": prior})
+        with pytest.raises(AssertionError, match="Waiting for 'pong': timeout") as caught:
+            receive_until(ws, "pong", limit=2 if prior else 1, timeout_s=0.2)
+        assert f"recent frame types: {[prior] if prior else []}" in str(caught.value)
+        ws.send_json({"type": "pong"})
+        assert receive_until(ws, "pong") == {"type": "pong"}
+
+
+def test_execution_reconciliation_is_correlated_and_scoped_to_requested_calls(server):
     runtime = server.APP.require_runtime()
     sid = runtime.sessions.create_session()
     runtime.session_runtimes.ensure_runtime(sid)
@@ -44,7 +61,7 @@ def test_execution_reconciliation_is_correlated_and_scoped_to_requested_calls():
     with TestClient(server.app).websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         ws.send_json({'type':'chat:execution:get','session_id':sid,'request_id':'read-1',
                       'run_id':'audit-run','admission_id':'observed-admission','call_ids':['cell-call','absent']})
-        response = _drain_until(ws,'chat:execution')
+        response = receive_until(ws,'chat:execution')
         assert response['request_id'] == 'read-1' and response['session_id'] == sid
         assert response['observed_admission_id'] == 'observed-admission'
         assert response['observed_run_id'] == 'audit-run' and response['busy'] is False
@@ -53,10 +70,10 @@ def test_execution_reconciliation_is_correlated_and_scoped_to_requested_calls():
         assert 'private result' not in str(response)
         ws.send_json({'type':'chat:execution:get','session_id':sid,'request_id':'read-2',
                       'run_id':'different-run','admission_id':'observed-admission','call_ids':['cell-call']})
-        assert _drain_until(ws,'chat:execution')['calls'] == []
+        assert receive_until(ws,'chat:execution')['calls'] == []
 
 
-def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run():
+def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run(server):
     sessions = server.APP.require_runtime().sessions
     sid = sessions.create_session()
     sessions.append_messages(sid, [
@@ -69,18 +86,18 @@ def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run():
                    "request_id": "trace-request", "steps": [{"label": "Stopped", "status": "cancelled"}]}
         for _ in range(2):
             ws.send_json(command)
-            ack = _drain_until(ws, "chat:session:annotated")
+            ack = receive_until(ws, "chat:session:annotated")
             assert ack == {"type": "chat:session:annotated", "ok": True, "id": sid,
                            "run_id": "trace-first", "request_id": "trace-request"}
         messages = sessions.get_session(sid)["messages"]
         assert messages[0]["steps"][0]["status"] == "cancelled"
         assert not messages[1].get("steps")
         ws.send_json({**command, "run_id": "missing-run", "request_id": "missing-request"})
-        rejected = _drain_until(ws, "chat:session:annotated")
+        rejected = receive_until(ws, "chat:session:annotated")
         assert rejected["ok"] is False and rejected["request_id"] == "missing-request"
 
 
-def test_chat_session_protocol_over_ws():
+def test_chat_session_protocol_over_ws(server):
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         # The Main Deck owns hydration; the server pushes only shared state.
@@ -89,8 +106,8 @@ def test_chat_session_protocol_over_ws():
 
         # New session: broadcast list (active flips) + a direct transcript reply.
         ws.send_json({"type": "chat:session:new", "request_id": "new-chat-test"})
-        new_list = _drain_until(ws, "chat:sessions")
-        new_sess = _drain_until(ws, "chat:session")
+        new_list = receive_until(ws, "chat:sessions")
+        new_sess = receive_until(ws, "chat:session")
         new_id = new_sess["session"]["id"]
         assert new_list["active_id"] == new_id
         assert new_sess["session"]["messages"] == []
@@ -98,33 +115,33 @@ def test_chat_session_protocol_over_ws():
                                           "effective_id": new_id, "status": "created"}
 
         ws.send_json({"type": "chat:session:new", "request_id": "new-chat-test"})
-        replay_list = _drain_until(ws, "chat:sessions")
-        replay = _drain_until(ws, "chat:session")
+        replay_list = receive_until(ws, "chat:sessions")
+        replay = receive_until(ws, "chat:session")
         assert replay["session"]["id"] == new_id
         assert len(replay_list["items"]) == len(new_list["items"])
 
         # Fetch by id.
         ws.send_json({"type": "chat:session:get", "id": new_id})
-        got = _drain_until(ws, "chat:session")
+        got = receive_until(ws, "chat:session")
         assert got["session"]["id"] == new_id
 
         # Rename propagates to the broadcast list.
         ws.send_json({"type": "chat:session:rename", "id": new_id, "title": "Renamed session"})
-        renamed = _drain_until(ws, "chat:sessions")
+        renamed = receive_until(ws, "chat:sessions")
         assert any(s["id"] == new_id and s["title"] == "Renamed session"
                    for s in renamed["items"])
 
         # Delete the active session: it disappears and active falls back.
         ws.send_json({"type": "chat:session:delete", "id": new_id})
-        after_list = _drain_until(ws, "chat:sessions")
+        after_list = receive_until(ws, "chat:sessions")
         assert all(s["id"] != new_id for s in after_list["items"])
         assert after_list["active_id"] != new_id
-        fallback = _drain_until(ws, "chat:session")
+        fallback = receive_until(ws, "chat:session")
         assert fallback["session"] is not None
 
 
 @pytest.mark.parametrize("fault", ["none", "before_commit", "after_commit"])
-def test_delete_result_is_correlated_and_follows_the_tombstone(monkeypatch, fault):
+def test_delete_result_is_correlated_and_follows_the_tombstone(server, monkeypatch, fault):
     runtime = server.APP.require_runtime()
     sessions = runtime.sessions
     runtimes = runtime.session_runtimes
@@ -152,7 +169,7 @@ def test_delete_result_is_correlated_and_follows_the_tombstone(monkeypatch, faul
         operation = "chat:session:delete"
         ws.send_json({"type": operation, "id": sid, "request_id": "delete-request"})
         if fault == "before_commit":
-            response = _drain_until(ws, "chat:session:error")
+            response = receive_until(ws, "chat:session:error")
             assert response == {
                 "type": "chat:session:error", "operation": operation,
                 "session_id": sid, "request_id": "delete-request",
@@ -162,20 +179,20 @@ def test_delete_result_is_correlated_and_follows_the_tombstone(monkeypatch, faul
             assert sessions.has_session(sid)
         else:
             event = {"type": "chat:session:deleted", "session_id": sid, "id": sid}
-            assert _drain_until(ws, event["type"]) == {**event, "request_id": "delete-request"}
-            assert _drain_until(ws, event["type"]) == event
-            assert _drain_until(ws, "chat:session")["session"]["id"] == other
+            assert receive_until(ws, event["type"]) == {**event, "request_id": "delete-request"}
+            assert receive_until(ws, event["type"]) == event
+            assert receive_until(ws, "chat:session")["session"]["id"] == other
             assert observed_fault == ([False] if fault == "after_commit" else [])
             assert not sessions.has_session(sid)
 
         ws.send_json({"type": operation, "id": "absent", "request_id": "absent-request"})
-        assert _drain_until(ws, "chat:session:error") == {
+        assert receive_until(ws, "chat:session:error") == {
             "type": "chat:session:error", "operation": operation,
             "session_id": "absent", "request_id": "absent-request", "error": "unknown session",
         }
 
 
-def test_chat_project_protocol_is_correlated_and_persistent(tmp_path):
+def test_chat_project_protocol_is_correlated_and_persistent(server, tmp_path):
     project_root = tmp_path / "project"
     project_root.mkdir()
     client = TestClient(server.app)
@@ -188,7 +205,7 @@ def test_chat_project_protocol_is_correlated_and_persistent(tmp_path):
             "root": str(project_root),
             "request_id": "project-set-1",
         })
-        result = _drain_until(ws, "chat:project:result")
+        result = receive_until(ws, "chat:project:result")
         assert result == {
             "type": "chat:project:result",
             "chat_id": session_id,
@@ -206,7 +223,7 @@ def test_chat_project_protocol_is_correlated_and_persistent(tmp_path):
             "root": "relative/path",
             "request_id": "project-set-2",
         })
-        rejected = _drain_until(ws, "chat:project:result")
+        rejected = receive_until(ws, "chat:project:result")
         assert rejected["ok"] is False
         assert rejected["project"] is None
         assert rejected["error"]["code"] == "project_root_not_absolute"
@@ -217,12 +234,12 @@ def test_chat_project_protocol_is_correlated_and_persistent(tmp_path):
             "root": None,
             "request_id": "project-clear-1",
         })
-        cleared = _drain_until(ws, "chat:project:result")
+        cleared = receive_until(ws, "chat:project:result")
         assert cleared["ok"] is True and cleared["project"] is None
 
 
 @pytest.mark.asyncio
-async def test_chat_project_commit_has_one_reply_when_broadcast_fails(tmp_path):
+async def test_chat_project_commit_has_one_reply_when_broadcast_fails(server, tmp_path):
     import ws_chat_sessions
 
     handlers = {}
@@ -265,7 +282,7 @@ async def test_chat_project_commit_has_one_reply_when_broadcast_fails(tmp_path):
     assert sessions.get_project(chat_id)["root"] == str(project.resolve())
 
 
-def test_chat_search_protocol_over_ws():
+def test_chat_search_protocol_over_ws(server):
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         _request_sessions(ws)
@@ -279,7 +296,7 @@ def test_chat_search_protocol_over_ws():
         ])
 
         ws.send_json({"type": "chat:search", "query": "quokka"})
-        res = _drain_until(ws, "chat:search:results")
+        res = receive_until(ws, "chat:search:results")
         assert res["query"] == "quokka"
         assert res["items"], "seeded message must be found"
         assert res["items"][0]["session_id"] == sid
@@ -287,11 +304,11 @@ def test_chat_search_protocol_over_ws():
 
         # Blank query returns no hits (client clears back to the session list).
         ws.send_json({"type": "chat:search", "query": "   "})
-        empty = _drain_until(ws, "chat:search:results")
+        empty = receive_until(ws, "chat:search:results")
         assert empty["items"] == []
 
 
-def test_chat_pin_archive_protocol_over_ws():
+def test_chat_pin_archive_protocol_over_ws(server):
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         _request_sessions(ws)
@@ -303,18 +320,18 @@ def test_chat_pin_archive_protocol_over_ws():
         ])
 
         ws.send_json({"type": "chat:session:pin", "id": sid, "value": True})
-        pinned = _drain_until(ws, "chat:sessions")
+        pinned = receive_until(ws, "chat:sessions")
         row = next(s2 for s2 in pinned["items"] if s2["id"] == sid)
         assert row.get("pinned") is True
         assert pinned["items"][0]["id"] == sid, "pinned session sorts first"
 
         ws.send_json({"type": "chat:session:archive", "id": sid, "value": True})
-        archived = _drain_until(ws, "chat:sessions")
+        archived = receive_until(ws, "chat:sessions")
         row = next(s2 for s2 in archived["items"] if s2["id"] == sid)
         assert row.get("archived") is True
 
         ws.send_json({"type": "chat:session:pin", "id": sid, "value": False})
-        unpinned = _drain_until(ws, "chat:sessions")
+        unpinned = receive_until(ws, "chat:sessions")
         row = next(s2 for s2 in unpinned["items"] if s2["id"] == sid)
         assert not row.get("pinned")
 
@@ -386,7 +403,7 @@ async def test_detached_same_chat_switch_hydrates_without_changing_global_defaul
     assert sessions.get_active() == main_default
 
 
-def test_mutation_authority_protocol_settles_and_rejects_with_request_id():
+def test_mutation_authority_protocol_settles_and_rejects_with_request_id(server):
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         _request_sessions(ws)
@@ -407,7 +424,7 @@ def test_mutation_authority_protocol_settles_and_rejects_with_request_id():
                 "request_id": "mutation-request-1",
                 "expected_revision": 0,
             })
-            done = _drain_until(ws, "chat:runtime:mutation:set:done")
+            done = receive_until(ws, "chat:runtime:mutation:set:done")
             assert done["id"] == sid
             assert done["enabled"] is True
             assert done["request_id"] == "mutation-request-1"
@@ -428,14 +445,14 @@ def test_mutation_authority_protocol_settles_and_rejects_with_request_id():
                 "request_id": "mutation-request-2",
                 "expected_revision": 3,
             })
-            rejected = _drain_until(
+            rejected = receive_until(
                 ws, "chat:runtime:mutation:set:rejected"
             )
             assert rejected["id"] == sid
             assert rejected["enabled"] is False
             assert rejected["request_id"] == "mutation-request-2"
             assert "authority CAS failed" in rejected["error"]
-            snapshot = _drain_until(ws, "chat:session")
+            snapshot = receive_until(ws, "chat:session")
             assert snapshot["session"]["id"] == sid
 
         ws.send_json({
@@ -445,7 +462,7 @@ def test_mutation_authority_protocol_settles_and_rejects_with_request_id():
             "request_id": "mutation-request-3",
             "expected_revision": 0,
         })
-        malformed = _drain_until(
+        malformed = receive_until(
             ws, "chat:runtime:mutation:set:rejected"
         )
         assert malformed["request_id"] == "mutation-request-3"
@@ -458,7 +475,7 @@ def test_mutation_authority_protocol_settles_and_rejects_with_request_id():
             "enabled": False,
             "request_id": "mutation-request-4",
         })
-        missing_revision = _drain_until(
+        missing_revision = receive_until(
             ws, "chat:runtime:mutation:set:rejected"
         )
         assert missing_revision["request_id"] == "mutation-request-4"

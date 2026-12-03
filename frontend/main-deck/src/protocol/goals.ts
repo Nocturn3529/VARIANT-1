@@ -1,15 +1,12 @@
-/** One standing goal per chat. The backend owns it; the composer mirrors it. */
 export const GOAL_STATUSES = ["active", "paused", "blocked", "budget_limited", "usage_limited", "complete"] as const;
 export type GoalStatus = typeof GOAL_STATUSES[number];
 export const MAX_GOAL_OBJECTIVE = 32000;
 export const isGoalTurnSource = (source?: string) => source === "goal" || source === "goal:submit" || source === "goal:continue";
-// The backend counts Unicode code points, including each non-BMP character once.
 export const goalLength = (text: string) => Array.from(text).length;
 
 export type ChatGoal = Readonly<{
   goal_id: string;
   session_id: string;
-  /** The goal:submit request that created it; settles a submit whose reply was lost. */
   request_id: string;
   objective: string;
   status: GoalStatus;
@@ -17,9 +14,7 @@ export type ChatGoal = Readonly<{
   tokens_used: number;
   time_used_s: number;
   status_reason: string;
-  /** A goal turn is running now. */
   continuing: boolean;
-  /** Saved and waiting for the chat to go idle before its first turn. */
   submission_pending: boolean;
   created_at: number;
   updated_at: number;
@@ -48,9 +43,7 @@ export function parseChatGoal(value: unknown): ChatGoal | null {
     version: Number(row.version)};
 }
 
-/** Anything short of complete still holds the chat's one goal slot. */
 export const goalUnfinished = (goal: ChatGoal | null | undefined): goal is ChatGoal => !!goal && goal.status !== "complete";
-/** A spent budget is final: only Clear or a new /goal moves on. */
 export const goalCanResume = (goal: ChatGoal) => ["paused", "blocked", "usage_limited"].includes(goal.status);
 export const goalCanEdit = (goal: ChatGoal) => goal.status !== "complete";
 
@@ -83,20 +76,15 @@ export type PendingGoal = {requestId: string; uncertain?: boolean; observedUpdat
 
 export type ChatGoalState = {
   goal: ChatGoal | null;
-  /** The goal shown matches the backend's latest answer for this chat. */
   synced: boolean;
   error?: string;
   readError?: string;
   readRequestId?: string;
-  /** Only a read opened to reconcile this particular write may settle it. */
   readForRequestId?: string;
-  /** A push or reply landed while a read was in flight, so that read may be older. */
   readStale?: boolean;
   pending?: PendingGoal;
   confirmedRequestId?: string;
-  /** The composer is in goal mode (the Goal chip is shown). */
   composing?: boolean;
-  /** A /goal over an unfinished goal waits for "Replace current goal?". */
   confirmReplace?: GoalReplacement;
 };
 
@@ -113,7 +101,6 @@ export type GoalMessage = Readonly<{
   session_id: string;
   request_id: string;
   operation: string;
-  /** Undefined when an accepted reply carried no readable goal. */
   goal: ChatGoal | null | undefined;
   reason_code: string;
   error: string;

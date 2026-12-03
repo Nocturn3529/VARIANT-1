@@ -1,10 +1,4 @@
-/*
- * Composer activity: faded chips above the composer and one centered overlay.
- * Minimal by design: 12px rows, 11px sublines, no outlines on chips.
- * --deck-live (the mutation green) marks only work that is live right now.
- */
 
-/* Braille spinner: every frame in the DOM, scrolled by a stepped transform. */
 .braille-spinner { width: 1em; height: 1em; display: inline-flex; align-items: center; justify-content: center; flex: none; font: 15px/1 var(--font-mono), "Segoe UI Symbol"; user-select: none; }
 .braille-spinner__window { height: 1em; display: block; overflow: hidden; line-height: 1em; }
 .braille-spinner__strip { display: flex; flex-direction: column; animation: braille-spin var(--braille-duration, 800ms) steps(var(--braille-frames, 10)) infinite; }
@@ -13,7 +7,6 @@
 .braille-spinner__window[data-paused] .braille-spinner__strip { animation-play-state: paused; }
 @keyframes braille-spin { to { transform: translateY(calc(-1em * var(--braille-frames, 10))); } }
 
-/* Status marks: spinner while live, otherwise a 6px dot or ring. */
 .activity-mark { width: 14px; height: 14px; display: inline-grid; place-items: center; flex: none; }
 .activity-mark > i { width: 6px; height: 6px; display: block; border-radius: 50%; background: var(--deck-text-faint); }
 .activity-mark--live { color: var(--deck-live); }
@@ -23,14 +16,12 @@
 .activity-mark--attention > i { background: var(--deck-warning); }
 .activity-mark--stopped > i { border-radius: 1px; background: var(--deck-text-muted); }
 
-/* Chips: faded boxes, no outlines. */
 .activity-dock { margin: 0 0 6px; }
 .activity-dock__bar { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 .activity-chip { min-width: 0; height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 9px 0 7px; border: 0; border-radius: var(--deck-radius-md); color: var(--deck-text-secondary); background: rgba(255, 255, 255, .045); font: 500 var(--deck-text-sm)/1 var(--font-ui); white-space: nowrap; cursor: pointer; transition: background-color var(--deck-motion-fast) ease, color var(--deck-motion-fast) ease; }
 .activity-chip:hover { color: var(--deck-text-primary); background: rgba(255, 255, 255, .075); }
 .activity-chip[aria-expanded="true"] { color: var(--deck-text-primary); background: rgba(255, 255, 255, .09); }
 
-/* Overlay: one centered square for whichever chip was opened. */
 .deck-overlay.activity-overlay { width: min(560px, calc(100vw - 40px)); height: min(560px, calc(100dvh - 80px)); }
 .activity-overlay__header { min-height: 44px; display: flex; align-items: center; gap: 6px; flex: none; padding: 0 8px 0 14px; border-bottom: 1px solid var(--deck-line-soft); }
 .activity-overlay__title { margin: 0; color: var(--deck-text-primary); font: 600 var(--deck-text-md)/1 var(--font-ui); }
@@ -46,7 +37,6 @@
 .activity-overlay__body > div { min-height: 100%; }
 .activity-overlay__body > div[hidden] { display: none; }
 
-/* Sections: the tab names them, so each header is a slim meta line. */
 .activity-overlay :is(.agent-team, .composer-input-queue, .background-processes) { max-height: none; margin: 0; padding: 0; overflow: visible; border: 0; border-radius: 0; color: var(--deck-text-secondary); background: transparent; font: var(--deck-text-sm)/1.45 var(--font-ui); }
 .activity-overlay :is(.agent-team, .composer-input-queue, .background-processes) > header { min-height: 32px; display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 8px 0 14px; color: var(--deck-text-muted); font-size: var(--deck-text-xs); }
 .activity-overlay :is(.agent-team, .composer-input-queue) > header > strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
@@ -57,7 +47,6 @@
 .activity-overlay :is(.agent-team, .composer-input-queue) > p[role="alert"] { margin: 6px 14px; color: var(--deck-danger); font-size: var(--deck-text-xs); }
 .activity-overlay [hidden] { display: none !important; }
 
-/* Shared quiet action button (faded box, no outline). */
 .activity-overlay :is(.composer-input-queue__actions, .background-processes__detail header) button,
 .activity-overlay .background-processes__clear { height: 24px; min-height: 24px; display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-radius: var(--deck-radius-md); color: var(--deck-text-secondary); background: rgba(255, 255, 255, .05); font: 500 var(--deck-text-xs)/1 var(--font-ui); cursor: pointer; }
 .activity-overlay :is(.composer-input-queue__actions, .background-processes__detail header) button:hover:not(:disabled),
@@ -65,7 +54,6 @@
 .activity-overlay .composer-input-queue__actions button:disabled { opacity: .4; cursor: default; }
 .activity-overlay .background-processes > header > .background-processes__clear { width: auto; margin-left: 0; color: var(--deck-text-muted); }
 
-/* Agents: one row each; the live step or status sits beneath. */
 .agent-team__roster { display: grid; }
 .agent-team__card { width: 100%; display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 7px 14px; border: 0; color: var(--deck-text-secondary); background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .agent-team__card:hover { background: rgba(255, 255, 255, .035); }
@@ -86,7 +74,6 @@
 .agent-team__finished[open] .agent-team__chevron { transform: rotate(90deg); }
 .agent-team__note { display: block; padding: 4px 14px 8px; color: var(--deck-text-faint); font-size: var(--deck-text-xs); }
 
-/* Agent detail replaces the roster inside the same overlay. */
 .agent-team__detail { display: grid; gap: 10px; padding: 6px 14px 12px; }
 .agent-team__back { width: fit-content; height: 24px; display: inline-flex; align-items: center; gap: 4px; margin-left: -6px; padding: 0 6px; border: 0; border-radius: var(--deck-radius-md); color: var(--deck-text-muted); background: transparent; font: var(--deck-text-xs)/1 var(--font-ui); cursor: pointer; }
 .agent-team__back:hover { color: var(--deck-text-primary); background: rgba(255, 255, 255, .05); }
@@ -127,7 +114,6 @@
 .agent-team__skeleton i:nth-child(3) { width: 63%; }
 @keyframes skeleton-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 
-/* Queued messages: text first, quiet actions trailing. */
 .activity-overlay .composer-input-queue > p { margin: 4px 14px 8px; color: var(--deck-text-muted); font-size: var(--deck-text-xs); }
 .activity-overlay .composer-input-queue__item { align-items: center; gap: 12px; padding: 8px 14px; border-top: 0; }
 .activity-overlay .composer-input-queue__item + .composer-input-queue__item { border-top: 1px solid var(--deck-line-soft); }
@@ -137,7 +123,6 @@
 .activity-overlay .composer-input-queue__actions { gap: 4px; }
 
 
-/* Background processes: rows open their output in place. */
 .background-processes ul { display: grid; margin: 0; padding: 0; list-style: none; }
 .background-processes__row { width: 100%; display: grid; grid-template-columns: 14px minmax(0, 1fr) 12px; align-items: center; gap: 10px; padding: 7px 14px; border: 0; color: var(--deck-text-secondary); background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .background-processes__row:hover { background: rgba(255, 255, 255, .035); }

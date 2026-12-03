@@ -41,7 +41,6 @@ _LOG = logging.getLogger(__name__)
 SOURCE_SUBMIT = "goal:submit"
 SOURCE_CONTINUE = "goal:continue"
 GOAL_SOURCES = frozenset({SOURCE_SUBMIT, SOURCE_CONTINUE})
-# Automatic stops count consecutive goal turns, as in Codex.
 STOP_AFTER = 3
 _SUCCESS_TOOL_STATUSES = frozenset({"ok", "success", "succeeded", "completed"})
 _ERROR_REASONS = frozenset({
@@ -88,7 +87,6 @@ class ChatGoalService:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
 
-    # ── reads ──────────────────────────────────────────────────────────────
     def current(self, chat_id: str) -> dict | None:
         goal = self.store.current(chat_id)
         return self._view(goal)
@@ -111,7 +109,6 @@ class ChatGoalService:
         if target is None or target.get("archived"):
             raise ChatUnavailable("The chat is unavailable or archived")
 
-    # ── user commands ──────────────────────────────────────────────────────
     async def submit(self, chat_id: str, request_id: str, objective: str, *, replace: bool = False,
                      expected_goal_id: str | None = None) -> dict | None:
         self._require_chat(chat_id)
@@ -173,7 +170,6 @@ class ChatGoalService:
         except Exception:
             _LOG.exception("goal pause on stop failed")
 
-    # ── continuation ───────────────────────────────────────────────────────
     def notify_idle(self, chat_id: str) -> None:
         """Session-runtime idle listener; it may run inside registry callbacks."""
         if self._closed:
@@ -207,7 +203,6 @@ class ChatGoalService:
                 previous = self._running.get(chat_id)
                 if previous is not None:
                     if expected_goal_id:
-                        # A new submit or resume can arrive while Stop settles.
                         previous.next_requested = True
                     return False
             try:
@@ -231,7 +226,6 @@ class ChatGoalService:
         target = runtime.sessions.get_session_metadata(chat_id)
         if target is None or target.get("archived"):
             return False
-        # Queued user input, settings changes and running turns go first.
         admission = runtime.session_runtimes.try_reserve_run(chat_id, require_empty_queue=True)
         if not admission:
             return False
@@ -287,13 +281,10 @@ class ChatGoalService:
                     self.store.transition(goal.goal_id, status, reason=reason, from_statuses={"active"},
                                           expected_objective_revision=goal.objective_revision)
         except (GoalNotFound, GoalConflict):
-            pass  # This turn's objective was retired during settlement.
+            pass
         except Exception:
             _LOG.exception("goal turn evaluation failed")
         self.publish(chat_id)
-        # Admission release can precede durable settlement / task completion.
-        # The early idle callback saw _running; reevaluate once after deciding
-        # the terminal status, including when the user replaced this goal.
         if not task.cancelled() or turn.next_requested:
             current = self.store.current(chat_id)
             if current is not None and current.status == "active":
@@ -313,7 +304,6 @@ class ChatGoalService:
             return "blocked", "The last goal turn ended with an error"
         receipt = self._receipt(chat_id, str(getattr(turn.run, "run_id", "") or ""), turn.admission_id)
         streaks = self._streaks_for(turn.goal_id)
-        # Empty output counts only for turns the goal started by itself.
         if (turn.source == SOURCE_CONTINUE and metadata.get("_terminal_reply_empty") is True
                 and int(receipt.get("tool_calls") or 0) == 0):
             streaks.empty += 1
@@ -356,7 +346,6 @@ class ChatGoalService:
             if chat_id:
                 self._notes.pop((chat_id, goal_id), None)
 
-    # ── usage and notes ────────────────────────────────────────────────────
     def admit_chat_turn(self, context, chat_id: str, admission_id: str, source: str, *, task=None) -> bool:
         """Bind this writer to its Goal before its first model request or effect."""
         if source in GOAL_SOURCES:
@@ -369,7 +358,6 @@ class ChatGoalService:
             return False
         goal_id = goal.goal_id if goal else ""
         attributed = goal_id if goal and goal.status == "active" else ""
-        # The launch prompt can already be older than the goal read at admission.
         revision = (context.metadata.get("_goal_prompt_objective_revision")
                     if source in GOAL_SOURCES else None)
         context.metadata["_chat_goal_binding"] = GoalBinding(
@@ -379,8 +367,6 @@ class ChatGoalService:
         context.work_scope = context.work_scope.with_updates(goal_id=attributed)
         context.metadata["work_scope"] = context.work_scope.to_dict(include_empty=False)
         if source not in GOAL_SOURCES and task is not None:
-            # User and peer turns get first admission; evaluate their failures
-            # (and any goal created during them) before scheduling more work.
             turn = _GoalTurn(attributed, context, source, admission_id)
             with self._guard:
                 self._running[chat_id] = turn
@@ -423,8 +409,6 @@ class ChatGoalService:
         if binding is not None and goal_id:
             goal = self.store.current(chat_id)
             if goal is not None and goal.goal_id == goal_id:
-                # A queued note already quotes its objective. Otherwise include
-                # the current one even after Pause or a host restart lost a note.
                 changed = goal.objective_revision != binding.objective_revision
                 last_revision = notes[-1][0] if notes else binding.objective_revision
                 if last_revision != goal.objective_revision or (binding.show_objective and not notes):
@@ -434,7 +418,6 @@ class ChatGoalService:
                 binding.objective_revision = goal.objective_revision
         return [text for _, text in notes]
 
-    # ── model tools (session.get_goal / create_goal / update_goal) ─────────
     def tool_get(self, chat_id: str) -> dict:
         goal = self.store.current(chat_id)
         if goal is None:
@@ -491,7 +474,6 @@ class ChatGoalService:
         return {"goal": self._view(updated), "tokens_used": updated.tokens_used,
                 "token_budget": updated.token_budget, "time_used_s": updated.time_used()}
 
-    # ── push ───────────────────────────────────────────────────────────────
     def publish(self, chat_id: str, *, usage_only: bool = False) -> None:
         """Push ``goal:updated``; usage-only changes coalesce to one per second."""
         loop = self._loop
@@ -501,7 +483,6 @@ class ChatGoalService:
             pass
         if self._closed or loop is None or loop.is_closed():
             return
-        # Timers belong to the loop thread; tool handlers publish from workers.
         loop.call_soon_threadsafe(self._schedule_push, loop, chat_id, usage_only)
 
     def _schedule_push(self, loop: asyncio.AbstractEventLoop, chat_id: str, usage_only: bool) -> None:
@@ -550,7 +531,6 @@ class ChatGoalService:
         return {"event": "achieved", "goal_id": goal.goal_id,
                 "time_used_s": goal.time_used(), "tokens_used": goal.tokens_used}
 
-    # ── lifecycle ──────────────────────────────────────────────────────────
     async def start(self) -> None:
         """Bind to the server loop, carry over old composer goals, resume active goals."""
         self._loop = asyncio.get_running_loop()

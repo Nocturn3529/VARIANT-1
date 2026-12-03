@@ -15,7 +15,6 @@ import {navigateTo} from "../state/appStore";
 import {useRunQuestion} from "../state/clarificationStore";
 import {chooseContextChat,captureContext,getExternalContextSettings} from "../externalContextSettingsStore";
 
-// Virtualized turns retain disclosures across scroll and overlay visits.
 function timeMs(value?: number) {
   const number = Number(value) || 0;
   return number > 0 && number < 1e12 ? number * 1000 : number;
@@ -24,11 +23,6 @@ function timeMs(value?: number) {
 type TraceRow = ReturnType<typeof traceRows>[number];
 type RowScope = readonly [string, string];
 
-/**
- * A turn reads in the order it happened, as Hermes lays it out: what the
- * model thought, what it said while working, the tools it ran (consecutive
- * calls fold into one run), and the messages it sent to other agents.
- */
 export type TimelineBlock =
   | {kind: "thought"; row: TraceRow}
   | {kind: "text"; step: ChatTurnStep}
@@ -41,7 +35,6 @@ export function timelineBlocks(steps: readonly ChatTurnStep[], shownPeerMessages
   for (const row of traceRows(steps)) {
     const {step} = row;
     if (step.peerInbound) {
-      // Once the transcript has the message as a card in this turn, the card speaks for it.
       if (!shownPeerMessages?.has(step.peerInbound.message_id)) blocks.push({kind: "inbound", step});
       continue;
     }
@@ -148,7 +141,6 @@ function TraceEntry({row, live, current, scope, suspended, mutation, waiting}: {
   </section>;
 }
 
-/** What the model said while it worked; quieter than its reply. */
 function Narration({step}: {step: ChatTurnStep}) {
   return <div className="turn-narration message__content" data-conversation-scaffold="" data-trace-id={step.id}>
     <RichText value={step.detail || ""}/>
@@ -156,7 +148,6 @@ function Narration({step}: {step: ChatTurnStep}) {
   </div>;
 }
 
-/** A message this agent sent to another agent, shown where it was sent. */
 function PeerSendNotice({step, scope, live}: {step: ChatTurnStep; scope: RowScope; live: boolean}) {
   const peer = step.peerMessage!;
   const [open = false, setOpen] = useTraceDisclosure(scope, `peer:${peer.message_id}`, `peer:${peer.message_id}`);
@@ -168,8 +159,6 @@ function PeerSendNotice({step, scope, live}: {step: ChatTurnStep; scope: RowScop
   const name = peer.target_display_name || receipt?.target_display_name || "another agent";
   const verb = kind === "request" ? "Sent request to" : kind === "result" ? "Sent result to" : "Sent a message to";
   const delivery = PEER_DELIVERY[state];
-  // A reply can invalidate the chat under its own message ID. Refresh the original
-  // request to learn its authoritative state, coalescing changes during a read.
   const revision = peers.scopes[chatId]?.changed || 0;
   const initialRevision = useRef(revision);
   const request = {operation:"inspect" as const, message_id:peer.message_id};
@@ -195,7 +184,6 @@ function PeerSendNotice({step, scope, live}: {step: ChatTurnStep; scope: RowScop
   </details>;
 }
 
-/** A message from another agent that steered into this run, where it landed. */
 function PeerInboundNotice({step, scope}: {step: ChatTurnStep; scope: RowScope}) {
   const inbound = step.peerInbound!;
   const [open = true, setOpen] = useTraceDisclosure(scope, `in:${inbound.message_id}`, `in:${inbound.message_id}`);
@@ -216,7 +204,6 @@ function PeerInboundNotice({step, scope}: {step: ChatTurnStep; scope: RowScope})
   </details>;
 }
 
-/** The folded group itself presents the current action. Opening it moves the cue to that row. */
 function ToolRun({rows, live, activeId, scope, suspended, mutation, waiting}: {
   rows: TraceRow[]; live: boolean; activeId: string | null; scope: RowScope;
   suspended: string; mutation: boolean; waiting: boolean;
@@ -260,7 +247,6 @@ export function TurnActivity({steps, live, streamText, turnStartedAt,ownerLabel=
   tracePersistence?: "pending" | "saved" | "failed";
   scope?: string;
   currentStep?: ChatTurnStep | null;
-  /** Peer messages this turn already shows as transcript cards. */
   shownPeerMessages?: ReadonlySet<string>;
   suppressStatus?: boolean;
 }) {

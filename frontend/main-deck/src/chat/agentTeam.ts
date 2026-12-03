@@ -68,7 +68,6 @@ export function ingestAgentTeam(message:ChildrenMessage):void {
 }
 export function ingestAgentWorkEvent(message:WorkEvent):void {
   if(!["job","operation"].includes(message.aggregateKind))return;
-  // Supervisor/other job activity does not imply that a child record changed.
   if(message.aggregateKind==="job" && message.jobKind!=="child.execute.v1")return;
   const states=new Map([getDisplayedChatState(),...cachedChatStates()].map(state=>[state.sessionId,state]));
   for(const state of states.values()) {
@@ -96,10 +95,6 @@ export function ingestAgentChanged(message:ChildrenChangedMessage):void {
       if(message.revision<=(team.changeRevision ?? -1))return;
       const needsRoster=message.revision>team.revision;
       const needsDetail=!!team.selectedId && message.revision>team.detailRevision;
-      // This is a global table clock. A later notification for another child
-      // can arrive before an earlier message-only change to the selected child.
-      // Refresh open detail through the same frontier instead of trusting childId order.
-      // Roster coverage alone also does not prove that detail/report data was read.
       patchChatState({agentTeam:{...team,changeRevision:message.revision,dirty:team.dirty || (needsRoster && !!team.readId),
         detailDirty:team.detailDirty || (needsDetail && (needsRoster || !!team.detailReadId))}});
       if(needsRoster && !team.readId)refreshAgentTeam();

@@ -354,9 +354,6 @@ def register_peers_tool(registry: Any, runtime_provider: Any, host: Any) -> None
         handler_revision="variant1.peers-handler.v3",
         may_return_secrets=False,
     )
-    # A reply/send can resolve a peer wait already occupying the ordinary
-    # single-capability lane. Keep bounded waits on the ordinary lane and admit
-    # only these non-blocking message writes through the reserved control lane.
     root_tool = registry.get("peers")
     if root_tool is not None:
         root_tool.control_admission = lambda _context, args: (

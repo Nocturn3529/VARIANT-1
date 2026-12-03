@@ -1,16 +1,5 @@
 'use strict';
 
-/**
- * Print where an unpacked VARIANT-1 package spends its bytes, on any platform.
- *
- *   node scripts/package-size-report.js [unpacked-dir-or-.app]
- *
- * Without an argument it finds dist/win-unpacked, dist/linux-unpacked or the
- * mac .app. It prints the installers in dist/, the biggest areas of the
- * package (Electron, the frozen backend and its largest Python packages,
- * the desktop driver, the Deck) and the largest single files, so size changes
- * between platforms and releases can be explained. It never fails a build.
- */
 const fs = require('fs');
 const path = require('path');
 

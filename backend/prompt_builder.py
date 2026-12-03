@@ -15,7 +15,6 @@ from dataclasses import dataclass, field
 from html import escape
 import os
 
-# ---- specialized worker fallback (used if its template is missing) --------
 SUBAGENT_CONTRACT = (
     "You are a focused SUBAGENT. The main agent handed you ONE self-contained sub-goal "
     "(below). You work on a CLEAN context — only what's provided here — and the main "
@@ -35,13 +34,12 @@ SUBAGENT_CONTRACT = (
     "{context}"
 )
 
-# ---- context passed in by the caller ---------------------------------------
 @dataclass
 class PromptContext:
-    project_instructions: str = "" # explicitly selected local project instructions
-    attachment_context: str = ""   # user-selected image attachment note
-    datetime: str = ""             # human-readable now
-    cwd: str = ""                  # active working directory selected by the user
+    project_instructions: str = ""
+    attachment_context: str = ""
+    datetime: str = ""
+    cwd: str = ""
     project_roots: tuple[str, ...] = field(default_factory=tuple)
 
 
@@ -58,7 +56,6 @@ class PromptProjection:
         return assemble(self.stable, self.current)
 
 
-# ---- assembly --------------------------------------------------------------
 def assemble(*parts) -> str:
     """Join non-empty sections with a blank line. The single place concatenation
     happens — empty sections simply vanish."""

@@ -26,14 +26,10 @@ export type PreviewTab = Readonly<{
   target: PreviewTarget;
   dirty?: boolean;
   navigation?: {revision: number; url: string};
-  /** Last top-level navigation the guest committed, including history navigation. */
   committedUrl?: string;
   viewport?: ViewportSize;
-  /** Opened by the agent: temporary unless marked; the user's tabs never auto-close. */
   origin?: "agent";
-  /** The last agent run that worked this tab; its end closes the tab unless marked. */
   agentRunId?: string;
-  /** Kept past the end of `runId`: a result for the user, or work for the next run. */
   agentMark?: Readonly<{kind: "deliverable" | "handoff"; runId: string}>;
 }>;
 
@@ -67,7 +63,7 @@ function persistedTabs(): PreviewTab[] {
       const committedUrl = kind === "url" ? safePageUrl(tab.committedUrl) : "";
       const restoredUrl = kind === "url" ? committedUrl || safePageUrl(target.url) || "about:blank" : undefined;
       let viewport: ViewportSize | undefined;
-      try { if (kind === "url" && tab.viewport) viewport = parseBrowserViewport(tab.viewport as Record<string, unknown>) || undefined; } catch { /* Reset malformed saved sizes. */ }
+      try { if (kind === "url" && tab.viewport) viewport = parseBrowserViewport(tab.viewport as Record<string, unknown>) || undefined; } catch {  }
       const mark = tab.agentMark as Record<string, unknown> | undefined;
       const agent = kind === "url" && tab.origin === "agent" && typeof tab.agentRunId === "string" && !!tab.agentRunId;
       return [{
@@ -109,7 +105,6 @@ function persist(tabs: readonly PreviewTab[]): void {
         .map(tab => ({...tab, navigation: undefined, dirty: false, target: {...tab.target, content: undefined}})),
     ));
   } catch {
-    // Persistence is optional.
   }
 }
 
@@ -141,7 +136,6 @@ export function getPreviewState(): PreviewState {
   return store.getState();
 }
 
-/** Tabs the agent opened that should join the layout without being shown. */
 const backgroundPlacements = new Set<string>();
 export function takeBackgroundPlacement(id: string): boolean {
   return backgroundPlacements.delete(id);
@@ -158,7 +152,6 @@ export function openPreview(target: PreviewTarget, options: {newBrowser?: boolea
   const navigation = target.kind === "url" ? {revision: (state.tabs[existing]?.navigation?.revision || 0) + 1, url: target.url} : undefined;
   const next: PreviewTab = {id, ownerChatId, target, navigation,
     ...(target.kind === "url" && options.agentRun ? {origin: "agent" as const, agentRunId: options.agentRun} : {})};
-  // Background work never moves the user's selection or shows the tab.
   if (options.background && existing < 0) backgroundPlacements.add(id);
   patch({
     tabs: existing < 0
@@ -194,7 +187,6 @@ export function openBrowser(url = "about:blank", options: {newTab?: boolean; own
   return openPreview({kind: "url", source: safe, url: safe, label: "Browser"}, {newBrowser: options.newTab, ownerChatId: options.ownerChatId, background: options.background, agentRun: options.agentRun});
 }
 
-/** The user navigating a tab from its address bar makes the tab theirs. */
 export function requestBrowserNavigation(id: string, url: string): void {
   const safe = allowedBrowserUrl(url);
   const state = store.getState();
@@ -208,21 +200,18 @@ function userOwned(tab: PreviewTab): PreviewTab {
   return rest;
 }
 
-/** "Keep tab", a mention, or the user's own navigation: the tab is no longer temporary. */
 export function keepBrowserTab(id: string): void {
   const state = store.getState();
   if (!state.tabs.some(tab => tab.id === id && tab.origin === "agent")) return;
   patch({tabs: state.tabs.map(tab => tab.id === id ? userOwned(tab) : tab)});
 }
 
-/** An agent run worked this tab: its end now decides whether the tab stays. */
 export function noteAgentRun(id: string, runId: string): void {
   const state = store.getState();
   if (!runId || !state.tabs.some(tab => tab.id === id && tab.origin === "agent" && tab.agentRunId !== runId)) return;
   patch({tabs: state.tabs.map(tab => tab.id === id ? {...tab, agentRunId: runId} : tab)});
 }
 
-/** The latest mark wins and lasts only past the run that made it. */
 export function markAgentTab(id: string, kind: "deliverable" | "handoff", runId: string): boolean {
   const state = store.getState();
   if (!runId || !state.tabs.some(tab => tab.id === id && tab.origin === "agent")) return false;
@@ -234,14 +223,12 @@ function temporaryFor(tab: PreviewTab, ended: (runId: string) => boolean): boole
   return tab.origin === "agent" && !!tab.agentRunId && ended(tab.agentRunId) && tab.agentMark?.runId !== tab.agentRunId;
 }
 
-/** Close a finished run's unmarked agent tabs; they stay in the reopen history. */
 export function closeAgentRunTabs(ownerChatId: string, runId: string): string[] {
   const ids = store.getState().tabs.filter(tab => (tab.ownerChatId || "") === ownerChatId && temporaryFor(tab, run => run === runId)).map(tab => tab.id);
   if (ids.length) closeTabs(ids, true);
   return ids;
 }
 
-/** After the Deck was closed through a run's end: drop tabs of runs no longer active. */
 export function reconcileAgentTabs(activeRunIds: ReadonlySet<string>): string[] {
   const ids = store.getState().tabs.filter(tab => temporaryFor(tab, run => !activeRunIds.has(run))).map(tab => tab.id);
   if (ids.length) closeTabs(ids, true);
@@ -345,7 +332,6 @@ export function closePreview(id: string): boolean {
   return closeTabs([id]);
 }
 export function closePreviewTabs(ids:readonly string[],confirmed=false):boolean{return closeTabs(ids,confirmed);}
-/** Successful chat deletion retires both open tabs and their reopen history. */
 export function forgetChatPreviews(chatId:string):string[] {
   const ids=[...store.getState().tabs,...closedTabs].filter(tab=>tab.ownerChatId===chatId).map(tab=>tab.id);
   closeTabs(ids,true);
@@ -356,7 +342,6 @@ export function forgetChatPreviews(chatId:string):string[] {
 export function reopenPreview(id?: string): string | null {
   const index = id ? closedTabs.map(tab => tab.id).lastIndexOf(id) : closedTabs.length - 1;
   if (index < 0) return null;
-  // Reopening is the user's choice: the tab is theirs from now on.
   const tab = userOwned(closedTabs.splice(index, 1)[0]);
   const state = store.getState();
   patch({tabs: state.tabs.some(item => item.id === tab.id) ? state.tabs : [...state.tabs, tab], selectedId: tab.id});

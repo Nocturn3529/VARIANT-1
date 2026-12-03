@@ -27,7 +27,6 @@ export function TerminalPanel({chatId = ""}: {chatId?:string}) {
   const state = useTerminalState(chatId);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const active = state.terminals.find(item => item.id === state.activeId);
-  // Agent-started processes live in the composer's activity overlay, not here.
   const visibleOutput = state.output;
   const [selection, setSelection] = useState<TerminalSelection | null>(null);
   const selected = selection?.chatId === chatId && selection.id === active?.id ? selection : null;
@@ -66,7 +65,6 @@ export function TerminalPanel({chatId = ""}: {chatId?:string}) {
       <header className="workbench-terminal-toolbar">
         <span title={active?.cwd}>{active?.cwd || (state.connected ? "Terminal ready" : "Terminal offline")}</span>
         {active ? <em data-terminal-state={active.state}>{active.state === "running" ? (active.transport || (active.truePty ? "pty" : "running")) : active.state.replaceAll("_"," ")}</em> : null}
-        {/* Icon-only actions keep their names for assistive technology and never wrap. */}
         <div className="workbench-terminal-actions">
           <button title="Send Ctrl+C to the program; it may cancel input without exiting" disabled={!active} onClick={() => interruptTerminal(chatId)}><span className="workbench-terminal-kbd" aria-hidden="true">^C</span><span className="deck-sr-only">Interrupt</span></button>
           <button title="Clear scrollback without stopping the program or resetting its display modes" disabled={!active} onClick={() => clearTerminalOutput(chatId)}><Icon name="clear"/><span className="deck-sr-only">Clear scrollback</span></button>

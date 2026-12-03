@@ -1,5 +1,3 @@
-/** Route explicit work/evidence into the unified workbench without fabricating
- * terminal output or mirroring capability internals into a second UI layer. */
 import type {ChatTurnStep} from "../chat/types";
 import {evidenceFilePath} from "../chat/evidence";
 import {notifyToast} from "../state/toastStore";
@@ -15,7 +13,6 @@ export function paneForTool(tool: string): "review" | "browser" | "terminal" | n
   return null;
 }
 
-/** Follow only capabilities with a truthful visible surface. */
 export function syncPaneFromActivity(input: {
   chatId: string;
   event: string;
@@ -30,8 +27,6 @@ export function syncPaneFromActivity(input: {
   if (!pane || !active || input.chatId !== (getSessionState().displayedSessionId || "")) return;
   if (pane === "review") revealPane(chatPaneId(PANE.review, input.chatId), "right");
   else if (pane === "browser") openBrowser("about:blank", {ownerChatId: input.chatId});
-  // A one-shot run_command does not own a PTY. Do not invent its bytes in the
-  // Terminal; the pane opens from an actual terminal/process handle instead.
 }
 
 export function canRevealPaneForStep(step: ChatTurnStep): boolean {
@@ -45,7 +40,6 @@ export async function revealPaneForStep(step: ChatTurnStep, chatId: string): Pro
   if (file) {
     let path = evidenceFilePath(file.value);
     if (!path) {
-      // Legacy evidence and chats without a bound project carry only the relative name.
       if (!window.variant1Deck?.pickFolder) {
         notifyToast("Open this chat in the main Deck to choose the file’s original project folder");
         return;

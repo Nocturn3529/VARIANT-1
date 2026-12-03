@@ -167,16 +167,11 @@ class MainTaskRuntime:
     base_system: str
     full_tspec: list
     convo_tail: list
-    # Current-turn image bytes stay only on this non-serializable runtime.
     images: list[dict]
     is_resume: bool
     resume_snap: Any
     ports: Any
     tool_catalog: Any = None
-    # Metadata-only provenance for the exact context selected by the outer
-    # chat pipeline. Pass it explicitly across the agent execution boundary:
-    # ContextVar state is rebound for agent execution and is not a reliable
-    # transport between the outer turn and individual nodes.
     context_receipt: dict[str, Any] | None = None
     final_turn: Any = None
     live: MainChatLive = field(default_factory=MainChatLive)
@@ -201,11 +196,7 @@ class HeadlessWorkerRuntime:
     stream_tools: Any = None
     is_resume: bool = False
     resume_snap: Any = None
-    # Optional durable parent-to-child mailbox. Drained only at model-step
-    # boundaries; no running stack frame is resumed or mutated.
     drain_inbound: Any = None
-    # Acknowledge mailbox IDs only after the model-step boundary containing
-    # their projected messages has been committed.
     ack_inbound: Any = None
 
 def _desktop_snapshot(prev: dict | None = None, **extra) -> dict:

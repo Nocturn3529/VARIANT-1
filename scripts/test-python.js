@@ -54,6 +54,8 @@ const testConfigDir = path.join(testDataDir, 'config');
 fs.mkdirSync(tempDir, {recursive: true});
 fs.mkdirSync(baseTemp, {recursive: true});
 fs.mkdirSync(testConfigDir, {recursive: true});
+const testLlmConfig = path.join(testConfigDir, 'llm_config.json');
+fs.copyFileSync(path.join(root, 'config', 'llm_config.default.json'), testLlmConfig, fs.constants.COPYFILE_EXCL);
 
 // Importing server.py constructs VARIANT-1's durable service graph.  The test
 // interpreter must therefore receive its isolated data/config roots before
@@ -203,7 +205,7 @@ Object.assign(env, {
   VARIANT1_TEST_RUNTIME_ROOT: tempRoot,
   VARIANT1_DATA_DIR: testDataDir,
   VARIANT1_CONFIG: testConfigDir,
-  VARIANT1_LLM_CONFIG: path.join(root, 'config', 'llm_config.default.json'),
+  VARIANT1_LLM_CONFIG: testLlmConfig,
   // R2.c: isolate Fernet key material inside the runner temp tree.
   VARIANT1_SECRETSTORE_KEY: testSecretstoreKey,
 });

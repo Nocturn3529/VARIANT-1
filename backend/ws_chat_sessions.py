@@ -175,7 +175,6 @@ def _session_payload(srv, sid: str, *, stored=_NO_SESSION):
                 payload["active_inputs_error"] = "unavailable"
             if inputs and inputs["run_id"] == active_run_id and inputs["admission_id"] == runtime.get("active_admission_id"):
                 payload["active_inputs"] = inputs
-        # A Deck opening this chat mid-run rebuilds the live timeline from it.
         from observability.activity import run_snapshot
 
         snapshot = run_snapshot(sid, active_run_id, str(runtime.get("active_admission_id") or ""))
@@ -311,8 +310,6 @@ def register(on):
     async def _chat_session_get(srv, websocket, session, msg):
         sid = msg.get("id") or _chat_runtime(srv).viewed_session_id(session)
         sess = await asyncio.to_thread(_sessions(srv).get_session, sid)
-        # Fetching/refreshing a transcript is not navigation. Only explicit
-        # new/switch operations select the next input target.
         await websocket.send_json({
             "type": "chat:session",
             "session": _session_payload(srv, sid, stored=sess),
@@ -344,9 +341,6 @@ def register(on):
 
     @on("chat:session:switch")
     async def _chat_session_switch(srv, websocket, session, msg):
-        # Per-client sessions: bind THIS connection's view/write target, and update
-        # the shared default (used by new connections) without forcing other live
-        # connections to navigate — their own viewed_session_id is untouched.
         requested_id = str(msg.get("id") or "")
         request_id = str(msg.get("request_id") or "")[:200]
         if str(getattr(session, "view_role", "main") or "main") == "detached_chat":
@@ -414,7 +408,6 @@ def register(on):
                     fallback = await installed.session_runtimes.tombstone_chat_owner(sid, sessions)
                 except Exception:
                     _LOG.exception("Conversation deletion did not finish normally")
-                    # Runtime bookkeeping can fail after the conversation commit.
                     if sessions.has_session(sid):
                         error = "Could not delete that conversation"
         except Exception:
@@ -629,8 +622,6 @@ def register(on):
                     )
                 )
             except Exception as status_error:
-                # The CAS has committed. A projection failure cannot relabel a
-                # successful authority change as rejected.
                 print(
                     "[chat] mutation status projection failed after commit: "
                     f"{status_error}",
@@ -660,9 +651,6 @@ def register(on):
                 ),
                 "result": result,
             })
-            # Mutation authority is a per-chat durable fact. Rehydrate exactly
-            # the Decks attached to this chat; a global chat:session broadcast
-            # would switch unrelated idle windows to the wrong transcript.
             snapshot = {
                 "type": "chat:session",
                 "session": _session_payload(srv, sid),

@@ -1,6 +1,3 @@
-/**
- * Transcript message parse / merge helpers (session rehydrate + appended).
- */
 import type {
   ChatBrowserReference,
   ChatAttachment,
@@ -17,10 +14,6 @@ function newStepId(): string {
   return `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/**
- * Collapse legacy user messages that stored full inlined file bodies after
- * "[Attached file: …]" (drag-and-drop used to explode the transcript).
- */
 function collapseUserAttachmentBodies(text: string): {
   text: string;
   attachments: ChatAttachment[];
@@ -59,7 +52,6 @@ function collapseUserAttachmentBodies(text: string): {
   };
 }
 
-/** Tab mentions: history keeps them in `references`; live turns list them as attachments. */
 function parseStoredReferences(...sources: unknown[]): ChatBrowserReference[] {
   const out: ChatBrowserReference[] = [];
   for (const source of sources) for (const item of Array.isArray(source) ? source : []) {
@@ -98,7 +90,6 @@ function parseStoredAttachments(raw: unknown): ChatAttachment[] {
   return out;
 }
 
-/** Saved steps; `live` keeps running rows for a run still in progress. */
 export function parseTurnSteps(raw: unknown, live = false): ChatTurnStep[] | undefined {
   if (!Array.isArray(raw) || !raw.length) return undefined;
   const out: ChatTurnStep[] = [];
@@ -117,7 +108,6 @@ export function parseTurnSteps(raw: unknown, live = false): ChatTurnStep[] | und
     if (!["running", "ok", "error", "done", "cancelled", "interrupted", "timed_out", "skipped", "degraded", "unknown"].includes(status || "")) {
       status = "unknown";
     }
-    // Reloaded steps should never stay "Live".
     if (status === "running" && !live) status = "interrupted";
     const thoughtSource = row.source ?? row.summary_source ?? row.summarySource;
     const publicThought = kind === "thinking" && isProviderThoughtSource(thoughtSource);
@@ -158,7 +148,6 @@ function messageEnrichKey(m: ChatMessage): string {
   return `${m.role}:${Number(m.ts) || 0}:${String(m.text || "").slice(0, 120)}`;
 }
 
-/** Enrich the original send in place, or place it beside the cell that sent it. */
 function mergePeerStep(steps: ChatTurnStep[], incoming: ChatTurnStep) {
   const peer = incoming.peerMessage!;
   const at = steps.findIndex(step => step.peerMessage?.message_id === peer.message_id);
@@ -180,8 +169,6 @@ function isServerDisplayStep(step: ChatTurnStep) {
 function retainedSteps(remote:ChatTurnStep[]|undefined,local:ChatTurnStep[]|undefined):ChatTurnStep[]|undefined {
   if (!remote?.length) return local;
   if (!local?.length || !remote.every(isServerDisplayStep) || remote.some(step => step.omittedBefore)) return remote;
-  // The first commit can contain server narration and summaries before the
-  // client annotation lands. Keep the observed calls in their original slots.
   const merged = [...local];
   const ms = (ts:number) => ts < 1e12 ? ts * 1000 : ts;
   for (const step of remote) {
@@ -197,7 +184,6 @@ function retainedSteps(remote:ChatTurnStep[]|undefined,local:ChatTurnStep[]|unde
   return retainTurnSteps(merged);
 }
 
-/** Overlay client-cached steps onto rehydrated messages in the same session. */
 export function mergeMessageEnrichment(
   remote: ChatMessage[],
   prior: ChatMessage[],
@@ -212,7 +198,6 @@ export function mergeMessageEnrichment(
   if (!priorByKey.size) return remote;
   return remote.map(m => {
     if (m.role !== "assistant") return m;
-    // Prefer durable fields from disk when present.
     if (m.steps?.some(step => !isServerDisplayStep(step))) return m;
     const hit = priorByKey.get(messageEnrichKey(m));
     if (!hit || (m.runId && hit.runId && m.runId !== hit.runId)) return m;
@@ -244,7 +229,6 @@ export function parseMessage(raw: unknown): ChatMessage | null {
   let text = String(row.text || "");
   let attachments = parseStoredAttachments(row.attachments);
   const references = role === "user" ? parseStoredReferences(row.references, row.attachments) : [];
-  // Legacy: whole file bodies were saved on the user message.
   if (role === "user" && !origin) {
     const collapsed = collapseUserAttachmentBodies(text);
     if (collapsed.attachments.length) {
@@ -306,7 +290,6 @@ function attachmentIdentity(message: ChatMessage): string {
     .join("\u0001");
 }
 
-/** Match durable rows to their optimistic counterpart without file payloads. */
 export function chatMessagesMatch(local: ChatMessage, remote: ChatMessage): boolean {
   if (local.role !== remote.role) return false;
   if(local.origin || remote.origin)return !!local.origin && !!remote.origin && local.origin.peer_id===remote.origin.peer_id && local.origin.message_id===remote.origin.message_id;
@@ -314,13 +297,9 @@ export function chatMessagesMatch(local: ChatMessage, remote: ChatMessage): bool
     return !!remote.ticketId && (local.ticketId || local.optimisticTurnId) === remote.ticketId;
   }
   if (String(local.text || "") === String(remote.text || "")) return true;
-  // Attachment-only display labels are generated independently in the Deck
-  // and backend. Stable attachment metadata is the authoritative identity.
   if (local.role === "user") {
     const localAttachments = attachmentIdentity(local);
     if (localAttachments && localAttachments === attachmentIdentity(remote)) return true;
-    // Some legacy/path backends persist a compact attachment marker but no
-    // attachment array (notably folders). Names still provide a stable match.
     const names = (local.attachments || [])
       .map(item => {
         const rawName = item.name.trim().toLowerCase();
@@ -359,8 +338,6 @@ function mergeLocalEnrichment(
   let cursor = authoritative.length - 1;
   for (let index = optimistic.length - 1; index >= 0; index -= 1) {
     const local = optimistic[index];
-    // A durable goal reply can correct the streamed text. The last assistant
-    // row on each side still owns the same run's local trace and receipt.
     const sameFinal = finalRunId && local.role === "assistant" && local.runId === finalRunId &&
       cursor === authoritative.length - 1 && authoritative[cursor]?.role === "assistant" && authoritative[cursor].runId === finalRunId;
     while (cursor >= 0 && !sameFinal && !chatMessagesMatch(local, authoritative[cursor])) {
@@ -382,9 +359,6 @@ function mergeLocalEnrichment(
           && (candidate.name.split(/[\\/]/).filter(Boolean).at(-1) || candidate.name).toLowerCase()
             === (item.name.split(/[\\/]/).filter(Boolean).at(-1) || item.name).toLowerCase()
         ));
-        // Durable transcript rows keep only display metadata. Preserve a local
-        // preview URL while the row is mounted, but never retain base64/text or
-        // filesystem paths after backend reconciliation.
         return {
           id: item.id,
           name: item.name,
@@ -425,8 +399,6 @@ export type AuthoritativeTurnReconciliation = {
   committedAssistant?: ChatMessage;
 };
 
-/** Goal turns can start without an optimistic user row. The admission and run
- * identify their streamed rows even after focus moves to another turn. */
 export function reconcileGoalTurn(local: ChatMessage[], rows: ChatMessage[], runId: string, admissionId: string): AuthoritativeTurnReconciliation {
   const remote = rows.map(row => ({...row, runId, admissionId}));
   const tickets = new Set(remote.flatMap(row => row.ticketId ? [row.ticketId] : []));
@@ -439,8 +411,6 @@ export function reconcileGoalTurn(local: ChatMessage[], rows: ChatMessage[], run
     if (row.ticketId) return tickets.has(row.ticketId);
     return sameRun(row) || (!!group && row.optimisticTurnId === group);
   }));
-  // A restored transcript has run IDs on assistant rows and durable goal or
-  // ticket identity on users. Anchor its ordered segment at this run's reply.
   for (let i = lastAssistant, j = remote.length - 1; i >= 0 && j >= 0; i--, j--) {
     const row = local[i], saved = remote[j];
     if (owned.has(row) && row.role === saved.role) continue;
@@ -462,7 +432,6 @@ export function reconcileGoalTurn(local: ChatMessage[], rows: ChatMessage[], run
   };
 }
 
-/** Merge a full durable prefix without consuming an unmatched in-flight tail. */
 export function reconcileActiveTranscript(local:ChatMessage[],remote:ChatMessage[],activeTurnId:string|null):ChatMessage[] {
   if(!remote.length)return local;
   const matches=new Map<number,ChatMessage>(),tail:ChatMessage[]=[];
@@ -480,15 +449,12 @@ export function reconcileActiveTranscript(local:ChatMessage[],remote:ChatMessage
   const prefix=remote.map((message,index)=>{
     const prior=matches.get(index);
     const enriched=prior?mergeLocalEnrichment([message],[prior])[0]:message;
-    // Keep the active group's boundary so its later chat:appended replaces the
-    // whole exchange (including newly recovered intermediate rows) exactly once.
     return {...enriched,...(activeStart>=0 && index>=activeStart?{optimisticTurnId:prior?.optimisticTurnId || activeTurnId!}:{}),
       ...(message.ticketId?{activeInputAccepted:true,activeInputState:"delivered" as const}:{})};
   });
   return [...prefix,...tail];
 }
 
-/** Replace one optimistic turn group with the backend's ordered durable rows. */
 export function reconcileAuthoritativeTurn(
   localMessages: ChatMessage[],
   authoritative: ChatMessage[],
@@ -501,10 +467,6 @@ export function reconcileAuthoritativeTurn(
     const id = message.optimisticTurnId;
     if (id && !ids.includes(id)) ids.push(id);
   }
-  // A completed optimistic turn owns both its initial user bubble and final
-  // assistant bubble. Requiring that complete group prevents an unrelated
-  // later optimistic user message from being selected just because its text
-  // happens to occur in this authoritative transcript.
   const selected = ids.find(id => {
     const group = localMessages.filter(message => message.optimisticTurnId === id);
     return group.some(message => message.role === "assistant")
@@ -518,9 +480,6 @@ export function reconcileAuthoritativeTurn(
   for (let index = start; index < localMessages.length; index += 1) {
     if (localMessages[index].optimisticTurnId === selected) end = index;
   }
-  // Steering/follow-up bubbles are inserted between the initial user and the
-  // final assistant. Consume only tickets present in the durable transcript;
-  // queue acceptance alone does not prove delivery.
   const authoritativeTickets = new Set(
     authoritative.map(message => message.ticketId).filter(
       (id): id is string => !!id,

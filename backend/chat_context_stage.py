@@ -66,7 +66,6 @@ def _runtime_prompt_projection(
             return projection
         raise RuntimeError("ASTB runtime prompt projection is unavailable")
 
-    # Older tests and embedders expose only the historical combined callback.
     combined = str(
         _call_runtime_prompt(tools_ports.runtime_prompt_block, session, query)
         or ""
@@ -254,8 +253,6 @@ async def build_chat_context_stage(
         prompt_builder.assemble(goal_text, text) if goal_text else text,
     )
     if goal_text:
-        # Keep the transcript row as the recoverable user text. Record the Goal
-        # guidance together with the other model-only host context that follows it.
         runtime_projection = replace(
             runtime_projection, current=prompt_builder.assemble(text, runtime_projection.current)
         )
@@ -284,8 +281,6 @@ async def build_chat_context_stage(
         evidence_snapshot=resume_plan.evidence_ref,
     ))
     if agent_text != text and agent_text.startswith(str(text).rstrip()):
-        # This extent comes from the builder's own append, not from searching
-        # user-authored text for something that resembles a harness marker.
         receipt["host_context_suffix_chars"] = len(agent_text) - len(str(text).rstrip())
     lineage_ctx = current_run_context()
     if lineage_ctx is not None:

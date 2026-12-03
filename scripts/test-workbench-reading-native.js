@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
 const root = path.resolve(__dirname, '..');
-const out = require('./native-test-artifacts')(root, 'artifacts/pr21-workbench-reading', 'reading');
+const out = process.versions.electron ? process.env.VARIANT1_FIXTURE_EVIDENCE : require('./native-test-artifacts')('reading');
 
 async function launch() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-reading-'));
@@ -20,7 +20,7 @@ async function launch() {
       contextBridge.exposeInMainWorld('variant1Deck',{supportsNativeWindows:true,controlNativeWindow:(...args)=>ipcRenderer.invoke('workbench:window:control',...args)});`);
     const child = require('node:child_process').spawn(require('electron'), [
       '--force-device-scale-factor=1', `--user-data-dir=${path.join(temp,'user')}`, __filename,
-    ], {windowsHide:true,stdio:'inherit',env:{...process.env, VARIANT1_READING_FIXTURE:temp}});
+    ], {windowsHide:true,stdio:'inherit',env:{...process.env, VARIANT1_READING_FIXTURE:temp, VARIANT1_FIXTURE_EVIDENCE:out}});
     const timer = setTimeout(() => child.kill(), 45000);
     try { assert.equal(await new Promise((resolve,reject) => {child.once('exit',resolve);child.once('error',reject);}), 0); }
     finally { clearTimeout(timer); }

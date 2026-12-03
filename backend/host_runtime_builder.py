@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 
 
 def _configure_runtime_adapters(host: "AppHost") -> None:
-    """Bind process mechanics to their one installed runtime owner."""
     from automation import scheduler as agent_scheduler
     from run_context import current_run_context
 
@@ -35,9 +34,6 @@ def install_host_runtime(
     host: "AppHost",
 ) -> HostRuntime:
     """Build, install, and activate the complete service graph exactly once."""
-    # Import at composition time rather than module import time.  Work Fabric
-    # may depend on host-owned stores, while its factory derives all concrete
-    # paths and worker identity from the already-bootstrapped AppHost.
     from work_fabric.service import build_work_runtime
     from chat_sessions import build_chat_sessions
     from execution_hosts import create_execution_runtime
@@ -76,9 +72,6 @@ def install_host_runtime(
     if children is not None:
         children.bind_work(work)
         if getattr(host, "hub", None) is not None:
-            # Composition owns the websocket sink. Lifespan attaches its
-            # running loop before Work starts, allowing sync/thread child
-            # commits to publish through this one canonical path.
             children.bind_change_publisher(host.hub.broadcast)
     data_root = os.path.join(os.path.abspath(host.data_dir), "data")
     artifacts = create_artifact_runtime(work, astb.session_artifacts)
@@ -99,14 +92,9 @@ def install_host_runtime(
         backend_instance_id=host.instance_id,
     )
 
-    # Desktop input is fenced by the admitted attempt: snapshot Resume keeps
-    # the logical run id under a new admission.
     desktop.bind_attempt_check(astb.session_runtimes.admission_live)
 
     def end_desktop_run(_chat_id: str, run_id: str, admission_id: str) -> None:
-        # Fires on the event loop when a run's task ends (done, cancelled or
-        # failed). Ending the driver session may wait for the driver, so it
-        # runs off the loop.
         import asyncio
 
         try:
@@ -242,7 +230,6 @@ def install_host_runtime(
     from browser_fabric.capabilities import register_browser_fabric_tools
 
     register_work_fabric_tools(host)
-    # All durable kinds are installed before server_lifespan starts Work Fabric.
     register_kernel_control_job_handlers(host)
     register_execution_tools(host)
     register_coding_job_handlers(host)
@@ -274,10 +261,6 @@ def install_host_runtime(
     )
     if callable(register_receipt_sink):
         register_receipt_sink(work.record_capability_receipt)
-    # Durable domain capabilities are registered by this composition stage,
-    # after CatalogService is constructed during bootstrap. Publish the fully
-    # composed seed catalog now so new runtimes pin every mounted namespace and
-    # handler revision rather than the bootstrap-only subset.
     runtime.catalog.reconcile_registry(require_complete=True)
     runtime_chat_ids = [
         str(row.get("id") or "")

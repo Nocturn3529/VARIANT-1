@@ -199,9 +199,6 @@ def codex_cli_status() -> dict[str, Any]:
         now = int(time.time())
         expired = bool(tokens.expires_at and tokens.expires_at <= now)
         return {
-            # A linked managed login remains connected while an expired access
-            # token has a refresh token; ensure_oauth_fresh asks app-server to
-            # rotate it before inference.
             "connected": bool(tokens.access_token) and (
                 not expired or bool(tokens.refresh_token)
             ),
@@ -255,8 +252,6 @@ def request_headers(
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "Accept": accept,
-        # The endpoint accepts a product-specific originator; keep VARIANT-1
-        # identifiable instead of pretending to be the Codex CLI.
         "Originator": "VARIANT-1",
         "User-Agent": "VARIANT-1/0.1.0",
     }

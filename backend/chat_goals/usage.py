@@ -49,8 +49,6 @@ class GoalRequestUsage:
                 components = (("uncached_input_tokens", "input_tokens", _uncached_input(usage)),
                               ("output_tokens", "output_tokens", usage.get("output_tokens")))
                 for key, raw_key, value in components:
-                    # Normalization fills absent fields with zero. A sparse
-                    # receipt must retain measurements from earlier chunks.
                     if value is not None and (raw_key in reported or key not in self._counts or value):
                         self._counts[key] = _count(value)
             total = goal_tokens(self._counts)

@@ -101,8 +101,7 @@ def test_runtime_installs_once_without_dynamic_attach_api():
         host.install_runtime(MagicMock(spec=HostRuntime))
 
 
-def test_production_runtime_is_concrete_and_signature_complete():
-    import server
+def test_production_runtime_is_concrete_and_signature_complete(server):
 
     runtime = server.APP.require_runtime()
 

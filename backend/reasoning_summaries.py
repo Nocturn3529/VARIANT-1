@@ -61,7 +61,6 @@ def readable_responses_reasoning_delta(event: dict) -> str:
 def extract_readable_thought_parts(delta: dict, plaintext):
     """Read only plaintext aliases and typed text or summary fields."""
     if isinstance(plaintext, str) and plaintext:
-        # A provider can send the same token in both carriers.
         yield plaintext, "provider_reasoning"
         return
     details = delta.get("reasoning_details")
@@ -97,7 +96,7 @@ async def emit_summary_event(sink, event):
         if inspect.isawaitable(result):
             await result
     except Exception:
-        pass  # UI delivery cannot turn provider success into an inference error.
+        pass
 
 
 def emit_summary(sink, text):
@@ -107,7 +106,7 @@ def emit_summary(sink, text):
     try:
         (callback if callable(callback) else sink)(text)
     except Exception:
-        pass  # Display callbacks cannot change the provider call's outcome.
+        pass
 
 
 class ReasoningBuffer:
@@ -153,8 +152,6 @@ class ReasoningBuffer:
                 stream.delivery = asyncio.create_task(self._deliver_latest(stream))
 
     async def _deliver_latest(self, stream):
-        # Deliver the tail of a burst even if the provider pauses before its
-        # next token. Only one pending delivery exists for each display channel.
         try:
             while True:
                 await asyncio.sleep(max(0, stream.next_update - time.monotonic()))

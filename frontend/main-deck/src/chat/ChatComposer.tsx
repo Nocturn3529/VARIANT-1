@@ -1,8 +1,5 @@
 import {Icon, type IconName} from "../ui/Icon";
 import {Tip} from "../ui/Tip";
-/**
- * Input, attachment, context, model, and microphone controls for Chat.
- */
 import {
   useEffect,
   useLayoutEffect,
@@ -198,7 +195,6 @@ function formatContextTokens(value: number | null): string {
 
 type ComposerMenuItem = {key: string; name: string; description: string};
 
-/** Slash commands, or this chat's browser tabs after @. */
 function ComposerCommandMenu({
   items,
   label,
@@ -352,11 +348,6 @@ function ContextMeter({
   </div>;
 }
 
-/**
- * A rejected model or reasoning change. It floats above the composer (the
- * input stays clear) and stays until read: dismissed, or replaced by opening
- * the picker or making another change.
- */
 function SettingNotice({label, error, onChoose, onDismiss}: {label: string; error: string; onChoose: () => void; onDismiss: () => void}) {
   const title = label ? `Couldn't switch to ${label}.` : "Couldn't apply that change.";
   return <div className="composer-setting-notice deck-pop" role="alert">
@@ -417,8 +408,6 @@ export function ChatComposer() {
   const composing=useRef(false);
   const draftLength = useMemo(() => goalComposing ? goalLength(draft.trim()) : draft.length, [draft, goalComposing]);
   const draftLimit = goalComposing ? MAX_GOAL_OBJECTIVE : 8000;
-  // Active-turn input is admitted immediately as steering or a follow-up.
-  // In goal mode Send sets the chat goal; its first turn waits for the current one.
   const readyToSend=connected && !waitingForMessage && !navigating && !!sessionId && !attachmentsPreparing && !stopPending && !pendingSetting && !queueAdmissionPending()
     && !missingModel && !(goalComposing && goalPending) && draftLength <= draftLimit;
   const canActiveInput = readyToSend && turnActive && Boolean(draft.trim()) && !attachments.length && !references.length;
@@ -431,7 +420,6 @@ export function ChatComposer() {
   const commandMatches = slashQuery && dismissedCommand!==draft && !modelMenuOpen && !contextMenuOpen
     ? COMPOSER_COMMANDS.filter(command => command.name.startsWith(slashQuery))
     : [];
-  // @ lists this chat's open browser tabs; titles and URLs update live.
   usePreviewState();
   const mentionQuery = !slashQuery && !turnActive && !goalComposing && sessionId ? /(?:^|\s)@([^\s@]*)$/.exec(draft)?.[1] : undefined;
   const mentionMatches = mentionQuery !== undefined && dismissedCommand!==draft && !modelMenuOpen && !contextMenuOpen
@@ -458,7 +446,6 @@ export function ChatComposer() {
     requestSessionContext(sessionId);
   }, [sessionId, sessionContext.connected]);
 
-  // Drag-and-drop files/folders onto the composer zone.
   useEffect(() => {
     const zone = zoneRef.current;
     if (!zone) return;
@@ -521,7 +508,6 @@ export function ChatComposer() {
 
   const chooseMention = (tab: {id: string; title: string; url: string}) => {
     if (!addBrowserReference({tabId: tab.id, title: tab.title, url: tab.url}, sessionId)) return;
-    // A mentioned tab is the user's: it no longer closes with the agent's task.
     keepBrowserTab(tab.id);
     setChatDraft(draft.replace(/@[^\s@]*$/, ""), sessionId);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -533,9 +519,6 @@ export function ChatComposer() {
   };
 
   const attachFiles = () => {
-    // A Web File gives VARIANT-1 both Electron's absolute-path fast path and a
-    // bounded byte fallback. The native path-only dialog cannot provide that
-    // retry contract.
     filePickerOwner.current=sessionId;
     fileInputRef.current?.click();
   };
@@ -653,7 +636,6 @@ export function ChatComposer() {
           value={draft}
           onChange={event => {
             setDismissedCommand("");
-            // Typing or pasting "/goal <objective>" switches to goal mode, as the menu does.
             const objective = !goalComposing && !composing.current ? goalCommandDraft(event.target.value) : null;
             if (objective !== null) setGoalComposing(true, sessionId);
             setChatDraft(objective ?? event.target.value, sessionId);
@@ -672,7 +654,6 @@ export function ChatComposer() {
             }
             if (!files.length) {
               if (goalComposing || composing.current || navigating || !sessionId) return;
-              // Inspect the entire plain-text paste before the ordinary message field applies its limit.
               const input = event.currentTarget;
               const pasted = clipboard.getData("text/plain").replace(/\r\n?/g, "\n");
               const suffix = input.value.slice(input.selectionEnd);

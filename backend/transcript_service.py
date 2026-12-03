@@ -95,9 +95,6 @@ class TranscriptService:
             profile = profile_for(provider) if callable(profile_for) else None
             from model_runtime.request_policy import project_reasoning_policy
 
-            # Fingerprint the resolved minimum, not arbitrary plugin profile
-            # objects. Diagnostics/backoff bookkeeping must not stop an agent
-            # before its first model call when optional metadata is unavailable.
             minimum = {}
             try:
                 effort = project_reasoning_policy(router, profile, model, minimum, 0)
@@ -138,10 +135,6 @@ class TranscriptService:
             retain_file_state=retain_state,
             resolve_file_state=resolve_state,
         )
-        # A category can change many turns after the original system prompt was
-        # built. After compaction, refresh only its Working environment from
-        # authoritative runtime state so a lossy summary cannot freeze an old
-        # mount or invent capability availability.
         if chat_id and compacted is not messages and compacted:
             current_environment = self.host.require_runtime().catalog.runtime_prompt(
                 chat_id, "", allow_auto_mount=False,

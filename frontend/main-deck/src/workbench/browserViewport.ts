@@ -2,7 +2,6 @@ export type ViewportSize = Readonly<{width: number; height: number}>;
 export const DEFAULT_BROWSER_VIEWPORT: ViewportSize = {width: 800, height: 480};
 export const browserWindowSize = (size: ViewportSize) => ({width: size.width + 32, height: size.height + 160});
 
-/** Occluded native windows may suspend animation frames despite valid layout. */
 export function nextBrowserLayoutFrame(owner: Window): Promise<void> {
   return new Promise(resolve => {
     let frame = 0;
@@ -12,7 +11,6 @@ export function nextBrowserLayoutFrame(owner: Window): Promise<void> {
   });
 }
 
-/** A deliberate mobile size is valid; an automatic narrow dock is not. */
 export function parseBrowserViewport(value: Record<string, unknown>): ViewportSize | null {
   if (value.mode === "auto") return null;
   const {width, height} = value;
@@ -34,11 +32,7 @@ export function applyBrowserViewport(guest: HTMLElement, requested?: ViewportSiz
   const host = guest.parentElement;
   const surface = host?.parentElement;
   if (!host || !surface) return;
-  // Hidden retained tabs have no layout. Keep their last real viewport rather
-  // than treating a zero-size wrapper as a new automatic-size request.
   if (!requested && (!surface.clientWidth || !surface.clientHeight)) return;
-  // Automatic geometry follows the native document's CSS layout immediately,
-  // even while its owning React renderer is busy in another window.
   const width=requested ? `${requested.width}px` : "clamp(800px, 100%, 3840px)";
   const height=requested ? `${requested.height}px` : "clamp(480px, 100%, 2160px)";
   if(host.style.width!==width)host.style.width=width;

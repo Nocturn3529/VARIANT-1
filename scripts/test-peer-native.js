@@ -2,7 +2,7 @@
 // Real renderer with a local peer protocol fixture; no external harness or model is launched.
 const fs=require("node:fs"),path=require("node:path"),os=require("node:os"),{spawn}=require("node:child_process");
 const root=path.resolve(__dirname,".."),temp=fs.mkdtempSync(path.join(os.tmpdir(),"variant1-peer-ui-"));
-const out=process.env.VARIANT1_PEER_TEST_ARTIFACTS || path.join(root,"artifacts/frontend-terminal-peer-2026-09-14");fs.mkdirSync(out,{recursive:true});
+const out = require('./native-test-artifacts')('peer', process.env.VARIANT1_PEER_TEST_ARTIFACTS || undefined);
 fs.writeFileSync(path.join(temp,"preload.cjs"),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{getBackendInfo:()=>ipcRenderer.invoke('fixture:backend')});`);
 fs.writeFileSync(path.join(temp,"main.cjs"),`
 const {app,BrowserWindow,ipcMain,protocol}=require('electron');

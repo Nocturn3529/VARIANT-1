@@ -328,7 +328,7 @@ class LocalModelLibrary:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         job = self.jobs[job_id]
-        if job['status'] not in _TERMINAL:  # cancelled before the coroutine's first instruction
+        if job['status'] not in _TERMINAL:
             job.update(status='cancelled', phase='cancelled', error='Download cancelled.')
             self._save()
         return job['status'] == 'cancelled'

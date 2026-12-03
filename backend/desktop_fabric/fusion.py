@@ -160,8 +160,6 @@ def fuse_elements(
         candidates.sort(reverse=True)
         best_score, best_index = candidates[0]
         if len(candidates) > 1 and abs(best_score - candidates[1][0]) < 0.05:
-            # Ambiguous fusion is safer as an explicit visual node than as
-            # incorrect semantic evidence on one of two UIA nodes.
             unmatched.append(extra)
             continue
         base = semantic[best_index]

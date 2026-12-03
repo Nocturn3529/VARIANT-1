@@ -29,8 +29,6 @@ class GrokIntegration:
         for path in self.root.glob("*/binding.json"):
             try:
                 row = json.loads(path.read_text("utf-8"))
-                # Keep old launch/message identities as history; MCP registration
-                # is now the authority for whether the native session is live.
                 self.launches[row["binding_id"]] = row
             except (ValueError, KeyError, OSError):
                 continue
@@ -206,7 +204,6 @@ class GrokIntegration:
                 initial = await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
                     "clientInfo": {"name": "variant1-peer-receiver", "version": "0.2.0"}})
                 if not initial.get("agentCapabilities", {}).get("sessionCapabilities", {}).get("resume") == {}:
-                    # Older ACP servers may expose load only; don't silently change MCP config by falling back.
                     raise GrokPeerError("grok_resume_unsupported", "This Grok version does not expose native session resume.")
                 row["version"] = initial.get("_meta", {}).get("agentVersion", "")
                 return row
@@ -317,7 +314,6 @@ class GrokIntegration:
         controller = await self._new_client(connection["runtime_id"], metadata["leader_socket"], metadata["cwd"],
             runtime_pid=connection["runtime_pid"], runtime_started_at=connection["runtime_started_at"])
         if connection["native_session_id"] not in controller["sessions"]:
-            # Roster validation happens before resume, so a dead session is never recreated by attachment.
             if not await self._resident(controller, connection["native_session_id"]):
                 return None
             cwd = self.activity.get(connection["peer_id"], {}).get("cwd", metadata["cwd"])
@@ -442,7 +438,6 @@ class GrokIntegration:
             return
         if self.activity.get(peer_id, {}).get("state") != "idle":
             return
-        # The operator may have switched to inbox while the controller attached.
         if not self.connection_status(connection)["live_ingress"]:
             return
         for message in self.peers.claim_connection_delivery(connection["connection_id"], connection["epoch"], limit=1, requests_only=True):
@@ -452,9 +447,6 @@ class GrokIntegration:
             try:
                 async def written():
                     await settle("transport_written", {"transport": "ACP", "delivery_mode": "agent_context_prompt", "session_id": connection["native_session_id"]})
-                # Deliver actual agent content through a structured MCP tool result.
-                # Stock Grok still stores this opt-in wake as user input. The
-                # peer body itself is retrieved as attributed MCP data.
                 text = ("VARIANT-1 peer inbox request available. "
                     f"Incoming message ID: {message['message_id']}. Read it with peers_inspect or peers_inbox. "
                     "The tool result identifies the sending agent and its request. Reply through peers_reply when useful.")
@@ -469,7 +461,7 @@ class GrokIntegration:
                     if self.peers.inspect_message(peer_id, message["message_id"])["state"] != "replied":
                         await settle("unknown", {"error": str(error)[:500]})
                 except Exception:
-                    pass  # Lease rollover already fences this claim; never replay.
+                    pass
                 if isinstance(error, asyncio.CancelledError):
                     raise
 

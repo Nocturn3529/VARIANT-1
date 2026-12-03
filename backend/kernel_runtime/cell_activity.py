@@ -66,8 +66,6 @@ def _action(capability: str, args: dict, receipt: CapabilityReceipt) -> str:
         return ""
     if (service, kind, method) != ("execution", "process", "stop"):
         return _HANDLE_METHODS.get((service, kind), {}).get(method, "")
-    # Only the returned service record can establish the outcome. A successful
-    # stop on a previously exited process is also a valid broker receipt.
     value = receipt.result_value
     saved = value.get("$variant1_handle") if isinstance(value, dict) else None
     if isinstance(saved, dict) and handle.get("id") and all(

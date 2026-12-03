@@ -46,9 +46,6 @@ def _runtime(host: Any) -> Any:
 
 
 def _request_key(context: InvocationContext, args: Mapping[str, Any]) -> str:
-    # Durable replay is opt-in. A single admitted IPython cell can issue many
-    # distinct browser commands under one outer tool-call identity, so using
-    # that outer ID as every command's key would create false conflicts.
     return str(
         args.get("idempotency_key")
         or context.idempotency_key
@@ -181,7 +178,6 @@ def _bound_blob(host: Any, context: InvocationContext, value: Mapping[str, Any])
     try:
         return blob_handle_envelope(host, context, ref, metadata=dict(value))
     except Exception as exc:
-        # Export convenience cannot turn a completed browser effect into a failure.
         return {**value, "export_error": (str(exc) or type(exc).__name__)[:300]}
 
 
@@ -228,8 +224,6 @@ def _deliver_image_artifact(
             producer=producer,
         )
     except Exception:
-        # The durable artifact remains in the browser result. Image projection
-        # must never turn a successful browser operation into a failed one.
         return None
     return row
 
@@ -290,9 +284,6 @@ def _observation_result(
     )
     element_refs = [item.ref_for(observation) for item in observation.elements]
     snapshot = observation.to_dict()
-    # Retain an explicit full-data reference alongside the compact display.
-    # Handles remain fully available in Python; the wire codec shares their
-    # repeated descriptors instead of clipping the collection.
     data_ref = None
     data_ref_error = ''
     try:
@@ -300,8 +291,6 @@ def _observation_result(
             snapshot, kind='browser_observation', scope=_scope(context).chat_id or observation.session_id,
         )
     except Exception as exc:
-        # The complete observation still crosses the bridge as a Python value.
-        # Artifact publication must not hide a successful operation.
         data_ref_error = (str(exc) or type(exc).__name__)[:300]
     html = ""
     html_truncated = False
@@ -312,8 +301,6 @@ def _observation_result(
             html_truncated = len(raw_html) > 64 * 1024
             html = raw_html[: 64 * 1024].decode("utf-8", errors="replace")
         except Exception:
-            # The durable artifact reference remains available in ``snapshot``.
-            # A projection convenience must never make observation itself fail.
             html = ""
     screenshot_ref = str(observation.screenshot_artifact_ref or "")
     if screenshot_ref:
@@ -327,8 +314,6 @@ def _observation_result(
     return {
         "schema": "variant1.browser-observation-result.v1",
         **_surface(session),
-        # A read has an observation identity, but does not invent an action.
-        # Navigation attaches its real operation ID after this projection.
         "operation_id": document.get("operation_id"),
         **({"document_state": document["state"], "message": document.get("message", ""),
             "observation_status": document.get("observation_status"),
@@ -416,8 +401,6 @@ async def _handle_router(
 
     if kind == "session":
         session = _session(runtime, context, identity.get("id"))
-        # Session identity is generation-fenced. Its mutable revision is
-        # resolved to the latest record so callers never need refresh ceremony.
         _require_current_handle(identity, session)
         if method == "pages":
             session = await runtime.reconcile_current_page(
@@ -510,9 +493,6 @@ async def _handle_router(
     if kind == "page":
         target = runtime.store.get_target(str(identity.get("id") or ""))
         session = _session(runtime, context, target.session_id)
-        # A page handle is durable tab identity, not an observation snapshot.
-        # Resolve its latest target revision transparently; session-generation
-        # changes and element document epochs remain the stale fences.
         _require_current_handle(identity, session)
         page = _page_ref(session, target)
         if method == "observe":

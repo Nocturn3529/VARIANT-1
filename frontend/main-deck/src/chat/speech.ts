@@ -1,6 +1,3 @@
-/**
- * Reply TTS: on-demand Play and auto-speak after turns.
- */
 import type {SpeakMessage, TtsPreviewMessage} from "../protocol";
 import type {ChatMessage, SpeechPhase} from "./types";
 import {
@@ -18,7 +15,6 @@ import {
 let speechRequestSeq = 0;
 let speechPendingId = "";
 
-/** Transcript insertions must not move the playing indicator to another reply. */
 export function speechKeyFor(message: ChatMessage, _index: number): string {
   if (message.localId) return `local:${message.localId}`;
   const ts = Number(message.ts) || 0;
@@ -37,7 +33,6 @@ function setSpeechIdle() {
   patchChatState({speechKey: null, speechPhase: "idle" as SpeechPhase});
 }
 
-/** Stop any in-flight or playing reply audio. */
 export function stopSpeech() {
   speechRequestSeq += 1;
   const pending = speechPendingId;
@@ -66,10 +61,6 @@ function playSpeechData(audioB64: string, mime: string, key: string | null) {
   });
 }
 
-/**
- * On-demand speak for one assistant reply via ``tts:preview`` (purpose=chat).
- * Clicking Play on the same bubble while loading/playing stops it.
- */
 export function toggleSpeakReply(text: string, key: string): boolean {
   const body = String(text || "").trim();
   if (!body || body === "…") {

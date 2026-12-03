@@ -50,8 +50,6 @@ class OutputLimits:
 
 @dataclass
 class CellOutput:
-    # ``chunks`` is the small live/model projection. ``events`` is the durable
-    # typed evidence used for notebook reconstruction.
     chunks: list[dict[str, Any]] = field(default_factory=list)
     events: list[dict[str, Any]] = field(default_factory=list)
     artifacts: list[dict[str, Any]] = field(default_factory=list)
@@ -71,7 +69,6 @@ class CellOutput:
     error_value: str = ""
     traceback: list[str] = field(default_factory=list)
     namespace_delta: dict[str, Any] = field(default_factory=dict)
-    # Private host cache; deliberately absent from evidence()/public output.
     namespace_inventory: list[str] | None = field(default=None, repr=False)
     namespace_inventory_omitted: int = field(default=0, repr=False)
     terminate_requested: bool = False
@@ -354,8 +351,6 @@ class CellOutputCollector:
         if len(events) < cap:
             return index
         self._output.evidence_dropped_events += 1
-        # The newest clear still governs replay if the middle of the cell was
-        # omitted. Give it a slot ahead of text that the clear would hide.
         victim = cap - self._tail_events if cap > 1 else 0
         if cap and event["type"] == "clear_output" and index >= victim:
             victim = min(victim, index - 1)
@@ -431,8 +426,6 @@ class CellOutputCollector:
             self._retain_projection_tail(chunk, tail, split=bool(head))
 
     def _retain_projection_tail(self, chunk: dict[str, Any], raw: bytes, *, split: bool) -> None:
-        # A display update has one semantic row. Keep its first part if it
-        # already fit in the head instead of applying two updates for one event.
         if split and chunk.get("display_id"):
             return
         index = bisect_right(self._tail, chunk["sequence"], key=lambda row: row["sequence"])
@@ -511,7 +504,6 @@ class CellOutputCollector:
             self._output.artifact_errors.append(type(exc).__name__)
             self._output.evidence_dropped_bytes += len(raw)
             self._output.evidence_dropped_bodies += 1
-            # Keep legacy projection-loss counters useful to existing callers.
             self._artifact_lost_bytes += len(raw)
             self._artifact_lost_events += 1
             return {

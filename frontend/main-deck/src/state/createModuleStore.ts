@@ -1,9 +1,3 @@
-/**
- * Shared store kit for Main Deck destination/settings modules.
- *
- * Replaces copy-pasted context / listeners / emit / useSyncExternalStore
- * boilerplate. Domain stores keep their own state shape and ingest logic.
- */
 import { useSyncExternalStore } from "react";
 import type { RuntimeContext } from "../types";
 
@@ -22,13 +16,11 @@ export type ModuleStoreApi<S> = ExternalStoreApi<S> & {
   getContext: () => RuntimeContext | null;
   setContext: (ctx: RuntimeContext | null) => void;
   setConnected: (connected: boolean) => void;
-  /** Send a WS command when a runtime context is bound. */
   send: (command: { type: string; [key: string]: unknown }) => boolean;
 };
 
 export type CreateModuleStoreOptions<S> = {
   initialState: S;
-  /** How to mark connection on the state object (default: `connected` boolean). */
   applyConnection?: (state: S, connected: boolean) => S;
 };
 

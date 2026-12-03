@@ -157,8 +157,6 @@ def main_loop_init_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         ports = live.loop_ports
         loop = dict(((state.get("main") or {}).get("loop") or {}))
         messages = list(state.get("messages") or [])
-        # A resumed model-step checkpoint must execute its saved call batch
-        # before any steering/user message is appended to the transcript.
         delivered = (
             None
             if loop.get("route") in {"tools", "finalize"}
@@ -208,9 +206,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
 
         pending_image = live.pending_image
         live.pending_image = None
-        # Chat-completions-style calls are stateless: retain every current-user
-        # image across every model/tool step in the live runtime. A screenshot
-        # emitted by a tool is added causally for the next request only.
         img_this = list(runtime.images or [])
         if isinstance(pending_image, list):
             img_this.extend(pending_image)
@@ -251,7 +246,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             await ports.emit("task:step", **task_progress_emit_fields(step=loop["step"]))
         notes = ports.drain_notes() if ports.drain_notes is not None else []
         if notes:
-            # Model-only context, such as a chat goal reaching its budget.
             text = "\n\n".join(str(note) for note in notes)
             messages.append({"role": "user", "content": text, HOST_CONTEXT_PREFIX_KEY: len(text)})
 
@@ -276,7 +270,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             error = f"{type(exc).__name__}: {exc}"
             failure_context = current_run_context()
             if failure_context is not None:
-                # A chat goal stops as usage-limited, not blocked, on a quota error.
                 from model_runtime.provider_recovery import classify_provider_error
                 failure_context.metadata["_provider_failure_kind"] = classify_provider_error(exc).kind
             failure_label = (
@@ -442,9 +435,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
                     "terminal_reason": "model_output_limit",
                 })
         else:
-            # A text-only assistant turn is complete. Steering can now redirect
-            # the next model turn; follow-ups are eligible because the loop
-            # would otherwise finish.
             delivered = drain_active_input(ports, allow_follow_up=True)
             if delivered is not None:
                 ports.record_active_input(delivered, accumulated_reply)
@@ -497,9 +487,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         await wait_for_pause_boundary(ports)
         input_state = dict(state.get("input") or {})
         messages = list(state.get("messages") or [])
-        # A ticket may arrive while this model boundary is paused. Poll here
-        # before inference, but do not combine it with a ticket already prepared
-        # by the previous node: one queued input owns each next model turn.
         if not input_state.get("pending_model_ticket_id") and not ports.should_stop():
             delivered = drain_active_input(ports, allow_follow_up=False)
             if delivered is not None:
@@ -510,8 +497,6 @@ def main_model_step_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         input_state.pop("pending_model_ticket_id", None)
         state = {**state, "messages": messages, "input": input_state}
         output = await _node(state)
-        # _node may have prepared a different ticket after the response; retain
-        # that new pending marker rather than clearing it with the consumed one.
         output.setdefault("input", input_state)
         return output
 
@@ -611,9 +596,6 @@ def main_finalize_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             else "completed"
         )
         if config.source == "chat":
-            # The graph has produced its exact terminal answer, but the chat
-            # transcript is a separate durable owner. Keep the native head
-            # resumable until the outer finalizer acknowledges that append.
             output["snapshot_terminal_status"] = status
             output["transcript_committed"] = False
             status = "awaiting_transcript"
@@ -1027,11 +1009,6 @@ def headless_worker_tool_node(config: AgentRunConfig, runtime: HeadlessWorkerRun
                 "schema_specs": visible_specs,
             })
         except Exception:
-            # Do not commit a provider-invalid assistant tool-call tail as a
-            # finalized worker.  The preceding model-step boundary remains the
-            # durable head, so an exact resume re-enters the tool node and the
-            # capability broker can replay or reconcile every possibly
-            # dispatched effect by its original call id.
             raise
 
         route = "finalize" if cancelled or terminates else "model_step"

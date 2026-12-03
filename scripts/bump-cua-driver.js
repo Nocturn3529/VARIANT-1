@@ -1,13 +1,5 @@
 'use strict';
 
-/**
- * Pin the newest upstream cua-driver release in scripts/install-cua-driver.js.
- *
- * Usage: node scripts/bump-cua-driver.js [version]
- * Without a version, the newest cua-driver-rs-v* release of trycua/cua is used.
- * Digests come from GitHub's published asset digests (needs the gh CLI and a
- * token). Prints key=value lines (version, changed) for GitHub Actions.
- */
 const fs = require('fs');
 const path = require('path');
 const {execFileSync} = require('child_process');
@@ -20,7 +12,6 @@ const PLATFORM_ASSETS = {
   'win32-arm64': 'windows-arm64-binary.zip',
   'linux-x64': 'linux-x86_64-binary.tar.gz',
   'linux-arm64': 'linux-arm64-binary.tar.gz',
-  // macOS ships the signed CuaDriver.app, which only this archive carries.
   'darwin-x64': 'darwin-universal.tar.gz',
   'darwin-arm64': 'darwin-universal.tar.gz',
 };
@@ -86,7 +77,6 @@ function main() {
   const requested = process.argv[2] || '';
   const version = requested || newestVersion();
   if (!semver(version)) throw new Error(`not a release version: ${version}`);
-  // Only an explicit version may pin an older release.
   if (version === current || (!requested && !newer(semver(version), semver(current)))) {
     console.log(`version=${version}`);
     console.log('changed=false');

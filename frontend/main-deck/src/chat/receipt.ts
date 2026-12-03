@@ -1,7 +1,3 @@
-/**
- * Turn receipt projection. A quick client snapshot keeps the completed bubble
- * useful at done; run:settled later replaces it with the backend aggregate.
- */
 import {getContextForSession} from "../sessionContextStore";
 import {getChatState} from "./stateCore";
 import type {ChatTurnReceipt} from "./types";
@@ -43,9 +39,6 @@ export function snapshotTurnReceipt(): ChatTurnReceipt | undefined {
     provider: context.provider || "",
     route: context.route || "",
     durationMs: Math.max(0, Date.now() - snapshot.startedAt),
-    // Session context reports the input used by the current model request, not
-    // a cumulative meter. Subtracting the previous request made equal-sized
-    // prompts display as zero and shrinking prompts disappear entirely.
     promptTokens: context.status === "ready" ? context.usedTokens : null,
     cachedInputTokens: cached > 0 ? cached : null,
     toolCount: snapshot.tools.length,

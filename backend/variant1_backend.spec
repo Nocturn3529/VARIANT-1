@@ -37,9 +37,7 @@ datas += [("model_runtime/hermes_auth_worker.py", "model_runtime")]
 binaries = []
 hiddenimports = []
 
-# Offline speech engines are user-provided services, not frozen payloads.
 
-# Domain packages register implementations dynamically.
 hiddenimports += collect_submodules("work_fabric")
 hiddenimports += collect_submodules("chat_sessions")
 hiddenimports += collect_submodules("execution_hosts")
@@ -61,7 +59,6 @@ hiddenimports += [
     "uvicorn.protocols.websockets.auto", "uvicorn.lifespan.on",
 ]
 
-# Our own sibling modules (imported by name from server.py).
 hiddenimports += [
     "paths", "llm_router", "security.secretstore",
     "model_runtime.vision", "speech.local_stt",
@@ -97,13 +94,11 @@ a = Analysis(
     excludes=[
         "tkinter", "torch", "kokoro",
         "kokoro_onnx", "phonemizer", "espeakng_loader", "onnxruntime",
-        "neutts", "kittentts", "piper", "soundfile",  # optional user-owned speech engines
-        # Model-authored Python and portable codecs live only in Variant1Kernel.
+        "neutts", "kittentts", "piper", "soundfile",
         "IPython", "ipykernel", "jupyter_client", "jupyter_core", "zmq",
         "traitlets", "tornado", "comm", "debugpy", "jedi", "parso",
         "prompt_toolkit", "matplotlib_inline", "nest_asyncio",
         "duckdb", "matplotlib", "pandas", "plotly", "pyarrow", "safetensors", "scipy",
-        # Dependency hooks must never freeze their own validation suites.
         "pytest", "_pytest", "hypothesis",
     ],
     noarchive=False,
@@ -121,10 +116,6 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # A windowed PyInstaller process sets sys.stdout/sys.stderr to None on
-    # Windows. Uvicorn configures its formatter against stdout during startup,
-    # so a windowed build fails before it can publish the port-file handshake.
-    # Electron already supplies windowsHide=true and piped streams.
     console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -133,11 +124,6 @@ exe = EXE(
     entitlements_file=None,
 )
 
-# ---- Variant1Kernel analysis ----
-# (scripts/test-packaged-files.js checks each analysis on its side of this line.)
-# Variant1Kernel: the persistent CPython/ASTB worker. Host services remain in
-# Variant1Backend; this executable owns only the REPL, ASTB proxies, mutation
-# candidate dispatch, and portable analytical codecs.
 kernel_datas = []
 kernel_hiddenimports = [
     "kernel_runtime.repl_protocol",
@@ -164,8 +150,6 @@ kernel_hiddenimports = [
     "safetensors.numpy",
 ]
 
-# Runtime-profile validation and portable codecs query exact installed
-# distribution identities inside the frozen worker.
 for distribution in (
     "psutil",
     "duckdb",
@@ -200,8 +184,6 @@ kernel = Analysis(
     noarchive=False,
 )
 
-# The upstream Arrow hook copies regression datasets despite excluding Python
-# test modules. They are not runtime codecs or headers.
 kernel.datas = [row for row in kernel.datas if not row[0].replace("\\", "/").startswith("pyarrow/tests/")]
 
 kernel_pyz = PYZ(kernel.pure)
@@ -216,8 +198,6 @@ kernel_exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # The host launches with CREATE_NO_WINDOW and captures JSONL/stdout/stderr
-    # through private pipes. A console build keeps those handles usable.
     console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -226,9 +206,6 @@ kernel_exe = EXE(
     entitlements_file=None,
 )
 
-# Compile-time files ship with some wheels (Arrow headers and import
-# libraries, numpy headers, Cython sources) but nothing loads them at runtime.
-# License texts under *.dist-info stay.
 _BUILD_ONLY_SUFFIXES = (".lib", ".h", ".hpp", ".pyx", ".pxd", ".cmake")
 
 
@@ -244,8 +221,6 @@ def _runtime_only(toc):
     return kept
 
 
-# One folder, one _internal: COLLECT keeps a single copy of every native
-# library and data file the two analyses share.
 coll = COLLECT(
     exe,
     _runtime_only(a.binaries),

@@ -22,15 +22,12 @@ from host_runtime import ChatSessionRuntime, ExtensionRuntime, HostRuntime
 class AppHost:
     """Process-wide stable services and the installed runtime graph."""
 
-    # Core inference / tools
     router: Optional[RouterPort] = None
     tools_cfg: Any = None
 
-    # Stores
     automations: Any = None
     messaging_credentials: Any = None
 
-    # Sidecars / services
     hub: Optional[ActivityHubPort] = None
     voice: Any = None
     gateway: Any = None
@@ -49,9 +46,6 @@ class AppHost:
     background_tasks: Any = None
     desktop_action_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     secretstore: Any = None
-    # Bootstrap-only construction values. They are deliberately private and
-    # cleared immediately after the one complete HostRuntime is installed.
-    # Live code must use require_runtime(); these are not alternate authorities.
     _pending_registry: Optional[ToolRegistryPort] = None
     _pending_sessions: Optional[ChatSessionRuntime] = None
     _pending_extensions: Optional[ExtensionRuntime] = None
@@ -65,7 +59,6 @@ class AppHost:
     _local_model_switch_generation: int = 0
     _local_model_switch_target: str = ""
 
-    # Paths / constants
     data_dir: str = ""
     config_dir: str = ""
     app_root: str = ""
@@ -160,9 +153,6 @@ class AppHost:
 
 
 
-    # ------------------------------------------------------------------
-    # Ports factories — public composition API.
-    # ------------------------------------------------------------------
 
     def child_worker_ports(self):
         import host_ports

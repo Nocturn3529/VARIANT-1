@@ -20,7 +20,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import server
 from host_runtime_testkit import patch_host_runtime
 
 from agent_engine.errors import DurableCheckpointUnavailable
@@ -50,7 +49,7 @@ def _commit_snapshot(store, thread_id, state):
 # ---------------------------------------------------------------------------
 
 
-def test_prior_incomplete_automation_run_finds_a_dangling_running_snapshot(tmp_path, monkeypatch):
+def test_prior_incomplete_automation_run_finds_a_dangling_running_snapshot(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
     store = SQLiteRunSnapshotStore(str(db_path))
@@ -67,7 +66,7 @@ def test_prior_incomplete_automation_run_finds_a_dangling_running_snapshot(tmp_p
     assert prior["status"] == "running"
 
 
-def test_prior_incomplete_automation_run_ignores_a_completed_snapshot(tmp_path, monkeypatch):
+def test_prior_incomplete_automation_run_ignores_a_completed_snapshot(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
     store = SQLiteRunSnapshotStore(str(db_path))
@@ -81,7 +80,7 @@ def test_prior_incomplete_automation_run_ignores_a_completed_snapshot(tmp_path, 
         "automation:auto-1") is None
 
 
-def test_prior_incomplete_automation_run_returns_none_for_unknown_thread(tmp_path, monkeypatch):
+def test_prior_incomplete_automation_run_returns_none_for_unknown_thread(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
 
@@ -89,12 +88,12 @@ def test_prior_incomplete_automation_run_returns_none_for_unknown_thread(tmp_pat
         "automation:never-run") is None
 
 
-def test_prior_incomplete_automation_run_returns_none_for_empty_thread_id():
+def test_prior_incomplete_automation_run_returns_none_for_empty_thread_id(server):
     assert server.APP.require_runtime().workflows.prior_incomplete_automation_run("") is None
     assert server.APP.require_runtime().workflows.prior_incomplete_automation_run(None) is None
 
 
-def test_prior_incomplete_automation_run_fails_closed_on_backend_failures(monkeypatch):
+def test_prior_incomplete_automation_run_fails_closed_on_backend_failures(server, monkeypatch):
     def _boom(*a, **kw):
         raise RuntimeError("disk full")
 
@@ -129,7 +128,7 @@ def _mock_router():
     return router
 
 
-async def _run_automation_with_mocks(task, *, prior_run, run_result=None, run_side_effect=None):
+async def _run_automation_with_mocks(server, task, *, prior_run, run_result=None, run_side_effect=None):
     captured_calls: list = []
 
     async def fake_run(**kwargs):
@@ -165,7 +164,7 @@ async def _run_automation_with_mocks(task, *, prior_run, run_result=None, run_si
 
 
 @pytest.mark.asyncio
-async def test_logs_interrupted_history_entry_for_a_crashed_prior_run():
+async def test_logs_interrupted_history_entry_for_a_crashed_prior_run(server):
     task = _task()
     prior_run = {
         "run_id": "run_old",
@@ -176,7 +175,7 @@ async def test_logs_interrupted_history_entry_for_a_crashed_prior_run():
         "task": {},
     }
 
-    calls = await _run_automation_with_mocks(task, prior_run=prior_run)
+    calls = await _run_automation_with_mocks(server, task, prior_run=prior_run)
 
     rows = server.APP.automation_history.list(automation_id="auto-1", limit=10)
     interrupted = [r for r in rows if r["status"] == "interrupted"]
@@ -191,7 +190,7 @@ async def test_logs_interrupted_history_entry_for_a_crashed_prior_run():
 
 
 @pytest.mark.asyncio
-async def test_resume_snap_notes_the_interruption_in_its_refreshed_system_prompt():
+async def test_resume_snap_notes_the_interruption_in_its_refreshed_system_prompt(server):
     # The note lives in resume_snap's messages (what headless_worker_prepare_node
     # actually uses when is_resume=True), not the fresh `messages` param -- that
     # fresh copy only serves as a fallback for a non-resumed run.
@@ -205,7 +204,7 @@ async def test_resume_snap_notes_the_interruption_in_its_refreshed_system_prompt
         "task": {},
     }
 
-    calls = await _run_automation_with_mocks(task, prior_run=prior_run)
+    calls = await _run_automation_with_mocks(server, task, prior_run=prior_run)
 
     assert calls[0]["is_resume"] is True
     resume_messages = calls[0]["resume_snap"]["messages"]
@@ -215,7 +214,7 @@ async def test_resume_snap_notes_the_interruption_in_its_refreshed_system_prompt
 
 
 @pytest.mark.asyncio
-async def test_resume_snap_preserves_the_prior_runs_actual_conversation_and_step_count():
+async def test_resume_snap_preserves_the_prior_runs_actual_conversation_and_step_count(server):
     # A crash between headless_worker_step_node and headless_worker_tool_node
     # (now real thanks to the node split) leaves a checkpoint with genuine
     # tool-call history, not just the empty init state. That history must
@@ -238,7 +237,7 @@ async def test_resume_snap_preserves_the_prior_runs_actual_conversation_and_step
         ],
     }
 
-    calls = await _run_automation_with_mocks(task, prior_run=prior_run)
+    calls = await _run_automation_with_mocks(server, task, prior_run=prior_run)
 
     resume_snap = calls[0]["resume_snap"]
     assert resume_snap["step"] == 2
@@ -253,10 +252,10 @@ async def test_resume_snap_preserves_the_prior_runs_actual_conversation_and_step
 
 
 @pytest.mark.asyncio
-async def test_no_interrupted_entry_or_note_when_prior_run_is_absent():
+async def test_no_interrupted_entry_or_note_when_prior_run_is_absent(server):
     task = _task()
 
-    calls = await _run_automation_with_mocks(task, prior_run=None)
+    calls = await _run_automation_with_mocks(server, task, prior_run=None)
 
     rows = server.APP.automation_history.list(automation_id="auto-1", limit=10)
     assert not [r for r in rows if r["status"] == "interrupted"]
@@ -267,7 +266,7 @@ async def test_no_interrupted_entry_or_note_when_prior_run_is_absent():
 
 
 @pytest.mark.asyncio
-async def test_skips_interruption_check_when_automation_is_not_durable():
+async def test_skips_interruption_check_when_automation_is_not_durable(server):
     task = _task(durable_checkpoints=False)
 
     async def fake_run(**kwargs):

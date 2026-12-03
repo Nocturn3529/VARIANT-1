@@ -1,7 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from "react";
 import {createPortal} from "react-dom";
 
-/** One viewport-bounded surface for composer menus in narrow workspaces. */
 export function AnchoredPopover({anchor, children, className, id, label, onClose, width = 340, focusSelector}: {
   anchor: RefObject<HTMLButtonElement | null>;
   children: ReactNode;

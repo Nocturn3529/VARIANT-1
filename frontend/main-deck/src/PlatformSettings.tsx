@@ -1,4 +1,3 @@
-/** Provider, endpoint, and messaging settings surfaces. */
 import {
   CustomEndpointsPanel,
   ProviderAccounts,

@@ -77,7 +77,6 @@ def build_tool_surface(
         attachment_root=os.path.join(data_dir, "attachments", "messaging"),
     )
 
-    # The model-facing computer tool; Desktop Fabric binds to this surface.
     desktop_surface.register(registry)
     return ToolSurface(
         registry=registry,

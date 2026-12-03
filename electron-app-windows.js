@@ -1,8 +1,5 @@
 'use strict';
 
-/**
- * Main Deck + Live Logs pop-out BrowserWindow factories for Electron main.
- */
 
 const path = require('path');
 const { BrowserWindow } = require('electron');

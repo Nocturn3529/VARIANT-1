@@ -52,8 +52,6 @@ class TaskLoopCorePorts:
     drain_follow_up: Callable[[], Optional[dict]]
     record_active_input: Callable[[dict, Optional[str]], None]
     wait_if_paused: Optional[Callable[[], Awaitable[None]]] = None
-    # Host notes for the running turn (a chat goal's budget or objective change),
-    # added before the next model call.
     drain_notes: Optional[Callable[[], list]] = None
 
 
@@ -136,10 +134,5 @@ class TaskTurnResult:
     run: Optional[dict]
     img_token: Any
     task: Optional[Task]
-    # Stable across a crash/resume of the same native run. Transcript storage
-    # uses this identity to make its final append idempotent.
     transcript_id: str = ""
-    # Interactive chat snapshots remain resumable until the outer transcript
-    # store proves the visible exchange durable. The runner installs this
-    # acknowledgement callback; non-checkpointed/test turns leave it unset.
     commit_transcript_terminal: Optional[Callable[[], Awaitable[dict | None]]] = None

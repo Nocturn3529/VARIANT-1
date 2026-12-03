@@ -3,23 +3,13 @@ import {parsePeerActivity,type PeerActivity} from "./peerActivity";
 import {parseGoalMessage,type GoalMessage,type GoalUpdatedMessage} from "./goals";
 import {parseWorkEvent,type WorkEvent} from "./children";
 import {parseChildrenMessage,parseChildrenChanged,type ChildrenMessage,type ChildrenChangedMessage} from "./children";
-/**
- * High-churn Chat inbound events — shaped at the DeckRuntime edge.
- *
- * Python remains protocol authority; these types document the fields Chat
- * actually reads so stores stop re-parsing `Record<string, unknown>`.
- * Rare/settings messages stay on the loose `WsMessage` envelope.
- */
 
-/** Minimal inbound envelope (compatible with protocol.WsMessage). */
 export type RawWsEnvelope = {
   type: string;
   [key: string]: unknown;
 };
 
-// ── Shared routing ──────────────────────────────────────────────────────────
 
-/** Stream isolation fields shared by start/token/done/activity/error. */
 export type StreamRouting = {
   ticket_id?: string;
   request_id?: string;
@@ -43,7 +33,6 @@ export type ChatPauseStateMessage = Readonly<{
   error?: string;
 }>;
 
-// ── Discriminated inbound messages (chat family) ────────────────────────────
 
 export type OrphanedTaskPayload = Readonly<Record<string, unknown>>;
 export type ChatHelloMessage = Readonly<{
@@ -58,7 +47,6 @@ export type ChatOrphanedTaskMessage = Readonly<{
 export type ChatConfigMessage = Readonly<{type: "config"} & StreamRouting>;
 export type ChatEngineMessage = Readonly<{type: "engine"} & StreamRouting>;
 
-/** Full session document; nested shape is owned by session apply. */
 export type ChatSessionPayload = Record<string, unknown>;
 export type ChatNavigationOutcome = Readonly<{
   request_id: string;
@@ -157,7 +145,6 @@ export type ChatAppendedMessage = Readonly<{
   source?: string;
   user?: unknown;
   assistant?: unknown;
-  /** Genuine ordered rows for the just-committed run, including active input. */
   messages?: readonly unknown[];
 } & StreamRouting>;
 
@@ -177,7 +164,6 @@ export type StreamStartMessage = Readonly<{
 export type StreamTokenMessage = Readonly<{
   type: "token";
   token: string;
-  /** One per model call in the run, from 1; a change starts a new text part. */
   segment?: number;
 } & StreamRouting>;
 
@@ -197,7 +183,6 @@ export type StreamThinkingMessage = Readonly<{
   segment?: number;
 } & StreamRouting>;
 
-/** Main-chat STEPS activity for tool traces and task steps. */
 export type StreamActivityMessage = Readonly<{
   peer_message?:PeerActivity;
   outer_call_id?:string;
@@ -279,11 +264,6 @@ export type TtsPreviewMessage = Readonly<{
   cancelled?: boolean;
 }>;
 
-/**
- * Fallback for types on the chat module map that we do not shape yet.
- * Uses a dedicated discriminant so it does not collapse switch narrowing
- * on the other members (`type: string` would match every case).
- */
 export type ChatUnknownMessage = Readonly<{
   type: "chat:unknown";
   originalType: string;
@@ -332,7 +312,6 @@ export type ChatWsMessage =
   | TtsPreviewMessage
   | ChatUnknownMessage;
 
-/** Stream event types that must respect client/source isolation. */
 export const CHAT_STREAM_TYPES = new Set([
   "start",
   "token",
@@ -344,7 +323,6 @@ export const CHAT_STREAM_TYPES = new Set([
   "error",
 ]);
 
-// ── Coercion helpers ────────────────────────────────────────────────────────
 
 function optStr(value: unknown): string | undefined {
   if (value == null) return undefined;
@@ -369,11 +347,6 @@ function routing(row: Record<string, unknown>): StreamRouting {
   };
 }
 
-/**
- * Shape a raw WS envelope into a Chat family message.
- * Always returns a message (loose fallback) so dispatch never drops frames.
- */
-/** The model call a token or thought belongs to, when the backend reports it. */
 function segmentOf(row: Record<string, unknown>): {segment?: number} {
   return typeof row.segment === "number" && Number.isSafeInteger(row.segment) && row.segment > 0 ? {segment: row.segment} : {};
 }
@@ -642,9 +615,6 @@ export function parseChatWsMessage(
   }
 }
 
-/**
- * Loose envelope parse for BackendClient: require a non-empty string `type`.
- */
 export function parseWsEnvelope(raw: unknown): RawWsEnvelope | null {
   if (!raw || typeof raw !== "object") return null;
   const type = (raw as Record<string, unknown>).type;

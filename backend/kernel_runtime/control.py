@@ -59,8 +59,6 @@ async def interrupt(
 async def restart(
     host: Any, chat_id: str, *, reason: str
 ) -> dict[str, Any]:
-    # The explanation is not a checkpoint-policy boundary. Internal lifecycle
-    # callers (including a cold catalog rebase) still select their own boundary.
     result = await manager(host).restart(str(chat_id), reason="operator_restart")
     return {**result, "requested_reason": str(reason or "kernel_restart")[:512]}
 

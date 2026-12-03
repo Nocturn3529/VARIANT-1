@@ -1,15 +1,15 @@
 'use strict';
 
-// Update detection and the explicit install path (electron-updates.js), with a
-// fake electron-updater: checks never download, and only a downloaded update
-// installs, after the backend has been stopped.
+// Exercise the pinned updater's packaged feed resolution with offline HTTP,
+// then the user-driven download/install lifecycle with a controllable updater.
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {EventEmitter} = require('events');
-const {createUpdateService, installModeFor, resolveFeed, CHECK_INTERVAL_MS} = require('../electron-updates');
+const {createUpdateService, installModeFor, CHECK_INTERVAL_MS} = require('../electron-updates');
 
-const root = path.join(__dirname, '..');
 const app = (packaged = true, order = []) => ({isPackaged: packaged, getVersion: () => '0.1.1-preview.3', quit: () => order.push(['quit'])});
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -49,7 +49,7 @@ function token() {
   return t;
 }
 
-function service(overrides = {}) {
+function testService(resourcesPath, overrides = {}) {
   const updater = overrides.updater || fakeUpdater();
   const states = [], order = [], graces = [];
   let clock = 1000;
@@ -57,10 +57,9 @@ function service(overrides = {}) {
   const svc = createUpdateService({
     app: overrides.app || app(true, order),
     shell: {openExternal: async url => { order.push(['open', url]); }},
-    appRoot: root,
     env: overrides.env || {},
     platform: overrides.platform || 'win32',
-    resourcesPath: '',
+    resourcesPath,
     log: () => {},
     broadcast: state => states.push(state),
     prepareInstall: overrides.prepareInstall || (async () => { order.push(['prepare']); }),
@@ -75,18 +74,92 @@ function service(overrides = {}) {
   return {svc, updater, states, order, timers, graces};
 }
 
-async function run() {
-  // The feed comes from package.json's GitHub release config; an override must be https.
-  assert.deepStrictEqual(resolveFeed({env: {}, appRoot: root}),
-    {provider: 'github', owner: 'Nocturn3529', repo: 'VARIANT-1', releaseType: 'prerelease'});
-  assert.deepStrictEqual(resolveFeed({env: {VARIANT1_UPDATE_URL: 'https://updates.test/feed'}, appRoot: root}),
-    {provider: 'generic', url: 'https://updates.test/feed'});
-  assert.strictEqual(resolveFeed({env: {VARIANT1_UPDATE_URL: 'http://updates.test/feed'}, appRoot: root}), null);
+const githubConfig = [
+  'provider: github', 'owner: Nocturn3529', 'repo: VARIANT-1',
+  'releaseType: prerelease', 'updaterCacheDirName: variant-1-updater',
+].join('\n');
+
+async function checkPackagedFeed(resourcesPath) {
+  const {NsisUpdater} = require('electron-updater');
+  const {ElectronAppAdapter} = require('electron-updater/out/ElectronAppAdapter');
+  const {HttpError} = require(require.resolve('builder-util-runtime', {
+    paths: [path.dirname(require.resolve('electron-updater'))],
+  }));
+  const packagePath = path.join(resourcesPath, 'app.asar', 'package.json');
+  const packaged = {...app(), whenReady: async () => {}, getName: () => 'VARIANT-1', getAppPath: () => path.dirname(packagePath),
+    getVersion: () => JSON.parse(fs.readFileSync(packagePath, 'utf8')).version,
+    getPath: () => path.join(resourcesPath, 'fixture-user-data')};
+  const base = 'https://github.com/Nocturn3529/VARIANT-1/releases';
+  const release = base + '/download/v0.1.1-preview.4/';
+  const installer = 'VARIANT-1-0.1.1-preview.4-x64-Setup.exe';
+  const sha512 = 'fyZeSap14gTibnSM8oj+jw/FykmYspBSP8dH9O3B1kmJr2M0NZ9iOmXXCBOILfU6/YXuzy04q1ZR1w0slOOkjQ==';
+  // The published Windows metadata for preview.4 is latest.yml. Other
+  // prerelease tags in the Atom feed must not redirect a preview install.
+  const manifest = ['version: 0.1.1-preview.4', 'files:', '  - url: ' + installer,
+    '    sha512: ' + sha512, '    size: 246002172'].join('\n');
+  const atom = '<feed xmlns="http://www.w3.org/2005/Atom">' +
+    ['0.1.2-rc.1', '0.1.1-preview.4'].map(version =>
+      '<entry><title>VARIANT-1 ' + version + '</title><link href="' + base + '/tag/v' + version + '"/></entry>'
+    ).join('') + '</feed>';
+  const configPath = path.join(resourcesPath, 'app-update.yml');
+  async function check(env, expectedUrls, expectedStatus = 'available') {
+    const updater = new NsisUpdater(null, new ElectronAppAdapter(packaged));
+    updater.logger = null;
+    updater._testOnlyOptions = {platform: 'win32'};
+    const requests = [];
+    updater.httpExecutor = {request: async options => {
+      const url = new URL(options.path, options.protocol + '//' + options.hostname);
+      const location = url.origin + url.pathname; // generic feeds may add a cache-busting query
+      requests.push(location);
+      assert.ok(expectedUrls.includes(location), 'unexpected updater request: ' + location);
+      if (location === base + '.atom') return atom;
+      if (location === release + 'preview.yml') throw new HttpError(404);
+      return manifest;
+    }};
+    let available;
+    updater.on('update-available', info => { available = info; });
+    const t = testService(resourcesPath, {app: packaged, env, updater});
+    const state = await t.svc.check();
+    assert.strictEqual(state.status, expectedStatus, state.error || state.reason);
+    assert.deepStrictEqual(requests, expectedUrls);
+    if (expectedStatus === 'available') {
+      assert.strictEqual(state.version, '0.1.1-preview.4');
+      assert.deepStrictEqual(available.files, [{url: installer, sha512, size: 246002172}]);
+      assert.strictEqual(updater.autoDownload, false);
+      assert.strictEqual(updater.allowDowngrade, false);
+    }
+  }
+  await check({}, [base + '.atom', release + 'preview.yml', release + 'latest.yml']);
+  await check({VARIANT1_UPDATE_URL: 'https://override.test/updates'}, ['https://override.test/updates/latest.yml']);
+  fs.writeFileSync(configPath, 'provider: generic\nurl: https://from-yaml.test/feed/\n');
+  await check({}, ['https://from-yaml.test/feed/latest.yml']);
+  fs.writeFileSync(configPath, 'provider: [\n');
+  await check({}, [], 'error');
+  fs.unlinkSync(configPath);
+  await check({VARIANT1_UPDATE_URL: 'https://override.test/standalone'}, ['https://override.test/standalone/latest.yml']);
+  const missing = testService(resourcesPath);
+  missing.svc.start();
+  assert.strictEqual((await missing.svc.check()).reason, 'unconfigured');
+  assert.deepStrictEqual(missing.updater.calls, []);
+  assert.strictEqual(missing.timers.length, 0);
+  fs.writeFileSync(configPath, githubConfig);
+}
+
+async function run(resourcesPath) {
+  const service = overrides => testService(resourcesPath, overrides);
+  await checkPackagedFeed(resourcesPath);
+  for (const url of ['http://updates.test/feed', 'https://', 'https://example.com/feed']) {
+    const invalid = service({env: {VARIANT1_UPDATE_URL: url}});
+    invalid.svc.start();
+    assert.strictEqual((await invalid.svc.check()).reason, 'unconfigured');
+    assert.deepStrictEqual(invalid.updater.calls, []);
+    assert.strictEqual(invalid.timers.length, 0);
+  }
 
   // Development runs never touch the network.
-  let t = service({app: app(false)});
+  let t = service({app: app(false), env: {VARIANT1_UPDATE_URL: 'https://override.test/updates'}});
   t.svc.start();
-  assert.strictEqual(t.svc.getState().status, 'unavailable');
+  assert.strictEqual((await t.svc.check()).status, 'unavailable');
   assert.strictEqual(t.svc.getState().reason, 'dev_mode');
   assert.deepStrictEqual(t.updater.calls, []);
   assert.strictEqual(t.timers.length, 0);
@@ -95,7 +168,7 @@ async function run() {
   t = service();
   t.svc.start();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepStrictEqual(t.updater.calls.map(call => call[0]), ['feed', 'check']);
+  assert.deepStrictEqual(t.updater.calls, [['check']], 'packaged provider reads app-update.yml itself');
   assert.strictEqual(t.updater.autoDownload, false);
   assert.strictEqual(t.updater.autoInstallOnAppQuit, false);
   assert.deepStrictEqual(t.timers.map(timer => timer.ms), [CHECK_INTERVAL_MS]);
@@ -218,7 +291,26 @@ async function run() {
   assert.strictEqual(mode('linux', {PATH: '/usr/bin'}, files(false, 'deb', '')), 'release-page');
   assert.strictEqual(mode('linux', {PATH: '/usr/bin'}, files(false, '', 'pkexec')), 'release-page');
 
-  console.log('electron updates: start + 24 h checks, button-only download/cancel/install, backend stopped before install, prepare/launch failures keep the update and retry, platform install modes passed');
+  console.log('electron updates: packaged YAML provider, Windows preview-to-latest metadata fallback, HTTPS override, unavailable feeds, scheduled checks and user-driven install lifecycle passed');
 }
 
-run().catch(error => { console.error(error); process.exitCode = 1; });
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-update-test-'));
+  const resourcesPath = path.join(root, 'resources');
+  // Plain Node has no Electron resourcesPath. Exercise the real ElectronAppAdapter.
+  const previous = process.resourcesPath;
+  try {
+    process.resourcesPath = resourcesPath;
+    const asar = path.join(resourcesPath, 'app.asar');
+    fs.mkdirSync(asar, {recursive: true});
+    fs.writeFileSync(path.join(asar, 'package.json'), JSON.stringify({name: 'variant-1', version: '0.1.1-preview.3'}));
+    fs.writeFileSync(path.join(resourcesPath, 'app-update.yml'), githubConfig);
+    await run(resourcesPath);
+  } finally {
+    if (previous === undefined) delete process.resourcesPath;
+    else process.resourcesPath = previous;
+    fs.rmSync(root, {recursive: true, force: true});
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -6,7 +6,6 @@ export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: ButtonTone;
 };
 
-/** Shared control. Composer, window chrome, tabs, and list rows stay local. */
 export function Button({
   tone = "ghost",
   type = "button",

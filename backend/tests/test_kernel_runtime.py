@@ -6248,33 +6248,41 @@ def test_boot_output_buffer_keeps_the_tail_not_the_prefix():
     assert len(buffer) == _BOOT_OUTPUT_FRAMES
 
 
-def test_kernel_lease_collects_boot_output_into_a_bounded_tail():
-    """Structural check: the lease's own buffer is a tail, not a prefix.
+@pytest.mark.asyncio
+async def test_kernel_lease_collects_boot_output_into_a_bounded_tail(kernel_stack, monkeypatch):
+    import sys
 
-    The test above proves what a correctly built buffer does; it cannot catch
-    someone changing the lease to a prefix-capped list, because it supplies its
-    own deque. This asserts the declaration itself, so it is a source assertion
-    rather than a behavioural one and is kept deliberately narrow and exact.
-    """
-    import inspect
-    import re as _re
+    from kernel_runtime.lease import _BOOT_OUTPUT_FRAMES
+    from kernel_runtime.repl_protocol import REPL_PROTOCOL_SCHEMA
 
-    from kernel_runtime.lease import KernelLease
+    manager, runtimes, _ = kernel_stack
+    chat_id = "noisy-failed-worker"
+    runtimes.ensure_runtime(chat_id, is_new=True)
+    manager.catalog_service.select(chat_id, "build")
+    worker = """
+import json
+import sys
 
-    source = inspect.getsource(KernelLease.start)
-    match = _re.search(
-        r"boot_output:\s*deque\[str\]\s*=\s*deque\(maxlen=_BOOT_OUTPUT_FRAMES\)",
-        source,
-    )
-    assert match, (
-        "KernelLease.start must collect boot output into deque(maxlen=...) so "
-        "the newest frames -- the cause -- survive a full buffer"
-    )
-    # No length guard reintroduced alongside it: a `len(boot_output) < N` test
-    # stops collecting instead of evicting, which is the original defect.
-    assert not _re.search(r"len\(boot_output\)\s*<", source), (
-        "a length guard stops collecting rather than evicting the oldest frames"
-    )
+schema, count = sys.argv[1:]
+def emit(kind, **fields):
+    print(json.dumps({"schema": schema, "type": kind, **fields}), flush=True)
+
+emit("stdout", text="oldest-diagnostic|")
+for _ in range(int(count)):
+    emit("stdout", text="x")
+emit("stderr", text="final-boot-diagnostic")
+emit("ready", generation=-1)
+sys.stdin.buffer.read(1)
+"""
+    monkeypatch.setattr(manager, "worker_command", lambda _path: [
+        sys.executable, "-I", "-c", worker, REPL_PROTOCOL_SCHEMA, str(_BOOT_OUTPUT_FRAMES),
+    ])
+    with pytest.raises(KernelUnavailable, match="ready identity is stale") as caught:
+        await manager.execute(chat_id=chat_id, code="pass", run_id="r", outer_tool_call_id="c")
+
+    detail = str(caught.value)
+    assert "final-boot-diagnostic" in detail
+    assert "oldest-diagnostic" not in detail
 
 
 def test_boot_output_preserves_chunk_boundaries():

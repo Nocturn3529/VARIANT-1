@@ -47,8 +47,6 @@ function BrowserSelectionForm({catalog, selection, revision, chatId}: {
     if (!edited || browserSelectionKey(draft) === browserSelectionKey(selection)) {
       setDraft(selection); setBaseRevision(revision); setBaseSelection(browserSelectionKey(selection)); setEdited(false);
     } else if (baseSelection === browserSelectionKey(selection)) {
-      // Readiness also advances the chat revision. Preserve the draft while
-      // accepting that progress if its underlying saved choice did not change.
       setBaseRevision(revision);
     }
   }, [selection, revision, edited, draft, baseSelection]);

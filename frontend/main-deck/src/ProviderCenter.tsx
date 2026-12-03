@@ -344,7 +344,6 @@ function endpointFingerprint(form: EndpointForm): string {
   return JSON.stringify(endpointPayload(form));
 }
 
-/** The saved provider ID follows model_providers.custom_endpoints.endpoint_id. */
 function expectedEndpointId(form: EndpointForm): string {
   const source = [...(form.id || form.name).trim()].slice(0,120).join("");
   const slug = source.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").replace(/^custom-/,"");
@@ -523,7 +522,6 @@ function humanBytes(value: number): string {
 
 
 const BACKEND_LABEL: Record<string, string> = {cuda: "NVIDIA CUDA", vulkan: "Vulkan", metal: "Apple Metal", cpu: "CPU"};
-// Older backends report no list; they accepted these three.
 const LEGACY_BACKENDS = ["cuda", "vulkan", "cpu"];
 
 function backendLabel(value: string): string {
@@ -622,7 +620,6 @@ export function LocalRuntimePanel() {
   const choice = backend === "auto" || backends.includes(backend) ? backend : "auto";
   const installed = !!status.installed;
   const managedInstalled = !!status.managed_installed;
-  // A llama-server in a development checkout's bin folder; installers never ship one.
   const checkoutActive = status.install_source === "bundled" || !!status.bundled_active;
   const customActive = status.install_source === "custom" || !!status.custom_active;
   const pendingRestart = !!status.pending_restart;

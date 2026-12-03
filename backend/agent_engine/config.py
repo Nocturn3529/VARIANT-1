@@ -31,16 +31,10 @@ class AgentRunConfig:
 
     name: str
     source: str
-    # Every run carries an explicit provider/action contract. Headless sources
-    # receive a separately persisted worker identity; they never infer a chat's
-    # profile from whichever request happens to invoke them.
     action_surface: str = ACTION_SURFACE
     provider_tool_schema_revision: str = IPYTHON_SCHEMA_REVISION
     checkpoints: bool = False
 
-    # User-facing chat uses one unified persistent-Python route. Its first prompt stays
-    # conversational and a text-only first response exits directly.
-    # Specialized graph callers and restored/manual tasks keep structured mode.
     unified_conversation: bool = False
 
     max_output_tokens: int = 1536
@@ -48,7 +42,6 @@ class AgentRunConfig:
         DEFAULT_MAX_CONSECUTIVE_LENGTH_RECOVERIES
     )
 
-    # Pinned topology/action-surface revision.
     graph_revision: str = ""
 
     def with_overrides(self, **kwargs: Any) -> "AgentRunConfig":
@@ -57,8 +50,6 @@ class AgentRunConfig:
         return AgentRunConfig(**data)
 
 
-# Run sources accepted by the shared agent graph. Keep in sync with
-# agent_engine.presets and automation.scheduler.KIND_PRIORITY.
 _VALID_SOURCES = frozenset({
     "chat",
     "subagent",

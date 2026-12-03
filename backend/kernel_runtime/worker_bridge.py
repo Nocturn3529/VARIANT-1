@@ -686,8 +686,6 @@ class Variant1RemoteHandle:
 
     @property
     def metadata(self) -> dict[str, Any]:
-        # A fresh copy prevents mutations of nested metadata from changing the
-        # immutable handle value.
         return json.loads(self._metadata_json)
 
     @property
@@ -702,9 +700,6 @@ class Variant1RemoteHandle:
 
     @property
     def methods(self) -> _RemoteHandleMethods:
-        # ``handle.methods`` remains the immutable rich descriptor tuple used
-        # by existing callers.  Making that tuple callable also lets models use
-        # the same ``object.methods()`` discovery idiom as mounted APIs.
         return _RemoteHandleMethods(json.loads(self._methods_json) if self._methods_json is not None else ())
 
     def describe(self, name: str | None = None) -> dict[str, Any]:
@@ -1392,8 +1387,6 @@ class Variant1DesktopViewResult(dict):
 def _encode_host_argument(value: Any) -> Any:
     """Normalize Python paths and handles before strict wire serialization."""
 
-    # Python callers naturally compose paths with pathlib. Normalize at the
-    # proxy boundary; signed wire values and persisted JSON remain strict.
     if isinstance(value, os.PathLike):
         path = os.fspath(value)
         if not isinstance(path, str):
@@ -1434,8 +1427,6 @@ class _RemoteHandleMethod:
 
     def _arguments(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
         if isinstance(self.handle, Variant1ResourceHandle) and self.handle.methods:
-            # Preserve the existing one-dict calling form, then bind normal
-            # Python positional/keyword calls against the exact descriptor.
             if len(args) == 1 and isinstance(args[0], dict) and not kwargs:
                 args, kwargs = (), dict(args[0])
             bound = self.__signature__.bind(*args, **kwargs)
@@ -1849,9 +1840,6 @@ class KernelBridgeClient:
         )
 
     def bind_execution_origin(self) -> contextvars.Token:
-        # Context variables propagate into asyncio tasks and asyncio.to_thread.
-        # A raw threading.Thread starts without this context and is rejected
-        # rather than borrowing whichever cell later becomes active.
         token = self._execution_origin.set(self._parent_origin())
         self._origin_tokens.append(token)
         return token
@@ -1864,8 +1852,6 @@ class KernelBridgeClient:
         try:
             self._execution_origin.reset(token)
         except (RuntimeError, ValueError):
-            # Never leave the worker with a borrowed admission if a task
-            # crosses a context boundary.
             self._execution_origin.set(None)
 
     def _execution(self) -> tuple[str, str]:
@@ -2091,8 +2077,6 @@ class KernelBridgeClient:
                 bounded=False,
             )
         except Exception:
-            # Cancellation is best effort at the transport boundary. The host's
-            # cell admission and generation shutdown remain the final fence.
             return
 
     def invoke_async(
@@ -2149,8 +2133,6 @@ class KernelBridgeClient:
                 response = await self._roundtrip_async(
                     payload,
                     timeout_s=transport_timeout,
-                    # This is only a client-side queue hint. The host resolves
-                    # the exact control and ownership before granting capacity.
                     control=bool(details.get("_control_hint")),
                 )
             except asyncio.CancelledError:
@@ -2300,8 +2282,6 @@ class CapabilityProxy:
             _identifier(str(name)): spec if isinstance(spec, dict) else {}
             for name, spec in raw_params.items()
         }
-        # Catalog keys arrive sorted; bind positionals in the author's declared
-        # order, the same order mutation workers use.
         ordered = [
             (name, specs[name])
             for name in declared_parameter_order(
@@ -2314,14 +2294,11 @@ class CapabilityProxy:
         self.async_ = _AsyncCapabilityCall(self)
 
     def _arguments(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
-        # Shared with mutation workers so a promoted helper binds identically.
         clean = normalize_call_arguments(
             self.__qualname__, self.__signature__, self._param_specs, args, kwargs,
         )
         fixed_arguments = self._descriptor.get("fixed_arguments")
         if isinstance(fixed_arguments, dict):
-            # Dispatcher method identity always wins over caller kwargs so a
-            # method cannot override ``operation`` by accident.
             clean = {**clean, **dict(fixed_arguments)}
         if self._descriptor.get("argument_envelope"):
             clean = {"arguments": clean}
@@ -2386,9 +2363,6 @@ class _AsyncCapabilityCall:
         _deadline_ms: int | None = None,
         **kwargs: Any,
     ) -> Any:
-        # This regular (not async) function captures the immutable origin now,
-        # when the awaitable is constructed. Awaiting it in a later cell cannot
-        # borrow that later cell's admission.
         return self._capability._bridge.invoke_async(
             self._capability._descriptor,
             self._capability._arguments(args, kwargs),
@@ -2433,9 +2407,6 @@ class ReadOnlyTools:
         object.__setattr__(self, "_locked", True)
 
     def __getattr__(self, name: str) -> Any:
-        # Diagnose a miss against the current protected globals, including when
-        # this tools object was retained across a later category mount. Never
-        # return an alias, or advertise an unmounted/user-replaced object.
         context = object.__getattribute__(self, "_kernel_context")
         protected = getattr(context, "protected_globals", {})
         target = protected.get(name)
@@ -2730,8 +2701,6 @@ def _normalized_promotion_tests(
                 )
             if outcome is False:
                 raise AssertionError(f"tests[{index}] returned False")
-            # The assertion has already run in the same trusted Python session.
-            # Host registration still checks the candidate's source contract.
             continue
         if isinstance(value, str):
             try:
@@ -2801,9 +2770,6 @@ def _promoted_helper_contract(
             if len(inferred) == 1:
                 spec = json.loads(inferred.pop())
         if spec is None:
-            # The mounted bridge already validates that values are transportable.
-            # Unknown annotations should not force ceremony merely to preserve a
-            # working helper; keep the parameter provider-neutral instead.
             spec = {"type": "any"}
         if parameter.default is inspect.Parameter.empty:
             required.append(name)
@@ -2833,9 +2799,6 @@ def _promoted_helper_contract(
     function_node = candidates[0]
     function_node.decorator_list = []
     function_node.returns = None
-    # Defaults have already been evaluated by CPython. Replaying their source
-    # expressions can lose definition-only names or repeat side effects.
-    # Materialize the values belonging to this function, including kw-only ones.
     def default_expression(name):
         return ast.parse(repr(signature.parameters[name].default), mode="eval").body
 
@@ -2863,8 +2826,6 @@ def _promoted_helper_contract(
         for name, value in sorted(closure_variables.globals.items()):
             statement = ""
             if isinstance(value, (CapabilityProxy, ReadOnlyTools, MountedPythonAPI)):
-                # Mounted capabilities exist in the worker under their own
-                # names; rebind any other name the helper used for them.
                 target = (
                     value.__qualname__ if isinstance(value, CapabilityProxy)
                     else object.__getattribute__(value, "_namespace")
@@ -2929,8 +2890,6 @@ def _promoted_helper_contract(
     return helper.__name__, schema, candidate_source
 
 
-# Host operations the ergonomic mutate/synthesize path uses internally. They
-# stay callable for compatibility but are not part of the model-facing API.
 _STAGED_CONTROL_METHODS = frozenset({
     "propose", "validate", "test", "activate", "propose_activate",
 })

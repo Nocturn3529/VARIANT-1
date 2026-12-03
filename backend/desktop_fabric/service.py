@@ -38,10 +38,6 @@ from .repository import DesktopFabricRepository, new_desktop_id
 from .verification import VerificationResult, verify_operation
 
 
-# SendInput/legacy coordinate delivery is desktop-global, including across two
-# runtime instances in the same backend process. Production owns one asyncio
-# loop, and asyncio.Lock removes the uncancellable worker-thread acquisition
-# window that could otherwise strand a threading.Lock forever.
 class _AsyncProcessLock:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
@@ -105,8 +101,6 @@ class DesktopFabric:
         self.backend_instance_id = str(backend_instance_id)
         self.recovery_report = recovery_report
         self.owns_artifact_store = bool(owns_artifact_store)
-        # Owners and waiters retain the lock. Idle closed-window entries need
-        # no strong reference for the rest of the backend lifetime.
         self._semantic_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
         self._lock_guard = asyncio.Lock()
         self._closed = False
@@ -285,8 +279,6 @@ class DesktopFabric:
     ) -> DesktopObservation:
         """Persist one already-produced driver walk without perceiving twice."""
 
-        # Recheck after UIA/capture work so HWND reuse or process death during
-        # observation cannot mint a current-looking element generation.
         self.bind(record)
         capture = None
         capture_error = ""
@@ -314,9 +306,6 @@ class DesktopFabric:
             elements, window_generation=record.generation)
         capture_dict = capture.to_dict() if capture else {}
         if capture is None:
-            # A screenshot may be omitted or unavailable while the UIA walk is
-            # still usable. Keep its live HWND rect as the view's coordinate
-            # authority instead of later consulting stale catalog bounds.
             raw_rect = live.metadata.get("window_rect")
             if isinstance(raw_rect, (list, tuple)) and len(raw_rect) == 4:
                 rect = [int(value) for value in raw_rect]
@@ -405,7 +394,6 @@ class DesktopFabric:
                 "computer.observe(window=view.window, include_text=True)."
             )
         if len(matches) > 1:
-            # A display label can repeat the name of its actionable control.
             matches = [item for item in matches if not item.states.get("display_only")] or matches
         if len(matches) != 1:
             raise DesktopAmbiguousTarget(
@@ -449,10 +437,6 @@ class DesktopFabric:
     def _durable_target(element: DesktopElement | None) -> dict[str, Any]:
         if element is None:
             return {}
-        # Observation IDs and UIA walk counters are evidence provenance, not
-        # request identity. Keeping them out makes an idempotency key stable
-        # whether the caller supplies its visible source view or requests a
-        # host-created pre-action observation.
         return {
             "element_ref": element.element_ref,
             "window_id": element.window_id,
@@ -504,8 +488,6 @@ class DesktopFabric:
                 if before.window_generation != record.generation:
                     raise DesktopStaleReference(
                         "source view belongs to a stale window generation")
-                # Revalidate exact HWND/process identity immediately before
-                # input without repeating the UIA walk or screenshot capture.
                 self.bind(record)
             geometry_check = getattr(
                 self.adapter, "validate_source_geometry", None
@@ -530,8 +512,6 @@ class DesktopFabric:
                 before_observation_id=before.observation_id,
                 backend_instance_id=self.backend_instance_id,
             )
-            # Repeated idempotent requests return their durable receipt and do
-            # not resume or replay any intermediate state.
             if operation.state != "prepared" or operation.backend_instance_id != self.backend_instance_id:
                 return operation
             operation = self.repository.transition_operation(
@@ -545,10 +525,6 @@ class DesktopFabric:
                     record, action=str(action), delivery=normalized_delivery,
                     element=element, arguments=arguments_value)
             except asyncio.CancelledError:
-                # The input boundary may have been crossed. Persist the
-                # conservative receipt, but preserve asyncio cancellation for
-                # the owning CPython cell instead of converting it to a tool
-                # result that lets execution continue.
                 try:
                     self.repository.transition_operation(
                         operation.operation_id, expected="dispatched",
@@ -563,8 +539,6 @@ class DesktopFabric:
                 finally:
                     raise
             except BaseException as exc:
-                # Once the boundary is marked dispatched, adapter errors are
-                # conservatively unknown. No automatic alternate/retry occurs.
                 return self.repository.transition_operation(
                     operation.operation_id, expected="dispatched",
                     state="unknown_effect",
@@ -627,9 +601,6 @@ class DesktopFabric:
                         after_record, mode=observation_mode,
                         include_image=include_image_evidence, scope=scope)
                 except DesktopStaleReference:
-                    # A native dialog may close between the ownership check
-                    # and UIA observation. Recheck that exact owner once;
-                    # never repeat input or redirect to an arbitrary window.
                     if after_record.window_id != record.window_id or not record.owner_hwnd:
                         raise
                     owner, owner_state = await self._post_action_window(record)
@@ -769,9 +740,6 @@ class DesktopFabric:
         window_record = self.bind(matches[0])
         self._attach_binding(window_record)
         if selected is None:
-            # Named discovery used disposable locator scratch. Produce the
-            # returned view from the durable per-window session so its control
-            # identities/generation remain usable by subsequent actions.
             focused = await self.adapter.focus(window_record)
             result = focused.result
         observation = await self._record_observation(

@@ -97,7 +97,7 @@ class BrowserPreferences:
             try:
                 await self.publisher(self.state(chat_id))
             except Exception:
-                pass  # State remains authoritative and can be fetched on reconnect.
+                pass
 
     async def refresh_state(self, chat_id: str) -> dict:
         """Check embedded host inventory without creating tabs or replaying work."""
@@ -285,16 +285,10 @@ class BrowserPreferences:
     async def observation(self, chat_id: str, observation: Any) -> None:
         if not chat_id:
             return
-        # A chat without an explicit override still owns the effective default
-        # selection.  Requiring a stored chat selection here discarded the
-        # first successful observation from the default embedded browser and
-        # could leave the connection banner permanently in ``connecting``.
         selection = self.effective(chat_id)['selection']
         session = self.fabric.session(observation.session_id)
         if not self.matches(session, selection, chat_id):
             return
-        # A visible password field is an observation, not a prohibition on
-        # using the returned page handles or completing an authorized login.
         needs_login = any(item.visible and (str(item.role).lower() in {'password', 'passwordbox'}
                           or str(item.input_type).lower() == 'password') for item in observation.elements)
         state = 'login_required' if needs_login else ('ready' if observation.url and observation.url != 'about:blank' else 'connecting')

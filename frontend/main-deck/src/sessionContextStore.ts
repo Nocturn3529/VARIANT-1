@@ -62,7 +62,6 @@ export type SessionContextState = Readonly<{
   modelProviders: ComposerModelProvider[];
   settingsPending: Readonly<{requestId:string;operation:"mode:set"|"reasoning:effort:set";label:string;checking:boolean}> | null;
   settingsError: string;
-  /** What the rejected change tried to apply, e.g. a model label. */
   settingsErrorLabel: string;
 }>;
 
@@ -239,8 +238,6 @@ function parseModelProviders(value: unknown): ComposerModelProvider[] {
   });
 }
 
-/** A disabled catalog row is authoritative for this exact route. Other providers
- * can use the same model name, and free and priced IDs are distinct choices. */
 export function currentCatalogModel(context: SessionContextState): ComposerModelOption | undefined {
   const provider = context.modelProviders.find(row => row.mode === context.route &&
     row.id === (context.route === "local" ? "local" : context.provider));
@@ -285,12 +282,10 @@ function checkSessionSettings(id:string) {
   settingsTimers.set(id,setTimeout(()=>checkSessionSettings(id),5000));
 }
 
-/** The user has read a rejected change; the model button already shows what stayed in effect. */
 export function dismissSettingsError(id:string):void {
   if(getContextForSession(id).settingsError) updateSettingsState(id,{settingsError:"",settingsErrorLabel:""});
 }
 
-/** A setting remains pending until its scoped ack or authoritative status read. */
 export function changeSessionSettings(id:string,command:WsCommand & {type:"mode:set"|"reasoning:effort:set"},label:string):boolean {
   const current=getContextForSession(id);
   if(!id || current.settingsPending || store.getContext()?.isOpen?.()===false) return false;

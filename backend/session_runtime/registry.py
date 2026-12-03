@@ -297,9 +297,6 @@ class SessionRuntimeRegistry:
                 raise RuntimeError(
                     "cannot change mutation write authority during an active run"
                 )
-            # Hold the same guard used by try_reserve_run across the durable CAS.
-            # A run therefore cannot become admitted between the busy check and
-            # the authority commit.
             record = self.repository.mutation_authority_cas(
                 clean,
                 enabled,
@@ -522,9 +519,6 @@ class SessionRuntimeRegistry:
         deletions_deferred = 0
         for record in self.repository.list_runtimes(include_deleted=False):
             if record.lifecycle_state == "deleting":
-                # Conversation is the owner. Startup never turns an old or
-                # ambiguous runtime marker into authority to purge resources;
-                # an explicit retention operation must resume that cleanup.
                 deletions_deferred += 1
                 continue
             if record.lifecycle_state != "active":
@@ -538,8 +532,6 @@ class SessionRuntimeRegistry:
             )
             for ticket in tickets:
                 if ticket.delivery == "initial":
-                    # The owning run's exact settlement can still arrive. A root
-                    # submission is never an undelivered steer to replay on Resume.
                     continue
                 has_proof = False
                 checker = getattr(sessions, "has_message_ticket", None)
@@ -633,14 +625,7 @@ class SessionRuntimeRegistry:
                     and admission.task is not None
                     and not admission.task.done()
                 ):
-                    # The session remains the in-memory turn owner until its
-                    # durable terminal commit. A detached renderer transport
-                    # is no longer a useful delivery target; explicit Stop can
-                    # use any later requesting transport for this chat.
                     admission.owner_transport = None
-                    # A durable chat can have another Deck attached. Keep the
-                    # admitted run alive when an observer remains; model/tool
-                    # streaming falls through to those current transports.
                     admitted_live = self._live.get(admission.chat_id)
                     remaining = bool(
                         admitted_live is not None and admitted_live.attachment_ids
@@ -745,10 +730,7 @@ class SessionRuntimeRegistry:
                     return None
                 retirement = live.kernel_retirement
             if retirement is not None:
-                # One cancelled waiter must not cancel the shared retirement
-                # completion signal or unblock another waiter prematurely.
                 await asyncio.shield(asyncio.wrap_future(retirement))
-            # Retirement may have finished between reservation and inspection.
 
     def try_reserve_run(
         self,
@@ -778,9 +760,6 @@ class SessionRuntimeRegistry:
                 return None
             admission = live.admission
             if admission is not None:
-                # Admission ends only at the explicit terminal commit boundary.
-                # A completed/cancelled asyncio task can still be persisting its
-                # visible exchange and clearing ActiveTurn.
                 return None
             admission = _RunAdmission(
                 admission_id="admit_" + uuid.uuid4().hex,
@@ -826,9 +805,6 @@ class SessionRuntimeRegistry:
             admission.task = task
             self._pending_admission_tasks[admission.admission_id] = task
         def ended(_task):
-            # This is later than admission release: terminal persistence may
-            # still be running after finish_run. Observers must distinguish it
-            # from a task that actually ended without a settlement.
             if admission.task is not _task:
                 return
             with self._guard:
@@ -910,8 +886,6 @@ class SessionRuntimeRegistry:
             self._open_submission_origins.add(origin)
 
     def retire_submission_origin(self, origin: str) -> None:
-        # Called after the socket's FIFO dispatcher has stopped and its queued
-        # envelopes have been dropped. An unknown or aged-out origin proves nothing.
         with self._guard:
             self._open_submission_origins.discard(origin)
             self._drained_submission_origins.append(origin)
@@ -922,8 +896,6 @@ class SessionRuntimeRegistry:
             ticket = self.repository.get_ticket(ticket_id)
             if ticket is None:
                 match = re.fullmatch(r"(attach_[0-9a-f]{32})\.[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", ticket_id)
-                # A retry carrying this same ticket may itself be waiting in a
-                # different socket's ingress. Only this FIFO has passed the read.
                 if (match and self._open_submission_origins == {connection_id}
                         and (match[1] == connection_id or match[1] in self._drained_submission_origins)):
                     result["status"] = "absent"
@@ -932,8 +904,6 @@ class SessionRuntimeRegistry:
                 return result
             admission_id = ticket.initial_admission_id or str(ticket.proof.get("admission_id") or "")
             run_id = ticket.run_id if ticket.delivery == "initial" else str(ticket.proof.get("run_id") or "")
-            # A selected queued input can become the root of a new turn. Its
-            # stored selection run may still be a placeholder until commit.
             live = self._live.get(chat_id)
             owner = live.admission if live else None
             active_turn = getattr(getattr(owner, "owner_session", None), "active", None)
@@ -1034,8 +1004,6 @@ class SessionRuntimeRegistry:
                     await on_change(update)
                 except Exception as exc:
                     self._emit("runtime:pause_notice_failed", chat_id=clean, error=str(exc))
-                # Resume/new-Pause can race an asynchronous notification. Re-read
-                # the admission before waiting on an event that may be cleared.
                 continue
             await event.wait()
 
@@ -1167,7 +1135,6 @@ class SessionRuntimeRegistry:
             tail = [dict(row) for row in delivered[-64:]]
             omitted = max(0, len(delivered) - 64)
             run_id, admission_id = admission.run_id, admission.admission_id
-        # Display reads must not hold the registry's admission/pause/finish lock.
         ticket = self.repository.get_ticket(ticket_id) if ticket_id else None
         if root is not None and ticket and ticket.chat_id == clean:
             root["ticket_id"] = ticket_id
@@ -1343,9 +1310,6 @@ class SessionRuntimeRegistry:
             admission = live.admission if live is not None else None
             if admission is not None and not admission.accepting_inputs:
                 return None
-            # Snapshot Resume preserves the graph's run ID under a new native
-            # admission. Tickets, delivery receipts and native settlements use
-            # that admission's run ID, not the retained graph ID from the caller.
             claimed_run_id = admission.run_id if admission and admission.run_id else str(run_id or "")
             ticket = self.repository.claim_ticket(
                 clean, delivery, run_id=claimed_run_id
@@ -1523,9 +1487,6 @@ class SessionRuntimeRegistry:
 
     async def delete_chat(self, chat_id: str, sessions: Any) -> str:
         clean = self._chat_id(chat_id)
-        # Tombstone the canonical owner before touching subordinate runtime
-        # resources. A failed SQL mutation must never leave runtime cleanup
-        # reporting a successful conversation deletion.
         fallback = sessions.delete(clean)
         self.ensure_runtime(fallback, is_new=True)
         record = self.repository.get_runtime(clean)
@@ -1622,8 +1583,6 @@ class SessionRuntimeRegistry:
             raise RuntimeError(
                 f"chat tombstone left {len(stop_failures)} active owner(s) retryable"
             ) from stop_failures[0]
-        # Stop live subordinate owners before hiding their only control
-        # surface. If any stop fails above, the chat remains visible/retryable.
         fallback = sessions.delete(clean)
         self.ensure_runtime(fallback, is_new=True)
         if record is not None and record.lifecycle_state == "active":

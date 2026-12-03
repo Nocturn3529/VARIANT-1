@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const measurePeers = process.argv.includes('--measure-peers');
-const output = require('./native-test-artifacts')(root, measurePeers ? 'artifacts/peer-responsiveness' : 'artifacts/frontend-post-rerun-2026-09-06/chat-native', measurePeers ? 'peer-responsiveness' : 'chat-ownership');
+const output = process.versions.electron ? process.env.VARIANT1_FIXTURE_EVIDENCE : require('./native-test-artifacts')(measurePeers ? 'peer-responsiveness' : 'chat-ownership');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function launch() {
@@ -17,7 +17,7 @@ async function launch() {
   fs.mkdirSync(output, {recursive: true});
   const child = spawn(require('electron'), [__filename, ...process.argv.slice(2)], {
     cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: {...process.env, VARIANT1_CHAT_TEST_DIR: temporary},
+    env: {...process.env, VARIANT1_CHAT_TEST_DIR: temporary, VARIANT1_FIXTURE_EVIDENCE: output},
   });
   let log = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => {log += chunk; process.stdout.write(chunk);});

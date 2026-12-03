@@ -203,7 +203,6 @@
   background: currentColor;
 }
 
-/* Agent tabs: a dashed ring while temporary, a solid ring once kept. */
 .workbench-tab__agent {
   flex: 0 0 7px;
   width: 7px;
@@ -587,7 +586,6 @@
 .workbench-file-menu button.danger { color: var(--deck-danger); }
 .workbench-file-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--deck-line); }
 
-/* Review keeps its own black diff surface and one scrolling document. */
 .workbench-review { background: var(--deck-canvas); }
 .workbench-review__toolbar { display:flex; align-items:center; flex:none; gap:4px; min-height:38px; padding:4px 8px; }
 .workbench-review__toolbar button, .workbench-review__card > header button { display:flex; align-items:center; gap:6px; min-width:0; height:28px; border:0; border-radius:4px; padding:0 6px; background:transparent; color:var(--deck-text-secondary); font:inherit; font-size:var(--deck-text-compact); cursor:pointer; }
@@ -655,7 +653,6 @@
 .workbench-diff__line.is-remove .workbench-diff__old { color:color-mix(in srgb, var(--deck-diff-deleted) 70%, var(--deck-text-faint)); }
 .workbench-diff__jump { width:11px; height:11px; vertical-align:-1px; opacity:.55; }
 button.workbench-diff__new:hover .workbench-diff__jump { opacity:1; }
-/* Narrow review panes keep one gutter (current line numbers) for the code. */
 @container review-diff (max-width: 420px) {
   .workbench-diff__line { grid-template-columns:0 var(--diff-gutter) 12px minmax(0,1fr); }
   .workbench-diff__old { visibility:hidden; overflow:hidden; width:0; padding:0; }

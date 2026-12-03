@@ -118,8 +118,6 @@ class CodingRepository:
             yield connection
 
     def _initialize(self) -> None:
-        # sqlite3.executescript manages its own transaction boundary even when
-        # isolation_level=None, so schema creation cannot run inside _write().
         with self._write_lock:
             connection = self._connect()
             try:

@@ -127,8 +127,6 @@ class PeerCommunicationService:
                     pass
             return {"display_name": name or row["sender_peer_id"], "content": row["content"]}
         except Exception:
-            # Presentation loss must not turn a committed peer message into a
-            # failed transcript append or trigger a resend.
             _LOG.warning("peer display lookup unavailable", exc_info=True)
             return None
 
@@ -258,8 +256,6 @@ class PeerCommunicationService:
                 "conflicted" if conflicted else "connected" if active else "disconnected"
             )
         elif item.get("adapter") == "grok-acp-mcp":
-            # The retired terminal-bound adapter has no receiver in the new
-            # runtime. Preserve its peer/history, but not a persisted online flag.
             item["status"] = "disconnected"
             item["capabilities"] = {**dict(item.get("capabilities") or {}), "live_ingress": False}
         item["active_connections"] = active
@@ -353,8 +349,6 @@ class PeerCommunicationService:
                 'settlement_sequence':result['sequence'], 'independently_verified':False}
 
     def notify_native_settlement(self, chat_id, run_id, admission_id):
-        # Wake observation waits, not model turns. No unsolicited prompt or
-        # fabricated peer reply is added to either session's conversation.
         self._change_event.set(); self._change_event = asyncio.Event()
 
     def notify_native_end(self, chat_id, run_id, admission_id):
@@ -412,7 +406,7 @@ class PeerCommunicationService:
         try:
             name = str(self.get_peer(target).get('display_name') or '')
         except PeerError:
-            name = ''  # A deleted recipient keeps the name it was sent to.
+            name = ''
         name = name or str((message.get('evidence') or {}).get('target_display_name') or target)
         return {'message_id': str(message.get('message_id') or ''), 'chat_id': _native_chat_id(target),
                 'display_name': name[:200], 'state': state}
@@ -486,9 +480,6 @@ class PeerCommunicationService:
             sender = self.get_peer(sender_id)
             sender_name = str(sender.get("display_name") or sender_id)
         except PeerError:
-            # Delivery is durable independently of the sender's later
-            # lifecycle. The immutable peer id still provides true
-            # attribution when a sender is deleted before ticket admission.
             sender_name = sender_id
         return (
             "[Peer message]\n"
@@ -505,7 +496,7 @@ class PeerCommunicationService:
         message = dict(row)
         ticket_id = str(message.get("delivery_ticket_id") or "")
         if (message.get('evidence') or {}).get('native_wait_failure'):
-            return message  # Durable terminal observation, not a live queue projection.
+            return message
         if not ticket_id or not _native_chat_id(str(message.get("target_peer_id") or "")):
             return message
         if ticket is None:
@@ -513,9 +504,6 @@ class PeerCommunicationService:
         if ticket is None:
             return message
         if idle and ticket.state == "parked" and ticket.error == "turn_ok_before_input_delivery":
-            # A successful user, peer or Goal turn can park a request that
-            # arrived too late for injection. Restore queue precedence before
-            # another idle listener can reserve the chat for automatic work.
             ticket = self.session_runtimes.repository.transition_ticket(
                 ticket_id, "queued", expected=("parked",), error="",
             )
@@ -533,16 +521,11 @@ class PeerCommunicationService:
         state_map = {
             "queued": "queued", "selected": "queued", "preparing": "queued",
             "resume_queued": "parked", "parked": "queued" if ticket.error == 'turn_ok_before_input_delivery' else "parked",
-            # `running` means the input was drained for injection, but the
-            # recipient may still fail before a model turn consumes it. Only
-            # transcript commit proves the recipient processed the input.
             "running": "queued", "transcript_committing": "observed",
             "completed": "observed", "cancelled": "parked",
             "rejected": "failed", "transcript_failed": "unknown",
         }
         projected = state_map.get(ticket.state)
-        # A parked request whose ticket is then removed stays "parked", but
-        # it has become a dead end; record that so its waiters are told.
         ended = (ticket.state in TICKET_TERMINAL_STATES
                  and (message.get("evidence") or {}).get("ticket_state") != ticket.state)
         if (projected and (projected != message.get("state") or ended)
@@ -665,8 +648,6 @@ class PeerCommunicationService:
         idle_event = self._idle_events[chat_id] = asyncio.Event()
         try:
             while not self._closed:
-                # Capture the idle transition before checking admission state.
-                # An ended turn wakes this waiter even with no renderer attached.
                 idle_event.clear()
                 pending = self.repository.pending_native(chat_id=chat_id)
                 if not pending:
@@ -676,9 +657,6 @@ class PeerCommunicationService:
                         try:
                             await self._admit_native(row)
                         except Exception as exc:
-                            # Admission can commit its deterministic ticket before
-                            # a notification fails. Reconcile that fact before
-                            # stopping retries; never enqueue a second message.
                             ticket_id = self._ticket_id(str(row["message_id"]))
                             state, ticket = "unknown", None
                             try:
@@ -766,8 +744,6 @@ class PeerCommunicationService:
             if clean_request else ""
         )
         if not delivery:
-            # A lost-acknowledgement retry keeps the mode it was committed
-            # with; only a new message takes the current default.
             prior = self.repository.get_message(message_id) if message_id else None
             delivery = str((prior or {}).get("delivery") or "") or (
                 "steer"
@@ -829,9 +805,6 @@ class PeerCommunicationService:
             if target.get("kind") == "variant_chat":
                 row = await self._admit_native(row)
             else:
-                # Logical external peers survive presentation/transport loss.
-                # Unclaimed work remains durably queued for a later lease; an
-                # ambiguous claimed effect is fenced separately and never replayed.
                 row = self.repository.update_message(
                     str(row["message_id"]), state="queued",
                 )
@@ -901,8 +874,6 @@ class PeerCommunicationService:
 
         def update(status):
             try:
-                # Socket order is preserved without awaiting a slow renderer.
-                # This transient annotation never enters tool or transcript accounting.
                 publish({"type": "activity", "event": "peer:wait", "status": status,
                          "ts": round(time.time(), 3), **fields})
             except Exception:
@@ -913,13 +884,11 @@ class PeerCommunicationService:
     def _actionable_request(self, message: dict) -> dict | None:
         ticket_id = message.get("delivery_ticket_id")
         if not ticket_id or not _native_chat_id(message["target_peer_id"]):
-            return message  # External delivery or a durable request awaiting native admission.
+            return message
         ticket = self.session_runtimes.repository.get_ticket(ticket_id)
         if ticket is None:
             return None
         current = self._sync_native_state(message, ticket=ticket)
-        # Already claimed or consumed requests may still be waiting for an
-        # explicit reply. Only a queued ticket is new work for the recipient.
         return current if ticket.state == "queued" and current["state"] == "queued" else None
 
     def _incoming_attention(self, peer_id: str, excluding: str) -> dict | None:
@@ -980,7 +949,7 @@ class PeerCommunicationService:
                 try:
                     await asyncio.wait_for(event.wait(), timeout=remaining)
                 except TimeoutError:
-                    continue  # Recheck durable outcomes at the timeout boundary.
+                    continue
         finally:
             if display is not None:
                 display("done")
@@ -1116,9 +1085,6 @@ class PeerCommunicationService:
         except RuntimeError as exc:
             raise PeerError("peer_connection_stale", str(exc)) from exc
         self._apply_connection_effects(effects)
-        # A heartbeat refreshes durable liveness but is not a user-visible
-        # state transition. Avoid broadcasting every lease tick; expiry,
-        # conflict resolution and explicit metadata changes remain observable.
         if metadata is not None:
             self._event(row, peer_id=str(row.get("peer_id") or ""))
         return row
@@ -1295,9 +1261,6 @@ class PeerCommunicationService:
                 )
                 self._event(failed)
                 return {"message": failed, "reply": None}
-            # persist_message commits the reply and parent-replied transition
-            # in one SQLite transaction. Attach transport evidence only after
-            # that authoritative boundary; never advertise a reply first.
             settled = self.repository.update_message(
                 message_id, state="replied", evidence=dict(evidence or {}),
                 clear_claim=True,
@@ -1330,9 +1293,6 @@ class PeerCommunicationService:
         self.session_runtimes.register_idle_listener(self._notify_native_idle)
         self.session_runtimes.register_settlement_listener(self.notify_native_settlement)
         self.session_runtimes.register_run_end_listener(self.notify_native_end)
-        # A new process has no surviving native tasks. Retain an explicit
-        # unsettled observation, rather than wait forever or replay effects.
-        # Service restart inside the same process must leave finalizers alone.
         after = ''
         while True:
             rows = await asyncio.to_thread(self.session_runtimes.repository.unsettled_completed_peer_tickets, after=after)
@@ -1387,8 +1347,6 @@ class PeerCommunicationService:
         retired = self.repository.retire_chat(chat_id, return_messages=True)
         for row in retired:
             self._event(row)
-        # Requests already observed by a turn are not pending queue entries.
-        # A deleted recipient still makes an unanswered/unsettled wait terminal.
         after = 0
         while True:
             rows = self.repository.list_messages(_native_peer_id(chat_id), direction='incoming',

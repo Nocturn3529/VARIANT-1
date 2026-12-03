@@ -89,8 +89,6 @@ class TelegramAdapter(GatewayAdapter):
         if notices:
             text = (text + "\n\n" if text else "") + "\n".join(notices)
         if not text and not attachments:
-            # This update contains no message payload VARIANT-1 supports. It is an
-            # explicit rejection, so advancing the cursor is correct.
             self.offset = self.gateway.ingress.set_adapter_cursor(
                 self.name, next_offset
             )
@@ -111,8 +109,6 @@ class TelegramAdapter(GatewayAdapter):
             },
             attachments=tuple(attachments),
         )
-        # Adapter shutdown stops polling, but the gateway owns every already
-        # submitted route and drains it before core teardown.
         delivered = await asyncio.shield(self.gateway.submit(envelope))
         if delivered is False:
             raise RuntimeError(
@@ -235,7 +231,6 @@ class TelegramAdapter(GatewayAdapter):
             raise RuntimeError("Telegram bot token is not configured")
         try:
             async with self._delivery_client(30) as client:
-                # Telegram caps one message at 4096 characters.
                 for start in range(offset, len(text), 4000):
                     end = min(start + 4000, len(text))
                     response = await client.post(

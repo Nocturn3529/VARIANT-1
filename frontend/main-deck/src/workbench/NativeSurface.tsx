@@ -28,7 +28,6 @@ function NativeIdentity({id, title, chatId}: {id: string; title: string; chatId:
     }}>{owner.label}</button>}</div>;
 }
 
-/** One portal container, physically adopted into the child window and back. */
 export function NativeSurface({id, title, ownerChatId = "", children, onClosed,onBeforeClose}: {
   id: string; title: string; ownerChatId?: string; children: ReactNode; onClosed?: (dock: boolean) => void;onBeforeClose?:()=>boolean;
 }) {
@@ -64,7 +63,6 @@ export function NativeSurface({id, title, ownerChatId = "", children, onClosed,o
       mount.querySelector<HTMLButtonElement>(".native-window-chrome button")?.focus({preventScroll: true});
       void window.variant1Deck?.controlNativeWindow?.(id, "ready").then(result => { if (result?.ok) { setPinned(!!result.pinned); updateNativeWindow(id, {pinned: !!result.pinned}); } });
     }
-    // Consumers that overlay a terminal surface must remeasure after adoption.
     window.dispatchEvent(new Event("variant1:surface-document"));
   }, [native, targetDocument, mount, id]);
   const control = async (action: "minimize" | "maximize" | "pin") => {

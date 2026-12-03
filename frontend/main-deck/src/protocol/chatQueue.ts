@@ -2,11 +2,9 @@ export type InputQueueItem = Readonly<{
   ticket_id:string; chat_id:string; text:string; delivery:"steer"|"follow_up";
   state:"queued"|"resume_queued"|"parked"|"selected"|"preparing";
   client_id:string; source:string; created_at?:number|string; updated_at?:number|string;
-  /** Set when another agent sent this input. */
   origin?:InputQueueOrigin;
 }>;
 export type InputQueueOrigin = Readonly<{kind:"peer"; peer_id:string; message_id:string; display_name:string; content?:string}>;
-/** A delivered ticket is a receipt, independent of the mutable queue revision. */
 export type DeliveredInput = Omit<InputQueueItem,"state"> & Readonly<{
   state:"running"; run_id:string; admission_id:string; delivered_at:number;
 }>;

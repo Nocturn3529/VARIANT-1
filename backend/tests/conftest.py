@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import shutil
 import sys
 import tempfile
-import shutil
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,9 @@ _TEST_RUNTIME_ROOT = Path(
 ).resolve()
 _TEST_DATA_DIR = (_TEST_RUNTIME_ROOT / "variant1-data").resolve()
 _TEST_CONFIG_DIR = (_TEST_DATA_DIR / "config").resolve()
-_TEST_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+if (not _TEST_DATA_DIR.is_relative_to(_TEST_RUNTIME_ROOT)
+        or not _TEST_CONFIG_DIR.is_relative_to(_TEST_DATA_DIR)):
+    raise RuntimeError("pytest data or config resolves outside its test runtime root")
 
 _PATH_OVERRIDE_VARS = (
     "VARIANT1_AGENT_SNAPSHOT_DB",
@@ -70,9 +73,6 @@ for _name in _PATH_OVERRIDE_VARS:
 os.environ["VARIANT1_TEST_RUNTIME_ROOT"] = str(_TEST_RUNTIME_ROOT)
 os.environ["VARIANT1_DATA_DIR"] = str(_TEST_DATA_DIR)
 os.environ["VARIANT1_CONFIG"] = str(_TEST_CONFIG_DIR)
-os.environ["VARIANT1_LLM_CONFIG"] = str(
-    (_PROJECT / "config" / "llm_config.default.json").resolve()
-)
 
 # R2.c: never touch the developer secretstore key during pytest.
 _TEST_SECRETSTORE_KEY = (_TEST_RUNTIME_ROOT / "secretstore.key").resolve()
@@ -100,6 +100,22 @@ for _protected in (
             f"{_protected}"
         )
 
+_SHIPPED_SETTINGS = _PROJECT / "config" / "llm_config.default.json"
+_TEST_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+_TEST_SETTINGS = _TEST_CONFIG_DIR / "llm_config.json"
+if _TEST_SETTINGS.resolve().parent != _TEST_CONFIG_DIR:
+    raise RuntimeError("pytest LLM settings must be inside the test config directory")
+if _TEST_SETTINGS.exists() and _TEST_SETTINGS.samefile(_SHIPPED_SETTINGS):
+    raise RuntimeError("pytest cannot use the shipped settings as its writable config")
+# Node seeds the fresh directory before starting Python. Direct pytest uses
+# the same defaults, including when its caller reuses a disposable test root.
+if not _TEST_SETTINGS.is_file() or _TEST_SETTINGS.read_bytes() != _SHIPPED_SETTINGS.read_bytes():
+    with tempfile.TemporaryDirectory(dir=_TEST_CONFIG_DIR) as _seed_dir:
+        _seed_path = Path(_seed_dir) / "llm_config.json"
+        shutil.copyfile(_SHIPPED_SETTINGS, _seed_path)
+        os.replace(_seed_path, _TEST_SETTINGS)
+os.environ["VARIANT1_LLM_CONFIG"] = str(_TEST_SETTINGS)
+
 
 def pytest_sessionfinish(session, exitstatus):
     del session, exitstatus
@@ -114,85 +130,34 @@ def load_fixture(*parts: str) -> str:
     return FIXTURES.joinpath(*parts).read_text(encoding="utf-8")
 
 
-def _loaded_app():
-    server = sys.modules.get("server")
-    return getattr(server, "APP", None) if server is not None else None
+@pytest.fixture
+async def server(tmp_path_factory, monkeypatch):
+    """Import the real ASGI application with its entire runtime in a fresh test profile."""
+    from browser_fabric import access as browser_access
+    from observability import activity
+    import server_lifespan
 
+    data = tmp_path_factory.mktemp("server-profile")
+    config = data / "config"
+    config.mkdir()
+    settings = config / "llm_config.json"
+    shutil.copyfile(_SHIPPED_SETTINGS, settings)
+    monkeypatch.setenv("VARIANT1_DATA_DIR", str(data))
+    monkeypatch.setenv("VARIANT1_CONFIG", str(config))
+    monkeypatch.setenv("VARIANT1_LLM_CONFIG", str(settings))
+    monkeypatch.setenv("VARIANT1_SECRETSTORE_KEY", str(data / "secretstore.key"))
+    monkeypatch.setattr(activity, "HUB", activity.WSHub())
+    monkeypatch.setattr(browser_access, "_INSTALLED_FABRIC", None)
+    monkeypatch.setattr(browser_access, "_INSTALLED_HOST", None)
 
-@pytest.fixture(autouse=True)
-def _isolate_conversation_sessions(tmp_path, tmp_path_factory):
-    """Redirect the runtime-owned chat/SessionRuntime graph for a test."""
-    app = _loaded_app()
-    if app is None or getattr(app, "runtime", None) is None:
-        yield
-        return
-    from tests.support.conversation_sessions import open_sessions
-
-    runtime = app.require_runtime()
-    previous = runtime.sessions
-    previous_registry = runtime.session_runtimes
-    catalog = runtime.catalog
-    kernel = runtime.kernel
-    previous_catalog_registry = (
-        getattr(catalog, "runtime_registry", None) if catalog is not None else None
-    )
-    previous_mutation_registry = (
-        getattr(getattr(catalog, "mutation", None), "runtime_registry", None)
-        if catalog is not None else None
-    )
-    previous_kernel_registry = (
-        getattr(kernel, "registry", None) if kernel is not None else None
-    )
-    # Keep the AppHost's test chat database outside paths a test may enumerate.
-    conversation_root = tmp_path_factory.mktemp("conversation-sessions")
-    isolated_sessions = open_sessions(conversation_root)
-    from session_runtime import SessionRuntimeRegistry, SessionRuntimeRepository
-
-    runtime_root = tmp_path_factory.mktemp("session-runtime")
-    repository = SessionRuntimeRepository(str(runtime_root / "astb.sqlite3"))
-    registry = SessionRuntimeRegistry(
-        repository,
-        identity_factory=previous_registry.identity_factory,
-    )
-    isolated_sessions.bind_runtime_lifecycle(registry.ensure_runtime)
-    object.__setattr__(runtime, "sessions", isolated_sessions)
-    object.__setattr__(runtime, "session_runtimes", registry)
-    runtime.broker.runtime_registry = registry
-    object.__setattr__(runtime.actions, "session_runtimes", registry)
-    catalog.runtime_registry = registry
-    if getattr(catalog, "mutation", None) is not None:
-        catalog.mutation.runtime_registry = registry
-    kernel.registry = registry
+    spec = importlib.util.spec_from_file_location("server", _BACKEND / "server.py")
+    module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "server", module)
     try:
-        yield
+        spec.loader.exec_module(module)
+        yield module
     finally:
-        object.__setattr__(runtime, "sessions", previous)
-        object.__setattr__(runtime, "session_runtimes", previous_registry)
-        runtime.broker.runtime_registry = previous_registry
-        object.__setattr__(runtime.actions, "session_runtimes", previous_registry)
-        catalog.runtime_registry = previous_catalog_registry
-        if getattr(catalog, "mutation", None) is not None:
-            catalog.mutation.runtime_registry = previous_mutation_registry
-        kernel.registry = previous_kernel_registry
-        previous.bind_runtime_lifecycle(previous_registry.ensure_runtime)
-
-
-@pytest.fixture(autouse=True)
-def _isolate_automation_history(tmp_path):
-    """Redirect AppHost automation history to a per-test file."""
-    app = _loaded_app()
-    if app is None or app.automation_history is None:
-        yield
-        return
-    from automation import history as automation_history
-
-    previous = app.automation_history
-    app.automation_history = automation_history.AutomationHistoryStore(
-        str(tmp_path / "automation_history" / "runs.json")
-    )
-    try:
-        yield
-    finally:
-        app.automation_history = previous
-
-
+        host = getattr(module, "APP", None)
+        if host is not None and host.runtime is not None:
+            result = await server_lifespan.shutdown(host)
+            assert result["ok"], result["failures"]

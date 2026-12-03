@@ -28,8 +28,6 @@ class PipeReader:
         if stream is None:
             return
         try:
-            # Windows pipe support is in CPython 3.12+, including our 3.13
-            # runtime. Never fall back to an uncancellable blocking read.
             os.set_blocking(stream.fileno(), False)
             while time.monotonic() < self._deadline:
                 try:
@@ -56,8 +54,6 @@ class PipeReader:
                 self.error = f"{type(exc).__name__}: {exc}"[:500]
 
     def request_stop(self, timeout: float = 1.0) -> None:
-        # Drain immediately available bytes, but do not wait for another
-        # writer or let continuous output make shutdown unbounded.
         self._deadline = min(self._deadline, time.monotonic() + max(0.0, timeout))
         self._stop.set()
 

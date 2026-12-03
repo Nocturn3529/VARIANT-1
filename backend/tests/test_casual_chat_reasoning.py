@@ -2,10 +2,6 @@
 
 from __future__ import annotations
 
-import server
-
-
-
 
 def test_router_thinking_is_model_runtime_policy_without_a_settings_toggle():
     from llm_router import LLMRouter

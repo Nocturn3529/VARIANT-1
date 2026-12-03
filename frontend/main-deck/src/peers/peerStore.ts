@@ -73,10 +73,8 @@ export function setPeerConnection(status:string):void {
       ? confirmationMessage(entry.operation)
       : "Connection interrupted. Refresh when the backend reconnects.");
   }
-  // Reconnection never replays an uncertain mutation.
 }
 
-/** Correlation only: an accepted operation is not evidence of model observation. */
 export function requestPeer(chatId:string,request:PeerRequest):string|null {
   if(!chatId || !store.getState().connected)return null;
   const key=peerRequestKey(chatId,request),prior=store.getState().requests[key];
@@ -117,7 +115,6 @@ export function inspectPeerRequest(chatId:string,requestId:string):string|null {
   return original ? requestPeer(chatId,{operation:"inspect",lookup_request_id:original.requestId}) : null;
 }
 
-/** A change during an inspection waits for that read and keeps its own revision. */
 export function refreshInvalidatedReceipts(chatId:string,retry=false):void {
   const state=store.getState();
   for(const [id,revision] of Object.entries(state.scopes[chatId]?.invalidations || {})) {
@@ -128,7 +125,6 @@ export function refreshInvalidatedReceipts(chatId:string,retry=false):void {
   }
 }
 
-/** Explicit user retry only; transport identity and submitted content cannot change. */
 export function retryPeerRequest(chatId:string,requestId:string):boolean {
   if(!store.getState().connected)return false;
   const match=Object.entries(store.getState().requests).find(([,entry])=>entry.chatId===chatId && entry.requestId===requestId && messageMutation(entry.operation) && entry.phase==="unconfirmed");
@@ -190,8 +186,6 @@ export function ingestPeers(message:Record<string,unknown>):void {
   if(message.ok && entry.operation==="grok:sessions" && (result?.viewer_chat_id!==entry.chatId || !Array.isArray(result?.items))) {
     uncertain(key,"invalid_sessions","The saved-session list could not be attributed to this chat. Refresh to try again.");return;
   }
-  // A late pre-commit failure for one same-ID attempt cannot exclude another
-  // overlapping attempt's commit. Only a positive persisted result resolves it.
   const notCommitted=rawError?.commit_state==="not_committed" && entry.attempt===1;
   update(key,{phase:message.ok?"accepted":mutation(entry.operation)&&!notCommitted?"unconfirmed":"rejected",result:!message.ok && entry.operation==="grok:status" ? entry.result : result,error:message.ok ? undefined : {
     code:String(rawError?.code || "peer_request_failed"),message:String(rawError?.message || "The peer request failed."),
@@ -273,7 +267,6 @@ function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
   store.setState({peers,messages,scopes:{...state.scopes,[entry.chatId]:scope}});
   for(const row of received)for(const [key,original] of Object.entries(store.getState().requests)) {
     if(original.chatId!==entry.chatId || !matchesOriginal(original,row))continue;
-    // Inbox sender is canonical. Inspect-by-request is also sender-scoped by the service.
     if(inbox && row.sender_peer_id!==scope.peerId)continue;
     if(entry.operation==="inspect" && entry.request.operation==="inspect" && entry.request.lookup_request_id!==original.requestId)continue;
     clearTimer(key);update(key,{phase:"accepted",error:undefined,result:row as unknown as Record<string,unknown>});clearSubmittedDraft(original.requestId);

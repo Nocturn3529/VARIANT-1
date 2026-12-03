@@ -297,7 +297,6 @@ export type LocalRuntimeStatus = {
   supported: boolean;
   tag: string;
   recommended_backend: string;
-  /** Backends this platform can install, best first (older backends omit it). */
   available_backends?: string[];
   installed: boolean;
   managed_installed: boolean;
@@ -543,7 +542,6 @@ export type RuntimeApi = {
   onUpdateState?: (callback: (state: UpdateState) => void) => () => void;
 };
 
-/** The main process's update state; downloads and installs happen only on request. */
 export type UpdateState = {
   status: "unavailable" | "idle" | "checking" | "up-to-date" | "available" | "downloading" | "downloaded" | "installing" | "error";
   reason: string;
@@ -589,11 +587,8 @@ export type WorkbenchGitStatus = {
 export type RuntimeContext = {
   send(payload: WsCommand): boolean;
   notify(message: string, surface?: string): void;
-  /** True when the Main Deck WebSocket is open to the local backend. */
   isOpen?: () => boolean;
-  /** Active primary view id (chat, memory, settings, …). */
   view?: string;
-  /** Active Settings category when view === "settings". */
   settingsCategory?: string;
   api?: RuntimeApi | null;
   relativeTime?: (ts: number | string | undefined | null) => string;

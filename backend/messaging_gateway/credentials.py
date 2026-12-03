@@ -47,7 +47,6 @@ class MessagingCredentialStore:
                 payload = json.load(handle)
             raw = payload.get("values") if isinstance(payload, dict) else None
             if not isinstance(raw, dict):
-                # v1 stored one token per platform.
                 tokens = payload.get("tokens") if isinstance(payload, dict) else {}
                 raw = {_adapter_name(name): {_primary_field(name): value}
                        for name, value in (tokens or {}).items()

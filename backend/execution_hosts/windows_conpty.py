@@ -107,8 +107,6 @@ def _raise_last_error(operation: str) -> None:
 
 
 def _check_hresult(value: int, operation: str) -> None:
-    # HRESULT failure has the high bit set.  ctypes may expose it signed or
-    # unsigned depending on the Python build.
     if int(value) & 0x80000000:
         raise OSError(int(value), f"{operation} failed with HRESULT 0x{int(value) & 0xffffffff:08x}")
 
@@ -149,7 +147,6 @@ def _host_ignores_ctrl_c() -> bool:
     ))
     if status != 0 or not info.PebBaseAddress:
         return False
-    # PEB.ProcessParameters is the pointer at offset 0x20 on 64-bit Windows.
     params = ctypes.c_void_p.from_address(info.PebBaseAddress + 0x20).value
     if not params:
         return False
@@ -344,11 +341,7 @@ class WindowsConPtyProcess:
 
             startup = STARTUPINFOEXW()
             startup.StartupInfo.cb = ctypes.sizeof(STARTUPINFOEXW)
-            # Explicit null standard handles prevent a debugger/redirected
-            # parent console from winning over PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
-            # on affected Windows builds (the same workaround used by node-pty
-            # and the Windows Rust bindings).
-            startup.StartupInfo.dwFlags |= 0x00000100  # STARTF_USESTDHANDLES
+            startup.StartupInfo.dwFlags |= 0x00000100
             startup.StartupInfo.hStdInput = wintypes.HANDLE()
             startup.StartupInfo.hStdOutput = wintypes.HANDLE()
             startup.StartupInfo.hStdError = wintypes.HANDLE()
@@ -359,9 +352,6 @@ class WindowsConPtyProcess:
             EXTENDED_STARTUPINFO_PRESENT = 0x00080000
             CREATE_UNICODE_ENVIRONMENT = 0x00000400
             CREATE_SUSPENDED = 0x00000004
-            # Enable CTRL+C only for this CreateProcess. The child must not
-            # inherit a host ignore, and the host's previous setting is put back
-            # before any ETX is written.
             child_would_inherit_ignore = _host_ignores_ctrl_c()
             if child_would_inherit_ignore and not k32.SetConsoleCtrlHandler(None, False):
                 _raise_last_error("SetConsoleCtrlHandler(enable CTRL+C)")
@@ -390,10 +380,6 @@ class WindowsConPtyProcess:
             k32.CloseHandle(process_info.hThread)
             process_info.hThread = wintypes.HANDLE()
 
-            # Keep the host-side pipe ends alive with the HPCON.  Some Windows
-            # builds duplicate these internally while others retain the
-            # caller's handle; retaining them is cheap and avoids premature
-            # EOF on those hosts.
             self._pty_input_handle = pty_in_read
             self._pty_output_handle = pty_out_write
             handles.remove(pty_in_read)
@@ -451,7 +437,6 @@ class WindowsConPtyProcess:
             try:
                 self._on_output("terminal", data)
             except Exception:
-                # Output collection failure must never stall the pseudoconsole.
                 continue
 
     def write(self, data: bytes) -> int:
@@ -478,9 +463,6 @@ class WindowsConPtyProcess:
     def signal(self, name: str) -> bool:
         normalized = str(name or "").strip().lower()
         if normalized in {"interrupt", "ctrl_c", "sigint"}:
-            # Processed console input routes ETX to control handlers. Raw-mode
-            # applications receive the character and decide whether to cancel,
-            # clear input or exit. A successful write does not prove interruption.
             return self.write(b"\x03") == 1
         if normalized in {"terminate", "kill"}:
             self.terminate()
@@ -548,8 +530,6 @@ class WindowsConPtyProcess:
                 )
             except BaseException as exc:
                 ownership_error = exc
-        # ClosePseudoConsole is synchronous.  Keep the reader pumping while it
-        # flushes its final VT output to avoid the documented close deadlock.
         if self._hpc:
             self._kernel32.ClosePseudoConsole(self._hpc)
             self._hpc = wintypes.HANDLE()

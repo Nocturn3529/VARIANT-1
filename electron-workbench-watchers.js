@@ -3,13 +3,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ignore = require('ignore');
 
-/** Share native watchers and release the owner's listener with its last watch. */
 function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, fileSystem = fs, delay = 150,
   maxOwnerWatches = 128, maxOwnerSubscriptions = 512, maxWatches = 512, maxSubscriptions = 2048} = {}) {
   const owners = new Map();
   const subscriptions = new Map();
-  // did-navigate commits a new top-level document. In-page navigation and
-  // subframe loads retain the renderer that owns the subscription IDs.
   const documentEndEvents = ['destroyed', 'render-process-gone', 'did-navigate'];
   let sequence = 0;
   let nativeCount = 0;
@@ -53,17 +50,15 @@ function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, f
         if (parts[0] === '.git') return !/^(?:\.git\/(?:HEAD|index|packed-refs)|\.git\/refs\/.+)$/.test(relative);
         if (parts.some(part => hiddenNames.has(part) || part === '.venv' || part === 'venv')) return true;
         if (parts.at(-1) === '.gitignore') { entry.rules.clear(); return false; }
-        // Respect nested ignore files just as the Files pane does. Directory
-        // watches used by an explicitly opened file remain unfiltered.
         for (let depth = 0; depth < parts.length; depth++) {
           const directory = path.join(target,...parts.slice(0,depth));
           if (!entry.rules.has(directory)) {
             const matcher = ignore();
-            try { matcher.add(fileSystem.readFileSync(path.join(directory,'.gitignore'),'utf8')); } catch { /* no local rules */ }
+            try { matcher.add(fileSystem.readFileSync(path.join(directory,'.gitignore'),'utf8')); } catch {  }
             entry.rules.set(directory,matcher);
             if (entry.rules.size > 256) entry.rules.delete(entry.rules.keys().next().value);
           }
-          try { if (entry.rules.get(directory)?.ignores(parts.slice(depth).join('/'))) return true; } catch { /* invalid path */ }
+          try { if (entry.rules.get(directory)?.ignores(parts.slice(depth).join('/'))) return true; } catch {  }
         }
         return false;
       };
@@ -72,7 +67,6 @@ function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, f
           if (!entry.ids.size || ignored(filename)) return;
           const next = filename ? String(filename) : '';
           entry.filename = entry.filename === undefined ? next : entry.filename === next ? next : '';
-          // A bounded notification rate also handles sustained build output.
           if (entry.timer) return;
           entry.timer = setTimeout(()=>{
             entry.timer=null;
@@ -100,7 +94,6 @@ function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, f
   return {start,stop};
 }
 
-/** At most one status read per root; brief reuse across Files and Review. */
 function createReadCache(read, {ttl = 2000, limit = 32} = {}) {
   const entries = new Map();
   let version = 0;
@@ -109,7 +102,6 @@ function createReadCache(read, {ttl = 2000, limit = 32} = {}) {
     if (entry?.pending) return entry.version === version ? entry.pending : entry.pending.then(()=>get(key));
     if (entry && entry.until > Date.now()) return Promise.resolve(entry.value);
     entry = {pending:null,until:0,value:undefined,version}; entries.delete(key); entries.set(key,entry);
-    // Pending entries are retained until they settle, preserving single flight.
     for (const [old, value] of entries) { if (entries.size <= limit) break; if (!value.pending && old !== key) entries.delete(old); }
     const current = entry;
     const pending = Promise.resolve().then(()=>read(key)).then(value=>{current.value=value;current.until=current.version === version ? Date.now()+ttl : 0;return value}).finally(()=>{current.pending=null});

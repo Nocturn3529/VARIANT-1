@@ -91,8 +91,6 @@ def _prepare_snapshot(source: dict[str, str], destination: str, stop: threading.
         if saved.get('profile_id') == source['profile_id'] and (root / 'Default').is_dir():
             return
         raise BrowserProfileRequired('selection_required', 'The browser copy belongs to a different selected profile.')
-    # A live Windows browser can exclusively lock these files. Check before
-    # starting a copy, and report a specific recoverable state.
     for rel in ('Network/Cookies', 'Cookies', 'Login Data', 'Login Data For Account'):
         path = src / rel
         if path.is_file():
@@ -142,8 +140,6 @@ def _prepare_snapshot(source: dict[str, str], destination: str, stop: threading.
         if stop.is_set():
             raise InterruptedError('Browser profile copy cancelled')
         root.mkdir(parents=True, exist_ok=True)
-        # Only this unlaunched, owned profile is populated. Marker is committed
-        # last; partial copies are refreshed on the next explicit retry.
         for walk_root, dirs, files in os.walk(stage):
             for name in files:
                 if stop.is_set():

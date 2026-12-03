@@ -1,25 +1,23 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {spawn}=require('node:child_process');
-const esbuild=require('esbuild');
 const root=path.resolve(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-terminal-selection-'));
 const before=process.argv.includes('--before');
 const resize=process.argv.includes('--resize');
-const output=require('./native-test-artifacts')(root,'artifacts/pane-resources-2026-09-05','terminal-selection');
+const output=require('./native-test-artifacts')(resize ? 'terminal-resize' : 'terminal-selection');
 (async()=>{
-  await esbuild.build({entryPoints:[path.join(__dirname,resize?'test-terminal-resize-entry.tsx':'test-terminal-selection-entry.tsx')],bundle:true,format:'esm',platform:'browser',jsx:'automatic',outfile:path.join(temp,'renderer.js'),logLevel:'silent'});
-  fs.copyFileSync(path.join(root,'frontend/main-deck/dist/platform.css'),path.join(temp,'style.css'));
-  fs.writeFileSync(path.join(temp,'index.html'),'<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body><div id="variant1-react-root"></div><script type="module" src="renderer.js"></script></body></html>');
-  fs.writeFileSync(path.join(temp,'popout.html'),'<html><head><link rel="stylesheet" href="style.css"></head><body><div id="popout-ready"></div></body></html>');
+  await require('./native-browser-fixture')(temp,resize?'test-terminal-resize-entry.tsx':'test-terminal-selection-entry.tsx');
+  fs.writeFileSync(path.join(temp,'frontend/main-deck/popout.html'),'<html><head><link rel="stylesheet" href="./dist/platform.css"></head><body><div id="popout-ready"></div></body></html>');
   fs.writeFileSync(path.join(temp,'main.cjs'),`
-    const {app,BrowserWindow}=require('electron');const fs=require('node:fs');const assert=require('node:assert/strict');
+    const {app,BrowserWindow,protocol}=require('electron');const fs=require('node:fs');const assert=require('node:assert/strict');
     app.setPath('userData',${JSON.stringify(path.join(temp,'profile'))});
-    require(${JSON.stringify(path.join(root,'electron-app-boot.js'))}).applyGpuFlags(app);
+    const boot=require(${JSON.stringify(path.join(root,'electron-app-boot.js'))});boot.applyGpuFlags(app);boot.registerVariant1Scheme(protocol);
     app.whenReady().then(async()=>{
+      boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
       ${resize ? "app.on('browser-window-created',(_event,child)=>child.webContents.once('did-finish-load',()=>child.showInactive()));" : ""}
       const win=new BrowserWindow({show:false,width:800,height:600,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
       win.webContents.setWindowOpenHandler(()=>({action:'allow',overrideBrowserWindowOptions:{show:false,backgroundThrottling:false}}));
-      await win.loadFile(${JSON.stringify(path.join(temp,'index.html'))});
+      await win.loadURL('variant1://app/frontend/main-deck/index.html');
 ${resize ? "win.showInactive();win.webContents.on('did-create-window',child=>child.showInactive());" : ""}
       const result=await win.webContents.executeJavaScript(${JSON.stringify(resize?'window.runTerminalResize()':'window.runTerminalSelection()')},true);
       fs.writeFileSync(${JSON.stringify(path.join(output,resize?'terminal-resize.json':before?'terminal-before.json':'terminal-after.json'))},JSON.stringify(result,null,2));
@@ -31,5 +29,6 @@ ${resize ? "win.showInactive();win.webContents.on('did-create-window',child=>chi
   `);
   const child=spawn(require('electron'),[path.join(temp,'main.cjs')],{cwd:root,windowsHide:true,stdio:'inherit'});
   const timer=setTimeout(()=>child.kill(),20000);const code=await new Promise(resolve=>child.once('exit',resolve));clearTimeout(timer);process.exitCode=code===0?0:1;
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith('variant1-terminal-selection-'))fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-})().catch(error=>{console.error(error);process.exitCode=1});
+});

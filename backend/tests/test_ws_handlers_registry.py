@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -89,20 +92,35 @@ def test_dispatch_registers_deck_critical_handlers():
     )
 
 
-def test_telemetry_and_tts_handlers_are_async_callables():
-    for name in (
-        "hardware:telemetry",
-        "inference:telemetry",
-        "model:request_manifests",
-        "model:usage",
-        "tts:voices",
-        "tts:preview",
-    ):
-        fn = ws_dispatch.HANDLERS.get(name)
-        assert fn is not None, name
-        assert callable(fn)
-        # Real registered handlers are async def (awaited by dispatch).
-        assert hasattr(fn, "__code__") or hasattr(fn, "__call__")
+async def test_telemetry_and_tts_commands_dispatch_and_deliver_results(server, monkeypatch):
+    host = server.APP
+    voice = host.require_runtime().voice
+    synthesize = AsyncMock(return_value=b"fixture audio")
+    monkeypatch.setattr(voice, "synthesize", synthesize)
+    monkeypatch.setattr(voice, "list_voices", AsyncMock(return_value=["fixture-voice"]))
+    monkeypatch.setattr(ws_config.hardware, "telemetry", lambda: {"cpu_percent": 12})
+    session = server.ConnectionSession()
+    websocket = SimpleNamespace(send_json=AsyncMock())
+    for kind in ("hardware:telemetry", "inference:telemetry", "model:request_manifests", "model:usage", "tts:voices"):
+        websocket.send_json.reset_mock()
+        assert await ws_dispatch.dispatch(host, websocket, session, {"type": kind})
+        websocket.send_json.assert_awaited_once()
+        reply = websocket.send_json.await_args.args[0]
+        assert reply["type"] == kind, reply
+        if kind == "tts:voices":
+            assert reply["items"] == ["fixture-voice"]
+
+    websocket.send_json.reset_mock()
+    assert await ws_dispatch.dispatch(host, websocket, session, {
+        "type": "tts:preview", "text": "sample", "voice": "fixture-voice", "request_id": "preview-1",
+    })
+    assert session.tts_preview_task is not None, websocket.send_json.await_args_list
+    await asyncio.wait_for(session.tts_preview_task, timeout=5)
+    synthesize.assert_awaited_once_with("sample", voice="fixture-voice")
+    websocket.send_json.assert_awaited_once()
+    reply = websocket.send_json.await_args.args[0]
+    assert (reply["type"], reply["request_id"]) == ("tts:preview", "preview-1")
+    assert base64.b64decode(reply["audio"], validate=True) == b"fixture audio"
 
 
 @pytest.mark.asyncio

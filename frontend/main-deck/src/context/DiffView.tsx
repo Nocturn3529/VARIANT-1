@@ -4,7 +4,6 @@ import {Icon} from "../ui/Icon";
 import {parseDiff} from "../workbench/diffModel";
 import runtimeLib from "../chat/runtimeLib";
 
-/** One diff row; CSS must keep `.workbench-diff__line` at this exact height. */
 const ROW_HEIGHT=22;
 
 export function DiffView({text,fullContents=false,truncated=false,binary=false,onOpenLine,language="",scrollParent,context=3,onExpandContext}: {
@@ -24,7 +23,6 @@ export function DiffView({text,fullContents=false,truncated=false,binary=false,o
       if(match){const start=Number(match[1]);omitted.set(row.id,Math.max(0,start-priorEnd-1));priorEnd=start+Number(match[2]??1)-1;}
     }
   }
-  // Gutters are only as wide as the largest line number in this patch.
   const digits=useMemo(()=>Math.max(2,String(model.rows.reduce((max,row)=>Math.max(max,row.oldLine || 0,row.newLine || 0),0)).length),[model]);
   return <div className="workbench-diff" style={{"--diff-digits":digits} as CSSProperties}>
     {binary ? <p className="workbench-diff__notice" role="status">Binary file changed. Git cannot show a textual patch.</p> : null}

@@ -133,8 +133,6 @@ def remote_handle_envelope(
             "metadata": handle_metadata,
             "_dispatch": _dispatch_descriptor(broker, context),
     }
-    # Omitted descriptors are legacy dynamic handles. An empty descriptor is
-    # authoritative for handles such as a trace that has finished recording.
     if methods is not None:
         payload["methods"] = {
             "schema": REMOTE_HANDLE_METHODS_SCHEMA,

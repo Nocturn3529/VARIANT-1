@@ -1,4 +1,3 @@
-/* VARIANT-1 Main Deck — one design system, then shell and route components. */
 @import url("./design-system.css");
 @import url("./shell.css");
 @import url("./chat.css");
@@ -14,8 +13,6 @@
 @import url("./activity.css");
 @import url("./updates.css");
 @import url("./motion.css");
-/* Apply reduced motion to all component durations, including legacy literals.
-   A single iteration settles enter/exit states without an endless fast loop. */
 :root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
   animation-duration: 0.01ms !important;
   animation-delay: 0ms !important;
@@ -51,16 +48,11 @@
     background: var(--deck-surface-panel) !important;
   }
 }
-/* Restore a visible keyboard focus indicator after compact destination
-   controls remove their native outlines. */
 
 .app-shell :is(button, input, select, textarea, summary, [role="button"], [role="option"], [role="separator"], [tabindex]):focus-visible {
   outline: 2px solid var(--deck-text-primary);
   outline-offset: 2px;
 }
-/* Rings are for keyboard navigation only: a key pressed after a click (Shift,
-   Win, a screenshot shortcut) must not ring the last clicked control. Text
-   fields keep their own focus treatment. */
 :root[data-input="pointer"] :focus-visible:not(input, textarea, select, [contenteditable="true"]) { outline: none !important; }
 .app-shell :is(.history-search, .composer, .core-fact-add, .archive-search):focus-within {
   border-color: var(--deck-line-strong);

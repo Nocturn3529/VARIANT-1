@@ -3,7 +3,6 @@ import {currentStepLabel, stepFailed} from "./activityModel";
 import {completedAction} from "./traceLabels";
 import type {ChatTurnStep} from "./types";
 
-/** A steer can divide one live turn into several timeline segments. Select its cue once. */
 export function currentTraceStep(steps: readonly ChatTurnStep[]): ChatTurnStep | null {
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
@@ -43,7 +42,6 @@ export function traceSummary(steps: readonly ChatTurnStep[]) {
     const presentation = activityPresentation(step);
     if (presentation.python) cells++;
     if (stepFailed(step) || step.status === "cancelled" || step.status === "interrupted") continue;
-    // A grouping label must not describe an unsuccessful or pending action as completed.
     const action = (step.status === "ok" || step.status === "done") && completedAction(step, presentation);
     const plural = action ? action.plural : "# actions";
     const group = groups.get(plural);

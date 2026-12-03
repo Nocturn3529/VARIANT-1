@@ -1,4 +1,3 @@
-/* Chat is the permanent workspace. Utilities use modal dialogs; panes float nonmodally. */
 .native-surface-slot, .native-surface-mount, .native-surface { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; width: 100%; height: 100%; }
 .native-surface-content { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; position: relative; }
 .native-popout-body { width: 100%; height: 100%; overflow: hidden; }
@@ -81,20 +80,15 @@
 .deck-overlay .deck-instrument__eyebrow { display: none; }
 .deck-overlay .deck-instrument__title { font-size: 14px; }
 .deck-overlay .deck-instrument__description { font-size: 12px; }
-/* Docked Overview keeps one stable, wide frame across tabs (the Log monitor's
-   proportions); detached windows resize freely. Both sit on near-black. */
 .deck-overlay.utility-overlay--overview { width: min(960px, calc(100vw - 40px)); height: min(540px, calc(100dvh - 64px)); background: var(--deck-surface-void); }
 .deck-overlay.utility-overlay--overview .deck-overlay__header { border-bottom-color: var(--deck-line-soft); }
 .deck-overlay.utility-overlay--overview .overview-page { padding: 10px 14px; }
 .deck-overlay.utility-overlay--overview .overview-scroll > .utility-tabs { padding: 5px 12px; }
 .deck-overlay.utility-overlay--overview .deck-overlay__header { min-height: 36px; padding: 3px 8px 3px 14px; }
 .deck-overlay.utility-overlay--overview .deck-overlay__header button { width: 26px; height: 26px; }
-/* Docked tabs fill the frame, so one-screen layouts can stretch to it. */
 .deck-overlay.utility-overlay--overview .overview-scroll { display: flex; flex-direction: column; }
 .deck-overlay.utility-overlay--overview .overview-page { flex: 1 0 auto; display: flex; flex-direction: column; margin: 0; }
 .deck-overlay.utility-overlay--overview .overview-page > .overview-widget-stack { flex: 1 0 auto; }
-/* Python, System, Inference and Cloud are one-screen tabs: they fill the frame exactly,
-   so charts take the spare height and long lists scroll inside. */
 .deck-overlay.utility-overlay--overview .overview-page:is([data-tab="python"], [data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
 .deck-overlay.utility-overlay--overview .overview-page:is([data-tab="python"], [data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack > .deck-instrument { min-height: 0; display: flex; flex-direction: column; }
 .native-utility-content.utility-overlay--overview { background: var(--deck-surface-void); }

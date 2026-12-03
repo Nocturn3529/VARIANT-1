@@ -95,15 +95,11 @@ async def dispatch(srv: Any, websocket, session, msg: Any) -> bool:
     except Exception as exc:
         if transport_disconnected(exc):
             raise
-        # Keep implementation details in server-side diagnostics only. The
-        # client contract is stable and must not expose paths, credentials, or
-        # other exception text from a failed adapter.
         try:
             detail = f"{type(exc).__name__}: {exc}"
         except Exception:
             detail = type(exc).__name__
         try:
-            # Always stdout so Electron dual-writes into main0/main1.
             print(f"[ws] handler type={mtype!r} failed: {detail}", flush=True)
         except Exception:
             pass
@@ -128,7 +124,6 @@ async def dispatch(srv: Any, websocket, session, msg: Any) -> bool:
     return True
 
 
-# ---- Liveness / status ------------------------------------------------------
 
 @on("ping")
 async def _ping(srv, websocket, session, msg):
@@ -140,7 +135,6 @@ async def _status(srv, websocket, session, msg):
     await websocket.send_json(srv.engine_status_message())
 
 
-# ---- Chat turn lifecycle ----------------------------------------------------
 
 def _session_runtime_registry(srv):
     candidate = srv.require_runtime().session_runtimes
@@ -235,9 +229,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         return
     if (str(getattr(session, "viewed_session_id", "") or "") != viewed_sid
             or (session.busy and str(getattr(session.active, "runtime_chat_id", "") or viewed_sid) != viewed_sid)):
-        # A socket may view B while its original turn bag still belongs to A.
-        # Give B a separate turn bag; durable writer/kernel ownership stays in
-        # the existing per-chat registry. Both replies retain their chat IDs.
         from chat_session import ConnectionSession
         session = ConnectionSession(viewed_session_id=viewed_sid,
                                     attachment_id=session.attachment_id, mood=session.mood)
@@ -249,13 +240,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
     runtime_busy = bool(runtime_registry.is_busy(bound_sid))
     if queued_ticket is not None and (session.busy or runtime_busy):
         raise RuntimeError("chat_busy")
-    # ``done`` is a visible response boundary, but the owning turn may still be
-    # persisting the transcript or finishing post-turn bookkeeping.  A message
-    # submitted in that narrow window is a new turn, not steering for a graph
-    # that has already reached its terminal node.  Wait for the known owning
-    # task to release its writer, then continue through normal new-turn
-    # admission.  This avoids a durable queued ticket that no loop remains to
-    # consume.
     terminal_session = session
     owner = (
         runtime_registry.active_run_owner(bound_sid)
@@ -278,8 +262,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         and terminal_task is not asyncio.current_task()
     ):
         await asyncio.gather(asyncio.shield(terminal_task), return_exceptions=True)
-        # Keep the target captured at message admission across this await.
-        # A concurrently displayed chat must not change an already sent input.
         if not await _check_run_fence(websocket, runtime_registry, viewed_sid, msg):
             return
         bound_sid = viewed_sid
@@ -342,9 +324,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         if connection_session.transcribe_task is not None:
             await srv.require_runtime().voice.cancel_transcription(
                 websocket, connection_session, session_id=bound_sid)
-        # Steering joins the next model/tool boundary. Explicit Stop and
-        # kernel interruption remain separate controls; admission never
-        # interrupts an in-flight Python cell merely to deliver new text.
         await websocket.send_json({
             "type": "chat:queued",
             "id": item_id,
@@ -381,13 +360,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         session,
         websocket,
     )
-    # A new user turn (typed, or a resume request -- both arrive as
-    # "chat") supersedes any pending STT transcription too, so a
-    # stale transcript can't auto-submit after the user already
-    # moved on. See _transcribe_task's docstring for why this is
-    # deliberately decoupled from session.interrupt.
-    # Validate transient attachments before reserving the durable writer so a
-    # malformed payload cannot strand an admission with no owning task.
     from chat_pipeline import parse_chat_attachments
 
     from chat_attachments import validate_chat_attachments
@@ -402,7 +374,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
                                    "text":str(exc), **_input_reply_fields(msg, bound_sid)})
         return
     if msg.get("references"):
-        # Browser tabs the user mentioned resolve fail-closed to that exact tab.
         from browser_fabric.deck_tabs import resolve_tab_references
 
         notes = await resolve_tab_references(msg.get("references"), bound_sid)
@@ -443,10 +414,6 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
             await websocket.send_json({"type":"chat:rejected", "error":"session_configuration_pending",
                                        **_input_reply_fields(msg, bound_sid)})
             return
-        # Another window won the admission race after the earlier busy
-        # snapshot. Apply the exact busy-path contract before converting
-        # the payload to durable active input; attachments must never be
-        # silently stripped by this fallback.
         active_input = await _validated_active_input(websocket, msg)
         if active_input is None:
             return
@@ -556,8 +523,6 @@ async def _queue_command(srv, websocket, session, msg):
             accepted = True
             peers = getattr(srv.require_runtime(), "peers", None)
             if peers is not None:
-                # A removed peer request can no longer be answered; tell the
-                # sender's waits now rather than leave them pending.
                 try:
                     peers.native_ticket_changed(ticket_id)
                 except Exception:
@@ -581,7 +546,7 @@ async def _queue_command(srv, websocket, session, msg):
     try:
         snapshot = registry.queue_snapshot(chat_id) if registry and chat_id else None
     except Exception:
-        snapshot = None  # Preserve the client's last observation when storage is unavailable.
+        snapshot = None
     response = {"type": "chat:queue_result", "operation": operation,
                 "session_id": chat_id, "request_id": request_id,
                 "accepted": accepted, "queue": snapshot}
@@ -624,9 +589,6 @@ async def _pause_or_resume(srv, websocket, session, msg):
 
 @on("cancel")
 async def _cancel(srv, websocket, session, msg):
-    # Explicit stop button / command. The interrupt flag remains the cooperative
-    # boundary used by tools, while cancelling the owning asyncio task makes a
-    # no-first-token provider stream or other awaited operation stop promptly.
     host = srv
     if getattr(srv, "hub", None) is None:
         host = getattr(srv, "APP", None) or srv
@@ -639,9 +601,6 @@ async def _cancel(srv, websocket, session, msg):
     )
     if not await _check_run_fence(websocket, runtime_registry, runtime_chat_id, msg, cancelling=True):
         return
-    # Cancellation is chat-scoped, but terminal state belongs to the window
-    # that admitted the run. Resolve it before cancelling while the admission
-    # still points at its owner attachment.
     owner_session = session
     owner_websocket = websocket
     if runtime_registry is not None and runtime_chat_id:
@@ -652,8 +611,6 @@ async def _cancel(srv, websocket, session, msg):
                 owner_websocket = owner_transport
         elif (str(getattr(session.active, "runtime_chat_id", "") or
                   getattr(session.active, "turn_session_id", "") or runtime_chat_id) != runtime_chat_id):
-            # Stopping idle B cannot cancel the A turn bag retained by this
-            # socket after navigation. B has no active turn owner to cancel.
             from chat_session import ConnectionSession
             owner_session = ConnectionSession(viewed_session_id=runtime_chat_id)
     if owner_session is not session or not session.busy or str(
@@ -674,7 +631,6 @@ async def _cancel(srv, websocket, session, msg):
         runtime_registry.begin_run_finalization(admission_id)
     turn_task = getattr(owner_session.active, "turn_task", None)
     if runtime_chat_id:
-        # Stop also pauses the chat's goal, so it doesn't continue on its own.
         goals = getattr(host.require_runtime(), "goals", None)
         if goals is not None:
             goals.pause_for_stop(runtime_chat_id)
@@ -708,9 +664,6 @@ async def _cancel(srv, websocket, session, msg):
                 or transcription_cancelled
             )
         else:
-            # Reduced/headless hosts may omit SpeechService. Preserve generic
-            # stop semantics for any connection-owned task without pretending
-            # the product's correlated transcript transport exists there.
             task = getattr(candidate_session, "transcribe_task", None)
             if task is not None and not task.done():
                 transcription_cancelled = bool(
@@ -745,9 +698,6 @@ async def _cancel(srv, websocket, session, msg):
     if settling:
         await asyncio.gather(*settling, return_exceptions=True)
 
-    # A normal chat_task owns cancellation persistence and terminal broadcast.
-    # This fallback covers tasks cancelled before their coroutine body entered,
-    # plus lightweight/test-owned tasks that do not implement that boundary.
     finalized_by_turn = (
         getattr(owner_session, "last_cancelled_turn_seq", None)
         == owner_turn_seq
@@ -800,9 +750,6 @@ async def _cancel(srv, websocket, session, msg):
         if runtime_registry is not None and admission_id:
             runtime_registry.finish_run(admission_id, status="cancelled")
     elif chat_cancelled and finalized_by_turn:
-        # Defensive completion if a post-persistence observer failed inside the
-        # task's finalizer. Correlation prevents this cleanup from touching a
-        # newer turn that started after the original admission was released.
         if (
             int(getattr(owner_session, "latest_turn_seq", 0) or 0)
             == owner_turn_seq

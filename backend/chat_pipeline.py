@@ -38,7 +38,7 @@ from observability.trace_events import (
 from chat_attachments import (
     attachment_labels_from_suffix,
     parse_chat_attachments,
-    strip_inlined_attachments,  # re-export for tests / callers
+    strip_inlined_attachments,
 )
 from chat_stream import bind_turn_identity, infer_turn_source, stream_meta
 from speech.providers import AudioResult
@@ -54,8 +54,6 @@ class ChatTurnStageError(RuntimeError):
         super().__init__(message)
         self.user_message = user_message
 
-# --- Structured ChatPorts (nested groups only) --------------------------------
-# Production and tests construct nested groups (ports.io / ports.tts / …).
 
 
 @dataclass
@@ -95,7 +93,6 @@ class ChatSessionPorts:
     make_run_context: Callable[..., Any]
     snapshot_resume_state: Callable[..., tuple]
     set_last_user_text: Callable[[str], None]
-    # Canonical transcript -> disposable model projection compactor.
     compress_messages: Optional[Callable[..., Awaitable[list]]] = None
     snapshot_follow_up_state: Optional[Callable[..., tuple]] = None
     accept_follow_up_evidence: Optional[Callable[..., Any]] = None
@@ -105,10 +102,7 @@ class ChatSessionPorts:
 class ChatTtsPorts:
     tts_enabled: Callable[[], bool]
     tts_speed: Callable[[], float]
-    # Stable persisted voice id for TTS. Hosts without a selected voice may
-    # leave it absent and use the speech service's engine default.
     tts_voice: Optional[Callable[[], str]] = None
-    # Route-aware speech callbacks supplied by speech-enabled hosts.
     tts_available: Optional[Callable[[], bool]] = None
     tts_synthesize: Optional[Callable[..., Awaitable[AudioResult | bytes]]] = None
     tts_mime_type: Optional[Callable[[], str]] = None
@@ -160,10 +154,6 @@ async def handle_chat(ports: ChatPorts, websocket, text: str, session,
                       client_id: str = "", source: str = "",
                       images: list[dict] | None = None,
                       attachment_text: str = "") -> None:
-    # Production enters via chat_task (already binds Variant1RunContext with
-    # chat_session). Direct callers (smoke tests, rare host paths) need the
-    # same bind so prepare can publish disclosed_tool_specs onto session.active.
-    # Bind once here — no recursive re-entry (M9).
     ctx = current_run_context()
     if ctx is None or getattr(ctx, "chat_session", None) is None:
         chat_ctx = None
@@ -208,8 +198,6 @@ async def _handle_chat_body(ports: ChatPorts, websocket, text: str, session,
                             client_id: str = "", source: str = "",
                             images: list[dict] | None = None,
                             attachment_text: str = "") -> None:
-    """Sequence executable chat stages and finalize one completed graph turn."""
-
     async def _stage(name: str, awaitable):
         started = time.perf_counter()
         record_trace_event(
@@ -336,9 +324,6 @@ async def _handle_chat_body(ports: ChatPorts, websocket, text: str, session,
     if await _terminal(agent_turn):
         return
     result = agent_turn.value
-    # Publish the exact terminal candidate before the next await. Cancellation
-    # in the stage-to-writer handoff must preserve this answer, not manufacture
-    # a stop stub.
     session.active.terminal_reply = str(result.reply or "").strip()
     session.active.transcript_id = str(result.transcript_id or "").strip()
     session.active.commit_transcript_terminal = result.commit_transcript_terminal
@@ -397,8 +382,6 @@ def _persist_terminal_receipt(sessions, registry, chat_id, admission_id, receipt
         try:
             stored = registry.repository.store_run_settlement(chat_id, admission_id, receipt, reply)
         except Exception:
-            # The insert can have committed before its acknowledgement failed.
-            # Only this admission's immutable record can confirm the outcome.
             _LOG.exception("historical run settlement could not be confirmed")
             try:
                 stored = registry.repository.get_run_settlement(
@@ -422,7 +405,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     turn_seq=None, client_id: str = "", source: str = "",
                     images: list[dict] | None = None, attachment_text: str = "",
                     runtime_admission_id: str = "", ticket_id: str = "", _own_admission=None):
-    """Run the chat turn as a background task with error reporting."""
     runtime_registry = getattr(ports.io, "runtime_registry", None)
     admission_id = str(runtime_admission_id or "")
     bound_sid = (
@@ -451,10 +433,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 runtime_admission_id=runtime_admission_id,
                 ticket_id=ticket_id,
             )
-    # Only an explicitly transferred reservation belongs to this task. An
-    # ActiveTurn may still expose the finishing predecessor while this task is
-    # queued on the durable writer lock; inheriting it would couple two runs to
-    # one admission identity.
     if runtime_registry is not None:
         runtime_registry.ensure_runtime(bound_sid)
         writer_lock = runtime_registry.writer_lock(bound_sid)
@@ -495,8 +473,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     source=source or "chat",
                 )
                 if ctx_at_admission is not None:
-                    # The attempt identity: snapshot Resume keeps the logical
-                    # run id but runs under a new admission.
                     ctx_at_admission.metadata["admission_id"] = admission_id
                     ctx_at_admission.metadata["admission_run_id"] = str(
                         getattr(ctx_at_admission, "run_id", "") or "")
@@ -584,7 +560,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     from model_runtime import engine_manager
                     await engine_manager.ensure_local_engine(turn_router)
                 except Exception:
-                    # The ordinary engine gate below produces the user-facing error.
                     _LOG.exception("local engine warm-up failed before readiness gate")
             session.active.turn_ticket_id = str(ticket_id or "").strip()[:96]
             with observe_usage(_capture_usage):
@@ -614,9 +589,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 bool(getattr(session.active, "turn_persisted", False))
                 or terminal_reply
             ):
-                # Once the graph has produced an exact terminal answer,
-                # cancellation of its persistence/notification boundary must
-                # preserve that answer rather than manufacture a stop stub.
                 terminal_ctx = current_run_context()
                 turn_status = str(
                     ((terminal_ctx.metadata or {}).get("_terminal_status") or "ok")
@@ -696,8 +668,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 "durable": bool(durable),
                 **cancel_meta,
             }
-            # Cancellation is chat-scoped, so every attached Deck must see the
-            # same terminal boundary, not only the writer socket.
             await publish_terminal_event(
                 ports.io.hub,
                 websocket,
@@ -896,12 +866,7 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                               f"{receipt['wall_time_s']:.1f}s wall{cost_text}"),
                     )
                 except Exception:
-                    # Operational observation is fail-open; it cannot retain a
-                    # completed ActiveTurn or change terminal chat semantics.
                     _LOG.exception("resource receipt activity event could not be emitted")
-            # No loop remains after this boundary.  Settle every input that
-            # was queued too late to be delivered so a failed/aborted (or
-            # already completed) turn cannot leak work into the next chat.
             input_settlement_reason = (
                 "turn_"
                 + str(turn_status or "terminal").strip().lower()
@@ -961,9 +926,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     terminal_reason=receipt["terminal_reason"],
                     cause_class=receipt.get("cause_class") or "unknown",
                 )
-                # A single bounded barrier at the lifecycle boundary preserves
-                # terminal evidence without making each error/tool event
-                # synchronously wait for disk.
                 await asyncio.to_thread(trace_durability_barrier, 0.5)
                 try:
                     hub = getattr(ports.io, "hub", None)

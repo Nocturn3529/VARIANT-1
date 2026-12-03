@@ -4,9 +4,14 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {execFileSync,spawn}=require('node:child_process');
 const {buildSync}=require('esbuild');
 const root=path.resolve(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant-review-native-'));
-const repo=path.join(temp,'repo'),out=path.join(root,'artifacts/review-redesign-native');
-fs.mkdirSync(repo);fs.mkdirSync(out,{recursive:true});
-function git(args){return execFileSync('git',['-c','core.hooksPath='+ (process.platform==='win32'?'NUL':'/dev/null'),...args],{cwd:repo,windowsHide:true,encoding:'utf8'}).trim();}
+const repo=path.join(temp,'repo'),out=require('./native-test-artifacts')('review');
+async function run() {
+fs.mkdirSync(repo);
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
+Object.assign(gitEnv,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(temp,'empty.gitconfig'),GIT_TERMINAL_PROMPT:'0'});
+fs.writeFileSync(gitEnv.GIT_CONFIG_GLOBAL,'');
+delete gitEnv.ELECTRON_RUN_AS_NODE;
+function git(args){return execFileSync('git',['-c','core.hooksPath='+ (process.platform==='win32'?'NUL':'/dev/null'),...args],{cwd:repo,env:gitEnv,windowsHide:true,encoding:'utf8'}).trim();}
 git(['init','-q','-b','main']);git(['config','init.defaultBranch','main']);git(['config','user.name','Review fixture']);git(['config','user.email','fixture@example.invalid']);
 const source=Array.from({length:130},(_,i)=>`const value${i+1} = ${i+1};`);
 fs.writeFileSync(path.join(repo,'sample.ts'),source.join('\n')+'\n');git(['add','.']);git(['commit','-qm','Initial source']);
@@ -40,7 +45,7 @@ app.whenReady().then(async()=>{
  await wait('[...document.querySelectorAll(".workbench-diff__line.is-add code")].some(x=>x.textContent.length>500)');
  assert.equal(await run('document.querySelector(".workbench-review__files")===null'),true);
  assert.equal(await run('document.querySelector("textarea")===null'),true);
- assert.equal(await run('getComputedStyle(document.querySelector(".workbench-review__diff")).backgroundColor'),'rgb(8, 9, 9)');
+ assert.equal(await run('(()=>{const diff=document.querySelector(".workbench-review__diff"),probe=document.createElement("span");probe.style.color="var(--deck-canvas)";diff.append(probe);const canvas=getComputedStyle(probe).color;probe.remove();return getComputedStyle(diff).backgroundColor===canvas})()'),true,'Review diffs use the shared Deck canvas');
  await capture('review-diffs.png');
  await run('[...document.querySelectorAll("button")].find(x=>x.getAttribute("aria-label")==="Changed files").click()');
  assert.equal(await run('document.querySelector(".workbench-review__files").getBoundingClientRect().left>document.querySelector(".workbench-review__diff").getBoundingClientRect().left'),true);
@@ -102,8 +107,16 @@ app.whenReady().then(async()=>{
  console.log('Native Review: real IPC, branch net counts, all-branches history, independent selected patches, folder grouping, main/detached outside clicks, black surface and narrow layout passed');
 }).catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>app.exit(process.exitCode||0));
 `);
-const child=spawn(require('electron'),[path.join(temp,'main.cjs')],{cwd:root,windowsHide:true,stdio:'inherit'});
-const timer=setTimeout(()=>child.kill(),45000);
-child.once('exit',code=>{clearTimeout(timer);process.exitCode=code===0?0:1;
- const target=path.resolve(temp);if(path.dirname(target)===path.resolve(os.tmpdir()) && path.basename(target).startsWith('variant-review-native-'))fs.rmSync(target,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-});
+const child=spawn(require('electron'),[path.join(temp,'main.cjs')],{cwd:root,env:gitEnv,windowsHide:true,stdio:'inherit'});
+const timer = setTimeout(() => child.kill('SIGKILL'), 45000);
+try {
+  const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
+  if (code !== 0) throw new Error('Native Review fixture exited with ' + (child.signalCode || code));
+} finally { clearTimeout(timer); }
+}
+run().finally(() => {
+  const target = path.resolve(temp);
+  if (path.dirname(target) === path.resolve(os.tmpdir()) && path.basename(target).startsWith('variant-review-native-')) {
+    fs.rmSync(target,{recursive:true,force:true,maxRetries:4,retryDelay:150});
+  }
+}).catch(error => { console.error(error); process.exitCode = 1; });

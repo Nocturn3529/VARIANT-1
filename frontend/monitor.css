@@ -1,6 +1,3 @@
-/* VARIANT-1 Log monitor: the Deck's chrome around a terminal-style feed of
-   main0.log. Pitch black, Segoe UI chrome, mono lines; color only on levels
-   and line categories. Values mirror the Main Deck design tokens. */
 
 :root {
   --mon-bg: #090a0a;
@@ -30,7 +27,6 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 
 .mon { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--mon-line); }
 
-/* Window chrome: one slim row, like the Deck's detached windows. */
 .mon-chrome { display: flex; flex: 0 0 34px; align-items: center; gap: 8px; padding-left: 12px; user-select: none; -webkit-app-region: drag; }
 .mon-chrome__title { font-size: 12px; font-weight: 600; }
 .mon-chrome__sub { min-width: 0; overflow: hidden; color: var(--mon-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
@@ -45,7 +41,6 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .live-dot.is-live { background: var(--mon-live); animation: live-pulse 1.2s ease-out; }
 @keyframes live-pulse { from { box-shadow: 0 0 0 0 rgba(57, 255, 20, .5); } to { box-shadow: 0 0 0 6px rgba(57, 255, 20, 0); } }
 
-/* Toolbar: filter, level chips, then the existing tools. */
 .mon-toolbar { display: flex; flex: none; align-items: center; gap: 6px; padding: 5px 10px; border-top: 1px solid var(--mon-line); border-bottom: 1px solid var(--mon-line); }
 .mon-search { display: flex; align-items: center; gap: 6px; width: min(260px, 32vw); height: 26px; padding: 0 8px; border-radius: 4px; color: var(--mon-faint); background: var(--mon-raised); }
 .mon-search:focus-within { box-shadow: inset 0 0 0 1px var(--mon-line-strong); }
@@ -62,7 +57,6 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--mon-secondary); outline-offset: -2px; }
 
-/* Feed: terminal lines in four columns (time, level, source, message). */
 .mon-feed { position: relative; min-height: 0; flex: 1; overflow: auto; padding: 4px 0 10px; font: 12px/1.6 var(--mon-mono); user-select: text; scrollbar-width: thin; scrollbar-color: #2a2a2a transparent; }
 .log-line { display: grid; grid-template-columns: 96px 46px 150px minmax(0, 1fr); column-gap: 12px; padding: 0 14px; color: var(--mon-secondary); }
 .log-line:hover { background: var(--mon-raised); }

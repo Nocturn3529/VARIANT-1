@@ -135,11 +135,6 @@ def ensure_browser_binding(
     current = CURRENT_BROWSER_BINDING.get()
     raw = dict(snapshot or {})
     requested_id = str(raw.get("binding_id") or "")
-    # An explicit checkpoint is authoritative.  In particular, a delegated
-    # worker is commonly constructed while its parent's ContextVar is still
-    # bound; blindly returning that parent would make both runs drive and own
-    # the same browser session.  Reuse the live object only when the checkpoint
-    # identifies that exact binding.
     if current is not None and (not raw or requested_id == current.binding_id):
         return current
     return BrowserBinding.from_mapping(
@@ -257,8 +252,6 @@ async def close_browser_binding(
         and session_binding_id != binding.binding_id
         and not same_stable_owner
     ):
-        # A binding can inspect or intentionally select another session, but
-        # only the binding recorded at creation owns its lifecycle.
         binding.detach(resume_url=_authoritative_url(binding, fabric))
         return
 

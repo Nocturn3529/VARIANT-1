@@ -54,7 +54,6 @@ def _collect_named_pid_value(item: Any, found: list[int]) -> None:
     if isinstance(item, bool):
         return
     if isinstance(item, int):
-        # Real Win32 pids are positive; 0 and negatives are never processes.
         if 0 < item < 10_000_000:
             found.append(item)
         return
@@ -190,9 +189,6 @@ class MutationWorkerClient:
     async def _spawn(self, command, work, environment):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         if os.name == "nt":
-            # Assign the job before the venv launcher can start the real
-            # interpreter. Otherwise that child, and its children, escape
-            # termination.
             flags |= CREATE_SUSPENDED
         return await asyncio.create_subprocess_exec(
             *command,
@@ -201,10 +197,6 @@ class MutationWorkerClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            # ``StreamReader.readline`` otherwise inherits asyncio's 64 KiB
-            # default even though this protocol admits frames up to 2 MiB.
-            # Leave one byte of headroom for the newline delimiter so the
-            # explicit protocol quota below remains the authoritative bound.
             limit=max(1024, int(self.limits.max_frame_bytes)) + 1,
             creationflags=flags,
             start_new_session=os.name != "nt",
@@ -229,9 +221,6 @@ class MutationWorkerClient:
                         process.stdin.close()
                 except Exception as exc:
                     errors.append(exc)
-                # A Windows venv launcher may exit before its interpreter.
-                # Terminate the complete Job first; waiting on just the launcher
-                # does not establish that inherited pipes/cwd handles are closed.
                 try:
                     job.terminate()
                 except Exception as exc:
@@ -254,9 +243,6 @@ class MutationWorkerClient:
                     await asyncio.wait_for(process.wait(), timeout=5.0)
                 except Exception as exc:
                     errors.append(exc)
-                # A named pid that survived job termination escaped ownership
-                # (spawned by candidate code in the in-worker launcher's
-                # pre-assignment window). It must not outlive retirement.
                 if named_pids:
                     try:
                         alive = await _wait_for_pids_to_exit(
@@ -310,9 +296,6 @@ class MutationWorkerClient:
                         directory.cleanup()
                         break
                     except PermissionError:
-                        # All owned processes have been retired. Windows may
-                        # retain a sharing handle after their exit. A busy
-                        # runner can hold the worker directory for a few seconds.
                         if attempt == 15:
                             raise
                         await asyncio.sleep(min(0.25 * (attempt + 1), 0.5))
@@ -341,16 +324,7 @@ class MutationWorkerClient:
                 command=command,
             )
             try:
-                # The venv launcher can fork before Python reaches the gate.
-                # Assign the suspended launcher so every interpreter/descendant
-                # inherits ownership, then resume and open the Python gate.
                 await resume_owned_process_and_reap(process, job)
-                # Prove membership before any candidate code can run: the gate
-                # file is what lets the worker proceed, so requiring the
-                # worker pid in the job here closes the last window in which
-                # candidate children could spawn outside ownership (the
-                # attempt-17 class). IsProcessInJob-style "in any job" checks
-                # are always true on CI runners (the runner's own job).
                 if os.name == "nt" and not job.contains_pid(int(process.pid)):
                     raise MutationWorkerError(
                         "worker_cleanup",
@@ -376,8 +350,6 @@ class MutationWorkerClient:
                             process.stdout.readline(), timeout=remaining
                         )
                     except ValueError as exc:
-                        # StreamReader reports an over-limit line as ValueError
-                        # instead of LimitOverrunError from ``readline``.
                         raise MutationWorkerError(
                             "worker_frame_quota", "worker response is too large"
                         ) from exc
@@ -456,8 +428,6 @@ class MutationWorkerClient:
         try:
             message = await asyncio.wait_for(
                 self._run_once(request, proxy_call=proxy_call),
-                # The candidate's own deadline is unchanged. Retirement must
-                # not be cancelled just as a valid result arrives at that limit.
                 timeout=self.limits.timeout_s + 15.0,
             )
         except MutationWorkerError:
@@ -473,9 +443,6 @@ class MutationWorkerClient:
                 "worker_crash", "mutation worker transport failed"
             ) from exc
         except Exception as exc:
-            # Activated mutation invocation accounting catches the protocol's
-            # single normalized error type. Never let an implementation-level
-            # stream/parser exception bypass its durable failure receipt.
             raise MutationWorkerError(
                 "worker_protocol",
                 f"mutation worker protocol failed: {type(exc).__name__}",

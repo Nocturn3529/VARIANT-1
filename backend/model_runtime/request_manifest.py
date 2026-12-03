@@ -99,8 +99,6 @@ def patch_provider_response_identity(
     try:
         patcher(manifest_ref, metadata)
     except Exception:
-        # Receipt enrichment must never turn a successful inference into a
-        # provider failure.
         pass
 
 
@@ -265,9 +263,6 @@ def _surface_identity() -> dict:
             getattr(config, "provider_tool_schema_revision", "")
             or IPYTHON_SCHEMA_REVISION
         )[:120],
-        # The graph revision is the executable harness contract.  Keep it next
-        # to the provider schema so a post-adapter receipt can prove the exact
-        # pinned surface that produced the request.
         "graph_revision": str(
             getattr(config, "graph_revision", "") or "revision_unavailable"
         )[:120],
@@ -383,14 +378,10 @@ def _context_lineage_for_manifest(
                 or "context_compression" in kinds
                 or "summary_input_projected" in kinds
             ),
-            # Filled true only when provider usage is later patched onto the
-            # exact manifest_id; initial emission is explicitly pending.
             "usage_available": False,
         }
         return receipt, provenance
     except Exception:
-        # Keep manifest creation fail-open even during partial upgrades while
-        # still exposing a stable structural shape to inspectors.
         return _empty_context_lineage(), {
             "context_receipt_available": False,
             "selection_available": False,
@@ -636,9 +627,6 @@ def build_model_request_manifest(
             "adapter": _safe_name(adapter),
             "adapter_version": _safe_name(adapter_version),
             "model": str(model or "")[:300],
-            # Provider response metadata is patched onto this exact receipt
-            # after the stream finishes.  Never infer a revision from the
-            # requested model alias.
             "provider_returned_model_id": "revision_unavailable",
             "model_revision": "revision_unavailable",
             "system_fingerprint": "revision_unavailable",
@@ -715,9 +703,6 @@ def build_model_request_manifest(
         "transforms": transforms,
         "context_lineage": context_lineage,
         "provenance": dict(lineage_provenance),
-        # Usage starts absent; the router patches allowlisted provider metrics
-        # onto this same manifest_id after the response (or estimated local
-        # counts). Inspectors treat missing usage as pending, not failure.
         "usage": None,
         "privacy": {
             "policy": PRIVACY_POLICY,
@@ -740,7 +725,6 @@ async def _emit_manifest(router: Any, manifest: dict) -> None:
 
         record_model_manifest(manifest)
     except Exception:
-        # A trace sink must never prevent the provider request.
         pass
     recorder = getattr(router, "_record_model_request_manifest", None)
     if callable(recorder):
@@ -816,8 +800,6 @@ def model_request_event_hooks(
                 except Exception:
                     import logging
                     logging.getLogger(__name__).exception("Goal request attribution unavailable")
-            # The HTTP hook may be called again (e.g. for a redirected request).
-            # Keep the settled attempt separate from the adapter's live handle.
             request_ref.update(attempt)
             request_ref.goal_usage = attempt.goal_usage
             scope = _MODEL_CALL_SCOPE.get()
@@ -826,7 +808,6 @@ def model_request_event_hooks(
                                        time.monotonic()))
             await _emit_manifest(router, manifest)
         except Exception:
-            # Observability must never prevent a provider request.
             return
 
     return ModelRequestEventHooks(on_request, request_ref)

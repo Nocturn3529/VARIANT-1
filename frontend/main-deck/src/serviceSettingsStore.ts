@@ -53,7 +53,7 @@ export function ingestServiceSettings(message: Record<string, unknown>) {
     const row = asRecord(result.item);
     if (row.id !== entry[0]) {finish(entry[0], false, "The saved service did not match this request."); return;}
     store.setState({items: state.items.map(item => item.id === entry[0] ? row as ServiceSetting : item)});
-    if (state.pending.catalog) finish("catalog", false); // Ignore a pre-edit inventory response.
+    if (state.pending.catalog) finish("catalog", false);
   }
   finish(entry[0], true);
 }

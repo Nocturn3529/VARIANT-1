@@ -170,8 +170,6 @@ _ARTIFACT_OPERATION_BY_NAME = {
     str(item["name"]): item for item in ARTIFACT_OPERATIONS
 }
 
-# The mounted object is a small factory/index. Versioned continuation belongs
-# to the bound artifact handle returned by list/get/create.
 ARTIFACT_OBJECT_METHODS: tuple[dict[str, Any], ...] = (
     {
         **_ARTIFACT_OPERATION_BY_NAME["objects"],
@@ -331,7 +329,6 @@ async def _artifact_handle_router(
         blobs = _runtime(host).blobs
         scope = effective_work_scope(context)
         ref = str(identity.get("id") or "")
-        # Validate through the same scoped service as artifacts.save/read_bytes.
         blobs.stat(ref, scope=scope)
         if method not in {"save", "read_bytes"}:
             raise ToolError(f"unsupported artifacts.blob method: {method}")

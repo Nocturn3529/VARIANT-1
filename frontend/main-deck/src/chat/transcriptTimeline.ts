@@ -1,7 +1,6 @@
 import type {ChatMessage,ChatTurnStep} from "./types";
 
 export type IndexedMessage = {message:ChatMessage;index:number};
-/** Keep each real input where it reached the run, without changing history. */
 export function liveActivitySegments(users:readonly IndexedMessage[],steps:readonly ChatTurnStep[]) {
   const boundaries=users.filter(row=>row.message.inputBoundary)
     .sort((a,b)=>(a.message.ts || 0)-(b.message.ts || 0) || a.index-b.index);

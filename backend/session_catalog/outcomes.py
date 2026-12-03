@@ -67,7 +67,6 @@ class ChildOutcomes:
             row=conn.execute('SELECT * FROM astb_child_handle WHERE child_chat_id=?',(str(chat_id),)).fetchone()
             if row is None or row['status']!='running':
                 raise ToolError('session.report_outcome is available only in the active child run')
-            # The broker admission supplies chat/run identity, never model arguments.
             current_run=str(row['outcome_run_id'] or '')
             if not run_id or current_run!=str(run_id):
                 raise ToolError('outcome report belongs to a stale child run')

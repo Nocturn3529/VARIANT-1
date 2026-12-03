@@ -49,7 +49,6 @@ from .scope import (
 
 
 SCHEMA_VERSION = 5
-# Applied by ChatGoalStore after the Work DB is open, including legacy data.
 CHAT_GOAL_MIGRATION_VERSION = 6
 _DEFAULT_INLINE_JSON_BYTES = 4 * 1024 * 1024
 _TERMINAL_OPERATION_STATES = frozenset({
@@ -406,9 +405,6 @@ class WorkRepository:
                         "ALTER TABLE work_job ADD COLUMN sync_handler "
                         "INTEGER NOT NULL DEFAULT 0"
                     )
-                    # Older persisted running jobs have no mode evidence.
-                    # Treat them conservatively at a future lease expiry;
-                    # silently retrying one possible live thread is unsafe.
                     conn.execute(
                         "UPDATE work_job SET sync_handler=1 WHERE status='running'"
                     )
@@ -1728,9 +1724,6 @@ class WorkRepository:
                         else "failed"
                     )
                 elif bool(row["sync_handler"]):
-                    # A cancelled or lease-lost to_thread handler can keep
-                    # applying effects in its OS thread. Another backend must
-                    # not automatically lease a duplicate while it may live.
                     target = "unknown_effect"
                 else:
                     expiry_policy = str(

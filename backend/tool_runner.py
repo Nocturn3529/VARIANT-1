@@ -299,7 +299,6 @@ async def execute_tool_batch(
                     truncated=True,
                 )
         except Exception:
-            # Observation bookkeeping must not corrupt native tool-call pairing.
             pass
         return outcome
 
@@ -361,7 +360,6 @@ async def execute_tool_batch(
         try:
             await ports.emit(event, **fields)
         except Exception:
-            # Activity reporting is auxiliary to the call/result protocol.
             pass
 
     def call_fields(row: dict, index: int) -> tuple[dict, str, dict, str]:
@@ -508,7 +506,6 @@ async def execute_tool_batch(
         try:
             await ports.send_running(name, raw_args, call_id)
         except Exception:
-            # A UI/activity failure must not prevent the requested tool call.
             pass
         t_tool = time.perf_counter()
         try:

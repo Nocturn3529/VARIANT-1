@@ -139,8 +139,6 @@ class ReviewService:
             raise ScopeMismatch("worktree belongs to another repository")
         if scope.worktree_id and scope.worktree_id != worktree_id:
             raise ScopeMismatch("worktree is outside the current WorkScope")
-        # Read-only reviewers may have a different chat/step identity.  The
-        # exact worktree ID and Git OIDs remain the authority.
         self.worktrees._verify_actual(worktree)
         return worktree.root
 
@@ -171,8 +169,6 @@ class ReviewService:
             if not base:
                 raise CodingValidationError("working_since review requires a base ref")
             base_oid = self.git.resolve(root, base)
-            # Compare the pre-effect commit with the current working tree so
-            # committed HEAD movement and remaining edits share one Review.
             return [base_oid], str(base), base_oid, current_ref, current_oid
         if kind == "base_branch":
             base_ref = str(base or default_branch or "main")
@@ -195,7 +191,6 @@ class ReviewService:
                     root, ["hash-object", "-t", "tree", "--stdin"], input_bytes=b""
                 ).text
             return [parent, head_oid], parent, parent, head_ref, head_oid
-        # range/custom both pin two immutable commit OIDs.
         if not base or not head:
             raise CodingValidationError(f"{kind} review requires base and head refs")
         base_oid = self.git.resolve(root, base)
@@ -511,7 +506,6 @@ class ReviewService:
                 or self.git.resolve(review.root, review.base_ref, allow_missing=True)
                 != review.base_oid
             )
-        # A commit target is already an immutable object snapshot.
         if changed:
             if mark_stale and review.state in {"open", "approved"}:
                 review = self.repository.transition_review(
@@ -549,9 +543,6 @@ class ReviewService:
                 ]
                 if missing:
                     raise CodingConflict("required checks are not passing: " + ", ".join(missing))
-            # Host-managed mutations share this repository lock. External
-            # same-user Git/FS writes do not, so check immediately around the
-            # approval commit as well and stale a raced approval afterward.
             review = self.assert_current(review_id, scope=scope)
             approved = self.repository.transition_review(
                 review_id,
@@ -716,8 +707,6 @@ class ReviewService:
                 except Exception:
                     current_target = ""
                 if current_target == review.head_oid:
-                    # Git has already applied. Never rewrite that truth as a
-                    # failed operation; reconciliation can complete both rows.
                     try:
                         return self.repository.complete_review_integration(
                             operation_id=operation["operation_id"],

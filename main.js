@@ -1,10 +1,5 @@
 'use strict';
 
-/**
- * VARIANT-1 — Electron main process composition root.
- *
- * Bodies live in electron-* modules; this file only wires deps and starts the app.
- */
 
 const { app, ipcMain, protocol, session, shell } = require('electron');
 const path = require('path');
@@ -31,14 +26,10 @@ const {
 
 const APP_ROOT = __dirname;
 
-// --- Pre-ready (must run before app.whenReady) ------------------------------
-// Pin runtime naming before Electron derives the per-product userData path.
-// This is a clean product identity; no retired-product data root is reused.
 app.setName('VARIANT-1');
 applyGpuFlags(app);
 registerVariant1Scheme(protocol);
 
-// --- Paths / logging / settings --------------------------------------------
 let DATA_DIR = APP_ROOT;
 let CONFIG_PATH = path.join(APP_ROOT, 'config', 'settings.json');
 let LOG_DIR = path.join(APP_ROOT, 'logs');
@@ -54,13 +45,12 @@ const {
   subscribeLog,
 } = createLogger(() => LOG_DIR);
 
-// Push every new log line into the Live Logs pop-out when it is open.
 subscribeLog((line) => {
   try {
     if (monitorWindow && !monitorWindow.isDestroyed()) {
       monitorWindow.webContents.send('logs:line', line);
     }
-  } catch (_) { /* never break logging */ }
+  } catch (_) {  }
 });
 
 let readSettings = null;
@@ -75,19 +65,15 @@ function rebindSettingsStore() {
 }
 rebindSettingsStore();
 
-// Updates: detected from GitHub releases, installed only on the user's request.
-// Development runs and builds without a release feed stay off (no network calls).
 const updates = createUpdateService({
   app,
   shell,
-  appRoot: APP_ROOT,
   log: logToFile,
   broadcast: (state) => {
     if (deckWindow && !deckWindow.isDestroyed()) deckWindow.webContents.send('update:state', state);
   },
   prepareInstall: async () => {
     if (!await closeDeckBeforeQuit(deckWindow)) return false;
-    // Chromium persists the browser tab list and cookies lazily.
     await Promise.allSettled([session.defaultSession, session.fromPartition('persist:variant1-preview')]
       .flatMap((store) => [store.flushStorageData(), store.cookies.flushStore()]));
     await backend.stopBackend();
@@ -96,11 +82,9 @@ const updates = createUpdateService({
       throw new Error(`the backend is still running (process ${backendStop.remaining.join(', ') || 'unknown'})`);
     }
   },
-  // A failed install leaves VARIANT-1 open, so bring the backend back.
   resumeAfterFailedInstall: () => { openDeckWindow('settings'); return backend.startBackend(); },
 });
 
-// --- Window refs -----------------------------------------------------------
 let deckWindow = null;
 let monitorWindow = null;
 let tray = null;
@@ -161,9 +145,6 @@ function recoverRenderer(webContents, reason) {
   }, 250);
 }
 
-// Process failures are operational evidence. Normal renderer shutdown during
-// app quit is omitted, while crashes and abnormal utility/GPU exits stay in
-// main0 and main1 with an explicit source.
 process.on('uncaughtExceptionMonitor', (error, origin) => {
   const name = error && error.name ? error.name : 'Error';
   const message = error && error.message ? error.message : String(error || 'unknown');
@@ -194,7 +175,6 @@ app.on('child-process-gone', (_event, details) => {
   );
 });
 
-// --- Security + data dir ---------------------------------------------------
 let chatWindows = null;
 const security = createWindowSecurity({
   getChatWindows: () => chatWindows?.list() || [],
@@ -224,7 +204,6 @@ const initDataDir = createInitDataDir({
   log: logToFile,
 });
 
-// --- Backend ---------------------------------------------------------------
 const backend = createBackendManager({
   app,
   appRoot: APP_ROOT,
@@ -244,7 +223,6 @@ registerBackendIpc({
 chatWindows = require('./electron-chat-windows').createChatWindows({appRoot:APP_ROOT,getDeckWindow:()=>deckWindow,openDeckWindow,
   getBackendInfo:()=>backend.getInfo(),isTrustedIpcSender,hardenAppWindow});
 
-// --- Deck / Monitor windows ------------------------------------------------
 // Decoded once, lazily (after ready); undefined means "use the executable icon".
 let windowIcon = null;
 function getWindowIcon() {
@@ -285,7 +263,6 @@ function openMonitorWindow() {
   return monitorWindow;
 }
 
-// --- Tray ------------------------------------------------------------------
 function installTray() {
   // Dev runs only: a packaged .app keeps its crisp bundle icon in the Dock.
   applyDockIcon({ app, appRoot: APP_ROOT, log: logToFile });
@@ -297,7 +274,6 @@ function installTray() {
   });
 }
 
-// --- Settings / Deck / Monitor IPC -----------------------------------------
 registerDeckIpc({
   app,
   appRoot: APP_ROOT,
@@ -316,7 +292,6 @@ registerDeckIpc({
   updates,
 });
 
-// --- Lifecycle (protocol ready path, tray, backend, hotkey, quit) ----------
 registerAppLifecycle({
   app,
   protocol,

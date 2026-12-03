@@ -15,7 +15,6 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
 
-# Serialize engine (re)starts so they can't race — process-wide by design.
 _ENGINE_LOCK = asyncio.Lock()
 _LOCAL_LIFECYCLE_OWNER: ContextVar[tuple[int, asyncio.Task] | None] = ContextVar(
     "local_lifecycle_owner", default=None
@@ -97,9 +96,6 @@ async def _restore_runtime(engine, *, was_ready: bool, model: str, mmproj: str) 
             print(f"[variant1-backend] previous model rollback failed: {exc}", flush=True)
             return False
 
-    # There was no healthy runtime to relaunch.  Clean up any partial candidate
-    # process and restore the engine's selected paths so a later start follows
-    # the still-valid configuration rather than retrying the broken target.
     stop = getattr(engine, "stop", None)
     if callable(stop):
         try:
@@ -218,11 +214,6 @@ def find_mmproj(directory, model_name):
     def _toks(s: str) -> list:
         return [t for t in re.split(r"[^a-z0-9]+", s) if t]
 
-    # Match on LEADING NAME TOKENS, not a raw character prefix. A character prefix
-    # is dangerously loose: "gemma-4-e4b-it…" and "gemma-4-12b-it…" share the
-    # 8-char prefix "gemma-4-", so an E4B model would grab a 12B projector — which
-    # makes llama-server fail to load. Comparing tokens makes the size/variant token
-    # (e4b vs 12b) decisive: it must agree before we pair.
     mtok = _toks(stem)
     best, best_score = "", 0
     for g in cands:
@@ -235,11 +226,6 @@ def find_mmproj(directory, model_name):
             score += 1
         if score > best_score:
             best, best_score = g, score
-    # Require family + major-version + size to agree (≥3 leading tokens, e.g.
-    # "gemma","4","12b"), or — for short names — every token of the model. There is
-    # deliberately NO "sole candidate" fallback: attaching a wrong projector kills
-    # the engine, whereas no projector just means text-only (vision off), which is
-    # the safe degradation.
     need = min(3, len(mtok))
     return best if best_score >= need and best_score >= 2 else ""
 
@@ -253,8 +239,6 @@ def scan_models(data_dir: str):
         return out
     resolved_root = os.path.realpath(d)
     for folder, dirs, files in os.walk(d, followlinks=False):
-        # Avoid following links outside the model tree and keep traversal
-        # deterministic across platforms/filesystems.
         dirs[:] = sorted(
             name for name in dirs
             if not os.path.islink(os.path.join(folder, name)))
@@ -294,8 +278,6 @@ def scan_models(data_dir: str):
                 continue
             out.append({
                 "path": path,
-                # Nested entries include their readable repository scope so
-                # identical GGUF basenames remain distinguishable.
                 "name": relative.replace(os.sep, "/"),
                 "mmproj": mmproj_path,
                 "vision": bool(mmproj_path),
@@ -393,15 +375,9 @@ async def restart_engine(
             if callable(validate_selection):
                 validate_selection(model_path, mmproj_path)
 
-            # The picker carries the pending target independently, so this
-            # loading broadcast can truthfully keep showing the last committed
-            # model until the new runtime is healthy.
             await hub.broadcast(status_msg())
             try:
                 await engine.restart(model_path, mmproj_path)
-                # llama-server may reject an incompatible projector and recover
-                # text-only. Persist the effective projector, not the rejected
-                # requested path.
                 effective_mmproj = str(getattr(engine, "mmproj", mmproj_path) or "")
                 router.set_local_model(
                     model_path,
@@ -417,10 +393,6 @@ async def restart_engine(
                         strict=True,
                     )
                 except BaseException as restore_exc:
-                    # Runtime rollback is independent of config persistence. A
-                    # full disk or denied replace must not leave the candidate
-                    # model running merely because saving the old selection also
-                    # failed.
                     config_restore_error = restore_exc
                 rolled_back = await _restore_runtime(
                     engine,
@@ -510,14 +482,13 @@ async def restart_engine_keep_model(router, hub, status_msg):
     async with _local_lifecycle_slot(router):
         async with _ENGINE_LOCK:
             eng = router.engine
-            # Already running with the desired thinking state? Nothing to do.
             if eng.ready and getattr(eng, "_running_reasoning_budget", None) == eng.reasoning_budget:
                 await hub.broadcast(status_msg())
                 return
             loc = router.cfg.get("local", {}) or {}
             model_path = loc.get("model", "") or None
             mmproj_path = loc.get("mmproj", "") or None
-            await hub.broadcast(status_msg())     # shows "loading" while it reloads
+            await hub.broadcast(status_msg())
             try:
                 await eng.restart(model_path, mmproj_path)
                 print(f"[variant1-backend] engine reloaded (reasoning="

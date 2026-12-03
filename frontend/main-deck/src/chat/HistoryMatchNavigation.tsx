@@ -5,7 +5,6 @@ import type {ChatMessage} from "./types";
 function matchIndex(messages: readonly ChatMessage[], hit: SessionSearchHit): number {
   if (hit.kind === "title") return -1;
   if (hit.nodeId) return messages.findIndex(row=>row.nodeId === hit.nodeId);
-  // Old search results lack node IDs. Only accept a unique legacy identity.
   if (hit.ts == null || !Number.isFinite(Number(hit.ts))) return -1;
   const candidates = messages.map((row,index)=>({row,index})).filter(({row})=>row.role === hit.role
     && Number.isFinite(row.ts) && row.ts === Number(hit.ts));
@@ -28,8 +27,6 @@ function passage(element: HTMLElement, query: string, snippet: string): Range | 
     if (!node.parentElement?.closest("button, figcaption, [aria-hidden=true]")) nodes.push(node);
   }
   const text = nodes.map(node => node.data).join("");
-  // FTS can return an accent-insensitive prefix. Map folded UTF-16 offsets back
-  // to their original spans, including astral characters and combining marks.
   let folded = "";
   const starts: number[] = [], ends: number[] = [];
   for (const cluster of text.matchAll(/\P{M}\p{M}*|\p{M}+/gu)) {

@@ -20,9 +20,7 @@ import sys
 
 def app_root() -> str:
     if getattr(sys, "frozen", False):
-        # PyInstaller: <root>/backend/Variant1Backend.exe -> <root>
         return os.path.dirname(os.path.dirname(os.path.abspath(sys.executable)))
-    # Dev: this file is <root>/backend/paths.py -> <root>
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

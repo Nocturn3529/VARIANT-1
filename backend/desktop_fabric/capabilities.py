@@ -436,8 +436,6 @@ async def _action_view(
                 operation.window_id, mode="uia", include_image=screenshot, scope=_scope(),
             ))
         except Exception as exc:
-            # The canonical input receipt already exists. Losing its window
-            # during a close must not erase whether input was delivered.
             observation_error = str(exc)[:1000]
     window = _domain(lambda: runtime.repository.get_window(
         observation.window_id if observation is not None else operation.window_id))

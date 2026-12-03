@@ -2,7 +2,6 @@ import {useEffect,useRef,useState} from "react";
 import {useSurfaceDocument} from "../ui/SurfaceDocument";
 import {getPeerState,peerRequestKey,refreshInvalidatedReceipts,requestPeer,usePeers} from "./peerStore";
 
-/** Mounted only by open overlays. Push invalidations coalesce; hidden views do no work. */
 export function usePeerRefresh(chatId:string,kind:"messages"|"grok") {
   const state=usePeers(),owner=useSurfaceDocument();
   const [visibility,setVisibility]=useState(0);

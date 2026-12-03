@@ -21,7 +21,6 @@ from typing import Any, Protocol, runtime_checkable
 class RouteDecision:
     """Outcome of one route plugin hook."""
 
-    # Turn is finished (reply sent / graph started). Pipeline returns.
     handled: bool = False
 
 

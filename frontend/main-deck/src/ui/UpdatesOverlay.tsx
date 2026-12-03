@@ -21,14 +21,12 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB`;
 }
 
-/** How to install a release this build can't apply in place. */
 export function manualInstallNote(update: UpdateState): string {
   if (update.platform === "darwin") return "This preview isn't signed by Apple, so it can't replace itself. Download the new version from its release page and replace VARIANT-1 in Applications. If macOS blocks the first launch, allow it under System Settings › Privacy & Security.";
   if (update.platform === "linux") return "Download the new AppImage or .deb from its release page and install it the way you installed this one.";
   return "Download the new installer from its release page.";
 }
 
-/** Split an update failure into a plain-English lead sentence and a monospace technical detail. */
 export function splitUpdateError(raw: string | null | undefined, fallbackLead: string): {lead: string; detail: string} {
   const value = (raw || "").trim();
   if (!value) return {lead: fallbackLead, detail: ""};
@@ -43,10 +41,6 @@ export function splitUpdateError(raw: string | null | undefined, fallbackLead: s
   return {lead: value, detail: ""};
 }
 
-/**
- * Shared brand + version + channel/build hero for Settings › About and the
- * compact updates modal.
- */
 export function VersionHero({version, packaged, updateLabel, update, mutation = false, compact = false, actions, renderTitle}: {
   version: string;
   packaged: boolean;
@@ -80,11 +74,6 @@ export function VersionHero({version, packaged, updateLabel, update, mutation = 
   </div>;
 }
 
-/**
- * Reusable update status card shared by Settings › About and the compact
- * updates dialog. Finding an update never downloads on its own; download,
- * cancel and restart-to-install happen only when the user clicks.
- */
 export function UpdateStatusCard({update, logs = [], checking = false, inModal = false, onOpenModal}: {
   update: UpdateState;
   logs?: readonly string[];
@@ -229,11 +218,6 @@ export function UpdateStatusCard({update, logs = [], checking = false, inModal =
   </section>;
 }
 
-/**
- * Compact modal opened from the titlebar update pill (or "Open updates" in
- * Settings › About). Closing is locked while an update is actively restarting
- * to install so the user never loses sight of an in-flight install.
- */
 export function UpdatesOverlay() {
   const {version, packaged, updateLabel, updateChecking, update, updatesModalOpen, updateLogs} = useAboutState();
   const mutation = useChatSelection(chat=>!!chat.runtime?.mutationEffectiveEnabled);

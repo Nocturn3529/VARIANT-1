@@ -117,8 +117,6 @@ def normalize_manifest_usage(
         else:
             reported_total = min(
                 _MAX_RECEIPT_TOKEN_COUNT, input_tokens + output_tokens)
-            # Deriving total from two provider-reported components is exact;
-            # deriving it from either fallback component remains estimated.
             fallback_used = fallback_used or not (
                 input_reported and output_reported)
 
@@ -133,11 +131,6 @@ def normalize_manifest_usage(
     )
     cached = int(cached_tokens or 0)
     cache_write = int(cache_write_tokens or 0)
-    # Anthropic reports ordinary input, cache reads, and cache writes as
-    # disjoint buckets. Responses/OpenAI-compatible and Gemini usage reports
-    # include cached tokens in their input total. Preserve the provider's raw
-    # input field above, but also expose one provider-neutral prompt split for
-    # session accounting and cache-share comparisons.
     split_cache_buckets = (
         provider_key in {"anthropic", "claude"}
         or "cache_read_input_tokens" in raw
@@ -154,8 +147,6 @@ def normalize_manifest_usage(
         )
     else:
         prompt_token_volume = input_tokens
-        # Cache creation is still uncached work on inclusive-input providers;
-        # subtract cache reads only.
         uncached_input_tokens = max(0, input_tokens - cached)
     cache_share = (
         round(cached / prompt_token_volume, 8)
@@ -165,8 +156,6 @@ def normalize_manifest_usage(
         _MAX_RECEIPT_TOKEN_COUNT,
         max(reported_total, prompt_token_volume + output_tokens),
     )
-    # Explicit provider cost (including a reported zero) is evidence. Missing
-    # cost stays unknown; token estimates or catalog prices cannot fill it in.
     reported_cost = raw.get("cost_usd", raw.get("cost"))
     cost_known = (type(reported_cost) in (int, float) and math.isfinite(reported_cost)
                   and 0 <= reported_cost < 10**12)

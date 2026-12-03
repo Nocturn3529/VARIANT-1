@@ -1,4 +1,3 @@
-/** Pure presentation policy for the per-chat mutation-authority switch. */
 import type {
   ChatRuntimeState,
   MutationTogglePending,

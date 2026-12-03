@@ -3,7 +3,7 @@
 /** Real Electron smoke for the one-socket Deck and Hermes-style workbench. */
 const assert = require('assert');
 const fs = require('fs');
-const http = require('http');
+const {connectSmokeBrowser} = require('./native-smoke-cdp');
 const os = require('os');
 const path = require('path');
 const {spawn} = require('child_process');
@@ -15,19 +15,20 @@ const electron = executableOverride || require('electron');
 // needs an isolated profile even when it launches the development Electron
 // binary, otherwise a developer's previous pane state can invert toggle tests.
 const isolatedAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-e2e-'));
-const port = Number(process.env.VARIANT1_E2E_CDP_PORT || 9339);
-const deadline = Date.now() + 90000;
+const profile = path.join(isolatedAppData, 'Chromium');
 let output = '';
 
 const args = [
   // Native window tests intentionally cover each other during transfer. Keep
   // compositor frames available to capture checks in that test environment.
   '--disable-backgrounding-occluded-windows',
-  `--remote-debugging-port=${port}`,
-  `--user-data-dir=${path.join(isolatedAppData, 'Chromium')}`,
+  '--remote-debugging-port=0',
+  '--remote-debugging-address=127.0.0.1',
+  '--user-data-dir=' + profile,
 ];
 if (!executableOverride) args.push(root);
 const env = {...process.env, VARIANT1_E2E_SMOKE: '1'};
+delete env.ELECTRON_RUN_AS_NODE;
 env.APPDATA = path.join(isolatedAppData, 'Roaming');
 env.LOCALAPPDATA = path.join(isolatedAppData, 'Local');
 fs.mkdirSync(env.APPDATA, {recursive: true});
@@ -38,84 +39,6 @@ child.stdout.on('data', chunk => { output += chunk.toString(); });
 child.stderr.on('data', chunk => { output += chunk.toString(); });
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-function getJson(urlPath) {
-  return new Promise((resolve, reject) => {
-    const request = http.get({host: '127.0.0.1', port, path: urlPath, timeout: 1000}, response => {
-      let body = '';
-      response.on('data', chunk => { body += chunk; });
-      response.on('end', () => { try { resolve(JSON.parse(body)); } catch (error) { reject(error); } });
-    });
-    request.on('error', reject);
-    request.on('timeout', () => request.destroy(new Error('CDP timeout')));
-  });
-}
-
-async function waitForTarget() {
-  while (Date.now() < deadline) {
-    if (child.exitCode != null) throw new Error(`Electron exited early (${child.exitCode})\n${output.slice(-5000)}`);
-    try {
-      const targets = await getJson('/json/list');
-      const deck = targets.find(target => String(target.url || '').includes('/frontend/main-deck/index.html'));
-      if (deck?.webSocketDebuggerUrl) return deck;
-    } catch { /* DevTools not ready. */ }
-    await delay(200);
-  }
-  throw new Error(`Timed out waiting for Main Deck\n${output.slice(-5000)}`);
-}
-
-class CdpClient {
-  constructor(url) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.socket = new WebSocket(url);
-    this.socket.onclose = () => {
-      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('CDP target closed')); }
-      this.pending.clear();
-    };
-    this.socket.onmessage = event => {
-      const message = JSON.parse(String(event.data));
-      if (!message.id) {
-        for (const listener of this.listeners.get(message.method) || []) listener(message.params || {});
-        return;
-      }
-      const pending = this.pending.get(message.id);
-      if (!pending) return;
-      this.pending.delete(message.id);
-      clearTimeout(pending.timer);
-      if (message.error) pending.reject(new Error(message.error.message));
-      else pending.resolve(message.result);
-    };
-  }
-  on(method, listener) {
-    this.listeners.set(method, [...(this.listeners.get(method) || []), listener]);
-  }
-  async open() {
-    if (this.socket.readyState === WebSocket.OPEN) return;
-    await new Promise((resolve, reject) => {
-      this.socket.onopen = resolve;
-      this.socket.onerror = () => reject(new Error('CDP WebSocket failed'));
-    });
-  }
-  call(method, params = {}) {
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`CDP ${method} timed out`)); }, 30000);
-      this.pending.set(id, {resolve, reject, timer});
-      this.socket.send(JSON.stringify({id, method, params}));
-    });
-  }
-  async evaluate(expression) {
-    const result = await this.call('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
-    if (result.exceptionDetails) {
-      const detail = result.exceptionDetails.exception?.description || result.exceptionDetails.text || 'Runtime evaluation failed';
-      throw new Error(detail);
-    }
-    return result.result?.value;
-  }
-  close() { this.socket.close(); }
-}
 
 async function waitFor(client, expression, label, timeoutMs = 15000) {
   const end = Date.now() + timeoutMs;
@@ -151,10 +74,15 @@ async function clickWhen(client, selector, label, timeoutMs = 15000) {
   })`);
 }
 
-async function waitForExit(ms = 15000) {
-  if (child.exitCode != null) return;
-  await Promise.race([new Promise(resolve => child.once('exit', resolve)), delay(ms)]);
-  if (child.exitCode == null) child.kill();
+const exited = new Promise(resolve => {
+  child.once('exit', (code, signal) => resolve({code, signal}));
+  child.once('error', error => resolve({error}));
+});
+async function waitForExit(ms) {
+  let timer;
+  try {
+    return await Promise.race([exited, new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
+  } finally { clearTimeout(timer); }
 }
 
 async function removeIsolatedProfile() {
@@ -178,13 +106,18 @@ async function removeIsolatedProfile() {
 }
 
 (async () => {
-  let client;
+  let smokeBrowser, client;
+  let completed = false, timedOut = false;
   const rendererErrors = [];
   const websocketFrames = [];
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    smokeBrowser?.close();
+    child.kill('SIGKILL');
+  }, 300000);
   try {
-    const target = await waitForTarget();
-    client = new CdpClient(target.webSocketDebuggerUrl);
-    await client.open();
+    smokeBrowser = await connectSmokeBrowser(profile, child);
+    client = await smokeBrowser.page('variant1://app/frontend/main-deck/index.html?view=chat', 90000);
     client.on('Runtime.exceptionThrown', params => rendererErrors.push(
       params?.exceptionDetails?.exception?.description || params?.exceptionDetails?.text || 'unknown renderer exception',
     ));
@@ -397,7 +330,7 @@ async function removeIsolatedProfile() {
     await waitFor(client, `!document.querySelector('.settings-overlay')`, 'Settings close');
 
     if (process.env.VARIANT1_TEST_NATIVE_POPOUTS === '1') {
-      await require('./test-native-popouts-checks')({client, CdpClient, getJson, waitFor, websocketFrames, rendererErrors, root, getOutput: () => output});
+      await require('./test-native-popouts-checks')({client, browser:smokeBrowser, waitFor, websocketFrames, rendererErrors, root});
     }
 
     // Agent sessions continues up into the header when it is docked in the
@@ -407,9 +340,7 @@ async function removeIsolatedProfile() {
     // the renderer is the path that left the rail detached. It runs last so
     // no other check races the reloaded page.
     await client.call('Page.enable');
-    const reloaded = new Promise(resolve => client.on('Page.loadEventFired', resolve));
-    await client.call('Page.reload');
-    await reloaded;
+    await client.reload();
     await waitFor(client,
       `document.body.dataset.startup === 'ready' && document.body.dataset.backendState === 'connected' && document.body.dataset.browserHost === 'registered' && document.querySelector('.workbench .history-panel')`,
       'reloaded workbench', 45000);
@@ -419,12 +350,24 @@ async function removeIsolatedProfile() {
     assert.deepStrictEqual(rendererErrors, [], `uncaught renderer errors:\n${rendererErrors.join('\n')}`);
     try { await client.evaluate(`setTimeout(() => window.variant1Deck.close(), 0); true`); }
     catch (error) { if (!/CDP target closed/.test(error.message)) throw error; }
-    console.log('deck Electron smoke: one socket, split workbench, Files, dynamic Browser tabs, durable Terminal, Settings, and no legacy panel');
+    completed = true;
   } finally {
-    if (client) client.close();
-    await waitForExit();
+    if (!completed && client && !client.closed) {
+      await client.evaluate('setTimeout(() => window.variant1Deck.close(), 0); true').catch(() => {});
+    }
+    smokeBrowser?.close();
+    let result = await waitForExit(15000);
+    if (!result) {
+      child.kill('SIGKILL');
+      result = await waitForExit(5000);
+    }
+    clearTimeout(watchdog);
+    if (!result) throw new Error('Test Electron did not exit after cleanup');
     await removeIsolatedProfile();
+    if (timedOut) throw new Error('Deck native smoke exceeded its five-minute deadline');
+    if (completed && (result.error || result.code !== 0)) throw result.error || new Error('Test Electron exited with ' + (result.signal || result.code));
   }
+  console.log('Deck Electron smoke passed including reload and shutdown.');
 })().catch(error => {
   console.error(error.stack || error);
   if (child.exitCode == null) child.kill();

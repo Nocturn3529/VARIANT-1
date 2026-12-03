@@ -207,8 +207,6 @@ def runtime_identity(session_runtimes: Any, session: Any) -> dict[str, Any]:
     record = _require_astb_record(
         current_runtime_record(session_runtimes, session=session)
     )
-    # Include only checkpoint-relevant mutable authority beside the pinned
-    # identity; unrelated budgets and lifecycle fields stay out of run metadata.
     return {
         **record.identity.to_dict(),
         "mutation_write_enabled": bool(record.mutation_write_enabled),
@@ -272,9 +270,6 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
             raise ToolError(
                 f"chat profile {record.identity.action_surface!r} does not admit ipython"
             )
-        # Provider/model eligibility is checked against the pinned support
-        # matrix before provider I/O.  "trusted-local" describes the execution
-        # boundary, not whether the reasoning model itself is local or cloud.
         selection: dict[str, Any] | None = None
         mount_observation = ""
         if nonempty_category:
@@ -339,12 +334,8 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
         except KernelAutoRestoreError as exc:
             raise auto_restore_error(exc) from exc
         if not result.ok:
-            # Selection has already changed the live namespace. A Python error
-            # must not hide the new callable contract from the receiving model.
             raise KernelExecutionError(result, context=mount_observation)
         model_observation = result.model_observation()
-        # A terminal nested result is itself the final user-facing projection;
-        # do not prefix a mount card that no later model turn can consume.
         if mount_observation and not bool(result.terminate):
             model_observation = mount_observation + "\n\n" + model_observation
         receipt_metadata = {
@@ -383,9 +374,6 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
         effect_class="external_side_effect",
         parallel_safe=False,
         idempotency="none",
-        # The persistent Python surface can legitimately supervise long-running
-        # work. Stop and Steer are explicit cancellation authorities; elapsed
-        # wall time alone is not.
         default_deadline_ms=0,
         schema_revision=f"variant1.{IPYTHON_SCHEMA_REVISION}",
         handler_revision="variant1.ipython.kernel-manager.v6",

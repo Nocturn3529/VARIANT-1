@@ -539,10 +539,6 @@ def _pdf_glyph_runs(text: str, *, bold: bool) -> list[tuple[str, str]]:
     for character in text:
         codepoint = ord(character)
         if codepoint > 0xFFFF:
-            # reportlab 5's TrueType ToUnicode emitter encodes these as an
-            # odd-length glyph hex string (for example U+1F600), producing a
-            # visible-but-unextractable emoji. Do not publish that loss as a
-            # successful PDF; a raster image block can preserve the pixels.
             raise ValueError(
                 f"PDF text cannot preserve supplementary U+{codepoint:05X}; provide it as an image block"
             )
@@ -772,8 +768,6 @@ def _preview_pages(spec: Mapping[str, Any], format_name: str) -> tuple[bytes, ..
                          if isinstance(row, (list, tuple)))
             pages.append("\n".join(lines))
     else:
-        # A preview is a concise spec sketch. Never draw a megabyte-long data
-        # URI as if it were document text or imply that image pixels vanished.
         preview_spec = dict(spec)
         preview_spec["blocks"] = [
             {"type": "paragraph", "text": "[Image: " + _text(block.get("alt")) + "]"}

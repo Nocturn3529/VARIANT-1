@@ -75,7 +75,6 @@
   }
 }
 
-/* About status bar actions harmony */
 
 .about-status-bar__actions {
   display: inline-flex;
@@ -84,7 +83,6 @@
   flex-wrap: wrap;
 }
 
-/* VersionHero (About + compact UpdatesOverlay) */
 
 .about-hero__mark {
   background: var(--deck-canvas);
@@ -134,7 +132,6 @@
   gap: 8px;
 }
 
-/* Compact UpdatesOverlay dialog */
 
 .deck-overlay.updates-overlay {
   width: min(440px, calc(100vw - 32px));
@@ -162,7 +159,6 @@
   overflow-y: auto;
 }
 
-/* UpdateStatusCard */
 
 .update-status-card--modal {
   padding: 14px 16px 16px;

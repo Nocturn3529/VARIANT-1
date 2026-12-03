@@ -23,14 +23,8 @@ import types
 from core_invariants import canonical_digest
 from tool_core import ToolError, ToolExecutionResult
 
-# Browser-like defaults. The old "Mozilla/5.0 (VARIANT-1)" UA is often blocked by
-# DDG/Cloudflare; a mainstream Chrome UA + Accept headers fixes most static
-# search/fetch failures without needing a real browser session.
-# Largest result we feed back to the model per agentic step (borrowed from
-# Odysseus's MAX_OUTPUT_CHARS; keeps the context budget sane).
 MAX_RESULT_CHARS = 10_000
 
-# External tool names are canonicalized to a provider-compatible identifier.
 _TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _VISIBILITY_VALUES = frozenset({"provider", "broker_only", "both"})
 _EFFECT_CLASS_VALUES = frozenset({
@@ -87,7 +81,6 @@ def _default_effect_class(name: str, category: str, annotations: dict) -> str:
         return "write"
     if lower == "ask_user":
         return "interactive"
-    # Unknown effects are deliberately classified conservatively.
     return "external_side_effect"
 
 def _to_bool(v) -> bool:
@@ -303,19 +296,11 @@ class Tool:
                  control_admission=None):
         self.name = name
         self.description = description
-        self.handler = handler          # async (args: dict) -> str
-        # Host-only validation for lifecycle controls that must reach an
-        # in-flight operation. Never inferred from model-supplied metadata.
+        self.handler = handler
         self.control_admission = control_admission
         self.category = category
-        self.params = params or {}      # {param: {type, required, desc}}
-        # Protocol / host annotations (e.g. MCP readOnlyHint). Not prompt text.
+        self.params = params or {}
         self.annotations = dict(annotations or {}) if annotations else {}
-        # Discovery metadata (Phase A): when/avoid guide tool choice; prefer_over
-        # drops sibling tools from model-facing lists when both are enabled;
-        # hidden tools stay callable (aliases/compat) but are never disclosed.
-        # Initial visibility is owned centrally by tool_discovery; individual
-        # tools cannot opt themselves into the fixed provider front door.
         self.when = str(when or "").strip()
         self.avoid = str(avoid or "").strip()
         self.prefer_over = tuple(prefer_over or ())
@@ -361,10 +346,6 @@ class Tool:
         except (TypeError, ValueError):
             raise ValueError("default_deadline_ms must be a non-negative integer")
         self.result_projection = str(result_projection or "typed-content-v1")
-        # A unified mounted-object seed may advertise locally projected method
-        # signatures while retaining one broker handler and capability ID.
-        # This metadata is consumed only by the IPython catalog; it is never a
-        # provider-visible tool list.
         self.object_methods = tuple(
             copy.deepcopy(row)
             for row in (object_methods or ())
@@ -467,9 +448,9 @@ class Tool:
 
 class ToolRegistry:
     def __init__(self):
-        self._tools = {}            # name -> Tool
-        self._capabilities = {}     # capability_id -> Tool
-        self.mcp_servers = {}       # name -> info (populated by the MCP client later)
+        self._tools = {}
+        self._capabilities = {}
+        self.mcp_servers = {}
 
     def register(self, tool: Tool):
         if not _TOOL_NAME_RE.fullmatch(str(tool.name or "")):
@@ -528,9 +509,6 @@ def disclose_specs(specs: list) -> list:
     return [s for s in visible if s["name"] not in losers]
 
 
-# --------------------------------------------------------------------------
-# Persisted config
-# --------------------------------------------------------------------------
 class ToolsConfig:
     def __init__(self, path: str):
         self.path = path
@@ -542,8 +520,6 @@ class ToolsConfig:
     @staticmethod
     def _normalized(value) -> dict:
         raw = dict(value) if isinstance(value, dict) else {}
-        # Per-handler enable flags predated ASTB and are deliberately discarded.
-        # The immutable catalog/mount grant is the model admission authority.
         raw.pop("enabled", None)
         for section in ("desktop", "web_search"):
             if not isinstance(raw.get(section), dict):
@@ -611,7 +587,6 @@ class ToolsConfig:
             self.data = staged
             self._persisted_data = copy.deepcopy(staged)
 
-    # -- web_search: default VARIANT-1 Search; optional SearXNG / API backends ----
     @property
     def web_search(self) -> dict:
         cfg = self.data.setdefault("web_search", {})
@@ -628,8 +603,6 @@ class ToolsConfig:
         if not isinstance(searx, dict):
             searx = {}
             cfg["searxng"] = searx
-        # Managed Docker sidecar defaults (see web_search.searxng.SearxngServer).
-        # Autostart off by default — free path is in-process VARIANT-1 Search.
         searx.setdefault("base_url", "http://127.0.0.1:8888")
         searx.setdefault("autostart", False)
         searx.setdefault("managed", True)
@@ -676,10 +649,6 @@ class ToolsConfig:
                             block[sk] = v
         self._commit(mutate)
 
-# --------------------------------------------------------------------------
-# Web and browser handlers
-# --------------------------------------------------------------------------
-# Web/browser handlers live in tools_web (re-exported below).
 from tools_web import (  # noqa: E402 — after core types
     DEFAULT_WEB_HEADERS,
     DEFAULT_WEB_UA,
@@ -851,11 +820,6 @@ def register_builtins(registry: ToolRegistry, *, web_search_handler):
     )
 
 
-# --------------------------------------------------------------------------
-# Optional human-readable host-capability inventory.
-# --------------------------------------------------------------------------
-# Above this many disclosed tools, the optional human-readable inventory clips
-# descriptions to their first sentence.
 TOOLS_COMPACT_MIN = 18
 _TOOLS_FULL_DESC = frozenset({
     "run_command", "ask_user", "glob", "grep",

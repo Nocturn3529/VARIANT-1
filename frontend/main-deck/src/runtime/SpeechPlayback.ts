@@ -1,9 +1,3 @@
-/** One renderer-wide speech output owner.
- *
- * Chat auto-speak, reply Play, and Settings previews must never create
- * overlapping HTMLAudioElements. Replacing an owner stops the prior element
- * and notifies its state owner so UI cannot remain stuck on "playing".
- */
 
 export type SpeechPlaybackRequest = {
   owner: "chat" | "settings";
@@ -27,7 +21,6 @@ function release(audio: HTMLAudioElement): void {
     audio.removeAttribute("src");
     audio.load();
   } catch {
-    /* Playback teardown is best-effort at renderer shutdown. */
   }
 }
 

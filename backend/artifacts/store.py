@@ -135,9 +135,6 @@ class ContentAddressedArtifactStore:
                     """
                 )
 
-                # Stores created before the object catalog existed kept the same
-                # immutable metadata on each grant. Backfill one deterministic
-                # row without touching the content files or existing grants.
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO artifact_object(
@@ -430,9 +427,6 @@ class ContentAddressedArtifactStore:
                         (ref_text,),
                     ).fetchone()
             if row is None:
-                # A blob may predate the metadata table and have no grant. It is
-                # still a valid CAS object; register conservative metadata so
-                # future stat/grant calls are stable.
                 path = self._path(digest)
                 if not os.path.isfile(path):
                     raise FileNotFoundError(ref_text)
@@ -707,9 +701,6 @@ class ContentAddressedArtifactStore:
                     os.replace(temporary, target)
                     temporary = ""
                 else:
-                    # A hard-link from the completed same-directory temporary
-                    # file is an atomic create-if-absent publication. Unlike
-                    # os.replace, it can never overwrite a concurrent winner.
                     try:
                         os.link(temporary, target)
                     except FileExistsError as exc:

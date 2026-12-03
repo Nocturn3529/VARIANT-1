@@ -59,8 +59,6 @@ function readGuest<T>(read: (() => T) | undefined, fallback: T): T {
 
 function browserPage(webview: WorkbenchWebview | null, fallback: string, loading: boolean): BrowserPageState {
   return {
-    // Electron may emit an early loading event before the guest's dom-ready
-    // boundary. Its synchronous accessors throw in that short interval.
     title: readGuest(webview?.getTitle?.bind(webview), ""),
     url: readGuest(webview?.getURL?.bind(webview), fallback),
     canGoBack: readGuest(webview?.canGoBack?.bind(webview), false),
@@ -176,8 +174,6 @@ function BrowserPreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
       const mount = (event as CustomEvent<{mount: HTMLElement}>).detail?.mount;
       if (!mount?.contains(host)) return;
       transferUrl.current = readGuest(guest.getURL?.bind(guest), transferUrl.current) || transferUrl.current;
-      // Electron webviews must reattach to the new embedder. Remove before
-      // adoption so the old src cannot issue an extra navigation on the way.
       guest.remove();
     };
     if(!retained)hostDocument.addEventListener("variant1:surface-will-move", beforeMove);
@@ -245,8 +241,6 @@ function BrowserPreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
     let disposed = false;
     const apply = () => {
       if (disposed || intent.revision === appliedNavigation.current) return;
-      // A request can arrive between mounting the element and Electron
-      // attaching its guest. Keep the intent until that guest can navigate.
       if (guest.getWebContentsId && !readGuest(guest.getWebContentsId.bind(guest), 0)) return;
       try {
         const started = Date.now();
@@ -486,7 +480,6 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
     });
   }, [tab.id, path, api]);
 
-  // Loading and save failures must leave a live editor and its buffer intact.
   if (!loaded && loading) return <div className="workbench-preview__state">Loading preview…</div>;
   if (!loaded && error) return <div className="workbench-preview__state"><strong>Preview unavailable</strong><span>{error}</span><button onClick={() => void load()}>Retry</button></div>;
 

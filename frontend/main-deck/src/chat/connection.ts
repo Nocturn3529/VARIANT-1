@@ -1,6 +1,3 @@
-/**
- * WebSocket connection reflection + shared turn bridge for Chat.
- */
 import {pushWireStatus,createReconnectRefresh} from "../connectionUi";
 import {
   emit,
@@ -32,15 +29,9 @@ const refreshPauseOnReconnect=createReconnectRefresh(()=>{
   }
 });
 
-/**
- * Reflect WebSocket up/down with sticky hold so brief reconnect probes do not
- * flicker the Chat header subtitle.
- */
 export function setChatConnection(status: string) {
   executionConnection(status === "connected");
   traceAnnotationConnection(status === "connected");
-  // Authority cannot use the cosmetic offline delay: even a short disconnect
-  // makes an in-flight control request uncertain until runtime reattachment.
   if(status!=="connected") {
     disconnectSubmissionOrigin();
     invalidateRecoveryNotices();
@@ -84,8 +75,6 @@ export function setChatConnection(status: string) {
       connected: false,
       stopPending: false,
       pause: getChatState().pause,
-      // Delivery becomes ambiguous once the socket drops. Reconnect
-      // hydration supplies the durable state; do not leave the switch latched.
       mutationTogglePending: null,
       subtitle,
       subtitleState: "offline",
@@ -94,7 +83,6 @@ export function setChatConnection(status: string) {
   });
 }
 
-/** Keep Chat state synchronized with the shared turn authority. */
 export function attachTurnBridge() {
   const api = turnApi();
   if (!api || typeof api.subscribe !== "function") return;
@@ -110,8 +98,6 @@ export function attachTurnBridge() {
     if (now && !state.turnActive) {
       patchChatState({turnActive: true});
     } else if (!now && state.turnActive) {
-      // Stream completion usually clears local flags first; keep in sync when
-      // another React owner ends the turn (for example on disconnect).
       patchChatState({turnActive: false, streaming: false, queuedFollowUps: 0, stopPending: false, pause:null});
     }
   });

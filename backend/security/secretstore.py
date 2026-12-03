@@ -1,5 +1,5 @@
 """
-VARIANT-1 secret store — Phase 1, Step 6 (spec 3.6, 9, 11.2)
+VARIANT-1 secret store
 
 API keys are NEVER stored in plaintext for production paths.
 
@@ -16,8 +16,7 @@ Unix / macOS
   OS keychain/keyring. Possession of the key file permits reading and forging
   Fernet tokens. The implementation therefore validates the *opened* key
   descriptor (regular file, current-user owner, mode 0600) and a trusted
-  parent-directory chain before use. Prefer an OS-backed store when one is
-  available in a later phase.
+  parent-directory chain before use.
 
   Initialization: ``encrypt()`` may create a new key when none exists.
   ``decrypt()`` never creates a key — a missing key raises a recovery error and
@@ -43,7 +42,6 @@ import sys
 from pathlib import Path
 
 IS_WIN = sys.platform.startswith("win")
-# Filesystem key hardening follows the real OS; tests may flip IS_WIN for API routing.
 _UNIX_FS_HARDENING = not sys.platform.startswith("win")
 
 _ENV_DISABLED = "VARIANT1_SECRETSTORE_DISABLED"
@@ -422,7 +420,6 @@ def is_available() -> bool:
             return True
         except FileNotFoundError:
             pass
-        # Missing key: available if parent is writable (do not create the key).
         parent = path.parent
         if not parent.is_dir():
             try:

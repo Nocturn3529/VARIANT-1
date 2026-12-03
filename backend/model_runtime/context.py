@@ -105,10 +105,6 @@ def _known_cloud_limit(provider: str, model: str) -> int:
         if name in {DEFAULT_MODEL, "meituan/longcat-2.5-preview:free"}:
             return 1_048_576
     if str(provider or "").strip().lower() == "openai-codex":
-        # The ChatGPT subscription catalog advertises a smaller effective
-        # window than the public API model pages. The live Spark entry is
-        # 128K; installation-specific discoveries can raise this via the
-        # ordinary cloud.context_windows override.
         if name.startswith("gpt-5.6") or name == "gpt-5.5":
             return 272_000
         return 128_000
@@ -162,8 +158,6 @@ def _reasoning_route_fields(router: Any, provider: str, model: str, raw: dict) -
         choice = requested if requested in efforts else options.get("default_reasoning_effort")
         if choice:
             fields["reasoning_effort"] = choice
-    # A reopened chat can be admitted before its first catalog fetch. Retain
-    # its saved intent until dispatch can validate it against the exact model.
     availability = getattr(router, "nous_model_available", None)
     cold = provider == "hermes" and callable(availability) and availability(model) is None
     if cold and not efforts and requested:
@@ -187,8 +181,6 @@ def normalize_model_route(
     if selected_mode not in {"local", "cloud"}:
         selected_mode = "local"
     if selected_mode == "local":
-        # VARIANT-1 runs one physical local engine. A chat pins the local route,
-        # while the loaded GGUF remains the process-wide Hardware selection.
         local_model = str(model or getattr(router, "model_name", "") or raw.get("model") or "")
         return {
             "mode": "local",

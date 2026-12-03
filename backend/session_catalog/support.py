@@ -94,9 +94,6 @@ class SupportMatrix:
         block = dict(
             ((cfg or {}).get("action_surface") or (cfg or {}).get("astb") or {})
         )
-        # Qualification is evidence, not a consequence of shipping one schema.
-        # A missing matrix therefore admits no provider I/O.  Fresh installs
-        # seed explicit developer-only routes in llm_config.default.json.
         rows = block.get("support_matrix") or ()
         rules = []
         for row in rows:
@@ -117,20 +114,12 @@ class SupportMatrix:
             rules.append(SupportRule(ACTION_SURFACE, "hermes",
                 "meituan/longcat-2.5-preview:free", "openai.*", "developer",
                 "Explicit Nous proxy route with Python-tool protocol fixtures; model task benchmark qualification remains pending."))
-        # Older installs that already enabled a bundled Nous route receive the
-        # two exact replacements exercised by the native Python-tool smoke.
-        # Existing rules, including explicit denials, keep their precedence.
         if any(rule and rule.status in QUALIFIED_STATUSES for rule in legacy_qualifications):
             for model in ("meituan/longcat-2.5:free", "qwen/qwen4-max:free"):
                 if not any(rule.matches(ACTION_SURFACE, "hermes", model, "openai.chat_completions")
                            for rule in rules):
                     rules.append(SupportRule(ACTION_SURFACE, "hermes", model, "openai.*", "developer",
                         "Native VARIANT-1 Python-tool smoke through the signed-in Nous proxy on 2026-11-21."))
-        # Connecting a newly shipped native OAuth route must not leave its
-        # model picker unusable behind an older installation's evidence list.
-        # These adapters have structural Python-tool protocol coverage, not a
-        # claim that every model passed the task benchmark. Explicit denies
-        # still win in qualification(), including operator revocations.
         oauth = (((cfg or {}).get('cloud') or {}).get('oauth') or {})
         for provider, models, adapter in (
             ('google-antigravity', 'gemini-*', 'gemini.*'),
@@ -157,8 +146,6 @@ class SupportMatrix:
         ]
         if not matches:
             return None
-        # A matching deny always wins.  This lets an operator revoke a narrow
-        # route without rewriting a broader canary rule.
         denied = [rule for rule in matches if rule.status not in QUALIFIED_STATUSES]
         return denied[0] if denied else matches[0]
 

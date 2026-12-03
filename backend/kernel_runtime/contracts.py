@@ -59,25 +59,15 @@ class KernelContinuityError(RuntimeError):
 @dataclass(frozen=True)
 class KernelLimits:
     boot_timeout_s: float = 30.0
-    # Ordinary model-authored cells have no wall-clock deadline. Cancellation,
-    # explicit Stop/Steer, output bounds, process death, and host shutdown are
-    # still enforced independently. A positive value remains available to
-    # bounded tests and explicitly configured hosts.
     cell_timeout_s: float = 0.0
     interrupt_grace_s: float = 2.0
     shutdown_grace_s: float = 3.0
-    # Connection/idle protection, renewed by authenticated in-flight heartbeats;
-    # never a default capability deadline or a cap on an explicit deadline.
     bridge_timeout_s: float = 120.0
     bridge_max_frame_bytes: int = DEFAULT_MAX_FRAME_BYTES
-    # Automatic retirement is opt-in. Nonpositive values retain live state;
-    # explicit close/shutdown and genuine worker failure remain independent.
     max_live_kernels: int = 0
     max_boot_concurrency: int = 2
     idle_lifetime_s: float = 0.0
     absolute_lifetime_s: float = 0.0
-    # Ordinary same-user Python retains process-tree ownership without an
-    # arbitrary resource ceiling. Positive host/test overrides remain opt-in.
     max_processes: int = 0
     process_memory_bytes: int = 0
     job_memory_bytes: int = 0
@@ -107,8 +97,6 @@ class ExecutionAdmission:
         default=None, repr=False, compare=False
     )
     cancellation: Any = field(default=None, repr=False, compare=False)
-    # Host-only snapshot for callbacks accepted by the long-lived bridge.
-    # Never serialized or sent to the worker.
     callback_context: Context | None = field(default=None, repr=False, compare=False)
     activity: CellActivity = field(default_factory=CellActivity, repr=False, compare=False)
 
@@ -140,7 +128,7 @@ class KernelExecutionResult:
     output_evidence_sha256: str = ""
     output_evidence_bytes: int = 0
     terminate: bool = False
-    cell_action: str = ""  # Display metadata, separate from the model's observation.
+    cell_action: str = ""
 
     @property
     def ok(self) -> bool:
@@ -197,9 +185,6 @@ class KernelExecutionResult:
 
     def render(self) -> str:
         text = self.output.text()
-        # A successful cell already has its authored code and output in the
-        # trajectory.  Repeating a truncated inventory of live names adds no
-        # new evidence unless the runtime actually lost that namespace.
         namespace_footer = (
             self.output.namespace_footer()
             if not self.ok or self.hard_restarted else ""

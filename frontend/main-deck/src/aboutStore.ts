@@ -6,14 +6,11 @@ import { getSessionState } from "./state/sessionStore";
 import { activeBrowserDownloads } from "./workbench/browserDownloads";
 import type { AboutState, DoctorFinding, RuntimeApi, RuntimeContext, UpdateState } from "./types";
 
-/** About state plus the compact updates modal and its rolling status log. */
 export type AboutStoreState = AboutState & {
   updatesModalOpen: boolean;
-  /** Timestamped update transitions (check, available, download, ready, error), newest last. */
   updateLogs: string[];
 };
 
-/** Bounded so a long-lived window never grows the tail without limit. */
 export const UPDATE_LOG_LIMIT = 120;
 
 const store = createModuleStore<AboutStoreState>({
@@ -47,7 +44,6 @@ let stopUpdateFeed: (() => void) | null = null;
 
 export function setAboutContext(next: RuntimeContext) {
   store.setContext(next);
-  // The main process owns update checks; the Deck mirrors what it reports.
   const api = next.api || null;
   if (api === updateApi) return;
   stopUpdateFeed?.();
@@ -56,7 +52,6 @@ export function setAboutContext(next: RuntimeContext) {
   void api?.getUpdateState?.().then(state => { if (state) applyUpdate(state); }).catch(() => {});
 }
 
-/** One line for the About hero and the header pill. */
 export function updateLabelFor(update: UpdateState | null, packaged: boolean): string {
   if (!update) return packaged ? "Installed build" : "Development build";
   switch (update.status) {
@@ -79,7 +74,6 @@ function logStamp(at = new Date()): string {
   return `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`;
 }
 
-/** One line per meaningful transition; a running download logs each quarter, not every tick. */
 export function updateLogLine(previous: UpdateState | null, next: UpdateState): string {
   const same = previous?.status === next.status && previous?.version === next.version;
   switch (next.status) {
@@ -114,7 +108,6 @@ function applyUpdate(update: UpdateState) {
     updateLogs: withLogLine(current.updateLogs, updateLogLine(current.update, update))});
 }
 
-/** The titlebar pill and About open one compact updates dialog instead of navigating Settings. */
 export function openUpdatesModal() {
   if (detachedChatId()) {
     const handoff = store.getContext()?.api?.openDeckUpdates;
@@ -130,7 +123,6 @@ export function openUpdatesModal() {
   if ((!update || update.status === "idle") && !updateChecking && store.getContext()?.api?.checkForUpdates) void checkForUpdates();
 }
 
-/** Closing is locked while the app restarts to install, so the dialog can't hide a running install. */
 export function closeUpdatesModal() {
   if (store.getState().update?.status === "installing") return;
   store.setState({updatesModalOpen: false});
@@ -149,7 +141,6 @@ export function openUpdateRelease() {
   void store.getContext()?.api?.openUpdateRelease?.();
 }
 
-/** What a restart would interrupt, for the confirmation before installing. */
 export function restartInterruptions(): string {
   const tasks = getSessionState().workingSessionIds.length, downloads = activeBrowserDownloads();
   return [
@@ -162,7 +153,6 @@ export async function installUpdate() {
   const interrupted = restartInterruptions();
   if (interrupted && !window.confirm(`Restart VARIANT-1 to install the update? ${interrupted[0].toUpperCase()}${interrupted.slice(1)}.`)) return;
   const result = await store.getContext()?.api?.installUpdate?.();
-  // A failed install keeps the downloaded update; the card shows why.
   if (result && !result.ok && result.reason !== "cancelled") notifyAbout(result.error || "The update is not ready to install");
 }
 
@@ -251,7 +241,6 @@ export async function loadAboutInfo() {
     });
     if (info.update && current.update === priorUpdate) applyUpdate(info.update);
   } catch {
-    /* ignore */
   }
 }
 

@@ -650,10 +650,6 @@ class SQLiteRunSnapshotStore(RunSnapshotStore):
             ("chat_id", "thread_chat_id"),
             ("status", "thread_status"),
         )
-        # A thread's indexed status follows its head and can legitimately be
-        # newer than a historical snapshot's status. Runtime identity remains
-        # exact to the snapshot row even when a stable thread has since started
-        # another run generation.
         if historical:
             indexed_fields = (
                 ("run_id", "run_id"),

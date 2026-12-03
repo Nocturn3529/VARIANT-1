@@ -64,8 +64,6 @@ class OwnedTaskSet:
             try:
                 await asyncio.shield(settling)
             except asyncio.CancelledError as exc:
-                # Cleanup owns its children to completion even if shutdown is
-                # cancelled repeatedly by an outer deadline.
                 cancellation = exc
                 continue
         settling.result()

@@ -36,8 +36,6 @@ export function applyInputQueue(snapshot:InputQueueSnapshot):boolean {
   const recent=[...(previous?.items.filter(item=>!ids.has(item.ticket_id)) || []),...queue.recent].filter((item,index,items)=>!ids.has(item.ticket_id)&&items.findIndex(other=>other.ticket_id===item.ticket_id)===index).slice(0,128);
   const refreshed=!!snapshot.request_id && snapshot.request_id===queue.refreshRequestId;
   const uncertain=queue.action?.uncertain || !queue.synced;
-  // Snapshots own undelivered tickets. Keep them in the queue, not as duplicate
-  // transcript rows or draft text. Actual delivery/Continue creates its row.
   const messages=state.messages.filter(message=>{
     const id=message.ticketId || message.optimisticTurnId || "";
     const continuing=message.optimisticTurnId===queue.continuation?.groupId;
@@ -50,8 +48,6 @@ export function applyInputQueue(snapshot:InputQueueSnapshot):boolean {
       continuation:queue.continuation?.started && current.revision>queue.continuation.baseRevision && current.items.some(item=>item.ticket_id===queue.continuation!.ticket.ticket_id && item.state==="parked")
         ? {...queue.continuation,finished:true} : queue.continuation},messages,
     pendingActiveInputs:state.pendingActiveInputs.filter(item=>!ids.has(item.optimisticTurnId))});
-  // After uncertain delivery, a fresh parked snapshot permits an explicit
-  // retry. Never automatically resubmit the old Continue/Remove command.
   if(refreshed && uncertain && queue.continuation && !queue.continuation.started
     && current.items.some(item=>item.ticket_id===queue.continuation!.ticket.ticket_id && item.state==="parked")) {
     discardContinuation(queue.continuation.requestId);
@@ -110,8 +106,6 @@ export function ingestInputQueueResult(result:InputQueueResult):void {
   patchChatState({inputQueue:{...current.inputQueue,action:undefined,error:result.accepted?undefined:result.error || "Queue action was rejected."}});
   if(!validSnapshot)patchChatState({inputQueue:{...getChatState().inputQueue,synced:false}});
   if(!result.accepted){discardContinuation(result.request_id);notifyChat(result.error || "Queue action was rejected.");return;}
-  // Only the correlated ordinary start creates the continued prompt. A late
-  // accepted result must not resurrect a turn that has already finished.
 }
 
 export function isQueueContinueStart(message:StreamRouting):boolean {
@@ -148,8 +142,6 @@ export function ingestInputDelivery(message:ChatQueueProgressMessage):void {
   if(message.run_id && (!turn.active || message.run_id!==turn.runId))return;
   if(message.input && (message.input.admission_id!==message.admission_id || message.input.run_id!==message.run_id))return;
   const item=message.input || queueItem(message.id);
-  // Queue snapshots are revision-fenced; a valid delivery receipt has its own
-  // run/ticket fence and must not be discarded with an older snapshot.
   if(message.queue)applyInputQueue(message.queue);else refreshInputQueue();
   if(!item || item.chat_id!==state.sessionId)return;
   markQueuedPromptDelivered(message.id,item,message.input?.delivered_at,turn.runId,turn.admissionId);
@@ -186,7 +178,6 @@ export function markQueuedPromptDelivered(ticketId:string,item?:InputQueueItem|i
   }
   if(!item)return;
   const origin=item.origin;
-  // Another agent steered into the running turn: show it where it landed.
   if(origin && item.delivery==="steer" && sharedTurnActive()){
     if(state.turnSteps.some(step=>step.peerInbound?.message_id===origin.message_id))return;
     flushNarration();
@@ -197,7 +188,6 @@ export function markQueuedPromptDelivered(ticketId:string,item?:InputQueueItem|i
   }
   patchChatState({messages:[...state.messages,{role:"user",text:item.text,ticketId,optimisticTurnId:ticketId,activeInputAccepted:true,activeInputState:"delivered",delivery:item.delivery,
     runId,admissionId,inputBoundary:ticketId!==state.activeTurnId,ts:deliveredAt || Date.now()/1000,
-    // The queue text is the model's envelope; a peer card shows the message itself.
     ...(origin?{origin:{kind:"peer" as const,peer_id:origin.peer_id,message_id:origin.message_id},
       ...(origin.content!==undefined?{peerDisplay:{display_name:origin.display_name,content:origin.content}}:{})}:{})}]});
 }

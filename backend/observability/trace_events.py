@@ -48,9 +48,6 @@ def _enabled_by_environment() -> bool:
     setting = os.environ.get("VARIANT1_TRACE_ENABLED")
     if setting is not None:
         return not _falsey(setting)
-    # Electron/server startup sets VARIANT1_DATA_DIR.  Leaving traces disabled
-    # when it is absent prevents unit tests and library imports from writing
-    # into the source checkout.
     return bool(str(os.environ.get("VARIANT1_DATA_DIR") or "").strip())
 
 
@@ -259,7 +256,6 @@ class TraceRecorder:
         try:
             self._queue.put_nowait(item)
         except queue.Full:
-            # Tracing cannot apply backpressure to inference/tool execution.
             try:
                 self._queue.get_nowait()
                 self._queue.task_done()
@@ -295,8 +291,6 @@ class TraceRecorder:
         try:
             self._export_queue.put_nowait((exporter, dict(envelope)))
         except queue.Full:
-            # Export mirrors may be dropped; canonical JSONL evidence must not
-            # wait for or compete with a remote exporter.
             with self._lock:
                 self._exporter_dropped += 1
 
@@ -326,9 +320,6 @@ class TraceRecorder:
                         )
                         + "\n"
                     )
-                    # This is the only canonical writer thread. It needs no
-                    # producer/configuration lock while performing filesystem
-                    # I/O, so model/tool event creation never waits on disk.
                     self._rotate_if_needed(
                         path,
                         len(line.encode("utf-8")),
@@ -340,8 +331,6 @@ class TraceRecorder:
                 with self._lock:
                     self._dropped += 1
             finally:
-                # Export only after the canonical local write was attempted,
-                # and on a separate bounded worker.
                 if exporter is not None:
                     try:
                         self._enqueue_exporter(exporter, envelope)
@@ -600,8 +589,6 @@ def read_trace_events(
     target = os.path.abspath(path) if path else RECORDER.health().get("path") or ""
     if not target:
         return []
-    # Include events already accepted by the non-blocking writer when this is
-    # called as an immediate developer/evaluator query.
     RECORDER.flush()
     wanted_run = str(run_id or "")
     wanted_thread = str(thread_id or "")
@@ -641,6 +628,4 @@ def read_trace_events(
     return matches[-cap:]
 
 
-# Import-time configuration is side-effect-free unless the host explicitly
-# selects an exporter.  File recording itself is still controlled separately.
 install_configured_exporter()

@@ -419,9 +419,6 @@ def register_extension_v2_tools(host: Any) -> None:
     async def plugins_search(args):
         return _runtime(host).packages.search(
             str(args.get("query") or ""),
-            # PluginWorkerHost can invoke only capability contributions. Skills
-            # have their own progressive-disclosure object and must not reappear
-            # here as unusable connector handles.
             kind="capabilities",
             limit=max(1, min(int(args.get("limit") or 100), 500)),
         )
@@ -609,9 +606,6 @@ def register_extension_v2_tools(host: Any) -> None:
         mcp_rows = list(mcp_matches[:limit])
         plugin_probe_limit = min(500, limit + 1)
         plugin_rows = await plugins_search({**args, "limit": plugin_probe_limit})
-        # The primary match and its exact schema are one disclosure event.  The
-        # model can use the familiar result['mcp'][0] path without a redundant
-        # schema round trip; secondary candidates remain summary-only.
         mcp_handles = [
             mcp_handle(row, schema_included=(index == 0))
             for index, row in enumerate(mcp_rows)
@@ -831,8 +825,6 @@ def register_extension_v2_tools(host: Any) -> None:
                                 "schema": mcp_schema(matches[0]),
                             }
                     except Exception as exc:
-                        # The completed invocation remains authoritative. The
-                        # next capability can still be found with a fresh search.
                         result["next_capability_status"] = (
                             "refresh_failed:" + type(exc).__name__
                         )

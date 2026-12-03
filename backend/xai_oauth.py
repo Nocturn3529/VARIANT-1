@@ -32,20 +32,16 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 import httpx
 
-# The device grant's token endpoint grant_type (RFC 8628 §3.4).
 DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 DEFAULT_TIMEOUT = 30.0
-# When a provider omits `interval`, RFC 8628 says poll no faster than every 5s.
 DEFAULT_POLL_INTERVAL = 5
 
-# xAI's Grok CLI public OAuth client id (Hermes uses the same value).
 XAI_GROK_CLI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 XAI_DISCOVERY_URL = "https://auth.x.ai/.well-known/openid-configuration"
 XAI_DEFAULT_AUTH_BASE = "https://auth.x.ai"
 XAI_DEFAULT_DEVICE_PATH = "/oauth2/device/code"
 XAI_DEFAULT_TOKEN_PATH = "/oauth2/token"
 XAI_DEFAULT_SCOPE = "openid profile email offline_access grok-cli:access api:access"
-# Hermes-aligned loopback (see hermes_cli/auth.py XAI_OAUTH_REDIRECT_*).
 XAI_PKCE_REDIRECT_HOST = "127.0.0.1"
 XAI_PKCE_REDIRECT_PORT = 56121
 XAI_PKCE_REDIRECT_PATH = "/callback"
@@ -138,9 +134,6 @@ class TokenSet:
     raw: dict = field(default_factory=dict)
 
 
-# --------------------------------------------------------------------------
-# Pure parsers (no network — unit-testable)
-# --------------------------------------------------------------------------
 def parse_device_response(data: dict) -> DeviceCodeGrant:
     """Normalize a device-authorization response (field names per RFC 8628)."""
     if not isinstance(data, dict) or not data.get("device_code"):
@@ -196,9 +189,6 @@ def _oauth_error(status: int, body: dict) -> str:
     return f"HTTP {status}"
 
 
-# --------------------------------------------------------------------------
-# Network steps (each accepts an injectable client for testing)
-# --------------------------------------------------------------------------
 async def _post_form(client: httpx.AsyncClient, url: str, form: dict) -> tuple[int, dict]:
     resp = await client.post(url, data=form,
                              headers={"Accept": "application/json"})
@@ -306,7 +296,6 @@ async def refresh(cfg: XaiOAuthConfig, refresh_token: str, *,
         raise XaiOAuthError(f"token refresh failed ({_oauth_error(status, body)})")
     tok = parse_token_response(body)
     if not tok.refresh_token:
-        # Providers that don't rotate the refresh token expect reuse of the old one.
         tok.refresh_token = refresh_token
     return tok
 
@@ -322,9 +311,6 @@ def open_verification(grant: DeviceCodeGrant) -> bool:
         return False
 
 
-# --------------------------------------------------------------------------
-# PKCE loopback (Hermes-aligned primary login)
-# --------------------------------------------------------------------------
 def pkce_code_verifier(length: int = 64) -> str:
     """RFC 7636 code_verifier (urlsafe, no padding)."""
     n = max(43, min(128, int(length or 64)))
@@ -357,7 +343,6 @@ def build_pkce_authorize_url(
         "code_challenge_method": "S256",
         "state": state,
         "nonce": nonce,
-        # Hermes: opts consent into xAI generic OAuth plan tier for loopback.
         "plan": "generic",
         "referrer": referrer,
     }
@@ -408,7 +393,7 @@ def _make_pkce_callback_handler(expected_path: str, expected_state: str):
     lock = threading.Lock()
 
     class _Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):  # quiet
+        def log_message(self, fmt, *args):
             return
 
         def _cors(self):
@@ -450,9 +435,6 @@ def _make_pkce_callback_handler(expected_path: str, expected_state: str):
                 isinstance(state, str)
                 and secrets.compare_digest(state, expected_state)
             )
-            # A callback completes the flow only when it carries the exact
-            # per-login state and exactly one terminal OAuth outcome. Stray
-            # loopback requests must not poison the real browser callback.
             well_formed = valid_state and bool(code) != bool(error)
             if not well_formed:
                 body = b"Invalid OAuth callback. Return to the login tab and try again."
@@ -561,7 +543,6 @@ async def exchange_pkce_code(
         "client_id": cfg.client_id,
         "code_verifier": code_verifier,
     }
-    # Hermes defense-in-depth: some xAI token endpoints re-check challenge.
     if code_challenge:
         form["code_challenge"] = code_challenge
         form["code_challenge_method"] = "S256"
@@ -623,7 +604,6 @@ async def login_pkce(
             except Exception:
                 pass
 
-        # Blocking wait in a worker thread so the asyncio loop stays free.
         import asyncio
         loop = asyncio.get_event_loop()
         cb = await loop.run_in_executor(

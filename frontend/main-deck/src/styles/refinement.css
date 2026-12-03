@@ -1,4 +1,3 @@
-/* One monochrome system. Neon is restricted to the mutation controls below. */
 .deck-icon { width: 16px; height: 16px; flex: none; vertical-align: middle; }
 .app-shell :is(button, a) > svg { stroke-width: 1.5; }
 .deck-icon.is-expanded { transform: rotate(90deg); }
@@ -38,7 +37,6 @@
 .runtime-chat-empty h2 { font-size: 16px; font-weight: 500; }
 .runtime-chat-empty p { max-width: 380px; color: var(--deck-text-muted); font-size: 13px; line-height: 1.7; }
 
-/* Traces share the transcript's left edge. Only the disclosure text is a hit target. */
 .turn-timeline { grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 3px 0 12px; }
 .trace-disclosure {
   display: inline-flex; align-items: center; gap: 6px; width: fit-content; min-width: 0; max-width: 100%;
@@ -119,7 +117,6 @@ code.trace-entry__headline { font-family: var(--font-chat-code); font-size: var(
 .appearance-row select { min-height: 32px; padding: 4px 8px; border: 1px solid var(--deck-line); border-radius: var(--deck-radius-sm); color: inherit; background: var(--deck-canvas); }
 .window-count { position: absolute; top: 0; right: 1px; min-width: 12px; font: 11px var(--font-mono); color: var(--deck-text-secondary); }
 .titlebar-workbench-tools button { position: relative; }
-/* Detached windows: one slim row — title and followed chat inline. */
 .native-window-chrome { flex-basis: 34px; }
 .native-window-identity { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; padding-right: 6px; overflow: hidden; }
 .native-window-identity strong { flex: none; max-width: 100%; line-height: 1.2; }
@@ -152,7 +149,6 @@ code.trace-entry__headline { font-family: var(--font-chat-code); font-size: var(
 .utility-overlay--automations .automation-builder__actions { position: sticky; bottom: 0; flex: none; margin: 0; padding: 10px 16px; background: var(--deck-surface-panel); border-top: 1px solid var(--deck-line); }
 .utility-overlay--automations .automation-builder > [role="alert"] { flex: none; padding: 8px 16px; margin: 0; font-size: 12px; }
 .utility-overlay--automations .automation-builder label > span { text-transform: none; letter-spacing: 0; font-size: 12px; }
-/* The dialog frames Automations; its grid keeps only the list/history divider. */
 .utility-overlay--automations .automations-grid { border-width: 0; }
 @container (min-width: 560px) {
   .utility-overlay--automations .automation-builder__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

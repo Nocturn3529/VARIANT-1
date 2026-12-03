@@ -435,8 +435,6 @@ class MessagingGateway:
             else:
                 await asyncio.to_thread(self.ingress.mark_routing, envelope)
             adapter = self.adapters.get(envelope.adapter)
-            # Typing is a best-effort outbound hint and never owns inbound
-            # admission.
             if adapter:
                 try:
                     await adapter.send_typing(routed_envelope)
@@ -572,7 +570,7 @@ class MessagingGateway:
             self._recovery_active.discard(envelope.ticket_id)
             self._recovery_wake.set()
             if not done.cancelled():
-                done.exception()  # Observe failures even after a transport has acknowledged admission.
+                done.exception()
         task.add_done_callback(settled)
         return task
 

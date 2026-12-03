@@ -1,11 +1,9 @@
 import {useLayoutEffect, useRef, useState, type ReactNode} from "react";
 
-/** Fixed-height lists keep a bounded DOM even in repositories with many changes. */
 export function VirtualList<T>({items, rowHeight, label, render, itemKey,initialIndex,scrollParent}: {
   items: readonly T[]; rowHeight: number; label: string;
   render: (item: T, index: number) => ReactNode; itemKey: (item: T, index: number) => string;
   initialIndex?: number;
-  /** File diffs share one outer scroller rather than nesting scrollable editors. */
   scrollParent?: HTMLElement | null;
 }) {
   const host = useRef<HTMLDivElement>(null);

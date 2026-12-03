@@ -418,9 +418,6 @@ class KernelContinuityCoordinator:
                 )
                 self._capsule_pointer_refs[clean] = pointer_ref
             else:
-                # Pre-Phase-7 capsules have no pointer event. Recover the most
-                # recent immutable manifest without manufacturing a new lineage
-                # event merely because status or capture inspected it.
                 capsule_ref = self._latest_scoped_artifact_ref(
                     clean, kind="kernel_capsule_manifest"
                 )
@@ -842,9 +839,6 @@ class KernelContinuityCoordinator:
                 workspace_digest=workspace_digest,
             )
         )
-        # Capture is evidence about a currently live persistent namespace. It
-        # must never manufacture a fresh empty generation after eviction or a
-        # backend restart and mislabel that as preserved state.
         lease = self.manager._leases.get(chat_id)
         if lease is None or lease._closed or lease.state not in {"ready", "busy"}:
             raise KernelCapsuleError(
@@ -1804,7 +1798,6 @@ class KernelContinuityCoordinator:
                 self._validate_restore_ack(response, expected_names)
             except KernelCapsuleError as exc:
                 if exc.code == "capsule_restore_unknown_effect":
-                    # Fence the possibly modified namespace before a waiting cell can enter.
                     await lease.close(reason=exc.code, hard=True)
                 raise
         result = KernelCapsuleRestoreResult(
@@ -1892,7 +1885,6 @@ class KernelContinuityCoordinator:
                 capsule_ref=ref,
                 verify_values=True,
             )
-        # Validate the target runtime before mutating the scoped grant catalog.
         (
             _target_record,
             target_identity,

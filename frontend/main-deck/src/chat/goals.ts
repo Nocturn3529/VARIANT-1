@@ -28,7 +28,6 @@ export function setGoalComposing(on: boolean, sessionId = getChatState().session
 }
 
 function beginWrite(sessionId: string, pending: PendingGoal): void {
-  // A read sent before this write cannot be its receipt.
   stopWaiting(getChatState().goal.readRequestId);
   patchGoal({...readFinished, pending, error: undefined, readError: undefined, confirmReplace: undefined, confirmedRequestId: undefined});
   awaitReply(sessionId, pending.requestId, () => {
@@ -161,7 +160,6 @@ function receiveRead(message: GoalMessage): void {
     patchGoal({synced: false, readError: message.error || "The saved goal could not be read."});
     return;
   }
-  // A push received after this read began wins across a clear or replacement.
   if (!current.readStale || (message.goal && message.goal.goal_id === current.goal?.goal_id)) {
     applyGoal(message.goal);
     if (current.pending && !current.pending.observedUpdate && current.goal?.goal_id !== message.goal?.goal_id)

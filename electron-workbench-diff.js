@@ -3,7 +3,6 @@
 const DISPLAY_CHARS = 256 * 1024;
 const COMMAND_BYTES = 2 * 1024 * 1024;
 
-/** Keep IPC payloads bounded and distinguish exact sizes from a killed writer. */
 function projectGitDiff(value, overflow = false) {
   const text = String(value || '');
   const truncated = overflow || text.length > DISPLAY_CHARS;

@@ -1,4 +1,3 @@
-/** Session apply and message rehydration. */
 import {activateTerminalSession} from "../context/terminalStore";
 import {
   acceptIncomingSession,
@@ -117,8 +116,6 @@ export function applyRuntimeSnapshot(id: string, value: unknown): void {
 function hydrateTurn(runtime: ChatRuntimeState | null): void {
   if (!runtime) return;
   const turn = turnApi(), state = getChatState();
-  // A busy snapshot identifies the chat's owner. Only a correlated admission
-  // can establish that a message still awaiting its start belongs to that run.
   if (state.initialSubmission) return;
   if (runtime.busy) {
     dismissRecoveryNotice();
@@ -128,26 +125,18 @@ function hydrateTurn(runtime: ChatRuntimeState | null): void {
 }
 
 type RunSnapshot = {steps: ChatTurnStep[]; segment?: number; text: string; omittedBefore:number};
-/** Newest snapshot revision applied per admission; a lower one arriving late is stale. */
 const appliedSnapshots = new Map<string, number>();
 
-/** The backend's view of the active run, sent with chat:session while it runs. */
 function parseRunSnapshot(value: unknown, runId: string, admissionId: string): RunSnapshot | null {
   if (!value || typeof value !== "object" || !runId) return null;
   const row = value as Record<string, unknown>;
   if (row.run_id !== runId) return null;
-  // A resumed run keeps its logical id under a new admission; only the
-  // admission this window follows may speak for it.
   const snapshotAdmission = typeof row.admission_id === "string" ? row.admission_id : "";
   if (admissionId && snapshotAdmission !== admissionId) return null;
   const fence = `${runId}:${snapshotAdmission}`;
   const segment = Number.isSafeInteger(row.segment) && (row.segment as number) > 0 ? row.segment as number : undefined;
-  // Live results merge on the same key a live start gets.
   const steps = (parseTurnSteps(row.steps, true) || []).map(step => step.callId && !step.key ? {...step, key: `call:${step.callId}`} : step);
   const revision = Number.isSafeInteger(row.revision) ? row.revision as number : 0;
-  // The revision moves on bindings and step changes, not as a call's text
-  // grows, so an equal revision can still carry newer text for that call.
-  // Only a lower one is stale; the merge keeps longer or later text seen here.
   if (revision && revision < (appliedSnapshots.get(fence) ?? 0)) return null;
   if (revision) {
     appliedSnapshots.set(fence, revision);
@@ -157,11 +146,6 @@ function parseRunSnapshot(value: unknown, runId: string, admissionId: string): R
     omittedBefore:Math.max(0,Math.min(1_000_000,Number(row.omitted_before)||0)) + steps.reduce((n,step)=>n+(step.omittedBefore || 0),0)};
 }
 
-/**
- * Opening a chat mid-run starts from the backend's snapshot. Steps this
- * window already saw keep their place and pick up newer results; narration
- * is one step per model call.
- */
 function mergeRunSnapshot(state: ChatState, snapshot: RunSnapshot): Pick<ChatState, "turnSteps" | "streamText" | "streamSegment" | "streaming"> {
   const local = state.turnSteps;
   const localOmitted=local.reduce((n,step)=>n+(step.omittedBefore || 0),0);
@@ -188,8 +172,6 @@ function mergeRunSnapshot(state: ChatState, snapshot: RunSnapshot): Pick<ChatSta
   const omitted=Math.min(1_000_000,Math.max(localOmitted,snapshot.omittedBefore + Math.max(0,steps.length-MAX_TURN_STEPS)));
   const retained:ChatTurnStep[]=steps.slice(-MAX_TURN_STEPS);
   if(omitted && retained.length)retained[0]={...retained[0],omittedBefore:omitted};
-  // Text this window already saw for the same or a later call is newer than
-  // the snapshot; text the snapshot already saved as narration is not live.
   const seenSegment = state.streamSegment ?? 0, remoteSegment = snapshot.segment ?? 0;
   const keepLocal = seenSegment > remoteSegment || (seenSegment === remoteSegment && state.streamText.length >= snapshot.text.length);
   let streamText = keepLocal ? state.streamText : snapshot.text;
@@ -220,7 +202,6 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
       > state.mutationTogglePending.baseRevision
   );
 
-  // A selected running chat keeps its cached prefix and optimistic inputs.
   if (sharedTurnActive()) {
     const turnSession = turnApi()?.getSessionId() || state.sessionId || "";
     if (id && turnSession && id !== turnSession) return;

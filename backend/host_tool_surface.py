@@ -83,9 +83,6 @@ def register_all(host) -> None:
         avoid="questions answerable from context or by a reasonable assumption",
         result_projection="clarification-answer-v1",
     ))
-    # Catalog publication is deferred until the complete typed runtime has
-    # registered every seed/object handler. Publishing here would create a
-    # partial startup release on every clean composition.
 
 
 async def tool_ask_user(host, args) -> str:

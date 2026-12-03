@@ -37,7 +37,6 @@ def register(on):
             provider = str(msg.get("provider") or "").strip().lower()
             if provider:
                 updates[provider] = provider_options
-        # Flat convenience fields from Settings UI
         if msg.get("searxng_base_url") is not None:
             updates.setdefault("searxng", {})["base_url"] = str(msg.get("searxng_base_url") or "")
         if msg.get("searxng_autostart") is not None:

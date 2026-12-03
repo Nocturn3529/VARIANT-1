@@ -1,10 +1,6 @@
 import {useEffect, useState} from "react";
 import {Icon} from "./Icon";
 
-/**
- * Copy with in-place confirmation: the icon morphs to a check for a moment
- * instead of raising a toast, so feedback stays where the user is looking.
- */
 export function CopyButton({text, label = "Copy", title, className = ""}: {
   text: string;
   label?: string;

@@ -96,7 +96,7 @@ def make_lifespan(
             try:
                 payload["process_started_at"] = psutil.Process().create_time()
             except (psutil.Error, OSError):
-                pass  # Without OS birth evidence Electron skips record-only force termination.
+                pass
             write_port_file(port_file, payload)
             print(
                 f"[variant1-backend] listening on {runtime.get('host')}:{runtime.get('port')}",

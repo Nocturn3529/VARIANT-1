@@ -139,8 +139,6 @@ class WorkService:
 
         async with self._lifecycle_lock:
             if not self._started:
-                # Components are independently idempotent and may have been
-                # started directly by a host integration.
                 await self._stop_periodic_recovery()
                 await self.scheduler.shutdown()
                 await self.events.shutdown()
@@ -204,9 +202,6 @@ class WorkService:
             return 0
         cancelled = 0
         while True:
-            # Running jobs remain nonterminal until their handler acknowledges
-            # cancellation. Filtering out already-requested jobs makes each
-            # batch advance instead of repeatedly fetching the same 1000 rows.
             jobs = self.jobs.list(
                 chat_id=owner_chat, statuses=("queued", "leased", "running", "waiting", "paused"),
                 cancel_requested=False, limit=1000,

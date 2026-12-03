@@ -73,7 +73,7 @@ class GrokACP:
             if not future.done():
                 future.cancel()
             elif not future.cancelled():
-                future.exception()  # Also retrieve failures raised while waiting for the OS write.
+                future.exception()
 
     async def _server_request(self, message):
         try:
@@ -115,7 +115,6 @@ class GrokACP:
     def _handler_done(self, task):
         self.handlers.discard(task)
         if not task.cancelled() and task.exception() is not None:
-            # Losing the client response makes permission delivery uncertain.
             self.closed = True
             for future in self.pending.values():
                 if not future.done():

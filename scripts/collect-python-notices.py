@@ -34,7 +34,6 @@ def _dependency_inventory(
     system: str | None = None,
     machine: str | None = None,
 ) -> Path:
-    """This platform's pinned lock when present; otherwise requirements.txt."""
     base = project_root or root
     key = (
         (system or sys.platform).lower(),
@@ -107,7 +106,6 @@ def _requirement_names(
     *,
     environ: dict[str, str] | None = None,
 ) -> list[str]:
-    """Parse direct requirement names with markers/comments handled correctly."""
     return [name for name, _ in _requirement_specs(inventory, environ=environ)]
 
 

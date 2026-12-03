@@ -35,8 +35,6 @@ class ProviderRegistry:
         canonical = self.normalize(profile.name)
         if not canonical:
             raise ValueError("provider profile needs a name")
-        # Overrides replace the old alias contract too; stale aliases must
-        # not keep routing to a profile that no longer advertises them.
         self._aliases = {
             alias: target for alias, target in self._aliases.items()
             if target != canonical
@@ -95,8 +93,6 @@ class ProviderRegistry:
             try:
                 self._load_plugin(child)
             except Exception as exc:
-                # One failing folder cannot leave its JSON half registered or
-                # its aliases shadowing a working built-in provider.
                 self._profiles = before_profiles
                 self._aliases = before_aliases
                 self._origins = before_origins

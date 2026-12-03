@@ -87,9 +87,6 @@ def handle_shutdown(runtime: dict, auth_token: str, request: Request) -> JSONRes
 
 async def handle_webhook(srv: Any, token: str, request: Request) -> JSONResponse:
     """Fire a webhook-triggered automation (loopback + token gate)."""
-    # The server binds to loopback today; keep the gate here too so a future
-    # bind change cannot expose automations, and check it before the token so
-    # remote callers learn nothing about which tokens exist.
     client_host = str(getattr(getattr(request, "client", None), "host", "") or "")
     if client_host not in {"127.0.0.1", "::1"}:
         return JSONResponse({"ok": False, "error": "loopback only"}, status_code=403)
@@ -128,7 +125,6 @@ async def handle_webhook(srv: Any, token: str, request: Request) -> JSONResponse
             admitted_task, payload=body, trigger_source="webhook",
         )
     except Exception as exc:
-        # The scheduler's durable-claim scan owns retry from this point.
         print(f"[webhook] admitted claim awaits scheduler: {exc}", flush=True)
         work_job_id = ""
     return JSONResponse(
@@ -307,8 +303,6 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
         initial_chat_id = sessions.get_active()
 
     await websocket.accept()
-    # Successful wire traffic is intentionally not mirrored to stdout. Domain
-    # events and failures already have structured operational/trace records.
     srv.hub.add(websocket)
     clients = len(getattr(srv.hub, "active", ()) or ())
     print(f"[ws] open clients={clients}", flush=True)
@@ -363,9 +357,6 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
         await logged.send_json(srv.require_runtime().tool_settings.state())
         dispatcher = asyncio.create_task(dispatch_messages(), name="websocket-dispatch")
         while True:
-            # Ordinary commands keep FIFO ordering, but may await a response
-            # from this very socket. Keep receiving browser acknowledgements
-            # (and disconnects) independently of that ordered command worker.
             receiver = asyncio.create_task(websocket.receive_text())
             ready, _ = await asyncio.wait((receiver, dispatcher), return_when=asyncio.FIRST_COMPLETED)
             if dispatcher in ready:
@@ -393,9 +384,6 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
                 if mtype == "chat" and isinstance(msg, dict) and not target:
                     msg = {**msg, "session_id": initial_chat_id}
             if mtype == "browser:host:result":
-                # Dedicated response fast lane. An active model turn may be
-                # awaiting this exact visible-browser frame; do not enqueue it
-                # behind ordinary dispatch.
                 from browser_fabric import interactive
                 interactive.resolve_host_result(
                     logged,
@@ -406,8 +394,6 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
             try:
                 queue.put_nowait(msg)
             except asyncio.QueueFull:
-                # Never block the acknowledgement reader on ordinary traffic.
-                # This rejected envelope has not executed any domain action.
                 if mtype == "chat":
                     await logged.send_json({"type": "chat:rejected", "error": "request_queue_full",
                         **input_reply_fields(msg, msg.get("session_id") or session.viewed_session_id)})
@@ -415,32 +401,22 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
                     await logged.send_json({"type": "error", "error": "request_queue_full",
                         "request_id": str(msg.get("request_id") or "")[:512] if isinstance(msg, dict) else ""})
     except asyncio.CancelledError:
-        # ASGI scopes may cancel the endpoint as soon as the peer closes.
-        # Cleanup is shielded below; preserve ASGI shutdown cancellation.
         raise
     except Exception as exc:
         if not transport_disconnected(exc):
             raise
     finally:
-        # Finish detachment even when the ASGI parent scope has already been
-        # cancelled; awaiting our workers must not abandon ownership cleanup.
         with anyio.CancelScope(shield=True):
             ingress_closed = True
             if receiver is not None:
                 receiver.cancel()
                 await asyncio.gather(receiver, return_exceptions=True)
             if view_role != "detached_chat":
-                # The active command may be waiting for this socket's browser
-                # acknowledgement, which can no longer arrive. Fail that wait
-                # now instead of letting it run out the grace below.
                 try:
                     from browser_fabric.interactive import unregister_host
                     unregister_host(logged)
                 except Exception:
                     pass
-            # Unstarted commands have performed no effects. Let the active
-            # command finish its domain action, even if its reply cannot be
-            # delivered, rather than cancelling it at an arbitrary await.
             while not queue.empty():
                 queue.get_nowait()
                 queue.task_done()
@@ -455,13 +431,9 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
                 except asyncio.CancelledError:
                     if not dispatcher.cancelled():
                         raise
-                    # A cancelled command is already stopped; still detach the
-                    # view. Endpoint cancellation re-raises after this finally.
                 except Exception:
-                    # A failed reply after disconnect does not undo an action.
                     pass
             if view_role != "detached_chat":
-                # Again, in case the finished command registered this socket.
                 try:
                     from browser_fabric.interactive import unregister_host
                     unregister_host(logged)
@@ -487,7 +459,6 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
                 )
             if detached_tasks:
                 await asyncio.gather(*detached_tasks, return_exceptions=True)
-            # Only the last attachment owns disconnect cancellation.
             attachment_count = getattr(session_runtimes, "attachment_count", None)
             remaining_attachments = (
                 int(attachment_count(disconnected_chat_id) or 0)
@@ -533,9 +504,6 @@ async def activity_websocket_endpoint(
             event = await websocket.receive()
             if event.get("type") == "websocket.disconnect":
                 break
-            # This is a subscriber, not an RPC surface.  Even a harmless ping
-            # is rejected rather than establishing an inbound allowlist that
-            # could accidentally grow over time.
             await websocket.close(code=1008)
             break
     except WebSocketDisconnect:

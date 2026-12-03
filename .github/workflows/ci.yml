@@ -330,7 +330,6 @@ jobs:
       - name: Packaged Main Deck smoke (installed binary, Xvfb)
         env:
           VARIANT1_E2E_EXECUTABLE: /opt/VARIANT-1/variant1
-          VARIANT1_E2E_CDP_PORT: "9341"
         run: xvfb-run -a node scripts/test-deck-electron-smoke.js
       # The AppImage cannot be driven by test-deck-electron-smoke.js, which
       # spawns an executable path, whereas an AppImage has to be launched
@@ -435,7 +434,6 @@ jobs:
       - name: Packaged Main Deck smoke (unpacked app)
         env:
           VARIANT1_E2E_EXECUTABLE: ${{ env.EXE }}
-          VARIANT1_E2E_CDP_PORT: "9342"
         run: node scripts/test-deck-electron-smoke.js
       - name: Removal leaves nothing behind
         if: ${{ always() }}
@@ -545,36 +543,17 @@ jobs:
         with:
           name: windows-packages
           path: dist
-      # Every path here is DISCOVERED, never hardcoded. The Linux qualification
-      # job failed twice by assuming names electron-builder derives from
-      # package.json, and the same trap applies to the NSIS payload.
       - name: Silent install
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = (Get-ChildItem dist -Filter *.exe | Select-Object -First 1).FullName
-          if (-not $setup) { throw 'no installer in dist' }
-          $target = Join-Path $env:RUNNER_TEMP 'variant1-install'
-          # NSIS silent install. /D must be last and unquoted.
-          $proc = Start-Process -FilePath $setup -ArgumentList '/S', "/D=$target" -Wait -PassThru
-          Write-Host "installer exit: $($proc.ExitCode)"
-          # An NSIS installer re-launches itself as a child, so -Wait can return
-          # before the payload is fully written. Poll instead of trusting it.
-          $deadline = (Get-Date).AddSeconds(180)
-          $app = $null
-          while ((Get-Date) -lt $deadline) {
-            if (Test-Path $target) {
-              $app = Get-ChildItem $target -Filter *.exe -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -notlike 'Uninstall*' } |
-                Select-Object -First 1
-              if ($app) { break }
-            }
-            Start-Sleep -Seconds 3
+          $installed = ./scripts/test-nsis-lifecycle.ps1 -Mode Install | ConvertFrom-Json
+          if (-not $installed.first_install -or -not $installed.install_directory -or -not $installed.app_executable) {
+            throw 'missing verified NSIS install receipt'
           }
-          if (-not $app) { throw "silent install never produced an application executable under $target" }
-          "INSTALL=$target" >> $env:GITHUB_ENV
-          "APPEXE=$($app.FullName)" >> $env:GITHUB_ENV
-          Write-Host "app: $($app.FullName)"
+          "INSTALL=$($installed.install_directory)" >> $env:GITHUB_ENV
+          "APPEXE=$($installed.app_executable)" >> $env:GITHUB_ENV
+          Write-Host "app: $($installed.app_executable)"
       - name: Installed payload is complete
         shell: pwsh
         run: |
@@ -595,29 +574,15 @@ jobs:
       - name: Packaged Main Deck smoke (installed binary)
         env:
           VARIANT1_E2E_EXECUTABLE: ${{ env.APPEXE }}
-          VARIANT1_E2E_CDP_PORT: "9344"
         run: node scripts/test-deck-electron-smoke.js
       - name: Uninstall removes the payload
         if: ${{ always() }}
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Continue'
-          if (-not $env:INSTALL) { Write-Host 'nothing installed'; exit 0 }
-          $uninstaller = Get-ChildItem $env:INSTALL -Filter 'Uninstall*.exe' -ErrorAction SilentlyContinue |
-            Select-Object -First 1
-          if ($uninstaller) {
-            $proc = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
-            Write-Host "uninstaller exit: $($proc.ExitCode)"
-          } else {
-            Write-Host '::warning::no uninstaller found; removing the directory directly'
-            Remove-Item -Recurse -Force $env:INSTALL -ErrorAction SilentlyContinue
+          $ErrorActionPreference = 'Stop'
+          if ($env:INSTALL) {
+            ./scripts/test-nsis-lifecycle.ps1 -Mode Uninstall -InstallDirectory $env:INSTALL
           }
-          if (Test-Path $env:INSTALL) {
-            Write-Host "::error::uninstall left $($env:INSTALL) behind"
-            Get-ChildItem $env:INSTALL | Format-Table Name
-            exit 1
-          }
-          Write-Host "removed $($env:INSTALL)"
 
   release:
     # Only a v* tag drafts a release, and only after every check and installer

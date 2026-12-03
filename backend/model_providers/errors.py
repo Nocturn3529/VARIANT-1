@@ -24,8 +24,5 @@ class ProviderRequestError(LocalEngineError):
         except (TypeError, ValueError):
             retry_after = None
         self.retry_after_seconds = retry_after
-        # Set only by cloud orchestration after it proves that no visible text,
-        # committed tool call, or other causal model output escaped the failed
-        # attempt. The agent layer may replay that logical turn once.
         self.clean_turn_replay_safe = False
         self.model_output_observed = False

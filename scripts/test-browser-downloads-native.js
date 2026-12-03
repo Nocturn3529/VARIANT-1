@@ -4,17 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
-const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const probe = process.argv.includes('--probe');
-const out = require('./native-test-artifacts')(root, 'artifacts/frontend-post-rerun-2026-09-06/' + (probe ? 'download-baseline' : 'download-native'), probe ? 'download-baseline' : 'downloads');
+const out = require('./native-test-artifacts')(probe ? 'download-baseline' : 'downloads');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-download-test-'));
 fs.mkdirSync(out, {recursive:true});
 (async () => {
-  const deck = path.join(temp,'frontend/main-deck');fs.mkdirSync(deck,{recursive:true});
-  await esbuild.build({entryPoints:[path.join(__dirname,'test-browser-host-native-entry.tsx')],bundle:true,jsx:'automatic',platform:'browser',format:'esm',outfile:path.join(deck,'renderer.js'),logLevel:'silent'});
-  fs.copyFileSync(path.join(root,'frontend/main-deck/dist/platform.css'),path.join(deck,'fixture.css'));
-  fs.writeFileSync(path.join(deck,'index.html'),fs.readFileSync(path.join(root,'frontend/main-deck/index.html'),'utf8').replace('./dist/platform.js','./renderer.js').replace('./dist/platform.css','./fixture.css'));
+  await require('./native-browser-fixture')(temp);
   const downloadApi = probe ? '' : `bindWorkbenchBrowser:(tab,id,operationId)=>ipcRenderer.invoke('workbench:browser:bind',tab,id,operationId),workbenchDownloads:command=>ipcRenderer.invoke('workbench:browser:downloads',command),onWorkbenchDownloads:callback=>{const handler=(_,rows)=>callback(rows);ipcRenderer.on('workbench:browser:downloads',handler);return()=>ipcRenderer.removeListener('workbench:browser:downloads',handler)},`;
   fs.writeFileSync(path.join(temp,'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{${downloadApi}getWorkbenchRoot:async()=>({ok:false}),log:message=>console.log(message)});`);
   fs.writeFileSync(path.join(temp,'main.cjs'), `
@@ -100,5 +96,6 @@ fs.mkdirSync(out, {recursive:true});
   const deadline=setTimeout(()=>child.kill(),60000);
   const code=await new Promise(resolve=>child.once('exit',resolve));clearTimeout(deadline);
   fs.writeFileSync(path.join(out,'native.log'),log);process.exitCode=code===0?0:1;
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith('variant1-download-test-'))fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-})().catch(error=>{console.error(error);process.exitCode=1});
+});

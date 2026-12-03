@@ -45,7 +45,6 @@ export function ingestPauseState(message:ChatPauseStateMessage,snapshot=false): 
     patchChatState({pause:{...pause!,pending:undefined}});
     notifyChat(message.error || "The task control request was rejected.");return true;
   }
-  // Equal revisions may confirm the same state, never change its meaning.
   if (message.pause_revision===pause?.revision && message.state!==pause.state) return false;
   const settled=!!pending && (message.request_id===pending.requestId || message.pause_revision>pending.baseRevision);
   patchChatState({pause:{admissionId:message.admission_id,runId:message.run_id,state:message.state,
@@ -62,8 +61,6 @@ export function restorePauseFromRuntime(runtime:ChatRuntimeState|null): void {
 
 export function runtimeConflictsWithActiveRun(runtime:ChatRuntimeState): boolean {
   const active=owner(),pause=getChatState().pause;
-  // A reconnect snapshot may discover a new admission after missed lifecycle
-  // events. Once synchronized, an older owner cannot rebind this active run.
   if (active.active && runtime.busy===false
     && ((active.admissionId && runtime.activeAdmissionId!==active.admissionId)
       || (active.runId && runtime.activeRunId!==active.runId))) return true;

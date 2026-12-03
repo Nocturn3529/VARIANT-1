@@ -105,10 +105,6 @@ async def run_actions_interactive(
             desktop_lock_held=desktop_lock_held,
         )
 
-    # The desktop is one physical side-effect surface. Interactive turns must
-    # participate in the same lock as automations and app agents;
-    # otherwise two sessions can interleave focus/click/type operations even
-    # though each session individually holds a target lock.
     if touches_desktop:
         async with deps.desktop_action_lock:
             return await _dispatch(desktop_lock_held=True)

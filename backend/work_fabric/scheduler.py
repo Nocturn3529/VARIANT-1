@@ -103,8 +103,6 @@ class WorkScheduler:
                 value = raw_limit() if callable(raw_limit) else raw_limit
                 limit = max(1, min(self.max_concurrency, int(value)))
             except Exception:
-                # A broken host capacity resolver must reduce admission rather
-                # than silently widening it.
                 limit = 1
             if int(active.get(kind) or 0) < limit:
                 eligible.append(kind)
@@ -262,10 +260,6 @@ class WorkScheduler:
             except LeaseLost:
                 pass
         except asyncio.CancelledError:
-            # Explicit job cancellation is distinct from scheduler shutdown.
-            # The former has a durable request and can be acknowledged after
-            # the handler's cancellation cleanup returns; the latter leaves
-            # the lease for conservative startup recovery.
             try:
                 current = await asyncio.to_thread(self.jobs.require, leased.job_id)
             except Exception:
@@ -391,9 +385,6 @@ class WorkScheduler:
                 self.jobs.repository.lease_next_job,
                 self.worker_id,
                 kinds=eligible_kinds,
-                # Lease recovery may requeue a job while its prior local
-                # handler is still unwinding. Keep it tracked until cleanup
-                # settles; unrelated jobs can still claim the available slots.
                 exclude_job_ids=tuple(self._active),
                 lease_ttl_s=self.lease_ttl_s,
             )

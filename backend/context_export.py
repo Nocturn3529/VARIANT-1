@@ -68,8 +68,6 @@ def export_view(service, chat_id, view_id, *, path, format="jsonl", overwrite=Fa
                                 row({"type": "content", "source_id": source_id, "part": part, **chunk})
                             else:
                                 text = str(chunk.get("text") or "")
-                                # Indented code preserves content without needing a fence
-                                # longer than a delimiter embedded in historical content.
                                 for line in text.splitlines(keepends=True):
                                     write(("    " if at_line_start else "") + line)
                                     at_line_start = line.endswith("\n")
@@ -95,14 +93,13 @@ def export_view(service, chat_id, view_id, *, path, format="jsonl", overwrite=Fa
             handle.flush()
             os.fsync(handle.fileno())
             check()
-        # Recheck revocation after every source has been read and verified.
         service._view(chat_id, view_id)
         if cancelled():
             raise ContextExportCancelled("Context export was cancelled.")
         if overwrite:
             os.replace(temporary, target)
         else:
-            os.link(temporary, target)  # Exclusive publication cannot replace a concurrent file.
+            os.link(temporary, target)
             os.unlink(temporary)
         temporary = ""
         return {"path": target, "format": format, "view_id": view_id, "bytes": byte_count,

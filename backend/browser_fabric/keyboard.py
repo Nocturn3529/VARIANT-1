@@ -58,8 +58,6 @@ def normalize_browser_keys(value: str) -> str:
         raise BrowserValidationError(
             "keys needs a final key, for example ArrowRight, Control+L or Control++"
         )
-    # Direction/location flags in a modifier position belong to the adapter;
-    # only the final key may use Left/Right as an arrow-name alias.
     modifiers = [_MODIFIERS.get(part.casefold(), part) for part in tokens[:-1]]
     key = tokens[-1]
     if len(key) != 1:

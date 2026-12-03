@@ -303,7 +303,6 @@ class TerminalService:
             code = None
         drain = _drain_output(self.repository, "terminal", terminal_id, runtime)
         if not callable(getattr(runtime, "join_output", None)):
-            # ConPTY closes and joins its reader atomically in close().
             time.sleep(0.03)
         with self._lock:
             if self._live.get(terminal_id) is not runtime:
@@ -382,8 +381,6 @@ class TerminalService:
             if runtime is None:
                 raise ExecutionUnavailable(
                     f"terminal {terminal_id} is not controllable (state={record.state})")
-            # Fitting a newly attached view often repeats the current geometry.
-            # ConPTY would redraw the TUI even though nothing changed.
             same_size = (record.cols, record.rows) == (width, height)
             supported = bool(
                 (record.capabilities.get("resize") and same_size)
@@ -466,10 +463,6 @@ class TerminalService:
             )
             _close_input(self, terminal_id, runtime)
         runtime.terminate(force=force)
-        # ``terminating`` is no longer a live durable state, so polling only
-        # the record can return before the watcher removes the exact process
-        # generation from ``_live``.  Join the owner that performs both the
-        # terminal transition and live-map cleanup before reporting closure.
         if watcher is not None and watcher is not threading.current_thread():
             watcher.join(timeout=5.0)
             if watcher.is_alive():
@@ -580,8 +573,6 @@ class ProcessService:
             except ExecutionNotFound:
                 existing = None
             if existing is not None:
-                # Validate a deterministic replay against the durable recipe,
-                # then return its exact state without spawning another child.
                 self.repository.reserve_process(
                     process_id=identity,
                     owner=binding,
@@ -598,8 +589,6 @@ class ProcessService:
             registered = threading.Event()
             self._registered[identity] = registered
             self._pending[identity] = pending
-        # The durable reservation already accepts output. Neither OS spawn nor
-        # cleanup may hold the lock shared by all process identities.
         registered.set()
         runtime = None
         try:
@@ -734,8 +723,6 @@ class ProcessService:
                 self._live.pop(process_id, None)
                 self._watchers.pop(process_id, None)
                 self._registered.pop(process_id, None)
-        # This includes output stream closure and Job disposal. In particular,
-        # never hold the admission lock while another thread owns pipe I/O.
         try:
             runtime.close(terminate_tree=not current_generation)
         except Exception as exc:
@@ -806,16 +793,11 @@ class ProcessService:
             try:
                 count = runtime.active_process_count()
             except OSError as exc:
-                # A failed query cannot authorize destroying potentially live
-                # work. Keep ownership and Stop available while retrying.
                 count = None
                 error = f'{type(exc).__name__}: {exc}'[:500]
             if count == 0:
                 return
             if count is not None and not observed_nonempty:
-                # Short-lived launchers can report their exit just before a
-                # child finishes OS teardown. Confirm at the next normal
-                # liveness poll before publishing an asynchronous handoff.
                 observed_nonempty = True
                 time.sleep(0.05)
                 continue
@@ -949,7 +931,7 @@ class ProcessService:
             process_id=process_id,
             cancellation_requested=cancellation_requested,
         )
-        if isinstance(record, TerminalRecord):  # Defensive: tty is never requested.
+        if isinstance(record, TerminalRecord):
             raise ExecutionValidationError("bounded execution cannot create a terminal")
         timed_out = False
         cancelled = False
@@ -1042,9 +1024,6 @@ class ProcessService:
                 parsed = urlsplit(url)
                 if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
                     raise ExecutionValidationError("HTTP health check requires an http(s) URL")
-                # Local development servers are a principal health-check use.
-                # Keep localhost/private hosts, but never open files or follow
-                # a redirect and accidentally check an unrelated destination.
                 with httpx.Client(trust_env=False, follow_redirects=False, timeout=min(
                     5.0, max(0.1, float(check.get("request_timeout_s") or 1.0)))) as client:
                     with client.stream("GET", url) as response:
@@ -1171,7 +1150,6 @@ class ProcessService:
                 f"process {process_id} remained live after forced termination"
             )
         if stop_receipt is not None:
-            # Even a newly requested termination can race a natural exit.
             observed = (new_request and settled.state == "terminated" and settled.exit_code is not None
                         and settled.attempt == record.attempt and settled.pid == record.pid)
             stop_receipt["outcome"] = "exit_after_stop_request" if observed else "state_observed"
@@ -1218,8 +1196,6 @@ class ExecutionRuntime:
                 cancellation = cancellation or exc
                 continue
             except BaseException:
-                # Retrieve the worker exception below so a requested Stop
-                # keeps its cancellation identity after cleanup settles.
                 if task.done():
                     break
                 raise
@@ -1377,8 +1353,6 @@ class ExecutionRuntime:
         return len(terminal_ids) + len(process_ids)
 
     def shutdown(self) -> None:
-        # Structured processes stop first; a tty=true structured request may be
-        # represented by TerminalService and is then settled in the second step.
         self.processes.shutdown(terminate_live=True)
         self.terminals.shutdown(terminate_live=True)
 

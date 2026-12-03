@@ -13,8 +13,6 @@ from .config import AgentRunConfig
 
 
 def chat_task_default() -> AgentRunConfig:
-    # Interactive host work (files, coding, shell, web, desktop actions): tool results
-    # return to the model and plain text ends the turn.
     return AgentRunConfig(
         name="chat_task_default",
         source="chat",
@@ -26,9 +24,6 @@ def chat_task_default() -> AgentRunConfig:
 
 
 def subagent_v1() -> AgentRunConfig:
-    # Delegated workers inherit enough context to finish a small sub-goal and
-    # report back. Durable per-step checkpoints let an interrupted subagent
-    # resume on the same parent thread + sub-goal (see child_worker).
     return AgentRunConfig(
         name="subagent_v1",
         source="subagent",
@@ -41,9 +36,6 @@ def subagent_v1() -> AgentRunConfig:
 
 
 def automation_v1() -> AgentRunConfig:
-    # The base preset is neutral/ephemeral for generic callers. server.py enables
-    # checkpoints by default for saved automations and only disables them when an
-    # automation explicitly sets durable_checkpoints=false.
     return AgentRunConfig(
         name="automation_v1",
         source="automation",

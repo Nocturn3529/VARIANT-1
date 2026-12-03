@@ -374,15 +374,18 @@ def test_subscription_first_hides_api_key_when_oauth_present(tmp_path, _identity
     assert leases[0].source == "oauth" and leases[0].secret == "OAUTH-AT"
 
 
-def test_try_both_includes_api_key_after_oauth(tmp_path, _identity_secrets):
+def test_try_both_includes_api_key_after_oauth(tmp_path, _identity_secrets, monkeypatch):
     r = _router(tmp_path)
+    for name in r.provider_profile("xai").env_vars:
+        monkeypatch.delenv(name, raising=False)
     r.cfg.setdefault("cloud", {})["xai_credential_policy"] = "try_both"
-    r.add_cloud_credential("xai", "SK-APIKEY", label="API key")
+    saved = r.add_cloud_credential("xai", "SK-APIKEY", label="API key")
     r.set_oauth_tokens("xai", client_id="cid", access_token="OAUTH-AT",
                        refresh_token="RT", expires_at=9_999_999_999)
-    sources = [L.source for L in r._credential_leases("xai")]
-    assert "oauth" in sources
-    assert "pool" in sources or any(s != "oauth" for s in sources)
+    leases = r._credential_leases("xai")
+    assert [(lease.source, lease.credential_id, lease.secret) for lease in leases] == [
+        ("oauth", "oauth", "OAUTH-AT"), ("pool", saved["id"], "SK-APIKEY"),
+    ]
 
 
 def test_router_clear_oauth(tmp_path, _identity_secrets):

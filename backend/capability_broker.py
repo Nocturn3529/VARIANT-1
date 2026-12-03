@@ -720,8 +720,6 @@ class CapabilityBroker:
             }
             else "model"
             if code in {"invalid_arguments", "duplicate_nested_call_conflict"}
-            # A boolean cancellation predicate or cancelled parent task does
-            # not establish who requested cancellation (e.g. bridge EOF).
             else "unknown"
             if "cancelled" in code
             else "user"
@@ -793,8 +791,6 @@ class CapabilityBroker:
                     wait_for = max(0.001, min(wait_for, effective_deadline - time.monotonic()))
                 await asyncio.wait({task}, timeout=wait_for)
             if task.cancelled() and not asyncio.current_task().cancelling():
-                # A service control can cancel its operation without cancelling
-                # this broker/bridge task. Preserve a typed cancellation receipt.
                 raise _BrokerCancelled("capability operation cancelled after dispatch")
             return await task
         except BaseException:
@@ -927,9 +923,6 @@ class CapabilityBroker:
                 slot_version=context.slot_version,
             )
         except Exception as exc:
-            # Preserve one structured result for direct broker callers even when
-            # resolution fails before admission. Provider batches normally mark
-            # unavailable calls before reaching this method.
             synthetic = CapabilityRef(
                 capability_id=str(name or "unknown"),
                 schema_revision="unavailable",
@@ -1088,9 +1081,6 @@ class CapabilityBroker:
             )
             return self._finalize(key=key, fingerprint=fingerprint, receipt=receipt)
 
-        # Resolution verifies the stable capability identity and revisions.
-        # Once the operation is known, mounted-object dispatchers may refine
-        # effect, idempotency, and parallelism without creating another tool.
         metadata = self.metadata_for_tool(tool, raw_args)
         ownership["metadata"] = metadata
 
@@ -1155,10 +1145,6 @@ class CapabilityBroker:
         try:
             raw_result = await self._dispatch(tool, normalized_args, metadata, context)
         except asyncio.CancelledError as exc:
-            # Parent task cancellation is distinct from the broker's explicit
-            # cancellation predicate, but it crosses the same uncertainty
-            # boundary once dispatch began. Finalize synchronously before
-            # propagating cancellation so no admission is left receiptless.
             effectful = self._effectful(metadata)
             receipt = self._error_receipt(
                 receipt_id=receipt_id,

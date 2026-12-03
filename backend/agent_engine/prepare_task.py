@@ -224,9 +224,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         if resume_active and resume_state and resume_state.get("messages"):
             resume_ctx = build_resume_context_from_run_state(resume_state, task)
             messages = restore_messages_from_run_state(resume_state, static_system, resume_context=resume_ctx)
-            # A checkpoint immediately after model_step ends at an assistant
-            # tool-call boundary.  Its call-bound results must be appended
-            # before any user message (including the refreshed task state).
             if pending_tool_loop is None and not terminal_commit_only:
                 state_block = prompt_builder.assemble(ports.loop.state_block(task))
                 messages.append({
@@ -267,8 +264,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
                 return
             try:
                 if event in CKPT_CLEAR:
-                    # Terminal state is persisted by the agent node that handles
-                    # finalization. TaskStore is not updated from graph paths.
                     return
                 projected = _main_checkpoint_projection(
                     checkpoint_ref.get("state") or state,
@@ -289,10 +284,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         await _task_checkpoint("plan_ready")
 
         img_holder = {"image": None}
-        # Adjacent native nodes may execute in separate asyncio contexts.
-        # Keep the holder on the shared run context as well as the local
-        # ContextVar so a screenshot captured by a later tool node reaches the
-        # following model node.
         if run_ctx is not None:
             run_ctx.image_sink = img_holder
         img_token = ports.setup.install_image_sink(img_holder)
@@ -306,8 +297,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
                 **task_progress_emit_fields(),
             )
 
-        # Do not re-compress until the estimate exceeds the last incompressible
-        # floor by the configured growth margin.
         compress_state = {"floor": None}
 
         def _provider_tools_for_step() -> list:
@@ -329,8 +318,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
 
         def _approx_provider_prompt(msgs, provider_tools, image_input) -> int:
             estimate = int(ports.context.approx_tokens(msgs) or 0)
-            # Transcript estimates exclude tool schemas and provider framing.
-            # Include both in the fallback used by cloud and older local runtimes.
             try:
                 schema_chars = len(json.dumps(
                     provider_tools or [],
@@ -404,15 +391,10 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
                         )
                     msgs = new_messages
                     transformed = True
-                # A failed summary leaves this exact request envelope intact.
-                # Comparing it to a message-only estimate loses tool/image and
-                # framing costs and can retrigger on every following step.
                 if not transformed:
                     compress_state["floor"] = est
 
             if transformed:
-                # Measure the exact envelope after every structural transform;
-                # this is the byte-equivalent request generation will receive.
                 provider_tools = _provider_tools_for_step()
                 est, exact_used = await _measure_provider_prompt(
                     msgs,
@@ -429,9 +411,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             except (TypeError, ValueError, OverflowError):
                 context_limit = 0
             output_reserve = max(0, int(max_output_tokens or 0))
-            # Real model windows are never smaller than 2K. Treat tiny values
-            # from incomplete adapters/test doubles as unavailable metadata,
-            # not as a one-token hard limit.
             if context_limit >= 2_048:
                 input_limit = prompt_input_limit(context_limit, output_reserve)
                 context_lineage.add_transform(
@@ -516,8 +495,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             "length_recoveries": 0,
         }
         if resume_active:
-            # A model-step checkpoint can already contain accepted partial
-            # output and spent length recoveries, even without pending tools.
             loop.update(copy.deepcopy((resume_state.get("main") or {}).get("loop") or {}))
             from chat_goals.binding import current_turn_binding
             goal_binding = current_turn_binding()
@@ -533,7 +510,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             loop["terminal_commit_only"] = True
         elif pending_tool_loop is not None:
             loop.update(pending_tool_loop)
-        # Single live bag owned by the runtime (not a second dict in metadata).
         live = runtime.live
         live.clear()
         requested_max_out = (
@@ -563,7 +539,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             context_receipt=lineage_receipt,
         )
         bind_main_live(live)
-        # Loop routing is RunState-only; do not store on live.
         main = _main_state(loop, live)
         events = await _emit_runtime_event(
             state,
@@ -620,8 +595,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
             ),
             "vision": {
                 **dict(state.get("vision") or {}),
-                # Metadata only. Image bytes remain on MainTaskRuntime so the
-                # durable SQLite checkpointer never receives user pixels.
                 "initial_image_count": len(runtime.images or []),
                 "initial_image_media_types": [
                     str(item.get("media_type") or "")

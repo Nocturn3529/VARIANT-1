@@ -93,8 +93,6 @@ def _protocol_json(value: Any) -> Any:
     from pydantic_core import Url, MultiHostUrl
     if isinstance(value, (AnyUrl, Url, MultiHostUrl)):
         return str(value)
-    # Unknown leaves deliberately reach canonical_json unchanged and fail its
-    # strict validation. Never stringify a descriptor to make hashing succeed.
     return value
 
 
@@ -127,8 +125,6 @@ def preserve_content(result: Any) -> McpResult:
     raw = _dict(result)
     blocks = []
     values = list(raw.get("content") or getattr(result, "content", None) or [])
-    # resources/read uses `contents`, unlike tools/call's `content` blocks.
-    # Keep URI/MIME/text/blob together as resource content, not hidden metadata.
     values.extend({"type": "resource", "resource": item} for item in raw.get("contents") or [])
     for message in raw.get("messages") or []:
         normalized_message = _normalize(message)
@@ -419,8 +415,6 @@ class McpV2Service:
                         await asyncio.shield(task)
                     except asyncio.CancelledError:
                         continue
-                # Unexpected transport failure is reported through the monitor;
-                # cleanup remains idempotent and must not prevent reconnect.
                 with suppress(BaseException):
                     task.result()
 
@@ -625,8 +619,6 @@ class McpV2Service:
             try:
                 values = await self._list_pages(fn, field)
             except Exception as exc:
-                # Unsupported optional MCP inventories are empty by contract;
-                # incomplete/failed refreshes must not erase the last catalog.
                 code = getattr(getattr(exc, "error", None), "code", None)
                 code = getattr(exc, "code", code)
                 if code == -32601:
@@ -726,9 +718,6 @@ class McpV2Service:
         fingerprint = request_fingerprint(
             f"mcp.{method}",
             {
-                # A lease is validated before every dispatch, but its generation
-                # is a connection incarnation.  Durable idempotency must survive
-                # reconnects when the exact capability schema is unchanged.
                 "server_id": lease.server_id,
                 "kind": lease.kind,
                 "name": lease.name,
@@ -911,8 +900,6 @@ class McpV2Service:
             self.validate_cancel(lease, request_id, origin=origin)
         server = self._require(server_id); task = server.requests.get(str(request_id))
         if task is None: return False
-        # The SDK session propagates cancellation using the actual wire ID.
-        # The caller's durable request_id is never sent as a protocol ID.
         task.cancel()
         return True
 

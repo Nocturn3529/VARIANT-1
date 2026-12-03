@@ -19,20 +19,15 @@ function actionFor(step: ChatTurnStep, presentation: ReturnType<typeof activityP
   let name = step.tool || "";
   if (presentation.python) {
     if (step.cellAction && (step.status === "ok" || step.status === "done")) {
-      // A cell can read several paths or run several commands. Only its host summary is established.
       return step.cellAction === python.past ? python : {...python, past: step.cellAction, plural: `${step.cellAction} (# cells)`};
     }
-    // Only a call at the start of a statement (optionally assigned), not keywords in strings/comments.
     name = presentation.input?.match(/^\s*(?:[A-Za-z_]\w*\s*=\s*)?(?:await\s+)?([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*\(/)?.[1] || "";
   }
   return actions.find(([pattern]) => pattern.test(name))?.[1] || (presentation.python ? python : null);
 }
 
-/** Only name a file when this operation has a file target. */
 function withFile(label: string, step: ChatTurnStep, action: Action, presentation: ReturnType<typeof activityPresentation>): string {
   if (!action.file) return label;
-  // A Python variable can hold any path. Only show a filename supplied as an
-  // argument or identified as file evidence by the activity projection.
   const explicit = presentation.python
     ? presentation.input?.match(/^[^\n(]*\b(?:read_file|read_text|write_file|write_text|edit_file|exact_replace)\(\s*(?:(?:path|file|file_path)\s*=\s*)?r?["']([^"'\n]+)["']/)?.[1]
     : presentation.filePath;
@@ -45,7 +40,6 @@ export function completedAction(step: ChatTurnStep, presentation: ReturnType<typ
   return action ? {label: withFile(action.past, step, action, presentation), plural: action.plural} : null;
 }
 
-/** Conservative labels for explicit calls; arbitrary Python remains simply “Ran Python”. */
 export function traceActionLabel(step: ChatTurnStep, live: boolean, presentation = activityPresentation(step)): string {
   const action = actionFor(step, presentation);
   if (!action) return `${currentStepLabel(step, live, presentation)}${step.status && !["running","ok","done"].includes(step.status) ? ` · ${activityStatusLabel(step.status)}` : ""}`;

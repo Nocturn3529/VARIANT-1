@@ -2,7 +2,6 @@ import type {RuntimeApi} from "../types";
 
 type PathChange = Parameters<NonNullable<RuntimeApi["onWorkbenchPathChanged"]>>[0] extends (event: infer E) => void ? E : never;
 
-/** Own the subscription, pending registration, and debounce as one lifetime. */
 export function watchPath(api: RuntimeApi | null | undefined, path: string, onChange: () => void,
   options: {scope?: "workspace" | "directory"; delay?: number; matches?: (event: PathChange) => boolean; onError?: (message: string) => void} = {}): () => void {
   let disposed = false;

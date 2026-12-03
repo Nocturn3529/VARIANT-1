@@ -76,9 +76,6 @@ class ArtifactBlobService:
         except FileExistsError as exc:
             raise ToolError(f"FileExistsError: {exc}",
                             code="artifact_destination_exists", cause_class="model") from exc
-        # Exact report values come from the verified export, not model prose.
-        # Retain this receipt in CAS; writing a sidecar remains an explicit
-        # caller action through the same ArtifactBlob.save capability.
         result = {"schema": "variant1.artifact-save-result.v1", **exported}
         try:
             receipt = self._store.put_json(
@@ -87,8 +84,6 @@ class ArtifactBlobService:
             )
             result["receipt_ref"] = receipt.ref
         except Exception as exc:
-            # The primary export already completed. Never misreport it as a
-            # failed write or encourage replay because receipt storage failed.
             result["receipt_error"] = f"{type(exc).__name__}: {exc}"[:500]
         return result
 

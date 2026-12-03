@@ -5,7 +5,6 @@
 import type {ChatTurnStep} from "./types";
 import type {activityPresentation} from "./activityPresentation";
 
-// A fallback for direct harness tools outside the more specific trace labels.
 const verbs: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/(?:^|\.)(?:apply_patch|exact_replace|write_file|create_file|edit_file|replace_file)$/i, "Edited", "Editing"],
   [/(?:^|\.)(?:read_file|glob|grep|search|web_search|browser_read|browser_screenshot|computer_observe|observe|inspect)$|^(?:browser|computer)_/i, "Explored", "Exploring"],

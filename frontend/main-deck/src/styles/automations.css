@@ -1,10 +1,3 @@
-/*
- * Main Deck Automations.
- *
- * Shared instrument, metric, section, segmented-control, and data-row paint
- * lives in the Deck design system. This file owns only Automations layout and
- * its task-specific states.
- */
 
 .automations-console__state {
   font-size: var(--deck-text-xs);
@@ -23,7 +16,6 @@
   margin-bottom: 12px;
 }
 
-/* Builder --------------------------------------------------------------- */
 
 .automation-builder {
   overflow: hidden;
@@ -105,7 +97,6 @@
   background: var(--deck-surface-raised);
 }
 
-/* Library instrument ---------------------------------------------------- */
 
 .automations-console {
   overflow: hidden;
@@ -408,7 +399,6 @@
   min-height: 190px;
 }
 
-/* Activity -------------------------------------------------------------- */
 
 .automations-history__heading {
   min-height: 58px;

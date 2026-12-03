@@ -55,7 +55,6 @@ async def call_local(router, messages: list, sampling: dict, json_mode: bool = F
 
 
 def _is_unreachable_local(exc: BaseException) -> bool:
-    """True when the selected local endpoint is not accepting connections."""
     if isinstance(exc, (
         httpx.ConnectError,
         httpx.ConnectTimeout,
@@ -89,9 +88,6 @@ async def _ensure_local_ready(router) -> None:
     try:
         from model_runtime import engine_manager
     except ImportError:
-        # Narrow fallback for stripped/unit-test environments only. A real
-        # lifecycle failure must propagate instead of immediately spawning a
-        # second process after the managed start already failed.
         await router.start_local()
     else:
         await engine_manager.ensure_local_engine(router)
@@ -131,8 +127,6 @@ def build_local_template_payload(router, messages: list,
         else:
             payload["reasoning_budget"] = router.engine.reasoning_budget
         if payload["reasoning_budget"] == 0:
-            # Some templates use this kwarg even when they ignore the llama.cpp
-            # reasoning_budget extension.
             payload["chat_template_kwargs"] = {"enable_thinking": False}
     return payload
 
@@ -151,9 +145,7 @@ def _build_local_payload(router, messages: list, sampling: dict, json_mode: bool
     api_model = str(getattr(router.engine, "api_model", "") or "").strip()
     if api_model:
         payload["model"] = api_model
-    # Provider tools (OpenAI tools array) are preferred over JSON grammar.
     if not tools and json_mode:
-        # Force valid JSON output (llama.cpp applies a JSON grammar).
         payload["response_format"] = {"type": "json_object"}
     return payload
 
@@ -297,8 +289,6 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                             delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"),
                         ) if isinstance(value, str) and value), "")
                         if tool_call_sink is not None and delta.get("tool_calls"):
-                            # A sink may mutate before raising, so crossing this
-                            # boundary makes replay unsafe even if it then fails.
                             observable_delta_delivered = True
                             try:
                                 tool_call_sink.add_openai_delta(delta.get("tool_calls"))
@@ -314,7 +304,6 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                                     pass
                         if attempt_thoughts is not None:
                             for piece, source in extract_readable_thought_parts(delta, rtok):
-                                # A public summary can arrive without a text or reasoning alias.
                                 observable_delta_delivered |= bool(piece.strip())
                                 await attempt_thoughts.returned_thought(piece, source)
                         if rtok or tok:
@@ -331,10 +320,6 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                         "local stream", error_factory=LocalEngineError,
                     )
                     if not had_content and reasoning and reasoning_sink is None:
-                        # Legacy: a thinking model spent the turn reasoning and emitted
-                        # no content — surface the reasoning so the reply isn't empty.
-                        # With a reasoning_sink the caller handles reasoning itself, so
-                        # we keep it OUT of the visible reply.
                         observable_delta_delivered = True
                         yield "".join(reasoning)
             telemetry = router._inference.complete(
@@ -381,7 +366,6 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                 poll()
             if _is_unreachable_local(e):
                 router.engine.ready = False
-            # Port dead while ready flag was stale — force restart once.
             if (
                 _is_unreachable_local(e)
                 and attempt == 0

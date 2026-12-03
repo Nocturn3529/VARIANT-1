@@ -158,7 +158,6 @@ assert.match(workbench, /workbench-pane-layer[\s\S]*pane\.render\(\)/,
 assert.match(headerTools, /PANEL_TOOLS[\s\S]*files[\s\S]*terminal[\s\S]*review[\s\S]*browser[\s\S]*data-view="settings"/,
   'the window header carries the thread panels (Files included) and Settings');
 assert.match(activityRouting, /apply_patch[\s\S]*browser_[\s\S]*run_command/);
-assert.match(activityRouting, /A one-shot run_command does not own a PTY/);
 assert.match(chatCss, /\.history-item__select\s*\{[^}]*min-width:\s*0[^}]*flex:\s*1/s);
 assert.match(chatMessageList + chatCss, /chat-completion-announcement/);
 for (const component of ['TraceEntry', 'TurnActivity']) {

@@ -35,7 +35,6 @@ def run_checks(snap: dict) -> dict:
     provider = snap.get("provider", "")
     is_win = snap.get("is_windows", True)
 
-    # --- API key hygiene ---------------------------------------------------
     key_tokens = snap.get("key_tokens", {}) or {}
     credential_fix = "Re-enter the credential in Settings → API keys to encrypt it for this platform."
     for prov, tok in key_tokens.items():
@@ -57,7 +56,6 @@ def run_checks(snap: dict) -> dict:
             add("critical", f"{prov} key is not encrypted",
                 "The stored credential has no recognized encryption format; it may be plaintext.", credential_fix)
 
-    # --- cloud / engine readiness -----------------------------------------
     if mode == "cloud" and not snap.get("has_key"):
         add("warn", f"Cloud mode selected but no key for {provider or 'the provider'}",
             "Chat will fail until a key is saved for the active provider.",
@@ -67,7 +65,6 @@ def run_checks(snap: dict) -> dict:
             f"No model is loaded ({snap.get('model_name') or 'none selected'}).",
             "Choose or download a model in Settings → Local models.")
 
-    # --- MCP ---------------------------------------------------------------
     mcp = snap.get("mcp_servers", {}) or {}
     mcp_errored = [n for n, s in mcp.items() if (s or {}).get("status") == "error"]
     for n in mcp_errored:
@@ -75,7 +72,6 @@ def run_checks(snap: dict) -> dict:
             "Its tools won't be available.",
             "Reconnect or correct the server configuration in Settings → Plugins.")
 
-    # --- vision route ------------------------------------------------------
     vision = snap.get("vision", {}) or {}
     if vision.get("route") == "cloud":
         add("info", "Cloud vision is active",
@@ -85,6 +81,5 @@ def run_checks(snap: dict) -> dict:
     if not f:
         add("ok", "Looks healthy", "No risky or broken settings found.")
 
-    # sort worst-first for display
     f.sort(key=lambda x: _RANK.get(x["level"], 99))
     return {"summary": _worst(f), "findings": f}

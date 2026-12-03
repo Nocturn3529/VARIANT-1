@@ -1,9 +1,4 @@
 'use strict';
-/**
- * Release-input gate for bin/: the pinned cua-driver is the only bundled
- * native program. llama.cpp is not bundled; users install it from the app
- * (Settings > Providers > Local models), verified against pinned digests.
- */
 const fs = require('node:fs');
 const path = require('node:path');
 const {VERSION, driverEntry} = require('./install-cua-driver');

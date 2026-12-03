@@ -13,10 +13,10 @@ import sys
 
 from speech.assets import kokoro_drop_dir, resolve_kokoro_assets
 
-DEFAULT_VOICE_ID = "af_nova"   # spec 6.3's original fixed voice, now the default
+DEFAULT_VOICE_ID = "af_nova"
 SAMPLE_RATE = 24000
 
-_engine = None        # kokoro_onnx.Kokoro instance
+_engine = None
 _engine_err = None
 _loaded = False
 _engine_lock = threading.RLock()
@@ -79,8 +79,6 @@ def _load_engine():
 def available() -> bool:
     """Cheap check: could TTS work? (Doesn't build the engine or load the model —
     that happens lazily on the first synth.)"""
-    # The engine reference is published only after construction. Reading this
-    # metadata must never wait for the lock held across synthesis.
     if getattr(sys, "frozen", False):
         return False
     if _engine is not None:
@@ -144,11 +142,6 @@ def _synth(
         speed = max(0.7, min(1.4, float(speed or 1.0)))
         engine = _engine
         selected_voice = _resolve_voice(voice)
-    # Kokoro synthesis itself is serialized, but its potentially long ONNX
-    # call must not hold the metadata/load lock used by voice enumeration.
-    # Cancelling an in-process worker cannot preempt ONNX; the cancelled
-    # caller discards its result while metadata and future load checks remain
-    # responsive.
     with _synthesis_lock:
         if cancelled is not None and cancelled.is_set():
             raise TtsUnavailable("TTS request was cancelled before synthesis")
@@ -173,7 +166,5 @@ async def synthesize(text: str, speed: float = 1.0, voice: str = "") -> bytes:
     try:
         return await worker
     except asyncio.CancelledError:
-        # ONNX cannot be preempted once create() has started, but a cancelled
-        # request waiting behind another synthesis must not create stale audio.
         cancelled.set()
         raise

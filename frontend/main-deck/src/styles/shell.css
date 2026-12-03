@@ -1,6 +1,4 @@
-/* Main Deck shell. */
 
-/* Keep conditionally mounted panels absent from layout and interaction. */
 [hidden] { display: none !important; }
 
 * { box-sizing: border-box; }
@@ -63,8 +61,6 @@ svg {
 
 .titlebar__name { color: var(--deck-text-secondary); font-size: var(--deck-text-sm); font-weight: 600; }
 
-/* The Agent sessions panel continues up into the header when it is docked in
-   the top-left corner: same surface, its title in the header row. */
 .titlebar__rail {
   width: var(--rail-width);
   height: 100%;
@@ -80,10 +76,8 @@ svg {
 }
 .app-shell:has(.titlebar__rail:not([hidden])) .workbench .workbench-group:not(.is-floating) .history-panel__header { display: none; }
 .app-shell:has(.titlebar__rail:not([hidden])) .workbench .workbench-group:not(.is-floating) .history-panel { padding-top: 4px; }
-/* Window-centered layout tools step right rather than cover a wide rail. */
 .app-shell .titlebar:has(> .titlebar__rail:not([hidden])) .titlebar-workbench-tools { left: max(50%, calc(var(--rail-width) + 96px)); }
 
-/* Thread panels and Settings sit beside the window controls. */
 .titlebar-thread-tools {
   height: 100%;
   display: flex;
@@ -111,7 +105,6 @@ svg {
 .titlebar-thread-tools button[aria-expanded="true"] { color: var(--deck-text-primary); }
 .titlebar-thread-tools__divider { width: 1px; height: 14px; margin: 0 5px; background: var(--deck-line); }
 .titlebar-thread-tools .titlebar-thread-tools__question { width: auto; padding: 0 7px; gap: 4px; color: var(--deck-text-primary); font: 600 var(--deck-text-xs)/1 var(--font-ui); }
-/* A found update waits quietly here until the user opens it. */
 .titlebar-thread-tools .titlebar-thread-tools__update { width: auto; margin-right: 4px; padding: 0 8px; border: 1px solid var(--deck-line); color: var(--deck-text-secondary); font: 500 var(--deck-text-xs)/1 var(--font-ui); white-space: nowrap; }
 
 .window-actions {
@@ -142,9 +135,6 @@ svg {
   overflow: hidden;
 }
 
-/* A zero-width panel can have a very tall min-content size when its text
-   wraps. Keep that intrinsic height from growing the workspace row and
-   pushing the composer below the viewport. */
 .workspace > * { min-height: 0; }
 
 .app-shell.chat-shell.history-collapsed .history-reveal { display: grid; }
@@ -241,8 +231,6 @@ kbd {
   .section-footer__button { width: 32px; justify-content: center; padding: 0; }
   .section-footer__button span { display: none; }
   .window-actions button { width: 38px; }
-  /* No sessions rail here (it is a drawer), so the layout tools move into
-     the header's flow on the left instead of floating over its center. */
   .app-shell .titlebar-workbench-tools { position: static; order: -1; margin-left: 6px; transform: none; }
   .titlebar-thread-tools { padding-right: 4px; }
   .titlebar-thread-tools button { width: 28px; }

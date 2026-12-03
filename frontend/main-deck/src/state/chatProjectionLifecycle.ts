@@ -1,4 +1,3 @@
-/** Coordinate frontend projections only; this never retires a backend session. */
 type Reason="idle"|"deleted";
 const cleaners=new Set<(chatId:string,reason:Reason)=>void>();
 const retainers=new Set<(chatId:string)=>boolean>();

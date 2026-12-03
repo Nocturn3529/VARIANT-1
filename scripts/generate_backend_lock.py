@@ -48,8 +48,6 @@ def resolve_installed(requirements, *, distribution=metadata.distribution):
             dependency = Requirement(text)
             if dependency.marker and not any(dependency.marker.evaluate({"extra": extra}) for extra in {"", *extras}):
                 continue
-            # The marker belongs to the requiring distribution's extras and has
-            # now been evaluated; do not reinterpret it as the child's extras.
             dependency.marker = None
             pending.append(dependency)
     return selected

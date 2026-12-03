@@ -1,7 +1,3 @@
-/**
- * Chat WebSocket ingest router: typed event family → session/turn/speech modules.
- * Messages arrive already shaped by `parseChatWsMessage` at DeckRuntime.
- */
 import type {
   ChatWsMessage,
   StreamErrorMessage,
@@ -71,11 +67,9 @@ function isTurnScopedError(message: StreamErrorMessage): boolean {
     return false;
   }
   if (source) {
-    // Explicit non-chat source never ends the chat turn.
     if (source !== "chat") return false;
     return !turn || turn.getSource() === "chat";
   }
-  // Untagged generic errors (credential/config/handler_failed) leave the turn alone.
   return false;
 }
 
@@ -89,15 +83,10 @@ function ownsInitialReply(message:{request_id?:string;ticket_id?:string;id?:stri
   return message.request_id ? message.request_id===initial.requestId : (message.ticket_id || message.id)===initial.id;
 }
 
-/**
- * Ingest a single shaped chat-family message. Safe for every chat module type;
- * unknown loose types are ignored after the switch.
- */
 export function ingestChat(message: ChatWsMessage) {
   if(message.type==="chat:execution"){ingestExecutionState(message);return;}
   if(message.type==="children:changed"){ingestAgentChanged(message);return;}
   if(message.type==="work:event")ingestAgentWorkEvent(message);
-  // Observe only: subagent steps feed the roster, and routing below is unchanged.
   if((message.type==="activity" || message.type==="tool:activity") && message.source==="subagent")noteChildActivity(message);
   const routed = message as ChatWsMessage & {session_id?:string;id?:string};
   let id = routed.session_id || (["chat:runtime", "chat:runtime:mutation:set:done", "chat:runtime:mutation:set:rejected"].includes(message.type) ? routed.id : "");
@@ -123,12 +112,8 @@ function ingestOwnedChat(message: ChatWsMessage) {
   const turn = turnApi();
   const state = getChatState();
 
-  // Stream isolation: voice surfaces never feed the Chat transcript.
   if (CHAT_STREAM_TYPES.has(type)) {
     const original = message as import("../protocol/chatEvents").StreamRouting;
-    // Goal and peer turns are ordinary admitted work in the owning chat.
-    // Only explicit chat/admission identities permit this UI-lane projection;
-    // voice and subagent provenance keep their separate routing boundaries.
     const nativeChat=!!original.session_id && !!original.admission_id
       && (original.source?.startsWith("goal") || original.source==="peer" || original.source?.startsWith("peer:"));
     const routing = {...message,source:original.source==="queue_continue" || nativeChat ? "chat":original.source};
@@ -206,9 +191,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
       const ownsRequest = !!pending && (
         !message.request_id || pending.requestId === message.request_id
       );
-      // Do not let a late acknowledgement from another window/request paint
-      // over the state targeted by our newer pending command. The following
-      // authoritative session snapshot reconciles cross-window changes.
       if (pending && !ownsRequest) return;
       patchChatState({
         mutationTogglePending: ownsRequest ? null : pending,
@@ -392,16 +374,14 @@ function ingestOwnedChat(message: ChatWsMessage) {
       }
       const followed=turn.snapshot();
       if (isGoalTurnSource(message.source) && message.session_id === state.sessionId && message.admission_id && message.run_id) {
-        // The preceding turn's durable append can arrive after this goal starts.
         const group = "active-root-" + message.admission_id;
         if (state.activeTurnId !== group) patchChatState({activeTurnId: group});
       }
       if(followed.active && message.admission_id && message.admission_id===followed.admissionId
         && message.run_id===followed.runId) {
         hydrateActiveInputs(message.active_inputs);
-        return; // A delayed/duplicate start cannot erase an already observed run.
+        return;
       }
-      // Only adopt unowned streams for our own chat client (mic / multi-window).
       const eventClient = message.client_id || "";
       if (!sharedTurnActive()) {
         if (eventClient && eventClient !== state.clientId && !message.admission_id) return;
@@ -439,8 +419,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
     case "token": {
       settleRunningThinking();
       const cur = getChatState();
-      // A new model call without tools in between continues the reply (for
-      // example after a length recovery); give it its own paragraph.
       const segment = message.segment ?? cur.streamSegment;
       const joiner = segment !== cur.streamSegment && cur.streamText.trim() && !/\n\s*$/.test(cur.streamText) ? "\n\n" : "";
       patchChatState({
@@ -480,7 +458,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
 
     case "tool:activity":
     case "activity":
-      // STEPS density for the transcript.
       ingestActivityMessage(message);
       return;
 
@@ -516,15 +493,10 @@ function ingestOwnedChat(message: ChatWsMessage) {
       return;
 
     case "error": {
-      if(message.request_id)return; // Correlated command failures are not model failures.
+      if(message.request_id)return;
       const err = message.error || "VARIANT-1 backend error";
-      // Settings/cloud handlers return generic {type:"error"} without client_id.
-      // Those must toast (if useful) but must NOT kill an in-flight chat turn.
       if (!isTurnScopedError(message)) {
-        // Surface non-chat errors lightly only when Chat is idle (settings already
-        // shows its own feedback). Mid-turn: leave generation alone.
         if (!sharedTurnActive()) {
-          // Ignore routine config errors on the chat surface while idle.
           if (!isConfigSurfaceError(err)) notifyChat(err);
         } else if (!isConfigSurfaceError(err)) {
           notifyChat(err);
@@ -563,7 +535,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
     }
 
     default:
-      // Loose / unshaped types on the chat module map — ignore.
       return;
   }
 }

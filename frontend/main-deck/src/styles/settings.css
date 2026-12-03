@@ -1,12 +1,4 @@
-/*
- * Main Deck Settings.
- *
- * This is the sole style owner for the Settings overlay and its model,
- * provider, capability, extension, and system pages.
- * Component-specific rules below describe layout; shared paint is declared once.
- */
 
-/* Settings overlay -------------------------------------------------------- */
 
 .provider-routing-settings :is(input,select), .external-context-settings :is(input,select) {box-sizing:border-box;min-width:0;max-width:100%;padding:7px 9px;border:1px solid var(--deck-line-soft);border-radius:var(--deck-radius-sm);background:var(--deck-surface-panel);color:var(--deck-text-primary);font:inherit;}
 .routing-budgets, .context-controls {display:flex;flex-wrap:wrap;align-items:end;gap:10px;padding:12px 0;}
@@ -199,7 +191,6 @@
   padding-left: clamp(18px, 3vw, 42px);
 }
 
-/* Sections carry the only divider (their top border), so boundaries never double up. */
 .settings-page-heading { padding-top: 54px; padding-bottom: 20px; }
 .settings-page-heading h1 { margin: 0; color: var(--deck-text-primary); font-size: clamp(20px, 2vw, 26px); font-weight: 650; letter-spacing: -.02em; }
 .settings-page-heading p { max-width: 660px; margin: 6px 0 0; color: var(--deck-text-faint); font-size: var(--deck-text-sm); line-height: 1.5; }
@@ -233,7 +224,6 @@
   .setting-row__control { width: 100%; }
 }
 
-/* Shared Settings grammar ------------------------------------------------ */
 
 .settings-page { min-width: 0; }
 :is(.platform-shell, .gen-shell, .about-shell) {
@@ -480,7 +470,6 @@
 :is(.platform-field input)::placeholder {
   color: var(--deck-text-faint);
 }
-/* Platform & models ------------------------------------------------------- */
 
 
 .platform-badge {
@@ -514,7 +503,6 @@
   border-color: var(--deck-line-strong);
 }
 
-/* Agent & tools ---------------------------------------------------------- */
 
 .search-settings { display: grid; gap: 18px; }
 
@@ -620,7 +608,6 @@
 }
 .search-provider-section > a:hover { color: var(--deck-text-primary); }
 
-/* Voice provider registry ------------------------------------------------ */
 
 .voice-settings { display: grid; gap: 18px; }
 .voice-provider-card { overflow: hidden; }
@@ -668,7 +655,6 @@
 }
 .voice-provider-options > button { align-self: end; justify-self: start; }
 
-/* Messaging platform registry ------------------------------------------- */
 
 .messaging-settings { display: grid; gap: 18px; }
 .messaging-gateway-bar {
@@ -800,7 +786,6 @@
   font-weight: 700;
 }
 
-/* Provider center -------------------------------------------------------- */
 
 .provider-simple-page,
 .custom-endpoints-page { display: grid; gap: 18px; }
@@ -1049,7 +1034,6 @@
 .provider-runtime__progress > div { display: flex; justify-content: space-between; gap: 10px; color: var(--deck-text-secondary); font-size: var(--deck-text-xs); }
 .provider-runtime__progress progress { width: 100%; accent-color: var(--deck-text-primary); }
 .provider-runtime__progress small { color: var(--deck-text-faint); }
-/* Settings › About: what the last update check found and the next step. */
 .about-card--update .about-update__detail { margin: 12px 0 0; color: var(--deck-text-secondary); font-size: var(--deck-text-compact); line-height: 1.55; overflow-wrap: anywhere; }
 .about-card--update .about-update__progress { width: 100%; margin-top: 10px; accent-color: var(--deck-text-primary); }
 .about-card--update .about-update__actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 16px; }
@@ -1064,7 +1048,6 @@
   .provider-runtime__actions .platform-field { max-width: none; width: 100%; }
 }
 
-/* General ---------------------------------------------------------------- */
 
 .gen-stack { display: grid; gap: 0; }
 
@@ -1218,7 +1201,6 @@
 
 .gen-info p { margin: 3px 0 0; color: var(--deck-text-faint); font-size: var(--deck-text-xs); line-height: 1.4; }
 
-/* About ------------------------------------------------------------------ */
 
 .about-hero {
   min-width: 0;
@@ -1298,7 +1280,6 @@
 .about-path small { display: block; margin-top: 2px; overflow: hidden; color: var(--deck-text-faint); font: var(--deck-text-xs) / 1.3 var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 .about-path em { flex: none; color: var(--deck-text-secondary); font-size: var(--deck-text-xs); font-style: normal; font-weight: 600; }
 
-/* Responsive ------------------------------------------------------------- */
 
 @container settings (max-width: 830px) {
 .about-health { grid-template-columns: minmax(0, 1fr); }

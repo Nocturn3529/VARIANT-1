@@ -1,14 +1,7 @@
-"""
-VARIANT-1 hardware detection — Phase 1, Step 6 (Layer 3, spec 3.3)
+"""Startup hardware detection and live per-device telemetry.
 
-Detects the GPU (NVIDIA via nvidia-smi) and total system RAM, then assigns the
-machine to one of three tiers with the first-run message shown to the user.
-Result is persisted to llm_config.json (hardware{}) so it only runs once.
-
-``telemetry()`` is the live per-device contract (hardware:telemetry over WS):
-every NVIDIA GPU with used/free VRAM, utilization, temperature, and power,
-plus system RAM total/available and VARIANT-1's own memory share. Unlike
-``detect_hardware()`` it is re-queried on demand, never persisted.
+detect_hardware() selects a hardware tier. telemetry() samples
+device counters and VARIANT-1 resource usage on demand.
 """
 
 import os
@@ -64,7 +57,6 @@ def _total_ram_mb() -> int:
 
 
 def _nvidia_gpu():
-    """Return (name, vram_mb) for the first NVIDIA GPU, or None."""
     exe = shutil.which("nvidia-smi")
     if not exe:
         return None
@@ -134,7 +126,7 @@ def _nvidia_devices() -> list:
         try:
             return cast(float(raw))
         except (TypeError, ValueError):
-            return None   # "[N/A]" and friends
+            return None
 
     devices = []
     for line in out.strip().splitlines():
@@ -247,7 +239,6 @@ def _variant1_process_snapshot() -> dict:
 
 
 def _runtime_backends() -> list:
-    """Inference backends physically present in this installation."""
     try:
         from paths import APP_ROOT
         binary_dir = os.path.join(APP_ROOT, "bin")
@@ -265,8 +256,6 @@ def _windows_display_adapters() -> list:
     """Cheap one-shot fallback for AMD/Intel adapters absent from nvidia-smi."""
     if platform.system() != "Windows":
         return []
-    # The registry's 64-bit qwMemorySize avoids Win32_VideoController's common
-    # 4-GiB AdapterRAM ceiling. CIM remains the fallback for unusual drivers.
     script = (
         "$rows=@(Get-ChildItem 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Video\\*\\0000' "
         "-ErrorAction SilentlyContinue | ForEach-Object {$p=Get-ItemProperty $_.PSPath; "
@@ -396,8 +385,6 @@ def _sample_system_performance(process_snapshot: dict) -> dict:
             if current["disk_busy_time"] is not None and previous["disk_busy_time"] is not None:
                 busy_delta = max(0, current["disk_busy_time"] - previous["disk_busy_time"])
             else:
-                # Windows does not expose busy_time through every psutil build;
-                # read/write service time is the measured fallback.
                 busy_delta = max(
                     max(0, current["disk_read_time"] - previous["disk_read_time"]),
                     max(0, current["disk_write_time"] - previous["disk_write_time"]),
@@ -471,7 +458,6 @@ def telemetry() -> dict:
     return {
         **performance,
         "gpus": gpus,
-        # Compact compatibility fields retained for Overview telemetry.
         "ram_total_mb": performance["memory"].get("total_mb", 0),
         "ram_available_mb": performance["memory"].get("available_mb", 0),
         "variant1_rss_mb": performance["memory"].get("variant1_used_mb", 0),
@@ -500,7 +486,6 @@ def detect_hardware() -> dict:
                            else "cpu")
     accelerator_supported = recommended_backend != "cpu"
 
-    # Tiering: strong NVIDIA GPU -> 1; modest GPU or roomy RAM -> 2; else cloud-only -> 3.
     if accelerator_supported and vram >= 8000:
         tier = 1
     elif (accelerator_supported and vram >= 4000) or ram >= 16000:

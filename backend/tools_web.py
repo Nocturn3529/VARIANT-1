@@ -45,7 +45,6 @@ def _normal_http_url(url: str) -> str:
     return raw
 
 
-# HTTP response bounds keep downloads and model context finite.
 MAX_FETCH_BYTES = 2_000_000
 MAX_REDIRECTS = 5
 _LAST_FETCH_METADATA: ContextVar[dict] = ContextVar(
@@ -53,9 +52,6 @@ _LAST_FETCH_METADATA: ContextVar[dict] = ContextVar(
 )
 
 
-# --------------------------------------------------------------------------
-# Built-in tools
-# --------------------------------------------------------------------------
 _WS_RE = re.compile(r"[ \t\r\f]+")
 _NL_RE = re.compile(r"\n\s*\n\s*\n+")
 
@@ -114,8 +110,6 @@ class _ReadableHTMLParser(HTMLParser):
         try:
             super().close()
         finally:
-            # A bounded response can end inside malformed script/style markup.
-            # Parser state must never leak into a subsequent use.
             self._skip_depth = 0
             self._preferred_depth = 0
 
@@ -354,7 +348,7 @@ async def web_search(args: dict, *, config: dict, router=None) -> str:
 
 
 async def _read_capped(resp, max_bytes: int) -> bytes:
-    """Stream a response body, stopping once max_bytes is reached (M2: no full buffer)."""
+    """Stream a response body, stopping once max_bytes is reached (no full buffer)."""
     buf = bytearray()
     async for chunk in resp.aiter_bytes():
         buf.extend(chunk)
@@ -386,7 +380,7 @@ async def _static_fetch_result(url: str, max_chars: int) -> dict:
                             continue
                         if r.status_code in (429, 500, 502, 503, 504):
                             last_err = ToolError(f"fetch failed (HTTP {r.status_code})")
-                            break  # retry outer loop
+                            break
                         if r.status_code != 200:
                             raise ToolError(f"fetch failed (HTTP {r.status_code})")
                         ctype = r.headers.get("content-type", "")
@@ -462,7 +456,6 @@ async def fetch_text(url: str, max_chars: int = 8000) -> str:
     max_chars = int(max_chars or 8000)
     max_chars = max(500, min(100_000, max_chars))
 
-    # Single path: static GET only. For JS-heavy pages the model uses browser_*.
     text, note = await _static_fetch_text(url, max_chars)
 
     if note:
@@ -542,8 +535,6 @@ def _browser_binding():
         owner_id=owner_id,
         scope=scope,
     )
-    # Direct host/test calls may not have a Variant1RunContext. ContextVar state
-    # is task-local and gives consecutive convenience seed calls one binding.
     CURRENT_BROWSER_BINDING.set(binding)
     return binding
 
@@ -586,8 +577,6 @@ def _target_ref(value: object) -> str:
 
 def _attach_browser_binding(fabric, session) -> None:
     binding = _browser_binding()
-    # A persisted run binding may predate kernel admission (generation 0).
-    # Resource authority comes from this invocation, not that old pointer.
     scope = _browser_scope()
     session = fabric.session(session.session_id, scope=scope)
     preferences = getattr(fabric, 'preferences', None)
@@ -793,11 +782,6 @@ def _element_from_target(fabric, session, target: str):
     if observation is None:
         raise ToolError("element reference is stale; run browser.read again")
     backend_ref = _target_ref(target)
-    # Broker-backed IPython observations expose reconstructable element-handle
-    # identities as ``<target_id>:<backend_ref>``.  The convenience seeds also
-    # accept the compact ``backend_ref`` printed by direct browser_read.  Both
-    # forms identify the same durable observation and must round-trip through
-    # browser_fill/browser_click.
     qualified_target, separator, qualified_backend_ref = backend_ref.partition(":")
     if separator and qualified_target.startswith("page_"):
         if qualified_target != page.target_id or not qualified_backend_ref:
@@ -911,7 +895,6 @@ async def _run_browser_seed(operation: str, args: dict):
         )
         if isinstance(value, dict):
             context, host = _browser_capability_context()
-            # Observe can receive completion events that arrived after navigate.
             operation_id = str(action_result.get("operation_id") or "")
             if operation_id:
                 operation = fabric.store.get_operation(operation_id)

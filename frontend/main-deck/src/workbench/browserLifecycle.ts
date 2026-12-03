@@ -1,4 +1,3 @@
-/** A browser request has one deadline and never replays an uncertain effect. */
 export class BrowserCommandError extends Error {
   constructor(public code: string, message: string, public phase = "prepare") { super(message); }
 }

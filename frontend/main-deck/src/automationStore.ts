@@ -230,7 +230,6 @@ export function ingestAutomations(message: Record<string, unknown>) {
         const matches=saved.name===attempt.fields.name && saved.prompt===attempt.fields.prompt &&
           saved.misfire_policy===attempt.fields.misfire_policy &&
           Object.entries(attempt.fields.trigger).every(([key,value])=>saved.trigger[key as keyof AutomationTrigger]===value);
-        // Keep the mounted editor and anything typed since the interrupted save.
         patch({editing:saved,unconfirmedSave:null,saveError:matches
           ? "The saved definition matches the submitted settings. Your draft is available to edit."
           : "The saved definition differs from your submission. Review your draft before saving."});

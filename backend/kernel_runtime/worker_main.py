@@ -51,8 +51,6 @@ def main(argv: list[str] | None = None) -> int:
         from kernel_runtime.mutation_worker import main as mutation_main
 
         return mutation_main()
-    # Imports intentionally occur after the ownership gate. Source development
-    # launches this file directly, so expose the backend package root first.
     backend_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if backend_root not in sys.path:
         sys.path.insert(0, backend_root)

@@ -34,7 +34,6 @@ class WorkerContext:
         }
         self.module = types.ModuleType("__main__")
         self.module.__dict__.update(self.namespace)
-        # The module dictionary itself is the single durable namespace.
         self.namespace = self.module.__dict__
         sys.modules["__main__"] = self.module
         self.document: dict[str, Any] = {}
@@ -122,8 +121,6 @@ class WorkerContext:
             name for name, identity in after.items()
             if before.get(name) == identity
         )
-        # Host-only name metadata survives the small display projection. No
-        # values/types are exported and prompt preparation never queries Python.
         eligible = [name for name in after if name.isidentifier()
                     and len(name) <= NAMESPACE_IDENTIFIER_CHARS]
         inventory = eligible[:NAMESPACE_INVENTORY_LIMIT]

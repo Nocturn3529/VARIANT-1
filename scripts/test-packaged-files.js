@@ -15,11 +15,13 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 
 const mainJs = read('main.js');
 const backendLauncher = read('electron-backend.js');
-// One spec freezes both executables; each analysis is checked on its own side
-// of the marker so kernel-only imports never satisfy or trip backend rules.
-const KERNEL_SPEC_MARKER = '# ---- Variant1Kernel analysis ----';
-const [backendSpec, kernelSpec = ''] = read('backend/variant1_backend.spec').split(KERNEL_SPEC_MARKER);
-assert.ok(kernelSpec, 'backend spec must keep the Variant1Kernel analysis marker');
+// Check each executable's inputs separately. Kernel-only imports must not
+// satisfy or trip rules for the backend executable.
+const spec = read('backend/variant1_backend.spec');
+const kernelStart = spec.search(/^kernel_datas[ \t]*=/m);
+assert.ok(kernelStart > 0, 'backend spec must define separate Variant1Kernel data');
+const backendSpec = spec.slice(0, kernelStart);
+const kernelSpec = spec.slice(kernelStart);
 const backendSetup = read('scripts/setup-backend.js');
 const backendBuild = read('scripts/build-backend.js');
 const browserProvisioning = read('backend/browser_fabric/provisioning.py');

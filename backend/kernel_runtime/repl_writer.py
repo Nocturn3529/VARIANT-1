@@ -62,8 +62,6 @@ class ReplFrameWriter:
             self._queue.put(None)
 
     async def wait_stopped(self) -> None:
-        # The lease has already terminated its process tree. Keep ownership
-        # on teardown failure, rather than closing a pipe under a live writer.
         await asyncio.to_thread(self._thread.join, 2.0)
         if self._thread.is_alive():
             raise RuntimeError("The retired worker input thread has not exited.")
@@ -86,8 +84,6 @@ class ReplFrameWriter:
             if write.set_running_or_notify_cancel():
                 write.set_exception(FrameNotSent(str(exc)))
             return
-        # Cancellation can withdraw queued frames, including during encoding.
-        # From this point a reader may have received bytes even on error.
         if not write.set_running_or_notify_cancel():
             return
         try:
@@ -101,7 +97,6 @@ class ReplFrameWriter:
                 remaining = remaining[count:]
             self._stream.flush()
         except Exception as exc:
-            # No subsequent frame may follow an incomplete JSON line.
             self.retire()
             write.set_exception(FrameWriteUncertain(str(exc) or type(exc).__name__))
         else:

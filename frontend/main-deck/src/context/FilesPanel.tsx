@@ -156,7 +156,7 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
             ? entry.path.slice(prefix.length).replace(/\\/g, "/")
             : entry.name;
           try { if (matcher.ignores(relative + (entry.directory ? "/" : ""))) return false; }
-          catch { /* malformed ignore patterns do not hide the file tree */ }
+          catch {  }
         }
         if (cursor.toLowerCase() === root.toLowerCase()) break;
         cursor = parentPath(cursor);

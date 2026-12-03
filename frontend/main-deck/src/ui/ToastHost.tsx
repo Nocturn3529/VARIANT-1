@@ -2,7 +2,6 @@ import {useEffect, useState} from "react";
 import {useToastState} from "../state/toastStore";
 import {useNativeWindows} from "../workbench/nativeWindowStore";
 
-/** Operation receipts retain their surface; ordinary background notices stay in Chat. */
 export function ToastHost({surface = "main"}: {surface?: string}) {
   const toast = useToastState();
   const windows = useNativeWindows();

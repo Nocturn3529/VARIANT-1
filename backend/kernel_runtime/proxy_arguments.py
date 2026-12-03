@@ -14,13 +14,8 @@ import keyword
 from typing import Any, Mapping, Sequence
 
 
-# Mounted aliases and parameters become Python attributes and inspect.Parameter
-# names. Registration applies this rule, so an active session tool is always
-# one the kernel can mount.
 MAX_PROXY_NAME_LENGTH = 64
-# ``tools`` keeps these for its own discovery API.
 TOOLS_RESERVED_NAMES = frozenset({"aliases", "methods", "describe", "documentation"})
-# ``<proxy>.async_(...)`` adds this keyword to every capability signature.
 RESERVED_PARAMETER_NAMES = frozenset({"_deadline_ms"})
 
 _ANNOTATIONS = {
@@ -69,8 +64,6 @@ def declared_parameter_order(params: Mapping[str, Any], signature: str = "") -> 
     raw = str(signature or "").strip()
     left, right = raw.find("("), raw.rfind(")")
     if 0 <= left < right:
-        # Defaults may contain commas, quoted text or nested containers.
-        # Parse only the syntax; no default expression is ever evaluated.
         try:
             parsed = ast.parse("def _contract" + raw[left:right + 1] + ": pass")
             arguments = parsed.body[0].args
@@ -155,16 +148,11 @@ def normalize_call_arguments(
         and "command" not in values
         and all(isinstance(item, str) for item in positional[0])
     ):
-        # ``run_command([program, arg, ...], cwd=...)`` is the natural
-        # Python spelling of an exact argv invocation.  Do not bind that
-        # list to the neighboring ``command`` string parameter.
         values["argv"] = list(positional[0])
         positional = []
     elif len(positional) == 1 and not kwargs and isinstance(positional[0], dict):
         candidate = dict(positional[0])
         if set(candidate).issubset(set(ordered_names)):
-            # Accept the conventional provider-style argument envelope in
-            # addition to normal Python keyword arguments.
             values = candidate
             positional = []
         elif len(ordered_names) == 1:
@@ -174,8 +162,6 @@ def normalize_call_arguments(
             if str(spec.get("type") or "").lower() == "array" and str(
                 items.get("type") or ""
             ).lower() == "object":
-                # A single object is an unambiguous one-item array for
-                # batch-shaped capabilities such as apply_patch.
                 values = {name: [candidate]}
                 positional = []
     elif len(positional) == 1 and not kwargs:
@@ -186,9 +172,6 @@ def normalize_call_arguments(
             and len(candidate) == 1
             and isinstance(candidate[0], dict)
         ):
-            # Discovery APIs return ranked lists. Passing an unambiguous
-            # one-item result directly into a selection-shaped capability
-            # should compose without forcing list ceremony on small models.
             values = {"selection": dict(candidate[0])}
             positional = []
         elif (
@@ -196,8 +179,6 @@ def normalize_call_arguments(
             and "tool_name" in ordered_names
             and isinstance(candidate, str)
         ):
-            # A lone name is the natural unique-tool shorthand; the host
-            # still rejects ambiguity before any connector call.
             values = {"tool_name": candidate}
             positional = []
     for index, value in enumerate(positional):

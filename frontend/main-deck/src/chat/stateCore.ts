@@ -1,8 +1,3 @@
-/**
- * Shared chat store core: state bag, emit, runtime context, turn helpers.
- * Feature modules (attachments, speech, session, turn, composer) import this —
- * not each other in a cycle through chatStore.
- */
 import type {ChatWsCommand} from "../protocol";
 import {initialAgentTeam} from "../protocol/children";
 import type {RuntimeContext} from "../types";
@@ -73,7 +68,6 @@ export const getDisplayedChatState = () => displayedDuringEvent || state;
 export const getCachedChatState = (id: string) => state.sessionId === id ? state : sessions.get(id);
 export const cachedChatStates = () => [...sessions.values()];
 
-/** Preserve recognized speech when its original chat cannot send it now. */
 export function retainChatDraft(id:string,text:string,title="New chat"):void {
   const current=getCachedChatState(id) || {...initialChatState(),sessionId:id,title};
   const draft=[current.draft,text].filter(Boolean).join("\n\n");
@@ -81,7 +75,6 @@ export function retainChatDraft(id:string,text:string,title="New chat"):void {
   else {sessions.set(id,{...current,draft});revisions.set(id,(revisions.get(id)||0)+1);}
 }
 
-/** A navigation changes the projection; running chats retain their live state. */
 export function activateChatState(id: string): void {
   if (state.sessionId === id) { focusTurnSession(id); return; }
   const prior = state;
@@ -101,7 +94,6 @@ export function activateChatState(id: string): void {
   }
 }
 
-/** Only a confirmed backend deletion may discard a displayed chat projection. */
 export function forgetDeletedChatState(id:string):void {
   const cached=getCachedChatState(id);
   if(cached)revokeRemovedAttachmentUrls(cached,initialChatState());
@@ -110,7 +102,6 @@ export function forgetDeletedChatState(id:string):void {
   releaseChatProjection(id,"deleted");
 }
 
-/** All mutations in this callback are synchronous projections of one event. */
 export function withCachedChatState(id: string, callback: () => void): boolean {
   if (!id || id === state.sessionId) { callback(); return true; }
   const cached = sessions.get(id);
@@ -144,7 +135,6 @@ function revokeRemovedAttachmentUrls(previous: ChatState, next: ChatState): void
     try {
       URL.revokeObjectURL(url);
     } catch {
-      /* ignore environments without object-URL support */
     }
   }
 }
@@ -177,7 +167,6 @@ export function restoreRejectedText(current:string, rejected:string):string {
   return `${rejected}\n\n${current}`;
 }
 
-/** A late ordinary send result must leave the Goal editor and its revision intact. */
 function restoreMessageDraft(next:ChatState):ChatState {
   const held=next.recoveredInput;
   if(!held || next.goal.composing)return next;
@@ -202,7 +191,6 @@ export function patchChatState(partial: Partial<ChatState>): void {
   emit();
 }
 
-/** Mutate state without emit (caller emits once after batched updates). */
 export function replaceChatState(next: ChatState): void {
   next=restoreMessageDraft(next);
   noteComposerChange(next);
@@ -219,7 +207,6 @@ export function getChatContext(): RuntimeContext | null {
 }
 
 export function sendChat(payload: ChatWsCommand): boolean {
-  // Quiet while offline — the subtitle already shows reconnecting.
   return !!context?.send(payload);
 }
 
@@ -275,7 +262,6 @@ export function revokeAttachmentUrls(items: ChatAttachment[]): void {
       try {
         URL.revokeObjectURL(item.previewUrl);
       } catch {
-        /* ignore */
       }
     }
   }

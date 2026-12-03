@@ -159,7 +159,6 @@ def project_reasoning_policy(
     if minimum:
         efforts = rule.get("minimum_efforts", rule.get("efforts", getattr(profile, "reasoning_efforts", ()))) or ()
         effort = next((level for level in _EFFORT_ORDER if level in efforts), "")
-        # A plugin may declare an ordered provider vocabulary of its own.
         if not effort and efforts:
             effort = str(efforts[0])
     else:

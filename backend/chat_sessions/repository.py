@@ -702,8 +702,6 @@ class ConversationRepository:
             return 0
         tokens = search_terms(query)
         if self.fts_enabled and tokens:
-            # Ask the same unicode61 tokenizer for its best passage. Match that
-            # passage back to the immutable source, keeping offsets in characters.
             marker = uuid.uuid4().hex
             begin, end, omitted = ("[" + marker + tag + "]" for tag in ("B", "E", "O"))
             try:

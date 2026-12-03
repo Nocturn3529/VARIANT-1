@@ -33,7 +33,6 @@ def reasoning_rules(rows: list[dict]) -> dict[str, dict]:
             rule["enabled_field"] = "reasoning.enabled"
         default = info.get("default_effort")
         if mandatory is False and info.get("default_enabled") is False:
-            # A preferred effort when enabled must not turn reasoning on.
             rule["default_effort"] = next((v for v in ("none", "off") if v in efforts), "")
         elif default in efforts:
             rule["default_effort"] = default

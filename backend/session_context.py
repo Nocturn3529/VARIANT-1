@@ -38,8 +38,6 @@ def _tokens_from_bytes(value: Any) -> int:
 
 
 def _tokens_from_chars(value: Any) -> int:
-    # Lineage sometimes knows only Python character counts. Three characters
-    # per token is a deliberately conservative attribution estimate.
     return int(math.ceil(_uint(value) / 3.0))
 
 
@@ -153,8 +151,6 @@ def _estimated_category_weights(manifest: dict) -> dict[str, int]:
     budget = manifest.get("budget") if isinstance(manifest.get("budget"), dict) else {}
     estimated_messages = _uint(budget.get("estimated_message_tokens"))
     if estimated_messages > accounted_message_tokens:
-        # Detail arrays are bounded head/tail windows. Keep omitted transcript
-        # accounting visible without pretending to know a finer category.
         counts["messages"] += estimated_messages - accounted_message_tokens
 
     tools = manifest.get("tools") if isinstance(manifest.get("tools"), dict) else {}

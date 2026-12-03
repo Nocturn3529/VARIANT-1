@@ -85,6 +85,7 @@ const tests = [
   "test-chat-overlays.js",
   "test-log-monitor-ipc.js",
   "test-native-popouts.js",
+  "test-native-smoke-contracts.js",
   "test-deck-runtime-lib.js",
   "test-deck-architecture.js",
   "test-frontend-reachability.js",

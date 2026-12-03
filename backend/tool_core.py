@@ -209,8 +209,6 @@ class CapabilityReceipt:
     duration_ms: float = 0.0
     terminate: bool = False
     deduplicated: bool = False
-    # The exact Python value is intentionally excluded from persistence and
-    # equality.  It is returned only to the in-process caller/kernel proxy.
     result_value: Any = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:

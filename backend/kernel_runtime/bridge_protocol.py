@@ -175,8 +175,6 @@ def response_frames(
         yield response
         return
     identity = {key: response[key] for key in ('schema', 'nonce', 'generation', 'request_id')}
-    # Base64 introduces no JSON escaping. Reserve the largest sequence field
-    # needed by this response before choosing a fixed chunk size.
     overhead = len(canonical_json(sign_envelope(secret, {
         **identity, 'response_part': len(raw), 'data': '',
     })))
@@ -232,8 +230,6 @@ class _ResponseAssembly:
             if len(self.body) != self.size or hashlib.sha256(self.body).hexdigest() != self.digest:
                 raise BridgeProtocolError('bridge response stream is incomplete or changed')
             self.result = decode_frame(bytes(self.body))
-            # The reconstructed response has its own authentication/correlation,
-            # in addition to each transport frame's authentication.
             self.verify(self.result)
         return self.result
 

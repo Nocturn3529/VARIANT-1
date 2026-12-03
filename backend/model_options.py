@@ -98,8 +98,6 @@ def _configured_provider(host: Any, info: dict, current: dict) -> bool:
             return True
     except Exception:
         pass
-    # Loopback providers have no bearer to mark them configured. Probe their
-    # already-running endpoint without starting another desktop application.
     return name in _LOOPBACK_PROVIDERS
 
 
@@ -195,9 +193,6 @@ async def _provider_row(
         explicit = explicit or bool(host.router.has_oauth(name))
     except Exception:
         pass
-    # An unavailable loopback service is not a connected provider. Keep it
-    # only when it owns the current route; otherwise the picker would advertise
-    # every optional desktop bridge on every installation.
     if name in _LOOPBACK_PROVIDERS and not discovered and not is_current:
         return None
     if not models or (not explicit and not discovered):

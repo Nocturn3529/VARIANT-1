@@ -48,8 +48,6 @@ class GitResult:
 
     @property
     def text(self) -> str:
-        # Git terminates scalar output with a line ending.  Do not use strip():
-        # repository paths may legally begin or end with whitespace.
         return _decode(self.stdout).rstrip("\r\n")
 
 
@@ -483,10 +481,6 @@ class GitProcess:
             head_oid.encode("ascii", errors="ignore") + b"\0status\0" + raw
         )
         if fingerprint_content:
-            # Porcelain records describe *that* a tracked path changed, not its
-            # exact bytes.  Include binary patches for both index and worktree
-            # and stream every untracked file so a review cannot stay current
-            # when content changes under the same status shape.
             for label, diff_args in (
                 (b"index", ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv"]),
                 (b"worktree", ["diff", "--binary", "--no-ext-diff", "--no-textconv"]),
@@ -679,10 +673,9 @@ class GitProcess:
             add_raw, delete_raw, path_raw = fields
             path = _normal_path(_decode(path_raw))
             if not path:
-                # Rename/copy numstat has an empty path followed by old/new.
                 if cursor + 1 >= len(tokens):
                     raise GitCommandError("truncated rename numstat record")
-                cursor += 1  # old path
+                cursor += 1
                 path = _normal_path(_decode(tokens[cursor]))
                 cursor += 1
             binary = add_raw == b"-" or delete_raw == b"-"

@@ -1,4 +1,3 @@
-/** Overview destination store for live dashboards, native sections, and active-view polling. */
 import type { WsCommand } from "./protocol";
 import {createModuleStore} from "./state/createModuleStore";
 import type { RuntimeContext } from "./types";
@@ -504,11 +503,6 @@ function normalizePrivacy(raw: UnknownRecord): ModelRequestReceipt["privacy"] {
   };
 }
 
-/**
- * Reduce an inbound receipt to a strict metadata allowlist. Raw prompt text,
- * tool arguments/results, ordered message bodies, image bytes, and arbitrary
- * future fields never enter Overview state.
- */
 export function normalizeModelRequestManifest(value: unknown): ModelRequestReceipt | null {
   const raw = asRecord(value);
   if (!raw) return null;
@@ -607,7 +601,6 @@ export function stopOverview():void {
   if(store.getState().active)store.setState({active:false});
 }
 
-/** Quiet while offline — hardware polls every 1s and must not toast-spam. */
 function send(payload: WsCommand, {notify = false} = {}): boolean {
   if (store.send(payload)) return true;
   const context = store.getContext();
@@ -633,17 +626,12 @@ export function setOverviewContext(next: RuntimeContext) {
   store.setContext(next);
 }
 
-/** Re-request live snapshots when the WebSocket comes back online. */
 export function setOverviewConnection(status: string) {
   if (status === "connected" && store.getState().active) {
     requestTelemetry({notify: false});
   }
 }
 
-/**
- * Start / stop polling when the primary view changes.
- * Also safe to re-call on WebSocket reconnect while Overview is open.
- */
 export function enterOverview(view: string) {
   overviewView = view;
   clearTimers();
@@ -654,10 +642,7 @@ export function enterOverview(view: string) {
   }
   if (!active) return;
 
-  // Notify once if the socket is not up yet; polls stay quiet until open.
   requestTelemetry({notify: true});
-  // Keep rolling request rate and engine-ready state current even while no
-  // model tokens are being emitted.
   inferenceTimer = setInterval(() => {
     send({type: "inference:telemetry"});
     send({type: "cloud:usage"});

@@ -79,7 +79,7 @@ async function sweepPosixEngines(roots, {platform, runFile, timeout, log, signal
     if (!exe) {
       log(`[backend] skip posix engine cleanup pid=${pid}: executable identity unverified`);
     } else if (isOwnedPosixEnginePath(exe, roots)) {
-      try { signal(pid, 'SIGTERM'); } catch { /* process exited */ }
+      try { signal(pid, 'SIGTERM'); } catch {  }
     }
   }
 }

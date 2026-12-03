@@ -57,7 +57,6 @@ def _automation_items(srv):
 
 
 def register(on):
-    # ---- Automations ------------------------------------------------------
 
     async def persistence_error(websocket, msg, action: str, *, code="automation_persistence_failed") -> None:
         await websocket.send_json({

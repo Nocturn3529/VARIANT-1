@@ -327,9 +327,6 @@ class OwnedProcessTree:
                 return count
             if not self._handle:
                 return 0
-            # Job accounting can briefly retain an already-signalled process
-            # (notably a Windows venv launcher). Count live members, not pending
-            # kernel-object cleanup, before announcing an asynchronous handoff.
             members = self._windows_process_ids()
             for _pass in range(8):
                 if not members:
@@ -339,24 +336,21 @@ class OwnedProcessTree:
                 confirmed_exited = set()
                 try:
                     for pid in members:
-                        handle = self._kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+                        handle = self._kernel32.OpenProcess(0x00100000, False, pid)
                         if not handle:
                             if self._ctypes.get_last_error() == 87:
                                 continue
                             raise win32_error(self._ctypes, 'OpenProcess(tree liveness)')
                         handles.append(handle)
                         state = self._kernel32.WaitForSingleObject(handle, 0)
-                        if state == 258:  # WAIT_TIMEOUT: still running.
+                        if state == 258:
                             count += 1
-                        elif state == 0:  # WAIT_OBJECT_0: exited.
+                        elif state == 0:
                             confirmed_exited.add(pid)
                         else:
                             raise win32_error(self._ctypes, 'WaitForSingleObject(tree liveness)')
                     if count:
                         return count
-                    # An observed parent may have forked and exited during the
-                    # query. Re-read membership before declaring the tree empty.
-                    # Holding its handles prevents PID reuse across this check.
                     current = self._windows_process_ids()
                     if set(current).issubset(confirmed_exited):
                         return 0
@@ -368,9 +362,6 @@ class OwnedProcessTree:
                     if close_error is not None:
                         raise close_error
                 members = current
-            # Missing process handles cannot pin PID identity. Rechecking
-            # allows a reused PID to be seen as live, but never spin forever
-            # on stale Job membership or claim uncertain ownership is empty.
             raise OSError('owned process tree membership did not stabilize')
 
     def _windows_process_ids(self) -> list[int]:
@@ -393,7 +384,7 @@ class OwnedProcessTree:
             )
             if queried and info.NumberOfProcessIdsInList >= info.NumberOfAssignedProcesses:
                 return [int(pid) for pid in info.ProcessIdList[:info.NumberOfProcessIdsInList]]
-            if not queried and self._ctypes.get_last_error() != 234:  # ERROR_MORE_DATA
+            if not queried and self._ctypes.get_last_error() != 234:
                 raise win32_error(self._ctypes, 'QueryInformationJobObject(processes)')
             capacity = max(capacity * 2, int(info.NumberOfAssignedProcesses))
             if capacity > 1_048_576:
@@ -481,8 +472,6 @@ def attach_process(
         except BaseException:
             returncode = getattr(process, "returncode", None)
         if returncode is not None:
-            # A very short child can exit between process creation and Job
-            # assignment. Its pipes remain readable and no live tree remains.
             if created and owner is not None:
                 try:
                     owner.close()
