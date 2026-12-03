@@ -83,6 +83,27 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
     git('init', '-q');
     git('config', 'core.autocrlf', 'false');
     if (process.platform !== 'win32') {
+      const plain = path.join(scratch, 'project');
+      execFileSync('git', ['init', '-q', plain]);
+      fs.writeFileSync(path.join(plain, 'note.md'), 'plain sibling');
+      const originalRoot = process.env.VARIANT1_PROJECT_ROOT;
+      try {
+        for (const ending of ['\r', '\n']) {
+          const exact = plain + ending;
+          execFileSync('git', ['init', '-q', exact]);
+          fs.writeFileSync(path.join(exact, 'note.md'), 'selected sibling');
+          process.env.VARIANT1_PROJECT_ROOT = exact;
+          assert.equal((await handlers.get('workbench:root')({sender:deck})).path, exact);
+          const staged = await handlers.get('workbench:git:run')({sender:deck}, 'stage', exact, {file:'note.md'});
+          assert.equal(staged.ok, true, staged.error);
+          assert.equal(staged.root, fs.realpathSync(exact));
+          assert.equal(execFileSync('git', ['show', ':note.md'], {cwd:exact, encoding:'utf8'}), 'selected sibling');
+          assert.equal(execFileSync('git', ['ls-files'], {cwd:plain, encoding:'utf8'}), '');
+        }
+      } finally {
+        if (originalRoot === undefined) delete process.env.VARIANT1_PROJECT_ROOT;
+        else process.env.VARIANT1_PROJECT_ROOT = originalRoot;
+      }
       const names = ['A:notes.md', 'guide\\intro.md', 'guide/intro.md'];
       fs.mkdirSync(path.join(repo, 'guide'));
       for (const name of names) fs.writeFileSync(path.join(repo, name), name);

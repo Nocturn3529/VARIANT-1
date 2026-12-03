@@ -48,7 +48,8 @@ class GitResult:
 
     @property
     def text(self) -> str:
-        return _decode(self.stdout).rstrip("\r\n")
+        text = _decode(self.stdout)
+        return text.rstrip("\r\n") if os.name == "nt" else text.removesuffix("\n")
 
 
 @dataclass(frozen=True, slots=True)

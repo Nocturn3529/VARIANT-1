@@ -215,6 +215,19 @@ def test_status_fingerprint_tracks_exact_tracked_and_untracked_bytes(tmp_path):
     assert third.fingerprint != second.fingerprint
 
 
+@pytest.mark.skipif(os.sep != "/", reason="line endings in names require a POSIX filesystem")
+@pytest.mark.parametrize("ending", ["\r", "\n"])
+def test_repository_root_keeps_its_literal_line_ending(tmp_path, ending):
+    plain = tmp_path / "project"
+    exact = tmp_path / ("project" + ending)
+    for root in (plain, exact):
+        root.mkdir()
+        _run(root, "init", "-q")
+    observed = GitProcess().repository(str(exact))
+    assert observed.root == str(exact.resolve())
+    assert observed.git_dir == str((exact / ".git").resolve())
+
+
 @pytest.mark.skipif(os.sep != "/", reason="literal backslashes require a POSIX filesystem")
 def test_status_distinguishes_a_literal_backslash_from_a_git_separator(tmp_path):
     root = _repo(tmp_path)
