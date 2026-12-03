@@ -88,7 +88,8 @@ async function gitRoot(startPath) {
   const base = fs.existsSync(startPath) && fs.statSync(startPath).isDirectory()
     ? startPath : path.dirname(startPath);
   const result = await readGit(['rev-parse', '--show-toplevel'], { cwd: base });
-  return path.normalize(result.stdout.replace(/\r?\n$/, ''));
+  const lineEnding = process.platform === 'win32' ? /\r?\n$/ : /\n$/;
+  return path.normalize(result.stdout.replace(lineEnding, ''));
 }
 
 async function workbenchGitStatus(startPath) {
@@ -387,8 +388,8 @@ function registerDeckIpc(deps) {
 
   ipcMain.handle('workbench:root', async (event) => {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, error: 'untrusted_sender' };
-    const explicit = String(process.env.VARIANT1_PROJECT_ROOT || '').trim();
-    const candidate = explicit || (app.isPackaged ? getDataDir() : appRoot);
+    const explicit = process.env.VARIANT1_PROJECT_ROOT;
+    const candidate = explicit?.trim() ? explicit : (app.isPackaged ? getDataDir() : appRoot);
     try {
       const resolved = path.resolve(candidate);
       const stat = await fs.promises.stat(resolved);
