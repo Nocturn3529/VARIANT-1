@@ -36,7 +36,7 @@ def _decode(value: bytes) -> str:
 
 
 def _normal_path(value: str) -> str:
-    return str(value or "").replace("\\", "/")
+    return value.replace(os.sep, "/")
 
 
 @dataclass(frozen=True, slots=True)

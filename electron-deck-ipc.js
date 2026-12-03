@@ -22,7 +22,7 @@ function normalizeAbsoluteLocalPath(rawPath) {
 
 function repositoryFile(root, raw) {
   if (typeof raw !== 'string' || !raw || raw.includes('\0') || path.isAbsolute(raw)
-      || path.win32.isAbsolute(raw) || /^[a-z]:/i.test(raw) || raw.split(/[\\/]/).includes('..')) {
+      || (path.sep === '\\' && /^[a-z]:/i.test(raw)) || raw.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) {
     throw new Error('invalid_repository_file');
   }
   const absolute = path.resolve(root, raw);
@@ -99,7 +99,7 @@ async function gitRoot(startPath) {
   const base = fs.existsSync(startPath) && fs.statSync(startPath).isDirectory()
     ? startPath : path.dirname(startPath);
   const result = await readGit(['rev-parse', '--show-toplevel'], { cwd: base });
-  return path.normalize(result.stdout.trim());
+  return path.normalize(result.stdout.replace(/\r?\n$/, ''));
 }
 
 async function workbenchGitStatus(startPath) {

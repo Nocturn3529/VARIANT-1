@@ -14,6 +14,11 @@ import {
   beginFileEdit, cancelFileEdit, forgetFileDocument, getFileDocument, isFileDocumentDirty,
   loadFileDocument, saveFileDocument, updateFileDraft,
 } from "../frontend/main-deck/src/workbench/fileDocumentStore";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import {createEditorWriter, readFileSnapshot} from "../electron-workbench-files";
+import {reviewPath} from "../frontend/main-deck/src/workbench/diffModel";
 import {closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
 import {noteDisplayedSession,ingestSessions,setSessionContext,deleteSession} from "../frontend/main-deck/src/state/sessionStore";
 import {openChatView,getChatViews} from "../frontend/main-deck/src/workbench/chatViewStore";
@@ -133,6 +138,34 @@ function testSizingAndCompactNavigation() {
 }
 
 async function testDraftLifetimeAndWrites() {
+  const sibling = openFilePreview("/repo/name.md");
+  const spaced = openFilePreview("/repo/name.md ");
+  const literal = openFilePreview(reviewPath("/repo\\", "guide\\intro.md"));
+  assert.notEqual(spaced, sibling);
+  assert.equal(getPreviewState().tabs.find(tab => tab.id === spaced)?.target.path, "/repo/name.md ");
+  assert.equal(getPreviewState().tabs.find(tab => tab.id === literal)?.target.path, "/repo\\/guide\\intro.md");
+  assert.equal(reviewPath("C:\\repo", "guide/intro.md"), "C:\\repo\\guide\\intro.md");
+  for (const tab of [sibling, spaced, literal]) closePreview(tab);
+  if (process.platform !== "win32") {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "variant-review-save-"));
+    try {
+      await fs.mkdir(path.join(root, "guide"));
+      const name = "guide\\intro.md";
+      const nested = path.join(root, "guide", "intro.md");
+      await fs.writeFile(nested, "nested");
+      await fs.writeFile(path.join(root, name), "literal");
+      const tab = openFilePreview(reviewPath(root, name));
+      const target = getPreviewState().tabs.find(item => item.id === tab)!.target.path!;
+      const snapshot = await readFileSnapshot(target);
+      assert.equal(snapshot.bytes.toString(), "literal");
+      assert.equal((await createEditorWriter()(target, "edited", snapshot.stat.mtimeMs, snapshot.revision)).ok, true);
+      assert.equal(await fs.readFile(path.join(root, name), "utf8"), "edited");
+      assert.equal(await fs.readFile(nested, "utf8"), "nested");
+      closePreview(tab);
+    } finally {
+      await fs.rm(root, {recursive: true, force: true});
+    }
+  }
   const id = openFilePreview("C:\\review-fixture\\draft.txt", "draft.txt");
   const read = async () => ({ok: true, text: "Disk version", mtimeMs: 10});
   await loadFileDocument(id, "sample", read);

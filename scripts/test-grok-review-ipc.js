@@ -82,6 +82,15 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
     };
     git('init', '-q');
     git('config', 'core.autocrlf', 'false');
+    if (process.platform !== 'win32') {
+      const names = ['A:notes.md', 'guide\\intro.md', 'guide/intro.md'];
+      fs.mkdirSync(path.join(repo, 'guide'));
+      for (const name of names) fs.writeFileSync(path.join(repo, name), name);
+      const review = await handlers.get('workbench:git:review-files')({sender:deck}, repo, {scope:'uncommitted'});
+      assert.equal(review.ok, true, review.error);
+      assert.deepEqual(Array.from(review.files, row => row.path).sort(), names.sort());
+      for (const name of names) fs.unlinkSync(path.join(repo, name));
+    }
     const oldPath = 'First name.txt', newPath = 'Renamed file.txt';
     fs.writeFileSync(path.join(repo, oldPath), 'first\n');
     git('add', '--', oldPath);

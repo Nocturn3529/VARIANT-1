@@ -256,13 +256,12 @@ export function adoptBrowserTab(id: string, url: string, ownerChatId = getSessio
 }
 
 export function openFilePreview(path: string, label?: string, ownerChatId?:string, line?:number): string {
-  const normalized = String(path || "").trim();
   return openPreview({
     kind: "file",
-    source: normalized,
-    url: normalized,
-    path: normalized,
-    label: label || normalized.split(/[\\/]/).pop() || "Preview",
+    source: path,
+    url: path,
+    path,
+    label: label || path.split(path.startsWith("/") ? "/" : /[\\/]/).pop() || "Preview",
     renderMode: "source",
     line: line && Number.isSafeInteger(line) ? Math.max(1,line) : undefined,
   },{ownerChatId});
