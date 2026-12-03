@@ -204,7 +204,7 @@ def codex_cli_status() -> dict[str, Any]:
         now = int(time.time())
         expired = bool(tokens.expires_at and tokens.expires_at <= now)
         if expired and sys.platform == "darwin":
-            _codex_executable()
+            _codex_refresh_executable()
         return {
             "connected": bool(tokens.access_token) and (
                 not expired or bool(tokens.refresh_token)
@@ -447,18 +447,35 @@ def open_verification(grant: DeviceCodeGrant) -> bool:
         return False
 
 
+def _mac_app_cli_paths() -> tuple[Path, ...]:
+    relative = Path("ChatGPT.app/Contents/Resources/codex-cli/bin/codex")
+    return tuple(folder / relative for folder in (Path("/Applications"), Path.home() / "Applications"))
+
+
 def _codex_executable() -> str:
     configured = str(os.environ.get("VARIANT1_CODEX_CLI") or "").strip()
     candidates = [configured, shutil.which("codex") or ""]
     local = str(os.environ.get("LOCALAPPDATA") or "").strip()
     if local:
         candidates.append(str(Path(local) / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"))
+    if sys.platform == "darwin":
+        candidates.extend(str(path) for path in _mac_app_cli_paths())
     for candidate in candidates:
-        if candidate and Path(candidate).is_file():
+        if candidate and Path(candidate).is_file() and (os.name == "nt" or os.access(candidate, os.X_OK)):
             return candidate
     if sys.platform == "darwin":
         raise CodexReconnectRequired("Reconnect OpenAI Codex in Settings → Accounts to sign in directly to VARIANT-1.")
     raise OpenAICodexOAuthError("Codex CLI was not found on this machine")
+
+
+def _codex_refresh_executable() -> str:
+    executable = _codex_executable()
+    if sys.platform == "darwin" and any(path.is_file() and os.path.samefile(executable, path)
+                                        for path in _mac_app_cli_paths()):
+        raise CodexReconnectRequired(
+            "The Mac desktop app includes Codex. Reconnect in Settings → Accounts to authorize VARIANT-1 directly."
+        )
+    return executable
 
 
 async def _read_rpc_response(proc, request_id: int, *, timeout: float) -> dict[str, Any]:
@@ -485,7 +502,7 @@ async def _read_rpc_response(proc, request_id: int, *, timeout: float) -> dict[s
 async def refresh_codex_cli_managed(*, timeout: float = 45.0) -> TokenSet:
     """Ask the official app-server to refresh its token, then re-read it."""
 
-    executable = _codex_executable()
+    executable = _codex_refresh_executable()
     kwargs: dict[str, Any] = {
         "stdin": asyncio.subprocess.PIPE,
         "stdout": asyncio.subprocess.PIPE,

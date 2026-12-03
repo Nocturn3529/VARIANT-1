@@ -87,7 +87,7 @@ def test_expired_managed_access_remains_linked_for_preflight_refresh(
     home = tmp_path / "codex"
     _write_codex_auth(home, _access_token(expires_in=-60))
     monkeypatch.setenv("CODEX_HOME", str(home))
-    monkeypatch.setattr(codex_oauth, "_codex_executable", lambda: str(tmp_path / "codex"))
+    monkeypatch.setattr(codex_oauth, "_codex_refresh_executable", lambda: str(tmp_path / "codex"))
 
     status = codex_oauth.codex_cli_status()
     assert status["connected"] is True
@@ -158,6 +158,7 @@ def test_missing_mac_cli_exposes_direct_account_reconnect(tmp_path, monkeypatch)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
     monkeypatch.setattr(codex_oauth.sys, "platform", "darwin")
     monkeypatch.setattr(codex_oauth.shutil, "which", lambda name: None)
+    monkeypatch.setattr(codex_oauth, "_mac_app_cli_paths", lambda: ())
     status = codex_oauth.codex_cli_status()
     assert not status["connected"]
     assert status["reconnect_required"] and "Settings" in status["error"]
@@ -165,3 +166,17 @@ def test_missing_mac_cli_exposes_direct_account_reconnect(tmp_path, monkeypatch)
     from types import SimpleNamespace
     snapshot = account_snapshot(SimpleNamespace(oauth_status=lambda _: status), "openai-codex")
     assert snapshot["state"] == "refresh_needed" and snapshot["detail"] == status["error"]
+
+
+def test_finder_discovers_bundled_cli_and_routes_reconnection_to_own_account(tmp_path, monkeypatch):
+    cli = tmp_path / "Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
+    cli.parent.mkdir(parents=True)
+    cli.touch(mode=0o755)
+    monkeypatch.setattr(codex_oauth.sys, "platform", "darwin")
+    monkeypatch.setattr(codex_oauth.shutil, "which", lambda _: None)
+    monkeypatch.setattr(codex_oauth, "_mac_app_cli_paths", lambda: (cli,))
+    monkeypatch.delenv("VARIANT1_CODEX_CLI", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    assert codex_oauth._codex_executable() == str(cli)
+    with pytest.raises(codex_oauth.CodexReconnectRequired, match="authorize VARIANT-1"):
+        codex_oauth._codex_refresh_executable()
