@@ -43,7 +43,8 @@ class BrowserPreferences:
 
     async def settings(self) -> dict:
         browsers = await asyncio.to_thread(self.discover)
-        return {'default': self.default(), 'catalog': settings_catalog(), 'browsers': [
+        catalog = settings_catalog(has_personal_profiles=any(row.get('profiles') for row in browsers))
+        return {'default': self.default(), 'catalog': catalog, 'browsers': [
             {key: browser[key] for key in ('id', 'label', 'profiles')} for browser in browsers
         ]}
 

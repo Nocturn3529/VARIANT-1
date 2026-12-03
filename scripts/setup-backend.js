@@ -1,7 +1,7 @@
 'use strict';
 
 
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
@@ -9,7 +9,6 @@ const isWin = process.platform === 'win32';
 const root = path.join(__dirname, '..');
 const venvRel = path.join('backend', '.venv');
 const venvDir = path.join(root, venvRel);
-const sysPy = isWin ? 'python' : 'python3';
 const venvPy = isWin
   ? path.join(venvDir, 'Scripts', 'python.exe')
   : path.join(venvDir, 'bin', 'python');
@@ -23,14 +22,41 @@ function run(file, args, options = {}) {
   });
 }
 
+function supportedPython(command, args = []) {
+  const check = [
+    'import platform, sys',
+    'arch = {"amd64":"x64","x86_64":"x64","aarch64":"arm64"}.get(platform.machine().lower(), platform.machine().lower())',
+    'sys.exit(0 if sys.version_info[:2] == (3, 13) and arch == sys.argv[1] else 1)',
+  ].join('\n');
+  return spawnSync(command, [...args, '-c', check, process.arch], {stdio: 'ignore'}).status === 0;
+}
+
+function findPython() {
+  const choices = [];
+  if (process.env.VARIANT1_PYTHON) choices.push([process.env.VARIANT1_PYTHON]);
+  if (isWin) choices.push(['py', '-3.13']);
+  choices.push(['python3.13'], [isWin ? 'python' : 'python3']);
+  const bundled = path.join(root, 'runtimes', 'python');
+  if (fs.existsSync(bundled)) {
+    for (const dir of fs.readdirSync(bundled).sort().reverse()) {
+      choices.push([path.join(bundled, dir, isWin ? 'python.exe' : 'bin/python3.13')]);
+    }
+  }
+  const choice = choices.find(([command, ...args]) => supportedPython(command, args));
+  if (!choice) throw new Error('Set VARIANT1_PYTHON to a CPython 3.13 executable for ' + process.arch + '.');
+  return choice;
+}
+
 const playwrightBrowsersDir = path.join(root, 'backend', '.playwright-browsers');
 let setupPhase = 'Python environment';
 
 try {
-  if (!fs.existsSync(venvPy)) {
-    run(sysPy, ['-m', 'venv', venvRel]);
-  } else {
-    console.log('venv already exists, reusing it.');
+  if (!fs.existsSync(venvDir)) {
+    const [command, ...args] = findPython();
+    run(command, [...args, '-m', 'venv', venvRel]);
+  }
+  if (!supportedPython(venvPy)) {
+    throw new Error('Move backend/.venv aside and rerun npm run setup:backend with CPython 3.13 for ' + process.arch + '.');
   }
 
   try {
@@ -83,7 +109,7 @@ try {
 } catch (err) {
   console.error('\nBackend setup failed during ' + setupPhase + ':', err.message);
   if (setupPhase === 'Python environment') {
-    console.error('Make sure CPython 3.13 x64 is installed and on your PATH.');
+    console.error('Make sure CPython 3.13 for ' + process.arch + ' is installed.');
   }
   process.exit(1);
 }

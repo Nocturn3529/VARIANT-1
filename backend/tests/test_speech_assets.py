@@ -35,10 +35,11 @@ def test_whisper_discovers_any_user_supplied_bin(tmp_path):
 
 def test_whisper_server_refreshes_after_a_model_is_dropped(tmp_path):
     app_root = tmp_path / "app"
-    binary = app_root / "bin" / "whisper-server.exe"
+    binary = app_root / "bin" / WHISPER_RUNTIME_FILES[0]
     binary.parent.mkdir(parents=True)
     for name in WHISPER_RUNTIME_FILES:
         (binary.parent / name).write_bytes(b"runtime")
+    binary.chmod(0o755)
     server = WhisperServer(
         {"binary": str(binary), "model": "models/speech/whisper/whisper.bin"},
         str(app_root),

@@ -91,8 +91,12 @@ def resolve_whisper_binary(
 
 
 def whisper_runtime_complete(binary: str | Path) -> bool:
-    folder = Path(binary).expanduser().resolve().parent
-    return all((folder / name).is_file() for name in whisper_runtime_files())
+    executable = Path(binary).expanduser().resolve()
+    if not executable.is_file():
+        return False
+    if os.name != "nt":
+        return os.access(executable, os.X_OK)
+    return all((executable.parent / name).is_file() for name in whisper_runtime_files()[1:])
 
 
 def resolve_whisper_model(

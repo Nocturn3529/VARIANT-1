@@ -227,23 +227,26 @@ class RuntimeInstaller:
                     and machine in {"arm64", "aarch64"}
                 )
             )
+            if not native_supported:
+                reason = "Requires Linux" if spec["platform"] == "linux" else "Requires Apple Silicon macOS"
+            elif not installed and not python:
+                reason = "Install Python 3.10 or later to create this environment."
+            else:
+                reason = ""
             targets.append({
                 "id": f"managed-native:{runtime_id}",
                 "kind": "managed_native",
                 "runtime_id": runtime_id,
                 "label": f"VARIANT-1-managed {runtime_id}",
                 "detail": self.managed_env(runtime_id),
-                "available": native_supported and bool(python),
+                "available": native_supported and (installed or bool(python)),
                 "installed": installed,
-                "manageable": native_supported and bool(python),
+                "manageable": native_supported and (installed or bool(python)),
                 "recommended": native_supported,
                 "executable": managed_python if installed else "",
                 "python": managed_python if installed else python,
                 "installer": "uv" if uv else "venv + pip",
-                "reason": "" if native_supported else (
-                    "Requires Linux" if spec["platform"] == "linux"
-                    else "Requires Apple Silicon macOS"
-                ),
+                "reason": reason,
             })
 
             if python and _module_available(python, spec["module"]):
@@ -698,22 +701,24 @@ class RuntimeInstaller:
         if target["kind"] == "managed_native":
             env = self.managed_env(runtime_id)
             os.makedirs(self.venvs_root, exist_ok=True)
-            python = self._native_python()
-            if not python:
-                raise RuntimeError("Python 3.10+ is not available")
             env_python = _python_in_venv(env)
             uv = shutil.which("uv")
+            commands = []
+            if not target.get("installed") or not os.path.isfile(env_python):
+                python = self._native_python()
+                if not python:
+                    raise RuntimeError("Python 3.10+ is not available")
+                create = ([uv, "venv", env, "--python", python, "--allow-existing"]
+                          if uv else [python, "-m", "venv", env])
+                commands.append(("Creating isolated environment", create))
             if uv:
-                commands = [
-                    ("Creating isolated environment", [uv, "venv", env, "--python", python, "--allow-existing"]),
-                    ("Installing runtime packages", [uv, "pip", "install", "--python", env_python, *( ["--upgrade"] if upgrade else [] ), package]),
-                ]
+                installer = [uv, "pip", "install", "--python", env_python]
             else:
-                commands = [
-                    ("Creating isolated environment", [python, "-m", "venv", env]),
-                    ("Updating package installer", [env_python, "-m", "pip", "install", "--upgrade", "pip"]),
-                    ("Installing runtime packages", [env_python, "-m", "pip", "install", *( ["--upgrade"] if upgrade else [] ), package]),
-                ]
+                if target.get("installed") and not _module_available(env_python, "pip"):
+                    commands.append(("Preparing package installer", [env_python, "-m", "ensurepip", "--upgrade"]))
+                installer = [env_python, "-m", "pip", "install"]
+                commands.append(("Updating package installer", [*installer, "--upgrade", "pip"]))
+            commands.append(("Installing runtime packages", [*installer, *(["--upgrade"] if upgrade else []), package]))
             commands.append(("Verifying runtime import", [env_python, "-c", f"import {module}; print('runtime import ok')"]))
             return commands
 

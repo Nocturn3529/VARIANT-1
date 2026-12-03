@@ -11,6 +11,7 @@ import asyncio
 import os
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
 
 import httpx
@@ -67,6 +68,15 @@ async def _helper_online() -> bool:
 
 
 def _start_desktop_app() -> None:
+    if sys.platform == "darwin":
+        try:
+            subprocess.run(
+                ["/usr/bin/open", "-g", "-a", "Ollama"], check=True, timeout=10,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OllamaCloudError("Install or open Ollama Desktop in Applications, then retry.") from exc
+        return
     app = desktop_app_path()
     if not app.is_file():
         raise OllamaCloudError(f"Ollama Desktop app is missing: {app}")

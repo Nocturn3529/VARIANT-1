@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import Mapping, Sequence
 
 from .models import ExecutionValidationError
@@ -57,12 +58,27 @@ class ExecutionProfileRegistry:
             for name, argv in dict(profiles or {}).items()
         }
 
-    @staticmethod
-    def names() -> tuple[str, ...]:
+    def names(self) -> tuple[str, ...]:
+        if os.name != "nt":
+            choices = [shell for shell in ("sh", "bash", "zsh", "fish", "ksh", "tcsh", "pwsh")
+                       if shutil.which(shell)]
+            login = self._login_shell()
+            if login:
+                choices.append(os.path.basename(login))
+            if shutil.which("ssh"):
+                choices.append("ssh:<host>")
+            return tuple(dict.fromkeys([*choices, *self._custom]))
         return (
             "powershell", "pwsh", "cmd", "git-bash", "wsl:<distribution>",
             "ssh:<host>", "sh", "bash",
         )
+
+    @staticmethod
+    def _login_shell():
+        shell = os.environ.get("SHELL", "")
+        if os.path.isabs(shell) and os.path.isfile(shell) and os.access(shell, os.X_OK):
+            return shell
+        return ""
 
     def resolve(
         self,
@@ -84,6 +100,8 @@ class ExecutionProfileRegistry:
             )
         if not name:
             name = "powershell" if os.name == "nt" else "sh"
+            if os.name != "nt" and sys.platform == "darwin":
+                name = os.path.basename(self._login_shell()) or name
         custom = self._custom.get(name)
         if custom:
             return ResolvedProfile(
@@ -139,8 +157,11 @@ class ExecutionProfileRegistry:
             command = (executable, target)
             name = f"ssh:{target}"
             host_kind = "ssh"
-        elif name in {"sh", "bash"}:
-            executable = shutil.which(name)
+        elif name in {"sh", "bash"} or (os.name != "nt" and (
+            name in {"zsh", "fish", "ksh", "tcsh"} or name == os.path.basename(self._login_shell())
+        )):
+            login = self._login_shell() if os.name != "nt" else ""
+            executable = login if login and os.path.basename(login) == name else shutil.which(name)
             if not executable:
                 raise ExecutionValidationError(f"{name} is unavailable")
             command = (executable, "-i")

@@ -528,3 +528,21 @@ def test_benchmark_recommendations_use_latest_result_per_runtime_model(tmp_path)
     ranked = manager.recommendations()
     assert [row["model"] for row in ranked] == ["b", "a"]
     assert ranked[1]["decode_tps"] == 20
+
+
+def test_installed_managed_mlx_runs_without_bootstrap_interpreter(tmp_path, monkeypatch):
+    from model_runtime import runtime_installer as module
+    installer = RuntimeInstaller(str(tmp_path), _broadcast)
+    managed = Path(installer.managed_python("mlx"))
+    managed.parent.mkdir(parents=True)
+    managed.touch()
+    monkeypatch.setattr(installer, "_native_python", lambda: "")
+    monkeypatch.setattr(module, "platform_id", lambda: "macos")
+    monkeypatch.setattr(module.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(module, "_module_available", lambda path, name: path == str(managed) and name == "mlx_lm")
+    row = installer.target("managed-native:mlx")
+    assert row["available"] and row["installed"] and row["manageable"]
+    assert row["python"] == str(managed)
+    commands = installer._install_commands("mlx", row, upgrade=True)
+    assert all("Creating isolated environment" != label for label, _ in commands)
+    assert commands[-1][1][0] == str(managed)

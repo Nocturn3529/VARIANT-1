@@ -15,6 +15,8 @@ import logging
 import math
 import os
 import re
+from pathlib import Path
+import sys
 import zipfile
 from typing import Any, Mapping, Sequence
 
@@ -453,6 +455,22 @@ def bundled_pdf_cjk_font_path(*, bold: bool = False, script: str = "sc") -> str:
     )
 
 
+def _mac_pdf_fonts():
+    if sys.platform != "darwin":
+        return
+    folders = (Path.home() / "Library/Fonts", Path("/Library/Fonts"),
+               Path("/System/Library/Fonts/Supplemental"))
+    for folder in folders:
+        for name in ("Arial Unicode.ttf", "Arial.ttf", "Devanagari Sangam MN.ttc", "Thonburi.ttc"):
+            face = folder / name
+            if face.is_file():
+                yield str(face), str(folder / ("Arial Bold.ttf" if name == "Arial.ttf" else name))
+    for folder in folders[:2]:
+        for face in sorted(folder.glob("*")):
+            if face.suffix.lower() in {".ttf", ".ttc", ".otf"}:
+                yield str(face), str(face)
+
+
 @lru_cache(maxsize=1)
 def _pdf_font_pool() -> tuple[tuple[str, str, dict[int, int], dict[int, int]], ...]:
     """Register available outline fonts and retain their actual glyph maps."""
@@ -482,9 +500,10 @@ def _pdf_font_pool() -> tuple[tuple[str, str, dict[int, int], dict[int, int]], .
         ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc"),
         ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
         (os.path.join(package_fonts, "Vera.ttf"), os.path.join(package_fonts, "VeraBd.ttf")),
+        *_mac_pdf_fonts(),
     )
     loaded: list[tuple[str, str, dict[int, int], dict[int, int]]] = []
-    for regular_path, bold_path in candidates:
+    for regular_path, bold_path in dict.fromkeys(candidates):
         if not os.path.isfile(regular_path):
             continue
         index = len(loaded)

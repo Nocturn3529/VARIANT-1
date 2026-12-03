@@ -76,3 +76,13 @@ async def test_router_lists_desktop_cloud_tags_without_credentials(monkeypatch):
     monkeypatch.setattr(ollama_cloud, "available_cloud_models", listing)
     assert await _router().list_cloud_models("ollama") == ["gemma4:31b-cloud"]
     listing.assert_awaited_once_with(start_if_needed=True)
+
+
+def test_mac_cold_start_uses_launch_services(monkeypatch):
+    from unittest.mock import Mock
+
+    launch = Mock()
+    monkeypatch.setattr(ollama_cloud.sys, "platform", "darwin")
+    monkeypatch.setattr(ollama_cloud.subprocess, "run", launch)
+    ollama_cloud._start_desktop_app()
+    assert launch.call_args.args[0] == ["/usr/bin/open", "-g", "-a", "Ollama"]

@@ -277,3 +277,25 @@ async def test_active_model_identity_on_the_host_volume(tmp_path):
         await library.delete(row['id'])
         assert not selected.exists()
     assert alias.exists()
+
+
+@pytest.mark.asyncio
+async def test_published_model_recovers_after_final_history_write_fails(tmp_path, monkeypatch):
+    library, _, _ = stack(tmp_path)
+    persist = library._save
+    failed = False
+
+    def fail_once():
+        nonlocal failed
+        if not failed and any(job["status"] == "done" for job in library.jobs.values()):
+            failed = True
+            raise OSError("temporary history error")
+        return persist()
+
+    monkeypatch.setattr(library, "_save", fail_once)
+    job = await library.download('owner/model', ['tiny.gguf'])
+    await finish(library, job)
+    assert failed and library.jobs[job["id"]]["status"] == "done"
+    reopened, _, _ = stack(tmp_path)
+    assert reopened.jobs[job["id"]]["status"] == "done"
+    assert Path(reopened.installed()[0]["path"]).read_bytes() == PAYLOAD
