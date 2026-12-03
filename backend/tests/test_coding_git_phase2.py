@@ -657,3 +657,31 @@ def test_fast_forward_reconciles_git_before_atomic_review_completion(
     )
     assert operation["state"] == "succeeded"
     assert operation["after_oid"] == feature_oid
+
+
+@pytest.mark.parametrize("reuse_request", [True, False])
+def test_failed_git_removal_can_retry(tmp_path, monkeypatch, reuse_request):
+    root = _repo(tmp_path)
+    runtime = _runtime(tmp_path)
+    scope = WorkScope(chat_id="remove_retry", step_id="retry")
+    repo = runtime.repositories.discover(str(root), scope=scope)
+    tree = runtime.worktrees.create(repo.repository_id, scope=scope,
+        expected_repository_revision=repo.revision, expected_head_oid=repo.head_oid)
+    git_run = runtime.worktrees.git.run
+
+    def unavailable(directory, args, **kwargs):
+        if args[:2] == ["worktree", "remove"]:
+            raise OSError("transient Git failure")
+        return git_run(directory, args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime.worktrees.git, "run", unavailable)
+        with pytest.raises(OSError, match="transient"):
+            runtime.worktrees.remove(tree.worktree_id, scope=scope,
+                expected_revision=tree.revision, idempotency_key="first-attempt")
+    restored = runtime.worktrees.get(tree.worktree_id)
+    assert restored.state == "active" and Path(restored.root).is_dir()
+    removed = runtime.worktrees.remove(tree.worktree_id, scope=scope,
+        expected_revision=tree.revision if reuse_request else restored.revision,
+        idempotency_key="first-attempt" if reuse_request else "second-attempt")
+    assert removed.state == "retired"

@@ -17,6 +17,7 @@ and cloud after a request starts. Provider wire formats and manifest mining
 stay out of this file.
 """
 
+from copy import deepcopy
 from contextlib import aclosing
 
 import asyncio
@@ -104,6 +105,7 @@ class LLMRouter:
     def __init__(self, cfg: dict, app_root: str, config_path: str = None,
                  data_dir: str = None):
         self.cfg = cfg
+        self._config_baseline = deepcopy(cfg) if config_path else None
         self.app_root = app_root
         self.data_dir = data_dir or app_root
         self.config_path = config_path
@@ -625,7 +627,7 @@ class LLMRouter:
         return projection_budget_tokens(self, route or self.bound_model_route())
 
     def save_config(self, *, strict: bool = False) -> bool:
-        return _cfg_save_config(self.config_path, self.cfg, strict=strict)
+        return _cfg_save_config(self.config_path, self.cfg, strict=strict, baseline=self._config_baseline)
 
     @property
     def inference_runtime_id(self) -> str:

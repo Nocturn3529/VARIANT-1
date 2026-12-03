@@ -810,6 +810,18 @@ class CodingRepository:
             "updated_at": float(row["updated_at"]),
         }
 
+    def retry_worktree_removal(self, operation_id: str, worktree_id: str, revision: int) -> None:
+        with self._write() as connection:
+            changed = connection.execute(
+                """UPDATE coding_operation SET state='running', result_json='{}', diagnostic='', updated_at=?
+                   WHERE operation_id=? AND worktree_id=? AND kind='worktree.remove'
+                     AND state IN ('failed', 'unknown_effect')
+                     AND EXISTS (SELECT 1 FROM coding_worktree WHERE worktree_id=? AND revision=?)""",
+                (time.time(), operation_id, worktree_id, worktree_id, revision),
+            )
+            if changed.rowcount != 1:
+                raise CodingConflict("worktree removal changed before retry")
+
     def finish_operation(
         self,
         operation_id: str,

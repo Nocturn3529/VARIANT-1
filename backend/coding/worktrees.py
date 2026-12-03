@@ -436,8 +436,14 @@ class WorktreeManager:
                     if retired.state == "retired":
                         return retired
                 resumed_operation = prior
+            elif prior["state"] == "failed" and (
+                prior["result"].get("retry_revision") == record.revision or record.state == "retiring"
+            ):
+                resumed_operation = prior
             else:
                 raise CodingConflict("prior worktree removal requires reconciliation")
+        if resumed_operation is None and record.state == "retiring":
+            raise CodingConflict("worktree removal is already in progress")
         if resumed_operation is None and record.revision != int(expected_revision):
             raise CodingConflict("worktree revision changed")
         repo = self.repository.get_repository(record.repository_id)
@@ -474,6 +480,11 @@ class WorktreeManager:
                 )
                 if replay:
                     raise CodingConflict("prior worktree removal requires reconciliation")
+            else:
+                operation = resumed_operation
+                if operation["state"] != "running":
+                    self.repository.retry_worktree_removal(operation["operation_id"], worktree_id, record.revision)
+            if record.state != "retiring":
                 retiring = self.repository.transition_worktree(
                     worktree_id,
                     expected_revision=record.revision,
@@ -484,7 +495,6 @@ class WorktreeManager:
                     conflicted=False,
                 )
             else:
-                operation = resumed_operation
                 retiring = record
             try:
                 self.git.run(
@@ -515,11 +525,17 @@ class WorktreeManager:
                         )
                     except Exception:
                         uncertain = True
+                result = {"worktree_id": worktree_id}
+                if not uncertain:
+                    restored = self.repository.transition_worktree(
+                        worktree_id, expected_revision=retiring.revision,
+                        allowed_states=("retiring",), state="detached" if observation.detached else "active",
+                        head_oid=head_oid, last_error=str(exc)[:2000],
+                    )
+                    result["retry_revision"] = restored.revision
                 self.repository.finish_operation(
-                    operation["operation_id"],
-                    state=("unknown_effect" if uncertain else "failed"),
-                    after_oid=head_oid,
-                    result={"worktree_id": worktree_id}, diagnostic=str(exc)[:4000],
+                    operation["operation_id"], state=("unknown_effect" if uncertain else "failed"),
+                    after_oid=head_oid, result=result, diagnostic=str(exc)[:4000],
                 )
                 raise
 
@@ -558,8 +574,12 @@ class WorktreeManager:
                 try:
                     observation, head_oid = self._verify_actual(record, observed)
                     status = self.git.status(record.root, repository_id=repository_id)
+                    pending_removal = record.state == "retiring" and any(
+                        op["kind"] == "worktree.remove" and op["state"] in {"running", "unknown_effect"}
+                        for op in self.repository.list_operations(repository_id=repository_id, worktree_id=record.worktree_id)
+                    )
                     state = (
-                        "retiring" if record.state == "retiring"
+                        "retiring" if pending_removal
                         else "conflicted" if status.conflicted
                         else "detached" if observation.detached
                         else "active"

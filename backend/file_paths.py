@@ -46,7 +46,9 @@ def remove_tree(path: str) -> None:
 
 
 def normalize_path(path: str) -> str:
-    value = os.path.expandvars(os.path.expanduser(str(path or "")))
+    value = str(path or "")
+    if not os.path.isabs(value):
+        value = os.path.expandvars(os.path.expanduser(value))
     return os.path.realpath(os.path.abspath(value))
 
 
@@ -56,7 +58,9 @@ def effective_path(path: str, *, default_cwd: str = "") -> str:
     The current project directory wins. Existing process-CWD paths and
     top-level folders under the user's home remain same-user fallbacks.
     """
-    value = os.path.expandvars(os.path.expanduser(str(path or "")))
+    value = str(path or "")
+    if not os.path.isabs(value):
+        value = os.path.expandvars(os.path.expanduser(value))
     if os.name == "nt":
         drive, _tail = os.path.splitdrive(value)
         is_unc = value.startswith(("\\\\", "//"))
