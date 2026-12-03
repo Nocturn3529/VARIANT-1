@@ -92,6 +92,10 @@ fs.mkdirSync(out, {recursive: true});
       if (${controlsOnly}) {await checkBrowserControls({command,evaluate,base});return;}
       // The agent shows this tab on purpose; later steps handle it as the user would.
       check(await command({action:'new_page',tab_id:'native-a',url:base+'/one',visible:true}),'new page');
+      if (await evaluate('devicePixelRatio') === 1.25) {
+        const {checkFractionalCapture} = require(${JSON.stringify(path.join(__dirname,'check-browser-capture-edges-native.js'))});
+        await checkFractionalCapture({command,evaluate,views,deck:win.webContents,base,readable});
+      }
       check(await command({action:'read',tab_id:'native-a'}),'read first page');
       check(await command({action:'evaluate',tab_id:'native-a',expression:'window.cloneProbe = 0'}),'initialize clone diagnostic');
       const cloneFailure=await command({action:'evaluate',tab_id:'native-a',expression:'(window.cloneProbe++, () => document.title)'});
