@@ -7,14 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import server
 from run_context import Variant1RunContext, bind_run_context
 from session_catalog.child_worker import run_child_worker
 from session_catalog.profiles import ACTION_SURFACE, IPYTHON_SCHEMA_REVISION
 from types import SimpleNamespace
 
 
-async def _run_subagent_with_mocks(*, graph_result=None):
+async def _run_subagent_with_mocks(server, *, graph_result=None):
     captured_calls: list = []
 
     async def fake_graph(**kwargs):
@@ -60,8 +59,8 @@ async def _run_subagent_with_mocks(*, graph_result=None):
 
 
 @pytest.mark.asyncio
-async def test_run_subagent_passes_child_desktop_and_browser_snapshots():
-    _, calls = await _run_subagent_with_mocks()
+async def test_run_subagent_passes_child_desktop_and_browser_snapshots(server):
+    _, calls = await _run_subagent_with_mocks(server)
 
     assert len(calls) == 1
     desktop_snapshot = calls[0]["desktop"]
@@ -76,7 +75,7 @@ async def test_run_subagent_passes_child_desktop_and_browser_snapshots():
 
 
 @pytest.mark.asyncio
-async def test_run_subagent_child_browser_inherits_parent_url():
+async def test_run_subagent_child_browser_inherits_parent_url(server):
     from browser_fabric import BrowserBinding, bind_browser_binding
 
     parent = BrowserBinding(
@@ -87,7 +86,7 @@ async def test_run_subagent_child_browser_inherits_parent_url():
     )
 
     with bind_browser_binding(parent):
-        _, calls = await _run_subagent_with_mocks()
+        _, calls = await _run_subagent_with_mocks(server)
 
     browser_snapshot = calls[0]["browser"]
     assert browser_snapshot["resume_url"] == "https://example.com/docs"

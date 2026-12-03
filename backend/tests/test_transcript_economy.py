@@ -11,7 +11,6 @@ import pytest
 
 from observability import context_lineage
 from run_context import Variant1RunContext, bind_run_context
-import server
 import transcript_economy as te
 from transcript_service import TranscriptService
 from work_fabric.scope import WorkScope
@@ -192,7 +191,7 @@ def test_output_reserve_never_consumes_more_than_half_a_known_window():
 
 
 @pytest.mark.asyncio
-async def test_count_prompt_tokens_prefers_rendered_request_with_tools():
+async def test_count_prompt_tokens_prefers_rendered_request_with_tools(server):
     captured = {}
 
     async def rendered(messages, *, tools):
@@ -214,7 +213,7 @@ async def test_count_prompt_tokens_prefers_rendered_request_with_tools():
 
 
 @pytest.mark.asyncio
-async def test_count_prompt_tokens_falls_back_with_message_framing():
+async def test_count_prompt_tokens_falls_back_with_message_framing(server):
     async def unavailable(_messages, *, tools):
         return None
 

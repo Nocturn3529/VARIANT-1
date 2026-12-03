@@ -323,9 +323,33 @@ for (const name of cssFiles) {
   assert.strictEqual(depth, 0, `${name} leaves ${depth} block(s) unclosed`);
 }
 
-// Token drift only shrinks. Raw colors, pixel radii and pixel font sizes that
-// predate the tokens stay at or below these counts; new styles use tokens.
-// Lower a ceiling when you tokenize; never raise one.
+const {JSDOM} = require('jsdom');
+const dom = new JSDOM('', {url:'https://variant1.test/'});
+function rawHexColors(css) {
+  const style = dom.window.document.createElement('style');
+  style.textContent = css;
+  dom.window.document.head.appendChild(style);
+  let count = 0;
+  function countRule(rule) {
+    const declarations = rule.style;
+    if (declarations) {
+      for (let i = 0; i < declarations.length; i++) {
+        const name = declarations[i];
+        if (name.startsWith('--')) continue;
+        const value = declarations.getPropertyValue(name);
+        const tokens = value.match(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\((?:\\.|[^)])*\)|#[\w-]+/gi) || [];
+        count += tokens.filter(token => /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(token)).length;
+      }
+    }
+    for (const nested of rule.cssRules || []) countRule(nested);
+  }
+  try {
+    assert.ok(style.sheet, 'The design check must parse the authored stylesheet');
+    for (const rule of style.sheet.cssRules) countRule(rule);
+  } finally { style.remove(); }
+  return count;
+}
+assert.equal(rawHexColors('#abc { content:"#def"; background:url(#fff); --sample:#abc } @media screen { .x { border:1px solid #aabbcc } }'), 1);
 const literalCeilings = {
   'activity.css': {hex: 0, radius: 1, size: 0},
   'automations.css': {hex: 0, radius: 1, size: 0},
@@ -343,11 +367,11 @@ const literalCeilings = {
   'workspace-overlays.css': {hex: 2, radius: 9, size: 19},
 };
 for (const name of cssFiles) {
-  const source = fs.readFileSync(path.join(stylesDir, name), 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, '')
+  const css = fs.readFileSync(path.join(stylesDir, name), 'utf8');
+  const source = css.replace(/\/\*[\s\S]*?\*\//g, '')
     .split(/\r?\n/).filter(line => !/^\s*--[\w-]+\s*:/.test(line)).join('\n');
   const counts = {
-    hex: (source.match(/#[0-9a-fA-F]{3,8}\b/g) || []).length,
+    hex: rawHexColors(css),
     radius: (source.match(/border-radius\s*:\s*[^;}]*\d+(?:\.\d+)?px/g) || []).length,
     size: (source.match(/font-size\s*:\s*\d+(?:\.\d+)?px/g) || []).length,
   };

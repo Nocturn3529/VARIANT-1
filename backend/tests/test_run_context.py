@@ -25,8 +25,7 @@ def test_new_run_state_mints_when_no_run_id():
     assert st["thread_id"] == st["run_id"]
 
 
-def test_explicit_chat_identity_keeps_its_runtime_profile_after_navigation():
-    import server
+def test_explicit_chat_identity_keeps_its_runtime_profile_after_navigation(server):
     from chat_session import ConnectionSession
 
     runtime = server.APP.require_runtime()
@@ -65,8 +64,7 @@ def test_bind_run_context_sets_and_resets_desktop_binding():
 
 
 @pytest.mark.asyncio
-async def test_server_emit_activity_prefers_run_context(monkeypatch):
-    import server
+async def test_server_emit_activity_prefers_run_context(server, monkeypatch):
 
     sent = []
 
@@ -85,8 +83,7 @@ async def test_server_emit_activity_prefers_run_context(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_server_emit_activity_allows_explicit_run_override(monkeypatch):
-    import server
+async def test_server_emit_activity_allows_explicit_run_override(server, monkeypatch):
 
     sent = []
 
@@ -109,8 +106,7 @@ async def test_server_emit_activity_allows_explicit_run_override(monkeypatch):
     assert sent[0]["status"] == "ok"
 
 
-def test_server_background_context_does_not_inherit_user_run_or_desktop():
-    import server
+def test_server_background_context_does_not_inherit_user_run_or_desktop(server):
 
     user_desktop = DesktopBinding(binding_id="desktop_binding_user_ctx")
     user_ctx = Variant1RunContext.create(

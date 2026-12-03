@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import server
 from agent_engine.snapshot_utils import subagent_thread_id
 from run_context import Variant1RunContext, bind_run_context
 from session_catalog.child_worker import run_child_worker
@@ -14,7 +13,7 @@ from session_catalog.profiles import ACTION_SURFACE, IPYTHON_SCHEMA_REVISION
 from types import SimpleNamespace
 
 
-async def _run_with_mocks(*, prior_run=None, graph_result=None):
+async def _run_with_mocks(server, *, prior_run=None, graph_result=None):
     captured_calls: list = []
 
     async def fake_graph(**kwargs):
@@ -61,7 +60,7 @@ async def _run_with_mocks(*, prior_run=None, graph_result=None):
 
 
 @pytest.mark.asyncio
-async def test_subagent_resumes_when_prior_checkpoint_exists():
+async def test_subagent_resumes_when_prior_checkpoint_exists(server):
     prior_run = {
         "run_id": "run_old",
         "goal": "summarize logs",
@@ -71,7 +70,7 @@ async def test_subagent_resumes_when_prior_checkpoint_exists():
         "output": {},
         "step": 1,
     }
-    _, calls = await _run_with_mocks(prior_run=prior_run)
+    _, calls = await _run_with_mocks(server, prior_run=prior_run)
 
     assert calls[0]["is_resume"] is True
     assert calls[0]["resume_snap"] is not None
@@ -85,16 +84,17 @@ async def test_subagent_resumes_when_prior_checkpoint_exists():
 
 
 @pytest.mark.asyncio
-async def test_subagent_starts_fresh_without_prior_checkpoint():
-    _, calls = await _run_with_mocks(prior_run=None)
+async def test_subagent_starts_fresh_without_prior_checkpoint(server):
+    _, calls = await _run_with_mocks(server, prior_run=None)
 
     assert calls[0]["is_resume"] is False
     assert calls[0]["resume_snap"] is None
 
 
 @pytest.mark.asyncio
-async def test_subagent_native_truncation_cannot_be_upgraded_by_done_text():
+async def test_subagent_native_truncation_cannot_be_upgraded_by_done_text(server):
     result, _ = await _run_with_mocks(
+        server,
         prior_run=None,
         graph_result={
             "status": "truncated",

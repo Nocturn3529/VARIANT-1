@@ -42,8 +42,7 @@ async def test_system_status_route_bypasses_model(monkeypatch):
     assert finish.await_args.args[5].startswith("System status")
 
 
-def test_complete_builtin_registry_has_no_retired_public_schemas():
-    import server
+def test_complete_builtin_registry_has_no_retired_public_schemas(server):
 
     registry = server.APP.require_runtime().registry
     names = {tool.name for tool in registry.all()}

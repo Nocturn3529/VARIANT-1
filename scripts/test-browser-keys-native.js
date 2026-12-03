@@ -5,16 +5,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
-const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
-const out = require('./native-test-artifacts')(root, 'artifacts/embedded-keyboard-2026-09-07/native', 'keyboard');
+const out = require('./native-test-artifacts')('keyboard');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-keyboard-test-'));
 
 (async () => {
-  const deck = path.join(temp, 'frontend/main-deck'); fs.mkdirSync(deck, {recursive:true});
-  await esbuild.build({entryPoints:[path.join(__dirname,'test-browser-host-native-entry.tsx')],bundle:true,jsx:'automatic',platform:'browser',format:'esm',outfile:path.join(deck,'renderer.js'),logLevel:'silent'});
-  fs.copyFileSync(path.join(root,'frontend/main-deck/dist/platform.css'),path.join(deck,'fixture.css'));
-  fs.writeFileSync(path.join(deck,'index.html'),fs.readFileSync(path.join(root,'frontend/main-deck/index.html'),'utf8').replace('./dist/platform.js','./renderer.js').replace('./dist/platform.css','./fixture.css'));
+  await require('./native-browser-fixture')(temp);
   fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{getWorkbenchRoot:async()=>({ok:false})});`);
   const page = `<!doctype html><title>E46 isolated keyboard fixture</title>
     <label>Seek<input aria-label="Seek" id="seek" type="range" min="0" max="634" step="5" value="0"></label>

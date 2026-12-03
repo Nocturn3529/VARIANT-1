@@ -10,15 +10,14 @@ import pytest
 import chat_pipeline
 from observability import context_lineage
 import prompt_builder
-import server
 from chat_session import ConnectionSession
 
 
-async def _handle_chat(*args, **kwargs):
+async def _handle_chat(server, *args, **kwargs):
     return await server.APP.require_runtime().chat.handle_chat(*args, **kwargs)
 
 
-async def _chat_task(*args, **kwargs):
+async def _chat_task(server, *args, **kwargs):
     return await server.APP.require_runtime().chat.run_task(*args, **kwargs)
 
 FAKE_TOOL_SPEC = [
@@ -79,7 +78,7 @@ def _mock_registry():
 
 
 @contextmanager
-def _patch_runtime(*, chat=None, models=None):
+def _patch_runtime(server, *, chat=None, models=None):
     runtime = server.APP.require_runtime()
     with ExitStack() as stack:
         for service, changes in (
@@ -102,7 +101,7 @@ def fake_ws():
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_task_path_completes_without_crash(fake_ws, session):
+async def test_handle_chat_task_path_completes_without_crash(server, fake_ws, session):
     """Task-classified input runs the loop stub and finishes with a done message."""
     captured: list[list] = []
 
@@ -113,7 +112,7 @@ async def test_handle_chat_task_path_completes_without_crash(fake_ws, session):
     mock_registry = MagicMock()
     mock_registry.specs.return_value = FAKE_TOOL_SPEC
     with (
-        _patch_runtime(chat={
+        _patch_runtime(server, chat={
             "vision_state": lambda: (False, "text"),
         }),
         patch.object(server.APP, "router", _mock_router(fake_stream)),
@@ -121,7 +120,7 @@ async def test_handle_chat_task_path_completes_without_crash(fake_ws, session):
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value={"id": "run-test", "step": 0}),
     ):
-        await _handle_chat(fake_ws, "open Notepad", session)
+        await _handle_chat(server, fake_ws, "open Notepad", session)
 
     assert session.busy is False
     assert session.active.task is None
@@ -158,7 +157,7 @@ async def test_handle_chat_task_path_completes_without_crash(fake_ws, session):
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_greeting_stays_casual_and_does_not_capture_vision(fake_ws, session):
+async def test_handle_chat_greeting_stays_casual_and_does_not_capture_vision(server, fake_ws, session):
     calls = []
 
     async def fake_stream(messages, **kwargs):
@@ -170,6 +169,7 @@ async def test_handle_chat_greeting_stays_casual_and_does_not_capture_vision(fak
 
     with (
         _patch_runtime(
+            server,
             chat={
                 "vision_state": lambda: (True, "single"),
             },
@@ -179,7 +179,7 @@ async def test_handle_chat_greeting_stays_casual_and_does_not_capture_vision(fak
         patch.object(server.APP, "vision_cfg", return_value=VISION_SINGLE),
         patch.object(server.APP, "emit_activity", new=emit),
     ):
-        await _handle_chat(fake_ws, "hey there", session)
+        await _handle_chat(server, fake_ws, "hey there", session)
 
     capture.assert_not_called()
     assert len(calls) == 1
@@ -191,13 +191,14 @@ async def test_handle_chat_greeting_stays_casual_and_does_not_capture_vision(fak
 
 
 @pytest.mark.asyncio
-async def test_desktop_task_does_not_capture_foreground_screen_automatically(fake_ws, session):
+async def test_desktop_task_does_not_capture_foreground_screen_automatically(server, fake_ws, session):
     async def fake_stream(messages, **kwargs):
         yield "Ready."
 
     capture = AsyncMock(return_value="unrelated-screen-b64")
     with (
         _patch_runtime(
+            server,
             chat={
                 "vision_state": lambda: (True, "single"),
             },
@@ -208,13 +209,13 @@ async def test_desktop_task_does_not_capture_foreground_screen_automatically(fak
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value={"id": "run-test", "step": 0}),
     ):
-        await _handle_chat(fake_ws, "open Notepad", session)
+        await _handle_chat(server, fake_ws, "open Notepad", session)
 
     capture.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_screen_words_never_capture_automatically(fake_ws, session):
+async def test_handle_chat_screen_words_never_capture_automatically(server, fake_ws, session):
     captured_kwargs = []
 
     async def fake_stream(messages, **kwargs):
@@ -226,6 +227,7 @@ async def test_handle_chat_screen_words_never_capture_automatically(fake_ws, ses
 
     with (
         _patch_runtime(
+            server,
             chat={
                 "vision_state": lambda: (True, "single"),
             },
@@ -235,7 +237,7 @@ async def test_handle_chat_screen_words_never_capture_automatically(fake_ws, ses
         patch.object(server.APP, "vision_cfg", return_value=VISION_SINGLE),
         patch.object(server.APP, "emit_activity", new=emit),
     ):
-        await _handle_chat(fake_ws, "what do you see on my screen now?", session)
+        await _handle_chat(server, fake_ws, "what do you see on my screen now?", session)
 
     capture.assert_not_called()
     assert not captured_kwargs[-1].get("image_b64")
@@ -244,7 +246,7 @@ async def test_handle_chat_screen_words_never_capture_automatically(fake_ws, ses
 
 
 @pytest.mark.asyncio
-async def test_user_image_attachment_is_labeled_and_sent_to_model(fake_ws, session):
+async def test_user_image_attachment_is_labeled_and_sent_to_model(server, fake_ws, session):
     captured_messages = []
     captured_kwargs = []
 
@@ -259,7 +261,7 @@ async def test_user_image_attachment_is_labeled_and_sent_to_model(fake_ws, sessi
         "origin": "current_user",
     }
     with (
-        _patch_runtime(chat={
+        _patch_runtime(server, chat={
             "vision_state": lambda: (True, "single"),
         }),
         patch.object(server.APP, "router", _mock_router(fake_stream)),
@@ -267,6 +269,7 @@ async def test_user_image_attachment_is_labeled_and_sent_to_model(fake_ws, sessi
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
     ):
         await _handle_chat(
+            server,
             fake_ws, "what is attached?", session, images=[image],
         )
 
@@ -293,7 +296,7 @@ async def test_user_image_attachment_is_labeled_and_sent_to_model(fake_ws, sessi
 
 
 @pytest.mark.asyncio
-async def test_unified_first_prompt_does_not_render_task_contract(fake_ws, session):
+async def test_unified_first_prompt_does_not_render_task_contract(server, fake_ws, session):
     lifecycle: list[str] = []
     from agent_task import Task as RealTask
 
@@ -312,7 +315,7 @@ async def test_unified_first_prompt_does_not_render_task_contract(fake_ws, sessi
     mock_registry = MagicMock()
     mock_registry.specs.return_value = FAKE_TOOL_SPEC
     with (
-        _patch_runtime(chat={
+        _patch_runtime(server, chat={
             "vision_state": lambda: (False, "text"),
         }),
         patch.object(server.APP, "Task", TaskSpy),
@@ -321,20 +324,20 @@ async def test_unified_first_prompt_does_not_render_task_contract(fake_ws, sessi
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value=None),
     ):
-        await _handle_chat(fake_ws, "open Notepad", session)
+        await _handle_chat(server, fake_ws, "open Notepad", session)
 
     assert lifecycle == ["task_init"]
 
 
 @pytest.mark.asyncio
-async def test_chat_task_cleans_busy_after_unexpected_error(fake_ws, session):
+async def test_chat_task_cleans_busy_after_unexpected_error(server, fake_ws, session):
     seq = session.reserve_turn()
 
     async def boom(*args, **kwargs):
         raise RuntimeError("synthetic failure")
 
-    with _patch_runtime(chat={"handle_chat": boom}):
-        await _chat_task(fake_ws, "hello", session, turn_seq=seq)
+    with _patch_runtime(server, chat={"handle_chat": boom}):
+        await _chat_task(server, fake_ws, "hello", session, turn_seq=seq)
 
     assert session.busy is False
     assert session.active.task is None
@@ -354,7 +357,7 @@ async def test_chat_task_cleans_busy_after_unexpected_error(fake_ws, session):
 
 
 @pytest.mark.asyncio
-async def test_finish_chat_turn_persists_and_broadcasts(fake_ws, session):
+async def test_finish_chat_turn_persists_and_broadcasts(server, fake_ws, session):
     """A finalized turn is written to CHAT_STORE and broadcast to other windows
     (tagged with the originating client_id so the sender can de-dupe)."""
     sid = server.APP.require_runtime().sessions.get_active()
@@ -364,7 +367,7 @@ async def test_finish_chat_turn_persists_and_broadcasts(fake_ws, session):
     server.APP.hub.add(other)
     try:
         with (
-            _patch_runtime(chat={}),
+            _patch_runtime(server, chat={}),
             patch.object(server.APP, "tts_enabled", return_value=False),
         ):
             await chat_pipeline.finish_chat_turn(
@@ -389,7 +392,7 @@ async def test_finish_chat_turn_persists_and_broadcasts(fake_ws, session):
 
 
 @pytest.mark.asyncio
-async def test_chat_task_skips_stale_queued_turn(fake_ws, session):
+async def test_chat_task_skips_stale_queued_turn(server, fake_ws, session):
     stale_seq = session.reserve_turn()
     latest_seq = session.reserve_turn()
     called = False
@@ -403,7 +406,7 @@ async def test_chat_task_skips_stale_queued_turn(fake_ws, session):
         "handle_chat",
         new=should_not_run,
     ):
-        await _chat_task(fake_ws, "older text", session, turn_seq=stale_seq)
+        await _chat_task(server, fake_ws, "older text", session, turn_seq=stale_seq)
 
     assert called is False
     assert session.busy is True

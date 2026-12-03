@@ -3,13 +3,10 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..'), baseline=process.argv.includes('--baseline');
-const out=require('./native-test-artifacts')(root,`artifacts/embedded-wrapped-click-2026-09-07/${baseline?'baseline':'native'}`,'wrapped-click');
+const out=require('./native-test-artifacts')(baseline ? 'wrapped-click-baseline' : 'wrapped-click');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-wrapped-click-'));
 (async()=>{
-  const deck=path.join(temp,'frontend/main-deck');fs.mkdirSync(deck,{recursive:true});
-  await require('esbuild').build({entryPoints:[path.join(__dirname,'test-browser-host-native-entry.tsx')],bundle:true,jsx:'automatic',platform:'browser',format:'esm',outfile:path.join(deck,'renderer.js'),logLevel:'silent'});
-  fs.copyFileSync(path.join(root,'frontend/main-deck/dist/platform.css'),path.join(deck,'fixture.css'));
-  fs.writeFileSync(path.join(deck,'index.html'),fs.readFileSync(path.join(root,'frontend/main-deck/index.html'),'utf8').replace('./dist/platform.js','./renderer.js').replace('./dist/platform.css','./fixture.css'));
+  await require('./native-browser-fixture')(temp);
   fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{getWorkbenchRoot:async()=>({ok:false})});`);
   const page=`<!doctype html><title>Wrapped anchor native fixture</title><style>
     body{font:16px monospace;margin:24px}p{width:430px;line-height:40px;margin:0}#prefix{display:inline-block;width:110px}

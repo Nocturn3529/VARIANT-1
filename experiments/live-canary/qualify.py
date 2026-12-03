@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
 import math
@@ -18,6 +19,50 @@ import subprocess
 import time
 
 import run_canary
+
+
+@dataclass(frozen=True)
+class SourceState:
+    commit: str
+    working_tree_dirty: bool
+    tracked_changes: bool
+    untracked_source: bool
+
+    def matches(self, commit: str) -> bool:
+        return self.commit != "unknown" and self.commit == commit and not (self.tracked_changes or self.untracked_source)
+
+
+def _source_git_environment() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
+def source_state() -> SourceState:
+    root = run_canary.ROOT.resolve()
+    environment = _source_git_environment()
+    unavailable = SourceState("unknown", True, False, False)
+    try:
+        top = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"], cwd=root, env=environment, encoding="utf-8",
+        ).rstrip("\r\n")
+        if not top or Path(top).resolve() != root:
+            return unavailable
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"], cwd=root, env=environment, text=True,
+        ).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"],
+            cwd=root, env=environment,
+        )
+        confirmed = subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"], cwd=root, env=environment, text=True,
+        ).strip()
+    except (OSError, UnicodeError, subprocess.CalledProcessError):
+        return unavailable
+    rows = [row for row in status.split(b"\0") if row]
+    tracked = any(not row.startswith(b"?? ") for row in rows)
+    source_prefixes = (b"?? backend/", b"?? config/", b"?? experiments/live-canary/", b"?? scripts/")
+    untracked = any(row.startswith(source_prefixes) for row in rows)
+    return SourceState(commit if commit and confirmed == commit else "unknown", bool(rows), tracked, untracked)
 
 
 def assess(results: list[dict], repetitions: int, cases: list[str], maximum_ms: float) -> dict:
@@ -52,16 +97,20 @@ async def run(args) -> int:
             "input_per_million": 4, "output_per_million": 12, "upper_spend_usd": 0,
             "pricing_source": "https://docs.x.ai/developers/grok-4-7", "pricing_verified": "2026-09-30",
             "requests": []}, indent=2), encoding="utf-8")
+    initial = source_state()
     previous = {key: os.environ.get(key) for key in changes}
     for key, value in changes.items():
         if value is None: os.environ.pop(key, None)
         else: os.environ[key] = value
     results = []
+    round_sources = []
     started = time.time()
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=run_canary.ROOT, text=True).strip()
-    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=run_canary.ROOT, text=True).strip())
     try:
         for index in range(args.repetitions):
+            before = initial if index == 0 else source_state()
+            if not before.matches(initial.commit):
+                round_sources.append({"before": asdict(before), "after": None, "exit_code": None, "source_verified": False})
+                break
             result_path = root / f"round-{index + 1}.json"
             namespace = argparse.Namespace(model=args.model, model_id=args.model_id,
                 reasoning_effort=args.reasoning_effort, mutation=args.mutation,
@@ -69,21 +118,29 @@ async def run(args) -> int:
                 preflight_only=False, seed=f"{args.seed}:{index}", stop_on_failure=True,
                 result_path=str(result_path))
             code = await run_canary.run(namespace)
-            results.append(json.loads(result_path.read_text(encoding="utf-8")))
-            if code: break
+            after = source_state()
+            unchanged = after.matches(initial.commit)
+            round_sources.append({"before": asdict(before), "after": asdict(after), "exit_code": code,
+                                  "source_verified": unchanged})
+            if result_path.is_file():
+                results.append(json.loads(result_path.read_text(encoding="utf-8")))
+            if code != 0 or not unchanged or len(results) != index + 1:
+                break
     finally:
         for key, value in previous.items():
             if value is None: os.environ.pop(key, None)
             else: os.environ[key] = value
         gate = assess(results, args.repetitions, args.cases, args.timeout * 1000)
-        try:
-            completed_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=run_canary.ROOT, text=True).strip()
-            completed_dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=run_canary.ROOT, text=True).strip())
-        except subprocess.CalledProcessError:
-            completed_commit, completed_dirty = "unknown", True
-        report = {"schema": "variant1.task-qualification.v1", "source_commit": commit,
-            "working_tree_dirty": dirty, "completed_source_commit": completed_commit,
-            "working_tree_dirty_at_completion": completed_dirty,
+        completed = source_state()
+        gate["source_verified"] = (initial.matches(initial.commit) and completed.matches(initial.commit)
+                                   and all(row["source_verified"] for row in round_sources))
+        gate["qualified"] = (gate["qualified"] and gate["source_verified"]
+                             and len(round_sources) == args.repetitions
+                             and all(row["exit_code"] == 0 for row in round_sources))
+        report = {"schema": "variant1.task-qualification.v1", "source_commit": initial.commit,
+            "working_tree_dirty": initial.working_tree_dirty, "completed_source_commit": completed.commit,
+            "working_tree_dirty_at_completion": completed.working_tree_dirty,
+            "source_checks": {"initial": asdict(initial), "completed": asdict(completed), "rounds": round_sources},
             "route": {"provider": run_canary.MODEL_ROUTES[args.model]["provider"], "model": args.model_id,
             "reasoning_effort": args.reasoning_effort, "oauth_only": args.oauth_only},
             "started_at": started, "completed_at": time.time(), "seed": args.seed,
@@ -91,6 +148,8 @@ async def run(args) -> int:
             "run_roots": [row["run_root"] for row in results]}
         (root / "qualification.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"Qualification evidence: {root / 'qualification.json'}", flush=True)
+        if not gate["source_verified"]:
+            print("Source qualification requires one unchanged commit and a clean runnable source tree.", flush=True)
         print(f"Qualified: {gate['qualified']}; repetitions: {len(results)}/{args.repetitions}", flush=True)
     return 0 if gate["qualified"] else 1
 

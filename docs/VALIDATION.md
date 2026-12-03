@@ -39,6 +39,8 @@ provider costs replace reservations; missing usage keeps its reservation.
 API-equivalent estimates do not certify a subscription's billing or quota rules.
 Evidence records exact source identity, route, seeds, outcomes, latency, and
 available cost measurements under the locally ignored canary run directory.
+Qualification checks the commit and working tree before and after each round.
+Tracked edits, untracked runnable source, or a different commit fail the gate.
 
 ## Native desktop tests
 
@@ -50,6 +52,8 @@ npm run test:python:desktop
 ```
 
 Use a dedicated environment because these tests can create windows and processes.
+The Deck suite includes native chat trace, peer, Review, provider routing, and
+terminal resize checks.
 On Windows, `test:python:desktop` adds the WinForms Desktop Fabric smoke after pytest. Run `node scripts/install-cua-driver.js` first and use an interactive desktop.
 They are not prerequisites for every documentation-only pull request.
 
@@ -67,14 +71,16 @@ A successful source run does not replace these frozen-output checks.
 
 ## Packaged native-runtime checks
 
-`npm run test:native:packaged` checks the native payload under
-`dist/win-unpacked/resources/bin`, loads the packaged server, requires CUDA
-device enumeration, and invokes a CPU matrix calculation at one and four threads
-without loading an LLM model.
+`npm run test:native:packaged` checks the unpacked application's native payload.
+It verifies the pinned desktop driver, checks its signature on macOS, and
+checks that llama.cpp is absent. It can run on a machine without CUDA.
 
-The full command still requires a CUDA device. The CPU matrix check does not
-establish end-to-end installation or inference on a machine without NVIDIA
-hardware, and device enumeration does not qualify every GPU/model combination.
+On a clean Windows machine, run `./scripts/test-nsis-lifecycle.ps1` for an
+install, Main Deck launch, same-version reinstall, second launch, and uninstall.
+It defaults to the current x64 Setup in `dist`. Pass `-InstallerPath` to select
+a different Setup for the same product. The test requires an unused installer
+registration and a fresh temporary installation directory. It verifies that
+the registered uninstaller removes both the payload and the registration.
 
 Complete the clean-system, CPU/no-NVIDIA, installation, update, and advertised
 connection checks in [Release process](RELEASING.md) before publishing an installer.

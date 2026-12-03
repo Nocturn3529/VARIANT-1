@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import server
 
 from agent_engine.snapshot_utils import RUNSTATE_RESUME_CONTEXT_HEADER
 from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
@@ -17,7 +16,7 @@ from agent_task import TaskStatus
 from chat_session import ConnectionSession
 
 
-async def _handle_chat(*args, **kwargs):
+async def _handle_chat(server, *args, **kwargs):
     return await server.APP.require_runtime().chat.handle_chat(*args, **kwargs)
 
 FAKE_TOOL_SPEC = [
@@ -58,7 +57,7 @@ def _mock_router(stream_fn):
 
 
 @contextmanager
-def _patch_chat_runtime(**changes):
+def _patch_chat_runtime(server, **changes):
     chat = server.APP.require_runtime().chat
     with ExitStack() as stack:
         for name, replacement in changes.items():
@@ -67,6 +66,7 @@ def _patch_chat_runtime(**changes):
 
 
 def _save_resume_snapshot(
+    server,
     db_path,
     *,
     task_id="snapshot-task",
@@ -122,9 +122,9 @@ def fake_ws():
 
 
 @pytest.mark.asyncio
-async def test_resume_with_native_snapshot_restores_goal_and_messages(tmp_path, monkeypatch, fake_ws, session):
+async def test_resume_with_native_snapshot_restores_goal_and_messages(server, tmp_path, monkeypatch, fake_ws, session):
     db_path = tmp_path / "snapshots.sqlite3"
-    _save_resume_snapshot(db_path)
+    _save_resume_snapshot(server, db_path)
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
     captured: list[list] = []
 
@@ -137,6 +137,7 @@ async def test_resume_with_native_snapshot_restores_goal_and_messages(tmp_path, 
     mock_registry.specs.return_value = FAKE_TOOL_SPEC
     with (
         _patch_chat_runtime(
+            server,
             vision_state=lambda: (False, "text"),
 
         ),
@@ -145,7 +146,7 @@ async def test_resume_with_native_snapshot_restores_goal_and_messages(tmp_path, 
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value={"id": "run-resume", "step": 0}),
     ):
-        await _handle_chat(fake_ws, "resume", session)
+        await _handle_chat(server, fake_ws, "resume", session)
 
     assert captured
     assert RUNSTATE_RESUME_CONTEXT_HEADER in captured[0][0]["content"]
@@ -156,10 +157,10 @@ async def test_resume_with_native_snapshot_restores_goal_and_messages(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_resume_blocked_while_busy(fake_ws, session):
+async def test_resume_blocked_while_busy(server, fake_ws, session):
     session.busy = True
     with patch.object(server.APP, "router", _mock_router(AsyncMock())):
-        await _handle_chat(fake_ws, "resume", session)
+        await _handle_chat(server, fake_ws, "resume", session)
 
     done = [m for m in fake_ws.messages if m.get("type") == "done"]
     assert done
@@ -168,11 +169,11 @@ async def test_resume_blocked_while_busy(fake_ws, session):
 
 
 @pytest.mark.asyncio
-async def test_resume_without_native_snapshot_returns_message(tmp_path, monkeypatch, fake_ws, session):
+async def test_resume_without_native_snapshot_returns_message(server, tmp_path, monkeypatch, fake_ws, session):
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(tmp_path / "empty.sqlite3"))
 
     with patch.object(server.APP, "router", _mock_router(AsyncMock())):
-        await _handle_chat(fake_ws, "resume", session)
+        await _handle_chat(server, fake_ws, "resume", session)
 
     done = [m for m in fake_ws.messages if m.get("type") == "done"]
     assert done
@@ -181,9 +182,9 @@ async def test_resume_without_native_snapshot_returns_message(tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_resume_flag_without_matching_text_uses_native_snapshot(tmp_path, monkeypatch, fake_ws, session):
+async def test_resume_flag_without_matching_text_uses_native_snapshot(server, tmp_path, monkeypatch, fake_ws, session):
     db_path = tmp_path / "snapshots.sqlite3"
-    _save_resume_snapshot(db_path)
+    _save_resume_snapshot(server, db_path)
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
     captured: list[list] = []
 
@@ -195,6 +196,7 @@ async def test_resume_flag_without_matching_text_uses_native_snapshot(tmp_path, 
     mock_registry.specs.return_value = FAKE_TOOL_SPEC
     with (
         _patch_chat_runtime(
+            server,
             vision_state=lambda: (False, "text"),
 
         ),
@@ -203,7 +205,7 @@ async def test_resume_flag_without_matching_text_uses_native_snapshot(tmp_path, 
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value=None),
     ):
-        await _handle_chat(fake_ws, "go", session, resume=True)
+        await _handle_chat(server, fake_ws, "go", session, resume=True)
 
     assert captured
     assert RUNSTATE_RESUME_CONTEXT_HEADER in captured[0][0]["content"]
@@ -211,6 +213,7 @@ async def test_resume_flag_without_matching_text_uses_native_snapshot(tmp_path, 
 
 @pytest.mark.asyncio
 async def test_ordinary_follow_up_inherits_interrupted_internal_graph(
+    server,
     tmp_path, monkeypatch, fake_ws, session,
 ):
     db_path = tmp_path / "snapshots.sqlite3"
@@ -218,6 +221,7 @@ async def test_ordinary_follow_up_inherits_interrupted_internal_graph(
     sid = runtime.sessions.create_session()
     session.viewed_session_id = sid
     _save_resume_snapshot(
+        server,
         db_path,
         task_id="stopped-review",
         goal="review the repository",
@@ -240,6 +244,7 @@ async def test_ordinary_follow_up_inherits_interrupted_internal_graph(
 
     with (
         _patch_chat_runtime(
+            server,
             vision_state=lambda: (False, "text"),
 
         ),
@@ -248,7 +253,7 @@ async def test_ordinary_follow_up_inherits_interrupted_internal_graph(
         patch.object(server.APP, "emit_activity", new=AsyncMock()),
         patch.object(server.APP, "new_run", return_value=None),
     ):
-        await _handle_chat(fake_ws, "what did you find?", session)
+        await _handle_chat(server, fake_ws, "what did you find?", session)
 
     assert captured
     first_request = captured[0]
@@ -262,9 +267,10 @@ async def test_ordinary_follow_up_inherits_interrupted_internal_graph(
     assert runtime.sessions.get_context_projection(sid)["purpose"] == "stopped_evidence"
 
 
-def test_orphaned_task_payload_from_native_snapshot(tmp_path, monkeypatch):
+def test_orphaned_task_payload_from_native_snapshot(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     _save_resume_snapshot(
+        server,
         db_path,
         task_id="snapshot-orphan",
     )
@@ -277,9 +283,9 @@ def test_orphaned_task_payload_from_native_snapshot(tmp_path, monkeypatch):
     assert "milestones_done" not in payload
 
 
-def test_snapshot_resume_state_reads_durable_snapshot(tmp_path, monkeypatch):
+def test_snapshot_resume_state_reads_durable_snapshot(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
-    _save_resume_snapshot(db_path, task_id="snapshot-resume", goal="continue native task")
+    _save_resume_snapshot(server, db_path, task_id="snapshot-resume", goal="continue native task")
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(db_path))
 
     state, err = server.APP.require_runtime().chat.snapshot_resume_state()
@@ -294,9 +300,10 @@ def test_snapshot_resume_state_reads_durable_snapshot(tmp_path, monkeypatch):
     assert "host_context_extents_revision" not in state
 
 
-def test_newer_non_chat_snapshots_do_not_hide_main_chat_resume(tmp_path, monkeypatch):
+def test_newer_non_chat_snapshots_do_not_hide_main_chat_resume(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     _save_resume_snapshot(
+        server,
         db_path,
         task_id="chat-behind-workers",
         goal="continue the interrupted chat task",
@@ -329,7 +336,7 @@ def test_newer_non_chat_snapshots_do_not_hide_main_chat_resume(tmp_path, monkeyp
     assert state["task"]["task_id"] == "chat-behind-workers"
 
 
-def test_resume_scan_is_scoped_to_active_chat(tmp_path, monkeypatch):
+def test_resume_scan_is_scoped_to_active_chat(server, tmp_path, monkeypatch):
     db_path = tmp_path / "snapshots.sqlite3"
     sessions = server.APP.require_runtime().sessions
     active_chat = sessions.get_active()
@@ -338,6 +345,7 @@ def test_resume_scan_is_scoped_to_active_chat(tmp_path, monkeypatch):
     )
     now = time.time()
     _save_resume_snapshot(
+        server,
         db_path,
         task_id="active-chat-task",
         goal="resume the active chat only",
@@ -345,6 +353,7 @@ def test_resume_scan_is_scoped_to_active_chat(tmp_path, monkeypatch):
         updated_at=now - 20,
     )
     _save_resume_snapshot(
+        server,
         db_path,
         task_id="other-chat-newer-task",
         goal="must remain attached to the other chat",
@@ -369,7 +378,7 @@ def test_resume_scan_is_scoped_to_active_chat(tmp_path, monkeypatch):
     assert other_state["task"]["task_id"] == "other-chat-newer-task"
 
 
-def test_orphaned_task_payload_without_native_snapshot_is_none(tmp_path, monkeypatch):
+def test_orphaned_task_payload_without_native_snapshot_is_none(server, tmp_path, monkeypatch):
     monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", str(tmp_path / "empty.sqlite3"))
 
     payload = server.APP.require_runtime().chat.orphaned_task_payload()

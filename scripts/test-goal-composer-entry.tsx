@@ -109,6 +109,7 @@ export async function run() {
     await accept(submit,goalRow({request_id:request,submission_pending:true}));
     assert.deepEqual([getChatState().draft,getChatState().goal.composing],["",false],"a saved goal spends its draft and leaves goal mode");
     assert.equal(host.querySelector("[data-goal-id]")?.getAttribute("data-goal-id"),"goal-1");
+    assert.equal(host.querySelectorAll(".composer-goal [role=status]").length, 1, "the mounted chat composer exposes one active Goal status");
     assert.equal(status(),"Goal set · starts after the current turn");
     await push(goalRow({request_id:request,continuing:true,version:2,tokens_used:1200,token_budget:50000}));
     assert.equal(status(),"Continuing goal…");assert.ok(host.textContent?.includes("1.2k / 50k tokens"));

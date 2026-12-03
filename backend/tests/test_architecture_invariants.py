@@ -6,6 +6,8 @@ import ast
 from functools import lru_cache
 from pathlib import Path
 
+import pytest
+
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -186,15 +188,33 @@ def test_subprocess_launches_remain_in_explicit_drivers():
     )
 
 
-def test_production_catalog_publishes_only_after_complete_runtime_composition():
-    services = (BACKEND / "host_services.py").read_text(encoding="utf-8-sig")
-    surface = (BACKEND / "host_tool_surface.py").read_text(encoding="utf-8-sig")
-    builder = (BACKEND / "host_runtime_builder.py").read_text(encoding="utf-8-sig")
+@pytest.mark.parametrize("omit_artifacts", [False, True], ids=["complete", "missing-handler"])
+def test_production_catalog_publishes_only_after_complete_runtime_composition(
+    request, monkeypatch, omit_artifacts,
+):
+    from artifacts import capabilities
+    from session_catalog.catalog import CatalogError, CatalogRepository
 
-    assert "defer_publication=True" in services
-    assert "reconcile_registry(" not in surface
-    assert builder.count("reconcile_registry(") == 1
-    assert "reconcile_registry(require_complete=True)" in builder
+    published = []
+    publish = CatalogRepository.publish
+
+    def observe(repository, document, *, make_current=True):
+        release_id = publish(repository, document, make_current=make_current)
+        if make_current:
+            published.append(release_id)
+        return release_id
+
+    monkeypatch.setattr(CatalogRepository, "publish", observe)
+    if omit_artifacts:
+        monkeypatch.setattr(capabilities, "register_artifact_tools", lambda *a, **kw: None)
+        with pytest.raises(CatalogError, match="artifacts"):
+            request.getfixturevalue("server")
+        assert published == []
+    else:
+        app = request.getfixturevalue("server").APP
+        catalog = app.require_runtime().catalog
+        assert published == [catalog.repository.current().release_id]
+        assert catalog.current_release_id == published[0]
 
 
 def test_kernel_generation_owner_is_separate_from_chat_lifecycle_manager():

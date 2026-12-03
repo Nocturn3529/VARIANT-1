@@ -4,25 +4,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
-const esbuild = require('esbuild');
 const root = path.resolve(__dirname, '..');
 const forcedScale = Number(process.argv.find(value=>/^--capture-scale=[12]$/.test(value))?.split('=')[1]) || 0;
 const workbenchOnly = process.argv.includes('--workbench');
 const controlsOnly = process.argv.includes('--controls');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-browser-host-'));
-const out = require('./native-test-artifacts')(root, 'artifacts/frontend-browser-controls-2026-09-06/browser-host', forcedScale ? 'browser-host-'+forcedScale+'x' : 'browser-host');
+const out = require('./native-test-artifacts')(forcedScale ? 'browser-host-'+forcedScale+'x' : 'browser-host');
 fs.mkdirSync(out, {recursive: true});
 (async () => {
-  const deck = path.join(temp, 'frontend/main-deck'); fs.mkdirSync(deck, {recursive:true});
-  await esbuild.build({entryPoints:[path.join(__dirname, 'test-browser-host-native-entry.tsx')], bundle:true,
-    jsx:'automatic', platform:'browser', format:'esm', loader:{'.woff2':'file'}, assetNames:'fonts/[name]',
-    publicPath:'/frontend/main-deck/', outfile:path.join(deck,'renderer.js'), logLevel:'silent'});
-  fs.copyFileSync(path.join(deck,'renderer.css'), path.join(deck,'fixture.css'));
-  fs.copyFileSync(path.join(root,'frontend/main-deck/popout.html'), path.join(deck,'popout.html'));
-  // Popout CSS has the production relative path.
-  fs.mkdirSync(path.join(deck, 'dist'), {recursive:true});
-  fs.copyFileSync(path.join(deck,'fixture.css'), path.join(deck,'dist/platform.css'));
-  fs.writeFileSync(path.join(deck,'index.html'), fs.readFileSync(path.join(root,'frontend/main-deck/index.html'),'utf8').replace('./dist/platform.js','./renderer.js').replace('./dist/platform.css','./fixture.css'));
+  await require('./native-browser-fixture')(temp);
   fs.writeFileSync(path.join(temp,'preload.cjs'), `const {contextBridge,ipcRenderer}=require('electron');
     const opened=[]; let gate,release,held=false;
     contextBridge.exposeInMainWorld('browserFixture',{
@@ -260,5 +250,6 @@ fs.mkdirSync(out, {recursive: true});
   const code=await new Promise(resolve=>child.once('exit',resolve)); clearTimeout(timer);
   fs.writeFileSync(path.join(out,'electron.log'),output);
   process.exitCode=code===0?0:1;
+})().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith('variant1-browser-host-')) fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:150});
-})().catch(error=>{console.error(error);process.exitCode=1});
+});

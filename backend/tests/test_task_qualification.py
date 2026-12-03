@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import asyncio
 import json
+import subprocess
 import sys
 
 import httpx
@@ -48,6 +49,70 @@ def test_all_repetitions_require_full_outcomes_and_measured_latency():
     for duration in (-1, float("nan"), float("inf"), True):
         invalid = {"results": [{**full["results"][0], "duration_ms": duration}]}
         assert not assess([invalid] * 3, 3, ["DESK"], 1000)["qualified"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("change", "expected_calls"), [
+    ("none", 2), ("tracked_before", 0), ("untracked_before", 0), ("nested_source", 0),
+    ("dirty_after_first", 1), ("commit_after_last", 2), ("failed_round", 1), ("missing_result", 1),
+])
+async def test_qualification_requires_unchanged_source_and_completed_rounds(tmp_path, monkeypatch, change, expected_calls):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_environment = {**qualify._source_git_environment(),
+                       "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(tmp_path / "empty.gitconfig")}
+
+    def git(*args):
+        return subprocess.check_output([
+            "git", "-c", "user.name=Canary Fixture", "-c", "user.email=canary@example.invalid",
+            "-c", "commit.gpgsign=false", *args,
+        ], cwd=repo, env=git_environment, text=True).strip()
+
+    git("init", "-q")
+    source = repo / "backend" / "server.py"
+    source.parent.mkdir()
+    source.write_text("VALUE = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-qm", "Initial source")
+    original_commit = git("rev-parse", "HEAD")
+    (repo / "review-notes.md").write_text("Local notes\n", encoding="utf-8")
+    if change == "tracked_before":
+        source.write_text("VALUE = 2\n", encoding="utf-8")
+    if change == "untracked_before":
+        (source.parent / "shadow.py").write_text("VALUE = 2\n", encoding="utf-8")
+    calls = []
+
+    async def run_round(args):
+        calls.append(args.seed)
+        if change != "missing_result":
+            Path(args.result_path).write_text(json.dumps({
+                "run_root": f"fixture-{len(calls)}",
+                "results": [{"case_id": "S1", "full_passed": True, "duration_ms": 4}],
+            }), encoding="utf-8")
+        if change == "dirty_after_first":
+            source.write_text("VALUE = 2\n", encoding="utf-8")
+        if change == "commit_after_last" and len(calls) == 2:
+            git("commit", "--allow-empty", "-qm", "Changed HEAD")
+        return 1 if change == "failed_round" else 0
+
+    runs = tmp_path / "evidence"
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "foreign.git"))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "99")
+    monkeypatch.setattr(run_canary, "ROOT", source.parent if change == "nested_source" else repo)
+    monkeypatch.setattr(run_canary, "RUNS", runs)
+    monkeypatch.setattr(run_canary, "run", run_round)
+    code = await qualify.run(SimpleNamespace(
+        model="grok", model_id="grok-4.7", reasoning_effort="low", cases=["S1"],
+        max_cost_usd=None, oauth_only=False, mutation=False, seed="source", repetitions=2, timeout=1,
+    ))
+    report = json.loads(next(runs.glob("*/qualification.json")).read_text(encoding="utf-8"))
+    assert calls == [f"source:{index}" for index in range(expected_calls)]
+    assert report["source_commit"] == ("unknown" if change == "nested_source" else original_commit)
+    assert report["completed_source_commit"] == ("unknown" if change == "nested_source" else git("rev-parse", "HEAD"))
+    assert report["working_tree_dirty"] is True
+    assert report["gate"]["source_verified"] is (change in {"none", "failed_round", "missing_result"})
+    assert report["gate"]["qualified"] is (change == "none")
+    assert code == (0 if change == "none" else 1)
 
 
 def test_manifest_effort_is_audited_even_without_a_spend_cap():

@@ -2,8 +2,7 @@
 // Isolated app renderer and deterministic transcript; no model or external browser calls.
 const fs = require("node:fs"), path = require("node:path"), os = require("node:os"), {spawn} = require("node:child_process");
 const root = path.resolve(__dirname, ".."), temp = fs.mkdtempSync(path.join(os.tmpdir(), "variant-trace-ui-"));
-const out = process.env.VARIANT1_TRACE_TEST_ARTIFACTS || path.join(root, "artifacts/frontend-chat-traces-2026-09-15");
-fs.mkdirSync(out, {recursive: true});
+const out = require('./native-test-artifacts')('chat-trace', process.env.VARIANT1_TRACE_TEST_ARTIFACTS || undefined);
 const steps = [
   {id: "thought-fixture-1", kind: "thinking", label: "Thinking", detail: "I’ll check which browser is connected, then open the page in this chat’s browser.", status: "done", duration_ms: 1800},
   {id: "cell-fixture-1", kind: "tool", tool: "ipython", label: "Python", status: "ok", args_preview: JSON.stringify({code: "page = browser.session.new_page('https://example.com')\npage.read()"}), result_preview: JSON.stringify({execution_count: 12, kernel_generation: 3, title: "Example Domain"}), duration_ms: 320},
@@ -74,8 +73,8 @@ app.whenReady().then(async()=>{
  await run(${JSON.stringify('document.querySelector(\'[aria-label="Show right panel"]\')?.click()')});
  await pause(150);await run('document.querySelector(".trace-entry.is-running").scrollIntoView({block:"center"})');
  await capture('live-thoughts-seamless.png');
- const shell=await run('(()=>{const style=s=>getComputedStyle(document.querySelector(s));return {title:style(".titlebar").borderBottomWidth,footer:style(".section-footer").borderTopWidth,history:style(".history-panel").borderRightWidth,sash:style(".workbench-sash").backgroundColor};})()');
- assert.deepEqual(shell,{title:'0px',footer:'0px',history:'0px',sash:'rgba(0, 0, 0, 0)'},'resting shell has no drawn pane dividers');
+ const shell=await run('(()=>{const style=s=>getComputedStyle(document.querySelector(s));const probe=document.createElement("span");probe.style.color="var(--deck-line-soft)";document.body.append(probe);const line=getComputedStyle(probe).color;probe.remove();return {title:style(".titlebar").borderBottomWidth,footer:style(".section-footer").borderTopWidth,history:style(".history-panel").borderRightWidth,subtleSash:style(".workbench-sash").backgroundColor===line};})()');
+ assert.deepEqual(shell,{title:'0px',footer:'0px',history:'0px',subtleSash:true},'the resting split uses the shared subtle divider and the surrounding shell has no extra borders');
  emit({...summary,status:'done',summary_revision:3,text:${JSON.stringify("**Browser connection checked**\n\nI’ll open a fresh browser page in this chat.")}});
  emit({type:'tool:activity',event:'tool:start',tool:'ipython',call_id:'fixture-live-cell',status:'running',args_preview:JSON.stringify({code:"page = browser.navigate('https://example.com')"})});
  await wait('!!document.querySelector(".trace-entry.is-running .trace-progress")');
@@ -86,7 +85,8 @@ app.whenReady().then(async()=>{
  const motion=await run('(()=>{const node=document.querySelector(".trace-entry.is-running .trace-progress i"),animation=node.getAnimations()[0],playing=animation.playState;animation.pause();animation.currentTime=0;const low=getComputedStyle(node).transform;animation.currentTime=500;const high=getComputedStyle(node).transform;animation.play();return {playing,low,high};})()');
  assert.equal(motion.playing,'running');assert.notEqual(motion.low,motion.high,'the live animation changes the pulse in an occluded native window');
  await run('document.documentElement.dataset.motion="reduced"');
- assert.equal(await run('getComputedStyle(document.querySelector(".trace-entry.is-running .trace-progress i")).animationName'),'none');
+ const reduced = await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{const pulse=document.querySelector(".trace-entry.is-running .trace-progress i");resolve(!!pulse && pulse.getAnimations().every(animation=>!animation.pending && animation.playState!=="running"))})))');
+ assert.equal(reduced,true,'reduced motion stops the live pulse within two painted frames');
  await run('document.documentElement.dataset.motion="system"');
  emit({type:'tool:activity',event:'tool:result',tool:'ipython',call_id:'fixture-live-cell',status:'ok',text:'Page ready',duration_ms:350});
  await wait('!document.querySelector(".trace-entry.is-running") && !!document.querySelector(".execution-trace__waiting")');
@@ -205,8 +205,9 @@ app.whenReady().then(async()=>{
  await capture('recorded-tool-results.png');
  win.setSize(1440,420);await pause(150);
  await run('document.querySelector(".history-item__menu").click()');
- await wait('!!document.querySelector("#runtime-session-menu")');
- assert.equal(await run('(()=>{const r=document.querySelector("#runtime-session-menu").getBoundingClientRect();return r.top>=8&&r.bottom<=innerHeight-8&&r.left>=8&&r.right<=innerWidth-8;})()'),true,'full session menu fits near the bottom of a short native window');
+ await wait('(()=>{const menu=document.querySelector("#runtime-session-menu");return menu && menu.getAnimations().every(animation=>!animation.pending && animation.playState!=="running")})()');
+ const bounds=await run('(()=>{const r=document.querySelector("#runtime-session-menu").getBoundingClientRect();return {top:r.top,bottom:innerHeight-r.bottom,left:r.left,right:innerWidth-r.right};})()');
+ assert.ok(Object.values(bounds).every(gap=>gap>=8),'settled session menu gutters: '+JSON.stringify(bounds));
  await capture('history-menu-bounds.png');
  fs.writeFileSync(${JSON.stringify(path.join(out,"native-checks.json"))},JSON.stringify({anonymousMain:true,thoughtsVisible:true,codeStyle,compactFits:true,correlatedWait:true,replyReceipt:true,disclosuresRetained:true,keyboardToggle:true,peerRowWidths:widths,thinkingOffProgress:expected},null,2));
  console.log('Native chat traces passed streaming, peer wait and reply, saved disclosure choices, keyboard toggles, compact layout and reduced motion.');

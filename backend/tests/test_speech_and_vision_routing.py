@@ -4,14 +4,13 @@ import time
 
 import pytest
 
-import server
 from speech import local_stt as voice
 from speech import local_tts as tts
 from speech import xai as xai_speech
 
 
 @pytest.mark.asyncio
-async def test_cloud_stt_never_starts_local_whisper():
+async def test_cloud_stt_never_starts_local_whisper(server):
     cloud = AsyncMock(return_value="cloud transcript")
     local_start = AsyncMock()
     local_transcribe = AsyncMock(return_value="local transcript")
@@ -29,7 +28,7 @@ async def test_cloud_stt_never_starts_local_whisper():
 
 
 @pytest.mark.asyncio
-async def test_cloud_stt_uses_cloud_language_when_mic_omits_language():
+async def test_cloud_stt_uses_cloud_language_when_mic_omits_language(server):
     cloud = AsyncMock(return_value="cloud transcript")
     with patch.object(server.APP.require_runtime().voice, "config", return_value={
                 "stt_provider": "xai", "stt": {"xai": {"language": "en"}}}), \
@@ -42,7 +41,7 @@ async def test_cloud_stt_uses_cloud_language_when_mic_omits_language():
 
 
 @pytest.mark.asyncio
-async def test_cloud_stt_drops_auto_cloud_language_for_format_safety():
+async def test_cloud_stt_drops_auto_cloud_language_for_format_safety(server):
     cloud = AsyncMock(return_value="cloud transcript")
     with patch.object(server.APP.require_runtime().voice, "config", return_value={
                 "stt_provider": "xai", "stt": {"xai": {"language": "auto"}}}), \
@@ -56,7 +55,7 @@ async def test_cloud_stt_drops_auto_cloud_language_for_format_safety():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("requested", "effective"), [(None, "es"), ("en", "en"), ("auto", None)])
-async def test_local_stt_never_calls_cloud_adapter_and_uses_effective_language(requested, effective):
+async def test_local_stt_never_calls_cloud_adapter_and_uses_effective_language(server, requested, effective):
     cloud = AsyncMock(return_value="cloud transcript")
     local_start = AsyncMock()
     local_transcribe = AsyncMock(return_value="local transcript")
@@ -75,7 +74,7 @@ async def test_local_stt_never_calls_cloud_adapter_and_uses_effective_language(r
 
 
 @pytest.mark.asyncio
-async def test_tts_route_is_an_exclusive_data_boundary():
+async def test_tts_route_is_an_exclusive_data_boundary(server):
     cloud = AsyncMock(return_value=b"cloud wav")
     local = AsyncMock(return_value=b"local wav")
     with patch.object(server.APP.require_runtime().voice, "config", return_value={

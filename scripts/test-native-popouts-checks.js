@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-module.exports = async function testNativePopouts({client, CdpClient, getJson, waitFor, websocketFrames, rendererErrors, root, getOutput}) {
-  const childClients = [];
+module.exports = async function testNativePopouts({client, browser, waitFor, websocketFrames, rendererErrors, root}) {
+  const panelEvidence = require('./native-test-artifacts')('panels');
+  const panelUrl = id => 'variant1://app/frontend/main-deck/popout.html?surface=' + encodeURIComponent(id);
   const pageFixture = http.createServer((_request, response) => {
     response.writeHead(200, {'Content-Type': 'text/html'});
     response.end('<!doctype html><title>Native transfer fixture</title><p>Retained browser document</p>');
@@ -14,22 +15,11 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
   const fixtureUrl = `http://127.0.0.1:${pageFixture.address().port}/`;
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function childFor(id) {
-    const deadline = Date.now() + 15000;
-    while (Date.now() < deadline) {
-      const target = (await getJson('/json/list')).find(item => {
-        try { const url = new URL(item.url); return url.pathname.endsWith('/popout.html') && url.searchParams.get('surface') === id; } catch { return false; }
-      });
-      if (target?.webSocketDebuggerUrl) {
-        const child = new CdpClient(target.webSocketDebuggerUrl);
-        await child.open(); childClients.push(child);
-        child.on('Runtime.exceptionThrown', params => rendererErrors.push(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text));
-        await child.call('Runtime.enable');
-        await waitFor(child, `document.querySelector('.native-window-chrome')`, `${id} native content`);
-        return child;
-      }
-      await pause(60);
-    }
-    throw new Error(`Native window ${id} did not open: ${await client.evaluate("document.body.innerText.slice(-1800)")}\n${getOutput().split('\n').filter(line => /native-window|SecurityError|ERR_|popout/.test(line)).slice(-20).join('\n')}`);
+    const child = await browser.page(panelUrl(id));
+    child.on('Runtime.exceptionThrown', params => rendererErrors.push(params.exceptionDetails?.exception?.description || params.exceptionDetails?.text));
+    await child.call('Runtime.enable');
+    await waitFor(child, `document.querySelector('.native-window-chrome')`, `${id} native content`);
+    return child;
   }
   async function click(child, label) {
     await child.evaluate(`(() => { const button = document.querySelector('[aria-label=' + ${JSON.stringify(JSON.stringify(label))} + ']'); if (!button) throw new Error('Missing ${label}'); button.click(); return true; })()`);
@@ -62,7 +52,7 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
     assert.equal(await overview.evaluate(`typeof window.variant1Deck`), 'undefined', 'child does not receive the privileged Deck bridge');
     assert.equal(await overview.evaluate(`document.querySelectorAll('script').length`), 0, 'child cannot bootstrap another backend socket');
     await click(client, 'Overview');
-    assert.equal((await getJson('/json/list')).filter(item => item.url.includes('surface=utility%3Aoverview')).length, 1);
+    assert.equal((await browser.pages(panelUrl('utility:overview'))).length, 1);
     await click(overview, 'Keep window on top');
     await waitFor(overview, `document.querySelector('[aria-label="Keep window on top"]').getAttribute('aria-pressed') === 'true'`, 'native pin state');
     const readPin = () => client.evaluate(`window.variant1Deck.controlNativeWindow('utility:overview', 'bounds')`);
@@ -76,7 +66,7 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
     await overview.evaluate(`window.moveTo(${owner.right - 70}, ${owner.top + 30}); true`);
     await waitFor(overview, `screenX + outerWidth > ${owner.right} || screenX < ${owner.left}`, 'window outside the Deck bounds');
     const shot = await overview.call('Page.captureScreenshot', {format: 'png'});
-    fs.writeFileSync(path.join(require('./native-test-artifacts')(root,'artifacts','panels'), 'native-overview-popout.png'), Buffer.from(shot.data, 'base64'));
+    fs.writeFileSync(path.join(panelEvidence, 'native-overview-popout.png'), Buffer.from(shot.data, 'base64'));
     await overview.evaluate(`[...document.querySelectorAll('.utility-tabs button')].find(button => button.textContent === 'Cloud').click(); true`);
     await waitFor(overview, `document.querySelector('.utility-tabs [aria-pressed="true"]')?.textContent === 'Cloud'`, 'detached tab selection');
     const before = websocketFrames.filter(frame => frame.includes('>') && frame.includes('hardware:telemetry')).length;
@@ -98,7 +88,7 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
     await automations.evaluate(`document.querySelector('.automation-builder').dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); true`);
     await waitFor(automations, `document.querySelector('.automation-builder [role="alert"]')?.textContent.includes('Add both')`, 'visible validation in detached form');
     const automationShot = await automations.call('Page.captureScreenshot', {format: 'png'});
-    fs.writeFileSync(path.join(require('./native-test-artifacts')(root,'artifacts','panels'), 'frontend-maintainability-automation.png'), Buffer.from(automationShot.data, 'base64'));
+    fs.writeFileSync(path.join(panelEvidence, 'frontend-maintainability-automation.png'), Buffer.from(automationShot.data, 'base64'));
     await dock(automations, 'Dock Automations panel', `document.querySelector('dialog[open] .automation-builder [role="alert"]')`);
     await waitFor(client, `document.visibilityState === 'visible'`, 'Dock restores the minimized main window');
     await click(client, 'Close automations');
@@ -276,14 +266,7 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
     console.log('native compact layout: docked Chats drawer opens, closes, and returns to the wide layout');
 
     await click(client, 'Log monitor');
-    let monitorTarget;
-    for (let i = 0; i < 100 && !monitorTarget; i++) {
-      monitorTarget = (await getJson('/json/list')).find(item => item.url.endsWith('/frontend/monitor.html'));
-      if (!monitorTarget) await pause(50);
-    }
-    assert.ok(monitorTarget, 'Log monitor must open as its own native window');
-    const monitor = new CdpClient(monitorTarget.webSocketDebuggerUrl);
-    childClients.push(monitor); await monitor.open();
+    const monitor = await browser.page('variant1://app/frontend/monitor.html');
     await waitFor(monitor, `document.readyState === 'complete' && document.querySelector('#mon-pin') && typeof window.variant1Monitor?.controlWindow === 'function'`, 'initialized monitor window controls');
     await click(monitor, 'Keep Log monitor on top');
     await waitFor(monitor, `document.querySelector('#mon-pin').getAttribute('aria-pressed') === 'false'`, 'monitor unpin');
@@ -291,7 +274,6 @@ module.exports = async function testNativePopouts({client, CdpClient, getJson, w
     assert.equal(await monitor.evaluate(`typeof window.variant1Monitor.getLogHistory`), 'function');
     console.log('native Log monitor: independent window, pin, maximize, and existing log bridge passed');
   } finally {
-    for (const child of childClients) child.close();
     pageFixture.closeAllConnections();
     await new Promise(resolve => pageFixture.close(resolve));
   }

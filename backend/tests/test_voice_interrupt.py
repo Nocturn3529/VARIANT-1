@@ -19,6 +19,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+
+from tests.support.websocket import receive_until
 from host_runtime_testkit import patch_host_runtime
 
 pytest.importorskip("httpx")  # TestClient needs httpx; skip cleanly if absent.
@@ -26,18 +28,17 @@ pytest.importorskip("httpx")  # TestClient needs httpx; skip cleanly if absent.
 from fastapi.testclient import TestClient
 
 import chat_pipeline
-import server
 from speech import local_stt as voice
 from speech import local_tts as tts
 import ws_dispatch
 from chat_session import ConnectionSession
 
 
-async def _transcribe_task(*args, **kwargs):
+async def _transcribe_task(server, *args, **kwargs):
     return await server.APP.require_runtime().voice.transcribe_task(*args, **kwargs)
 
 
-async def _finish_chat_turn(websocket, session, text, mood, reply, **kwargs):
+async def _finish_chat_turn(server, websocket, session, text, mood, reply, **kwargs):
     return await chat_pipeline.finish_chat_turn(
         server.APP.chat_ports(), websocket, session, text, mood, reply, **kwargs)
 
@@ -51,7 +52,7 @@ class FakeWebSocket:
 
 
 @pytest.fixture
-def session():
+def session(server):
     value = ConnectionSession()
     value.active.turn_session_id = server.APP.require_runtime().sessions.get_active()
     return value
@@ -63,7 +64,7 @@ def fake_ws():
 
 
 @pytest.fixture(autouse=True)
-def stub_whisper_startup():
+def stub_whisper_startup(server):
     """Interrupt tests exercise task/WS behavior, never a real model sidecar.
 
     Patching only ``transcribe`` still lets ``_transcribe_task`` call the real
@@ -96,15 +97,6 @@ def _audio_payload() -> str:
     return base64.b64encode(b"wav").decode("ascii")
 
 
-def _drain_until(ws, mtype, limit=40, *, forbidden=()):
-    for _ in range(limit):
-        m = ws.receive_json()
-        assert m.get("type") not in forbidden, f"unexpected {m.get('type')!r} message: {m!r}"
-        if m.get("type") == mtype:
-            return m
-    raise AssertionError(f"did not receive a {mtype!r} message")
-
-
 def _speak_broadcasts(bc) -> list:
     """speak messages captured by a patched HUB.broadcast AsyncMock."""
     return [c.args[0] for c in bc.await_args_list
@@ -116,7 +108,7 @@ def _speak_broadcasts(bc) -> list:
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_tts_skipped_entirely_when_already_interrupted(fake_ws, session):
+async def test_tts_skipped_entirely_when_already_interrupted(server, fake_ws, session):
     """If the session was interrupted before synthesis would even start (a
     newer message already arrived), never call tts.synthesize at all."""
     session.request_interrupt()
@@ -128,7 +120,7 @@ async def test_tts_skipped_entirely_when_already_interrupted(fake_ws, session):
         patch.object(tts, "synthesize", new=synth),
         patch.object(server.APP.hub, "broadcast", new=AsyncMock()) as bc,
     ):
-        await _finish_chat_turn(fake_ws, session, "hello", "neutral", "hi there")
+        await _finish_chat_turn(server, fake_ws, session, "hello", "neutral", "hi there")
 
     synth.assert_not_awaited()
     assert not _speak_broadcasts(bc)
@@ -137,7 +129,7 @@ async def test_tts_skipped_entirely_when_already_interrupted(fake_ws, session):
 
 
 @pytest.mark.asyncio
-async def test_tts_dropped_when_superseded_mid_synthesis(fake_ws, session):
+async def test_tts_dropped_when_superseded_mid_synthesis(server, fake_ws, session):
     """The common real race: synthesis was already running when a newer
     message arrived (session.interrupt flips True during the await). The
     finished audio must be discarded, not sent."""
@@ -160,13 +152,13 @@ async def test_tts_dropped_when_superseded_mid_synthesis(fake_ws, session):
         patch.object(tts, "synthesize", new=slow_synthesize),
         patch.object(server.APP.hub, "broadcast", new=AsyncMock()) as bc,
     ):
-        await _finish_chat_turn(fake_ws, session, "hello", "neutral", "hi there")
+        await _finish_chat_turn(server, fake_ws, session, "hello", "neutral", "hi there")
 
     assert not _speak_broadcasts(bc),         "stale audio synthesized after being superseded must not be sent"
 
 
 @pytest.mark.asyncio
-async def test_tts_sent_normally_when_not_interrupted(fake_ws, session):
+async def test_tts_sent_normally_when_not_interrupted(server, fake_ws, session):
     """Sanity check: the happy path is unaffected -- speech still plays when
     nothing interrupted the turn."""
     with (
@@ -192,7 +184,7 @@ async def test_tts_sent_normally_when_not_interrupted(fake_ws, session):
         patch.object(tts, "synthesize", new=AsyncMock(return_value=b"audio")),
         patch.object(server.APP.hub, "broadcast", new=AsyncMock()) as bc,
     ):
-        await _finish_chat_turn(fake_ws, session, "hello", "neutral", "hi there")
+        await _finish_chat_turn(server, fake_ws, session, "hello", "neutral", "hi there")
 
     # Speech is BROADCAST (the avatar overlay voices Deck-initiated turns too);
     # the initiating socket no longer gets a direct copy.
@@ -236,7 +228,7 @@ async def test_transcription_terminal_retains_the_newest_ids_in_order(fake_ws, s
 
 
 @pytest.mark.asyncio
-async def test_transcribe_task_cancellation_sends_terminal_transcript(fake_ws, session):
+async def test_transcribe_task_cancellation_sends_terminal_transcript(server, fake_ws, session):
     """Cancellation must release the renderer's transcribing phase."""
     started = asyncio.Event()
 
@@ -246,7 +238,7 @@ async def test_transcribe_task_cancellation_sends_terminal_transcript(fake_ws, s
         return "should never get here"
 
     with patch.object(server.APP.voice, "transcribe", new=slow_transcribe):
-        task = asyncio.create_task(_transcribe_task(fake_ws, session, b"wav", None))
+        task = asyncio.create_task(_transcribe_task(server, fake_ws, session, b"wav", None))
         session.transcribe_task = task
         await asyncio.wait_for(started.wait(), timeout=2)
         task.cancel()
@@ -259,9 +251,9 @@ async def test_transcribe_task_cancellation_sends_terminal_transcript(fake_ws, s
 
 
 @pytest.mark.asyncio
-async def test_transcribe_task_delivers_transcript_when_not_cancelled(fake_ws, session):
+async def test_transcribe_task_delivers_transcript_when_not_cancelled(server, fake_ws, session):
     with patch.object(server.APP.voice, "transcribe", new=AsyncMock(return_value="hello there")):
-        task = asyncio.create_task(_transcribe_task(fake_ws, session, b"wav", None))
+        task = asyncio.create_task(_transcribe_task(server, fake_ws, session, b"wav", None))
         session.transcribe_task = task
         await task
 
@@ -271,12 +263,12 @@ async def test_transcribe_task_delivers_transcript_when_not_cancelled(fake_ws, s
 
 
 @pytest.mark.asyncio
-async def test_transcribe_task_voice_unavailable_reports_error_not_crash(fake_ws, session):
+async def test_transcribe_task_voice_unavailable_reports_error_not_crash(server, fake_ws, session):
     async def unavailable(wav, language=None):
         raise voice.VoiceUnavailable("no whisper binary")
 
     with patch.object(server.APP.voice, "transcribe", new=unavailable):
-        task = asyncio.create_task(_transcribe_task(fake_ws, session, b"wav", None))
+        task = asyncio.create_task(_transcribe_task(server, fake_ws, session, b"wav", None))
         session.transcribe_task = task
         await task
 
@@ -287,7 +279,7 @@ async def test_transcribe_task_voice_unavailable_reports_error_not_crash(fake_ws
 
 
 @pytest.mark.asyncio
-async def test_ws_cancel_hard_cancels_active_chat_and_completes_ui(fake_ws, session):
+async def test_ws_cancel_hard_cancels_active_chat_and_completes_ui(server, fake_ws, session):
     started = asyncio.Event()
     cancelled = asyncio.Event()
 
@@ -319,7 +311,7 @@ async def test_ws_cancel_hard_cancels_active_chat_and_completes_ui(fake_ws, sess
 # WS-level STT interrupt
 # ---------------------------------------------------------------------------
 
-def test_ws_cancel_drops_in_flight_transcription():
+def test_ws_cancel_drops_in_flight_transcription(server):
     started = threading.Event()
     cancelled = threading.Event()
 
@@ -336,21 +328,21 @@ def test_ws_cancel_drops_in_flight_transcription():
     with patch.object(server.APP.voice, "transcribe", new=slow_transcribe):
         with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
             ws.send_json({"type": "chat:sessions"})
-            _drain_until(ws, "chat:sessions")
+            receive_until(ws, "chat:sessions")
             ws.send_json({"type": "voice:transcribe", "audio": _audio_payload()})
             assert started.wait(2), "transcription task did not start"
 
             ws.send_json({"type": "cancel"})
-            terminal = _drain_until(ws, "transcript")
+            terminal = receive_until(ws, "transcript")
             assert terminal["cancelled"] is True
-            _drain_until(ws, "cancelling")
+            receive_until(ws, "cancelling")
             assert cancelled.wait(2), "transcription task was not cancelled"
 
             ws.send_json({"type": "ping"})
-            _drain_until(ws, "pong", forbidden=("transcript",))
+            receive_until(ws, "pong", forbidden=("transcript",))
 
 
-def test_ws_new_transcription_supersedes_in_flight_transcription():
+def test_ws_new_transcription_supersedes_in_flight_transcription(server):
     first_started = threading.Event()
     first_cancelled = threading.Event()
 
@@ -369,7 +361,7 @@ def test_ws_new_transcription_supersedes_in_flight_transcription():
     with patch.object(server.APP.voice, "transcribe", new=transcribe):
         with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
             ws.send_json({"type": "chat:sessions"})
-            _drain_until(ws, "chat:sessions")
+            receive_until(ws, "chat:sessions")
             first_audio = base64.b64encode(b"first").decode("ascii")
             second_audio = base64.b64encode(b"second").decode("ascii")
 
@@ -377,19 +369,19 @@ def test_ws_new_transcription_supersedes_in_flight_transcription():
             assert first_started.wait(2), "first transcription task did not start"
             ws.send_json({"type": "voice:transcribe", "audio": second_audio})
 
-            superseded = _drain_until(ws, "transcript")
+            superseded = receive_until(ws, "transcript")
             assert superseded["cancelled"] is True
-            transcript = _drain_until(ws, "transcript")
+            transcript = receive_until(ws, "transcript")
             assert transcript["type"] == "transcript"
             assert transcript["text"] == "second transcript"
             assert transcript.get("cancelled") is not True
             assert first_cancelled.wait(2), "first transcription task was not cancelled"
 
             ws.send_json({"type": "ping"})
-            _drain_until(ws, "pong", forbidden=("transcript",))
+            receive_until(ws, "pong", forbidden=("transcript",))
 
 
-def test_ws_chat_drops_in_flight_transcription():
+def test_ws_chat_drops_in_flight_transcription(server):
     started = threading.Event()
     cancelled = threading.Event()
 
@@ -412,21 +404,21 @@ def test_ws_chat_drops_in_flight_transcription():
     ):
         with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
             ws.send_json({"type": "chat:sessions"})
-            _drain_until(ws, "chat:sessions")
+            receive_until(ws, "chat:sessions")
             ws.send_json({"type": "voice:transcribe", "audio": _audio_payload()})
             assert started.wait(2), "transcription task did not start"
 
             ws.send_json({"type": "chat", "text": "typed instead"})
             assert cancelled.wait(2), "transcription task was not cancelled"
-            terminal = _drain_until(ws, "transcript")
+            terminal = receive_until(ws, "transcript")
             assert terminal["cancelled"] is True
-            _drain_until(ws, "done")
+            receive_until(ws, "done")
 
             ws.send_json({"type": "ping"})
-            _drain_until(ws, "pong", forbidden=("transcript",))
+            receive_until(ws, "pong", forbidden=("transcript",))
 
 
-def test_tts_preview_does_not_block_socket_and_can_be_cancelled():
+def test_tts_preview_does_not_block_socket_and_can_be_cancelled(server):
     started = threading.Event()
 
     async def slow_synthesis(*_args, **_kwargs):
@@ -449,17 +441,17 @@ def test_tts_preview_does_not_block_socket_and_can_be_cancelled():
             })
             assert started.wait(2), "preview synthesis did not start"
             ws.send_json({"type": "ping"})
-            _drain_until(ws, "pong", forbidden=("tts:preview",))
+            receive_until(ws, "pong", forbidden=("tts:preview",))
             ws.send_json({
                 "type": "tts:preview:cancel",
                 "request_id": "preview-slow",
             })
-            cancelled = _drain_until(ws, "tts:preview")
+            cancelled = receive_until(ws, "tts:preview")
             assert cancelled["request_id"] == "preview-slow"
             assert cancelled["cancelled"] is True
 
 
-def test_stt_request_for_another_chat_is_rejected_without_inference():
+def test_stt_request_for_another_chat_is_rejected_without_inference(server):
     client = TestClient(server.app)
     transcribe = AsyncMock(return_value="must not run")
     with patch.object(server.APP.voice, "transcribe", new=transcribe):
@@ -470,7 +462,7 @@ def test_stt_request_for_another_chat_is_rejected_without_inference():
                 "session_id": "chat:another",
                 "audio": _audio_payload(),
             })
-            terminal = _drain_until(ws, "transcript")
+            terminal = receive_until(ws, "transcript")
             assert terminal["request_id"] == "wrong-chat-stt"
             assert terminal["session_id"] == "chat:another"
             assert "chat changed" in terminal["error"]

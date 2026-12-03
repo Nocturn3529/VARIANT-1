@@ -6,6 +6,8 @@ import sys
 import httpx
 import pytest
 
+from tests.support.websocket import receive_until
+
 from chat_finalize import persist_unfinalized_turn
 from chat_session import ConnectionSession, detached_message_error, turn_chat_id
 from desktop_fabric.models import DesktopScopeMismatch, DesktopStaleReference, DesktopUnavailable
@@ -134,10 +136,9 @@ async def test_invalid_local_model_switch_leaves_current_runtime_running(tmp_pat
     ("POST", "/v1/chat/completions", "chat_completions"),
     ("POST", "/v1/tokenize", "tokenize"), ("POST", "/tokenize", "tokenize"),
 ])
-def test_gateway_routes_require_bearer_before_touching_inference(monkeypatch, method, path, upstream):
+def test_gateway_routes_require_bearer_before_touching_inference(server, monkeypatch, method, path, upstream):
     from fastapi.testclient import TestClient
     from fastapi.responses import JSONResponse
-    import server
     call = AsyncMock(return_value=JSONResponse({"ok": True}))
     monkeypatch.setattr(server.openai_gateway, upstream, call)
     client = TestClient(server.app, client=("127.0.0.1", 50000))
@@ -180,22 +181,16 @@ async def test_model_manager_does_not_restart_for_invalid_candidate():
     assert router.selected == []
 
 
-def test_detached_lifecycle_id_is_rejected_through_real_socket():
+def test_detached_lifecycle_id_is_rejected_through_real_socket(server):
     from fastapi.testclient import TestClient
-    import server
     sessions = server.APP.require_runtime().sessions
     owner = sessions.create_session()
     other = sessions.create_session()
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}&view_role=detached_chat&view_chat_id={owner}") as ws:
         ws.send_json({"type": "chat:session:delete", "id": other})
-        for _ in range(10):
-            event = ws.receive_json()
-            if event.get("type") == "error":
-                assert event["error"] == "detached_chat_owner_mismatch"
-                break
-        else:
-            raise AssertionError("missing pinned-chat rejection")
+        event = receive_until(ws, "error", limit=10)
+        assert event["error"] == "detached_chat_owner_mismatch"
     assert sessions.has_session(owner) and sessions.has_session(other)
 
 

@@ -1,12 +1,11 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');
-const root=path.resolve(__dirname,'..'),output=require('./native-test-artifacts')(root,'artifacts/composer-2026-09-06','composer');
+const root=path.resolve(__dirname,'..'),output=process.versions.electron ? process.env.VARIANT1_FIXTURE_EVIDENCE : require('./native-test-artifacts')('composer');
 async function launch(){
   const {spawn}=require('node:child_process'),temporary=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-composer-'));
   fs.mkdirSync(output,{recursive:true});
-  await require('esbuild').build({entryPoints:[path.join(__dirname,'test-composer-native-entry.tsx')],bundle:true,format:'esm',platform:'browser',jsx:'automatic',outfile:path.join(temporary,'renderer.js'),logLevel:'silent'});
-  fs.writeFileSync(path.join(temporary,'index.html'),'<!doctype html><html><head><link rel="stylesheet" href="variant1://app/frontend/main-deck/dist/platform.css"></head><body><div id="variant1-react-root"></div><script type="module" src="renderer.js"></script></body></html>');
-  const child=spawn(require('electron'),[__filename,...process.argv.slice(2)],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,VARIANT1_COMPOSER_TEST_DIR:temporary}});
+  await require('./native-browser-fixture')(temporary,'test-composer-native-entry.tsx');
+  const child=spawn(require('electron'),[__filename,...process.argv.slice(2)],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,VARIANT1_COMPOSER_TEST_DIR:temporary, VARIANT1_FIXTURE_EVIDENCE:output}});
   let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{log+=chunk;process.stdout.write(chunk)});
   const timer=setTimeout(()=>child.kill(),60000);
   try{
@@ -23,7 +22,7 @@ async function native(){
   let win,passed=false;const checks=[],errors=[];
   const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   try{
-    await app.whenReady();boot.registerVariant1Protocol(protocol,root);
+    await app.whenReady();boot.registerVariant1Protocol(protocol,temporary);
     win=new BrowserWindow({show:false,width:1440,height:900,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
     win.webContents.on('console-message',event=>{if(event.level==='error')errors.push(event.message)});
     win.webContents.on('render-process-gone',(_,details)=>errors.push(JSON.stringify(details)));
@@ -38,7 +37,7 @@ async function native(){
       fs.writeFileSync(path.join(output,name+'.png'),(await win.webContents.capturePage(rect)).toPNG());
     };
     const within=`(()=>{const c=document.querySelector('#composer').getBoundingClientRect();return ['#attach-button','#composer-voice','#model-button','.composer-mutation-control','.composer__send-group'].every(selector=>{const e=document.querySelector(selector),r=e.getBoundingClientRect();return r.width>0&&r.left>=c.left&&r.right<=c.right+1&&r.bottom<=c.bottom+1})})()`;
-    await win.loadFile(path.join(temporary,'index.html'));win.show();win.focus();await until(`!!document.querySelector('#model-button')&&document.hasFocus()`,'mounted and focused');await delay(150);
+    await win.loadURL('variant1://app/frontend/main-deck/index.html');win.show();win.focus();await until(`!!document.querySelector('#model-button')&&document.hasFocus()`,'mounted and focused');await delay(150);
     await check(within,'all existing controls fit the wide composer');await capture('composer-wide');await capture('composer-detail',true);
     await check(`!document.querySelector('.composer__footer,.composer-hint,.composer-disclaimer')&&!document.querySelector('#composer-input').hasAttribute('aria-describedby')`,'marked helper text and disclaimer are removed without a dangling description');
     await check(`!!document.querySelector('.composer__send-group #context-meter-button')`,'context meter is in the toolbar beside Send');

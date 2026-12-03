@@ -3,13 +3,10 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..');
-const out=require('./native-test-artifacts')(root,'artifacts/embedded-element-identity-2026-09-07/native','element-refs');
+const out=require('./native-test-artifacts')('element-refs');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-element-refs-'));
 (async()=>{
-  const deck=path.join(temp,'frontend/main-deck');fs.mkdirSync(deck,{recursive:true});
-  await require('esbuild').build({entryPoints:[path.join(__dirname,'test-browser-host-native-entry.tsx')],bundle:true,jsx:'automatic',platform:'browser',format:'esm',outfile:path.join(deck,'renderer.js'),logLevel:'silent'});
-  fs.copyFileSync(path.join(root,'frontend/main-deck/dist/platform.css'),path.join(deck,'fixture.css'));
-  fs.writeFileSync(path.join(deck,'index.html'),fs.readFileSync(path.join(root,'frontend/main-deck/index.html'),'utf8').replace('./dist/platform.js','./renderer.js').replace('./dist/platform.css','./fixture.css'));
+  await require('./native-browser-fixture')(temp);
   fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{getWorkbenchRoot:async()=>({ok:false})});`);
   const html=`<!doctype html><title>Element identity fixture</title><button id="first">First</button><button id="retained">Retained</button><a id="download" href="/fixture.zip">Download fixture</a>
     <script>window.actions=[];document.addEventListener('click',e=>actions.push({target:e.target.id,type:e.type}));</script>`;

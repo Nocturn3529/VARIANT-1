@@ -9,6 +9,7 @@ const controlsPage = `<!doctype html><title>Browser controls</title>
 <div tabindex="0" role="combobox" aria-label="Custom choice">Custom choice</div>
 <aside id="delayed" hidden>Wait target</aside><script>
 window.changes=0;document.querySelector('select').onchange=()=>window.changes++;
+document.addEventListener('mousemove', event => { window.lastPointer = {x:event.clientX,y:event.clientY,target:event.target.id}; });
 </script>`;
 
 async function checkBrowserControls({command, evaluate, base}) {
@@ -31,15 +32,27 @@ async function checkBrowserControls({command, evaluate, base}) {
   await selectChat(owner);
   await ok('new_page', {url:base+'/controls'});
   assert.equal((await ok('activate_page',{visible:true})).shown,true);
+  const displayScale = await evaluate('window.devicePixelRatio');
   for (const zoom of [1.5,1]) {
     const zoomed=await evaluate('window.variant1Deck.workbenchBrowser('+JSON.stringify({action:'call',tabId:tab,method:'setZoomFactor',args:[zoom]})+')');
     assert.equal(zoomed.ok,true);
+    const scale = displayScale * zoom;
+    const applied = await js('new Promise(resolve=>{let frame,frames=0;const timer=setTimeout(()=>{cancelAnimationFrame(frame);resolve(false)},2500);function paint(){frames=Math.abs(devicePixelRatio-'+scale+')<.02?frames+1:0;if(frames>=2){clearTimeout(timer);resolve(true)}else frame=requestAnimationFrame(paint)}frame=requestAnimationFrame(paint)})');
+    assert.equal(applied, true, 'the fixture guest must paint at the requested zoom before sending native pointer input');
     const elements=await read(), reveal=elements.find(row=>row.name==='Reveal field');
     assert.ok(reveal.actions.includes('hover'));
     assert.ok(elements.find(row=>row.name==='Native choice').actions.includes('select'));
-    assert.ok(!elements.find(row=>row.name==='Custom choice').actions.includes('select'));
+    const custom = elements.find(row=>row.name==='Custom choice');
+    assert.ok(!custom.actions.includes('select'));
+    await ok('hover', {target:custom.ref});
+    await expectWait('#revealed','hidden');
     await ok('hover',{target:reveal.ref});
-    await expectWait('#revealed','visible');
+    const revealed = await wait('#revealed','visible');
+    if (!revealed.ok) {
+      const geometry = await js('({scale:devicePixelRatio,pointer:window.lastPointer,button:document.querySelector("#reveal").getBoundingClientRect().toJSON(),hovered:document.querySelector("#reveal").matches(":hover")})');
+      assert.fail(revealed.error + ' ' + JSON.stringify(geometry));
+    }
+    assert.deepEqual(revealed.value, {condition:'element',state:'visible'});
     assert.ok((await read()).some(row=>row.name==='Revealed field'));
     assert.equal(await js("document.activeElement.id==='reveal'"),false,'hover does not focus the button');
   }

@@ -3,7 +3,7 @@ const fs=require('node:fs'), os=require('node:os'), path=require('node:path'), a
 const {spawnSync}=require('node:child_process');
 const root=path.resolve(__dirname,'..');
 const temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant-retained-browser-'));
-const output=path.join(root,'artifacts','retained-browser-20260914');
+const output=require('./native-test-artifacts')('retained-browser');
 fs.mkdirSync(output,{recursive:true});
 const code=`
 const {app,BrowserWindow}=require('electron');
@@ -79,8 +79,14 @@ app.whenReady().then(async()=>{
  finally {fs.writeFileSync(${JSON.stringify(path.join(output,'RESULT.json'))},JSON.stringify(result,null,2));console.log(JSON.stringify(result));manager?.dispose();for(const win of [deck,detached])if(win&&!win.isDestroyed())win.destroy();server?.close();app.exit(result.passed?0:1);}
 });
 `;
-fs.writeFileSync(path.join(temp,'main.cjs'),code);
-const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
-const run=spawnSync(require('electron'),[path.join(temp,'main.cjs')],{encoding:'utf8',timeout:45000,windowsHide:true,env});
-process.stdout.write(run.stdout||'');process.stderr.write(run.stderr||'');
-assert.equal(run.status,0,'retained browser native fixture failed');
+try {
+  fs.writeFileSync(path.join(temp,'main.cjs'),code);
+  const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;
+  const run=spawnSync(require('electron'),[path.join(temp,'main.cjs')],{encoding:'utf8',timeout:45000,windowsHide:true,env});
+  process.stdout.write(run.stdout||'');process.stderr.write(run.stderr||'');
+  assert.equal(run.status,0,'retained browser native fixture failed');
+} finally {
+  assert.equal(path.dirname(temp),path.resolve(os.tmpdir()));
+  assert.ok(path.basename(temp).startsWith('variant-retained-browser-'));
+  fs.rmSync(temp,{recursive:true,force:true,maxRetries:5,retryDelay:150});
+}
