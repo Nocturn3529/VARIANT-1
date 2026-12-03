@@ -130,6 +130,7 @@ function managerFor(portFile, overrides = {}) {
       restartMaxMs: 10000,
       shutdownRequestTimeoutMs: 50,
       shutdownGraceMs: 50,
+      forceKillTimeoutMs: 25,
       shutdownPollMs: 1,
       ...overrides.timings,
     },
@@ -284,11 +285,13 @@ async function testLiveBackendGetsHealthMissGraceBeforeTermination(tempDir) {
     version: VERSION,
     instance_id: instanceId,
   });
+  const killed = [];
   const result = managerFor(portFile, {
+    killed,
     timings: {unhealthyGraceMs: 5000},
     deps: {
       now: () => clock,
-      isProcessAlive: () => true,
+      isProcessAlive: pid => !killed.includes(pid),
     },
   });
 
@@ -328,7 +331,7 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
     child.pid = 45019;
     let checks = 0;
     const fixture = managerFor(portFile, {timings: {healthTimeoutMs: 12, unhealthyGraceMs: 12, healthRetryMs: 2}, deps: {
-      isProcessAlive: () => true,
+      isProcessAlive: pid => !fixture.killed.includes(pid),
       runFile: async (_command, args) => {
         assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(process.pid), '111', 'stale', portFile]);
         checks++;
@@ -507,7 +510,8 @@ async function testProbeFailureFallsBackToOs(tempDir) {
     assert.ok(await result.manager.getInfo(),'OS-confirmed live process retains bounded grace');
     assert.ok(result.logs.some(line=>line.includes('checking OS liveness')),'probe exception is observable');
     clock+=21;assert.equal(await result.manager.getInfo(),null);
-    assert.deepEqual(result.killed,[process.pid],'failed custom probe cannot block bounded unhealthy recovery');
+    assert.deepEqual(result.killed,[process.pid,process.pid]);
+    assert.equal(fs.existsSync(portFile),true,'a verified process surviving termination retains its ownership record');
   } finally {await result.manager.stopBackend();await closeServer(server);}
 }
 
@@ -797,6 +801,56 @@ async function testOverlayReceivesOnlyScopedActivityStatus(tempDir) {
       'the Main Deck bearer token must never cross the overlay IPC channel');
   } finally {
     await result.manager.stopBackend();
+    await closeServer(server);
+  }
+}
+
+async function testReplacementWaitsForAChildIgnoringTerm(tempDir) {
+  if (process.platform === 'win32') return;
+  const children = [];
+  const file = path.join(tempDir, 'retiring-backend.json');
+  let healthy = true;
+  let previousAliveAtSpawn = false;
+  const server = http.createServer((_request, response) => {
+    response.end(JSON.stringify({status: healthy ? 'ok' : 'starting', instance_id: 'child-' + children.length, version: VERSION}));
+  });
+  const port = await listen(server);
+  const {manager} = managerFor(file, {timings: {unhealthyGraceMs: 5, forceKillTimeoutMs: 40,
+    portFilePollMs: 5, restartBaseMs: 10, restartMaxMs: 10}, deps: {
+    killProcessTree: undefined,
+    createInstanceId: () => 'child-' + (children.length + 1),
+    spawnProcess: (_command, _args, options) => {
+      const previous = children.at(-1);
+      if (previous) {
+        try { process.kill(previous.pid, 0); previousAliveAtSpawn = true; } catch {}
+        healthy = true;
+      }
+      const script = "process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);";
+      const child = require('node:child_process').spawn(process.execPath, ['-e', script], options);
+      children.push(child);
+      child.stdout.once('data', () => writeRecord(file, {port, pid: child.pid, token:'local', version: VERSION,
+        instance_id: options.env.VARIANT1_BACKEND_INSTANCE_ID}));
+      return child;
+    },
+  }});
+  try {
+    await manager.startBackend();
+    healthy = false;
+    await manager.getInfo();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const recovery = manager.getInfo();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(children.length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(file)).pid, children[0].pid);
+    await recovery;
+    const deadline = Date.now() + 2000;
+    while (children.length < 2 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(children.length, 2);
+    assert.equal(previousAliveAtSpawn, false);
+    assert.equal(children[0].signalCode, 'SIGKILL');
+  } finally {
+    for (const child of children) if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+    await manager.stopBackend();
     await closeServer(server);
   }
 }
@@ -1262,6 +1316,7 @@ async function main() {
     await testPackagedEngineCleanupUsesOwnedRoots(tempDir);
     await testProfileSearchCleanup(tempDir);
     await testOverlayReceivesOnlyScopedActivityStatus(tempDir);
+    await testReplacementWaitsForAChildIgnoringTerm(tempDir);
     await testReadinessFailureSchedulesOnlyOneRestart(tempDir);
     await testReadinessRestartWaitsForTreeTermination(tempDir);
     await testSpawnIdentityDoesNotAssumeLauncherPid(tempDir);
