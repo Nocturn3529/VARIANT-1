@@ -735,6 +735,36 @@ async function testPackagedEngineCleanupUsesOwnedRoots(tempDir) {
   assert.equal(stdout.trim(), '2100000000');
 }
 
+async function testManagedMacEngineIdentity(tempDir) {
+  if (process.platform !== 'darwin') return;
+  const root = fs.realpathSync(tempDir), runtime = path.join(root, 'runtime', 'llamacpp');
+  fs.mkdirSync(runtime, {recursive:true});
+  const executable = path.join(runtime, 'llama-server');
+  const source = path.join(root, 'engine-fixture.c');
+  fs.writeFileSync(source, '#include <unistd.h>\nint main(void) { sleep(10); return 0; }\n');
+  await exec('/usr/bin/cc', [source, '-o', executable]);
+  const child = require('node:child_process').spawn(executable);
+  const stopped = new Promise(resolve => child.once('exit', (_code, signal) => resolve(signal)));
+  const backend = path.resolve(__dirname, '../backend');
+  const python = path.join(backend, '.venv/bin/python');
+  const identity = async pid => JSON.parse((await exec(python, [path.join(backend,'server.py'),'--engine-identity',String(pid)])).stdout);
+  try {
+    assert.equal((await identity(child.pid)).path, executable);
+    let reads = 0, signals = 0;
+    const runFile = async () => ({stdout: child.pid + ' ' + executable});
+    await sweepPosixEngines([runtime], {platform:'darwin',runFile,log(){},readMacIdentity:async pid => {
+      const value = await identity(pid);
+      return {...value,started: value.started + reads++};
+    }, signal: () => { signals++; }});
+    assert.equal(reads, 2);
+    assert.equal(signals, 0);
+    await sweepPosixEngines([runtime], {platform:'darwin',runFile,log(){},readMacIdentity:identity});
+    assert.equal(await stopped, 'SIGTERM');
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill();
+  }
+}
+
 async function testMacEngineSweepFiltersBeforeIdentity() {
   const roots = ['/Applications/VARIANT-1 App'];
   const engine = roots[0] + '/bin/llama-server';
@@ -1312,6 +1342,7 @@ async function main() {
     await testPosixEngineIgnoresArgvLookalikes();
     await testPosixEngineMultipleAndStalePids();
     await testDarwinEngineUsesLsofTextNotArgv();
+    await testManagedMacEngineIdentity(tempDir);
     await testMacEngineSweepFiltersBeforeIdentity();
     await testPackagedEngineCleanupUsesOwnedRoots(tempDir);
     await testProfileSearchCleanup(tempDir);

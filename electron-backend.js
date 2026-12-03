@@ -464,7 +464,7 @@ function createBackendManager(deps) {
     try {
       const dataRoot = getDataDir();
       if (dataRoot) {
-        roots.push(path.join(dataRoot, 'models', 'speech', 'whisper'));
+        roots.push(path.join(dataRoot, 'models', 'speech', 'whisper'), path.join(dataRoot, 'runtime', 'llamacpp'));
       }
     } catch (_) {}
     const uniqueRoots = [...new Set(
@@ -504,7 +504,13 @@ function createBackendManager(deps) {
       }
     } else {
       try {
-        await sweepPosixEngines(uniqueRoots, {platform: process.platform, runFile, timeout: timings.forceKillTimeoutMs, log});
+        const readMacIdentity = async pid => {
+          const {command, args} = resolveBackendCommand(['--engine-identity', String(pid)]);
+          const {stdout} = await runFile(command, args, {encoding:'utf8', timeout: timings.forceKillTimeoutMs});
+          return JSON.parse(stdout);
+        };
+        const physicalRoots = uniqueRoots.map(root => { try { return fs.realpathSync(root); } catch { return root; } });
+        await sweepPosixEngines(physicalRoots, {platform: process.platform, runFile, readMacIdentity, timeout: timings.forceKillTimeoutMs, log});
       } catch (error) {
         log('[backend] POSIX engine lookup failed: ' + String(error.code || error.message));
       }

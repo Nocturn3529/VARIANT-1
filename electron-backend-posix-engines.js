@@ -69,12 +69,22 @@ function parseLsofTextPath(output) {
   return unique.length === 1 ? unique[0] : '';
 }
 
-async function sweepPosixEngines(roots, {platform, runFile, timeout, log, signal = process.kill}) {
+async function sweepPosixEngines(roots, {platform, runFile, readMacIdentity, timeout, log, signal = process.kill}) {
   const {stdout} = await runFile('ps', ['-ax', '-o', 'pid=', '-o', 'comm='], {encoding: 'utf8', timeout});
   for (const line of stdout.split('\n')) {
     const row = line.trim().match(/^(\d+)\s+(.+)$/);
     if (!row || !POSIX_ENGINE_NAMES.includes(path.posix.basename(row[2]))) continue;
     const pid = Number(row[1]);
+    if (platform === 'darwin' && readMacIdentity) {
+      try {
+        const first = await readMacIdentity(pid);
+        if (!first || !Number.isFinite(first.started) || !POSIX_ENGINE_NAMES.includes(path.posix.basename(first.path))
+            || !isOwnedPosixEnginePath(first.path, roots)) continue;
+        const current = await readMacIdentity(pid);
+        if (current?.path === first.path && current.started === first.started) signal(pid, 'SIGTERM');
+      } catch (error) { log('[backend] Mac engine identity unavailable: ' + error.message); }
+      continue;
+    }
     const exe = await resolvePosixEngineExecutable(pid, '', POSIX_ENGINE_NAMES, {platform, runFile});
     if (!exe) {
       log(`[backend] skip posix engine cleanup pid=${pid}: executable identity unverified`);
