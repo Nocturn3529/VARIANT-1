@@ -99,8 +99,14 @@ loaded.exports.registerDeckIpc({app: {}, appRoot: root, getDeckWindow: () => dec
       assert.equal(execFileSync('/usr/bin/xattr', ['-p', attribute, target], {encoding:'utf8'}).trimEnd(), tag);
       assert.equal(acl(), before);
     }
+    const rename = handlers.get('workbench:fs:rename');
+    const design = path.join(dir, 'Design.md');
+    await fs.promises.writeFile(design, 'design');
+    assert.equal((await rename({}, design, 'design.md')).ok, true);
+    assert.ok((await fs.promises.readdir(dir)).includes('design.md'));
     const alias = path.join(documents, 'hard-linked.txt');
     await fs.promises.link(target, alias);
+    assert.equal((await rename({}, target, path.basename(alias))).error, 'destination_exists');
     const linked = await read({}, target);
     for (const expected of [[linked.mtimeMs, linked.revision], []]) {
       const result = await write({}, target, 'would split the link', ...expected);

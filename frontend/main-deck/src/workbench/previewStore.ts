@@ -145,9 +145,12 @@ export function openPreview(target: PreviewTarget, options: {newBrowser?: boolea
   const state = store.getState();
   const ownerChatId = options.ownerChatId ?? getSessionState().displayedSessionId ?? "";
   const owned = state.tabs.filter(tab => (tab.ownerChatId || "") === ownerChatId);
+  const existingFile = owned.find(tab => tab.target.kind === target.kind && fileTabId(tab.target) === fileTabId(target));
+  const preferredId = `${ownerChatId}:${fileTabId(target)}`;
+  const occupied = [...state.tabs, ...closedTabs].some(tab => tab.id === preferredId && fileTabId(tab.target) !== fileTabId(target));
   const id = target.kind === "url"
     ? (options.newBrowser ? uniqueId("url") : selectedBrowserId(owned))
-    : `${ownerChatId}:${fileTabId(target)}`;
+    : existingFile?.id ?? (occupied ? uniqueId(target.kind) : preferredId);
   const existing = state.tabs.findIndex(tab => tab.id === id);
   const navigation = target.kind === "url" ? {revision: (state.tabs[existing]?.navigation?.revision || 0) + 1, url: target.url} : undefined;
   const next: PreviewTab = {id, ownerChatId, target, navigation,
@@ -265,6 +268,21 @@ export function openFilePreview(path: string, label?: string, ownerChatId?:strin
     renderMode: "source",
     line: line && Number.isSafeInteger(line) ? Math.max(1,line) : undefined,
   },{ownerChatId});
+}
+
+export function renamePreviewPath(oldPath: string, newPath: string): void {
+  if (oldPath === newPath) return;
+  const separator = oldPath.startsWith("/") ? "/" : "\\";
+  const rename = (tab: PreviewTab): PreviewTab => {
+    const {target} = tab;
+    if ((target.kind !== "file" && target.kind !== "directory") || !target.path) return tab;
+    if (target.path !== oldPath && !target.path.startsWith(oldPath + separator)) return tab;
+    const path = newPath + target.path.slice(oldPath.length);
+    const label = target.path === oldPath ? newPath.split(separator).pop() || newPath : target.label;
+    return {...tab, target: {...target, path, source: path, url: path, label}};
+  };
+  for (let i = 0; i < closedTabs.length; i++) closedTabs[i] = rename(closedTabs[i]);
+  patch({tabs: store.getState().tabs.map(rename)});
 }
 
 export function openOutputPreview(target: Omit<PreviewTarget, "kind">, ownerChatId?: string): string {

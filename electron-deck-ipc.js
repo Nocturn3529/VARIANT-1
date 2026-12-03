@@ -122,12 +122,32 @@ async function workbenchGitStatus(startPath) {
     }
     files.push({ path: filePath, originalPath, status: `${x}${y}`, staged: x !== ' ' && x !== '?' });
   }
+  const directories = new Map();
+  async function directorySpelling(gitPath) {
+    if (process.platform !== 'darwin' || gitPath.normalize('NFD') === gitPath.normalize('NFC')) return gitPath;
+    const parts = gitPath.split('/');
+    let directory = root;
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts[i];
+      if (name.normalize('NFD') !== name.normalize('NFC')) {
+        if (!directories.has(directory)) directories.set(directory, await fs.promises.readdir(directory).catch(() => []));
+        const names = directories.get(directory);
+        if (!names.includes(name)) {
+          const equivalent = names.filter(other => other.normalize('NFC') === name.normalize('NFC'));
+          if (equivalent.length !== 1 || !await fs.promises.lstat(path.join(directory, name)).then(() => true, () => false)) return gitPath;
+          parts[i] = equivalent[0];
+        }
+      }
+      directory = path.join(directory, parts[i]);
+    }
+    return parts.join('/');
+  }
   const counts = new Map();
   const parseNumstat = (text) => {
-    for (const line of String(text || '').split(/\r?\n/)) {
+    for (const line of String(text || '').split('\0')) {
       if (!line) continue;
       const [added, removed, ...nameParts] = line.split('\t');
-      const name = nameParts.join('\t').replace(/^.* => /, '').replace(/[{}]/g, '');
+      const name = nameParts.join('\t');
       if (!name) continue;
       const prior = counts.get(name) || { added: 0, removed: 0 };
       prior.added += /^\d+$/.test(added) ? Number(added) : 0;
@@ -136,12 +156,16 @@ async function workbenchGitStatus(startPath) {
     }
   };
   const [workingCounts, stagedCounts] = await Promise.all([
-    readGit(['diff', '--no-ext-diff', '--no-textconv', '--numstat', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
-    readGit(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--numstat', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
+    readGit(['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
+    readGit(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--numstat', '-z', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
   ]);
   parseNumstat(workingCounts.stdout);
   parseNumstat(stagedCounts.stdout);
-  for (const file of files) Object.assign(file, counts.get(file.path) || { added: 0, removed: 0 });
+  for (const file of files) {
+    Object.assign(file, counts.get(file.path) || {added: 0, removed: 0});
+    const spelling = await directorySpelling(file.path);
+    if (spelling !== file.path) file.directoryPath = spelling;
+  }
   return {
     ok: true,
     root,
@@ -444,13 +468,25 @@ function registerDeckIpc(deps) {
   ipcMain.handle('workbench:fs:rename', async (event, rawPath, rawName) => {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, error: 'untrusted_sender' };
     const source = normalizeAbsoluteLocalPath(rawPath);
-    const name = String(rawName || '').trim();
-    if (!source || !name || name === '.' || name === '..' || /[\\/\0]/.test(name)) {
+    const name = typeof rawName === 'string' ? rawName : '';
+    if (!source || !name || name === '.' || name === '..' || name.includes('\0') || path.basename(name) !== name
+        || (process.platform === 'win32' && (/[:<>\"|?*]/.test(name) || /[. ]$/.test(name)))) {
       return { ok: false, error: 'invalid_rename' };
     }
     const destination = path.join(path.dirname(source), name);
     try {
-      if (fs.existsSync(destination)) return { ok: false, error: 'destination_exists' };
+      const from = await fs.promises.lstat(source);
+      if (source === destination) return {ok: true, path: destination};
+      const to = await fs.promises.lstat(destination).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (to) {
+        const names = await fs.promises.readdir(path.dirname(source));
+        if (from.dev !== to.dev || from.ino !== to.ino || names.includes(name) || !names.includes(path.basename(source))) {
+          return {ok: false, error: 'destination_exists'};
+        }
+      }
       await fs.promises.rename(source, destination);
       return { ok: true, path: destination };
     } catch (error) {

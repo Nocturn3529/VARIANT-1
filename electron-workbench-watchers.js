@@ -45,7 +45,7 @@ function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, f
       entry = {key,target,ids:new Set(),watcher:null,timer:null,filename:undefined,rules:new Map()};
       const ignored = filename => {
         if (scope !== 'workspace' || !filename) return false;
-        const relative = String(filename).replace(/\\/g,'/');
+        const relative = String(filename).split(path.sep).join('/');
         const parts = relative.split('/');
         if (parts[0] === '.git') return !/^(?:\.git\/(?:HEAD|index|packed-refs)|\.git\/refs\/.+)$/.test(relative);
         if (parts.some(part => hiddenNames.has(part) || part === '.venv' || part === 'venv')) return true;
@@ -63,7 +63,7 @@ function createWorkbenchWatchers({hiddenNames = new Set(), changed = () => {}, f
         return false;
       };
       try {
-        entry.watcher = fileSystem.watch(target,{recursive:scope === 'workspace' && process.platform === 'win32'},(_kind,filename)=>{
+        entry.watcher = fileSystem.watch(target,{recursive:scope === 'workspace' && (process.platform === 'win32' || process.platform === 'darwin')},(_kind,filename)=>{
           if (!entry.ids.size || ignored(filename)) return;
           const next = filename ? String(filename) : '';
           entry.filename = entry.filename === undefined ? next : entry.filename === next ? next : '';

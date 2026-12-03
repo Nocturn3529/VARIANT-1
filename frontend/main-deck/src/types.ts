@@ -560,6 +560,7 @@ export type UpdateState = {
 
 export type WorkbenchGitFile = {
   path: string;
+  directoryPath?: string;
   originalPath?: string;
   status: string;
   staged?: boolean;

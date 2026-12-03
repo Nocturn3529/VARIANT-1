@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {createEditorWriter, readFileSnapshot} from "../electron-workbench-files";
 import {reviewPath} from "../frontend/main-deck/src/workbench/diffModel";
-import {closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
+import {renamePreviewPath, closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
 import {noteDisplayedSession,ingestSessions,setSessionContext,deleteSession} from "../frontend/main-deck/src/state/sessionStore";
 import {openChatView,getChatViews} from "../frontend/main-deck/src/workbench/chatViewStore";
 import {getTerminalSnapshot,ingestTerminal,disposeTerminalRuntime,setTerminalContext,setTerminalConnection} from "../frontend/main-deck/src/context/terminalStore";
@@ -138,6 +138,20 @@ function testSizingAndCompactNavigation() {
 }
 
 async function testDraftLifetimeAndWrites() {
+  const moved = openFilePreview("/repo/folder/document");
+  await loadFileDocument(moved, "/repo/folder/document", async () => ({ok:true,text:"original",revision:"first",mtimeMs:1}));
+  beginFileEdit(moved);
+  updateFileDraft(moved, "draft");
+  renamePreviewPath("/repo/folder", "/repo/renamed");
+  assert.equal(openFilePreview("/repo/renamed/document"), moved);
+  const reused = openFilePreview("/repo/folder/document");
+  assert.notEqual(reused, moved);
+  const destination = getPreviewState().tabs.find(tab => tab.id === moved)!.target.path!;
+  assert.equal(await saveFileDocument(moved, destination, async (path, text, _mtime, revision) => {
+    assert.deepEqual([path, text, revision], ["/repo/renamed/document", "draft", "first"]);
+    return {ok:true};
+  }), true);
+  closePreview(moved); closePreview(reused);
   const sibling = openFilePreview("/repo/name.md");
   const spaced = openFilePreview("/repo/name.md ");
   const literal = openFilePreview(reviewPath("/repo\\", "guide\\intro.md"));

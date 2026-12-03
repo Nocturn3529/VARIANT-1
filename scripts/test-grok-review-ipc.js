@@ -90,6 +90,14 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
       assert.equal(review.ok, true, review.error);
       assert.deepEqual(Array.from(review.files, row => row.path).sort(), names.sort());
       for (const name of names) fs.unlinkSync(path.join(repo, name));
+      if (process.platform === 'darwin') {
+        const name = 'cafe\u0301.md';
+        fs.writeFileSync(path.join(repo, name), 'change');
+        const result = await handlers.get('workbench:git:status')({sender:deck}, repo);
+        const row = result.files.find(file => file.path.normalize('NFC') === name.normalize('NFC'));
+        assert.equal(row.directoryPath || row.path, name);
+        fs.unlinkSync(path.join(repo, name));
+      }
     }
     const oldPath = 'First name.txt', newPath = 'Renamed file.txt';
     fs.writeFileSync(path.join(repo, oldPath), 'first\n');
