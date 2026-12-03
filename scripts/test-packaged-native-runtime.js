@@ -35,6 +35,21 @@ assert.deepStrictEqual(fs.readdirSync(driverDir).sort(), ['VERSION', name.split(
   'desktop driver must exclude additional tools, caches, and private state');
 if (process.platform === 'darwin') {
   // Packaging must not re-sign trycua's app: macOS grants belong to its identity.
+  const contents = path.resolve(runtime, '../..');
+  const minimum = spawnSync('/usr/libexec/PlistBuddy', ['-c', 'Print LSMinimumSystemVersion', path.join(contents, 'Info.plist')], {encoding:'utf8'});
+  assert.equal(minimum.status, 0);
+  const declared = minimum.stdout.trim();
+  assert.equal(declared, require('../package.json').build.mac.minimumSystemVersion);
+  const numpy = path.join(contents, 'Resources/backend/_internal/numpy/_core');
+  const multiarray = fs.readdirSync(numpy).find(name => name.startsWith('_multiarray_umath.') && name.endsWith('.so'));
+  assert.ok(multiarray, 'packaged NumPy core is missing');
+  const version = value => value.split('.').reduce((total, part, i) => total + Number(part) * 100 ** (2-i), 0);
+  for (const executable of [path.join(numpy, multiarray), path.join(driverDir, driverEntry('darwin'))]) {
+    const load = spawnSync('/usr/bin/vtool', ['-show-build', executable], {encoding:'utf8'});
+    assert.equal(load.status, 0, load.stderr);
+    const targets = [...load.stdout.matchAll(/\bminos\s+(\d+(?:\.\d+)*)/g)];
+    assert.ok(targets.length && targets.every(match => version(match[1]) <= version(declared)), executable + ' exceeds macOS ' + declared);
+  }
   const shown = spawnSync('codesign', ['-dv', path.join(driverDir, 'CuaDriver.app')], {encoding: 'utf8'});
   assert.match(String(shown.stderr || ''), /^Identifier=com\.trycua\.driver$/m, 'CuaDriver.app lost its identity');
   assert.match(String(shown.stderr || ''), /^TeamIdentifier=(4YEC26S9KF|YCK386LBJ7)$/m, 'CuaDriver.app lost trycua\'s signature');

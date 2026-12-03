@@ -9,7 +9,7 @@ const { isAllowedExternalUrl } = require('./electron-security');
 const {createWorkbenchWatchers, createReadCache, limitReadConcurrency, sharePendingRead} = require('./electron-workbench-watchers');
 const { isEditableText, readFileSnapshot, createEditorWriter } = require('./electron-workbench-files');
 const {projectGitDiff, COMMAND_BYTES} = require('./electron-workbench-diff');
-const {createGitReviewReader} = require('./electron-workbench-review');
+const {createGitReviewReader, repositoryFile} = require('./electron-workbench-review');
 
 function normalizeAbsoluteLocalPath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
@@ -18,17 +18,6 @@ function normalizeAbsoluteLocalPath(rawPath) {
   if (!path.isAbsolute(rawPath)) return null;
   const normalized = path.normalize(rawPath);
   return path.isAbsolute(normalized) ? normalized : null;
-}
-
-function repositoryFile(root, raw) {
-  if (typeof raw !== 'string' || !raw || raw.includes('\0') || path.isAbsolute(raw)
-      || (path.sep === '\\' && /^[a-z]:/i.test(raw)) || raw.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) {
-    throw new Error('invalid_repository_file');
-  }
-  const absolute = path.resolve(root, raw);
-  const relative = path.relative(root, absolute);
-  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('invalid_repository_file');
-  return {absolute, relative: relative.split(path.sep).join('/')};
 }
 
 const WORKBENCH_HIDDEN_NAMES = new Set([
@@ -222,7 +211,14 @@ function registerDeckIpc(deps) {
     return { ok: true };
   });
   const loginItemOptions = startHidden => ({args: startHidden ? ['--hidden'] : []});
-  const readLaunchAtLogin = startHidden => !!app.getLoginItemSettings(loginItemOptions(startHidden)).openAtLogin;
+  const startupSupported = process.platform === 'darwin' || process.platform === 'win32';
+  const startupStatus = startHidden => {
+    if (!startupSupported) return {supported: false, enabled: false, requiresApproval: false};
+    const item = app.getLoginItemSettings(loginItemOptions(startHidden));
+    const requiresApproval = process.platform === 'darwin' && item.status === 'requires-approval';
+    return {supported: true, enabled: !!item.openAtLogin || requiresApproval, requiresApproval};
+  };
+  const readLaunchAtLogin = startHidden => startupStatus(startHidden).enabled;
   const applyLaunchAtLogin = (openAtLogin, startHidden) => app.setLoginItemSettings({
     openAtLogin: !!openAtLogin,
     ...loginItemOptions(startHidden),
@@ -278,23 +274,35 @@ function registerDeckIpc(deps) {
     try { return readLaunchAtLogin(readSettings().general?.startHidden); } catch (_) { return false; }
   });
 
+  ipcMain.handle('settings:getStartupStatus', event => {
+    if (!isTrustedIpcSender(event, deckWin())) return null;
+    return startupStatus(readSettings().general?.startHidden);
+  });
+
   function setStartupPreference(event, key, on) {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, value: false, reason: 'untrusted_sender' };
     let previous;
     try {
       const settings = readSettings();
       const general = settings.general || {};
-      previous = {openAtLogin: readLaunchAtLogin(general.startHidden), startHidden: !!general.startHidden};
       const requested = !!on;
+      if (!startupSupported) {
+        if (key === 'autoStart') return {ok: false, value: false, reason: 'unsupported'};
+        settings.general = {...general, startHidden: requested};
+        writeSettings(settings);
+        return {ok: true, value: requested};
+      }
+      previous = {openAtLogin: readLaunchAtLogin(general.startHidden), startHidden: !!general.startHidden};
       const next = {...previous, [key === 'autoStart' ? 'openAtLogin' : 'startHidden']: requested};
-      applyLaunchAtLogin(next.openAtLogin, next.startHidden);
-      if (readLaunchAtLogin(next.startHidden) !== next.openAtLogin) throw new Error('login_item_not_applied');
+      if (key !== 'startHidden' || process.platform !== 'darwin') applyLaunchAtLogin(next.openAtLogin, next.startHidden);
+      const status = startupStatus(next.startHidden);
+      if (status.enabled !== next.openAtLogin) throw new Error('login_item_not_applied');
       settings.general = {...general, [key]: requested};
       writeSettings(settings);
-      return { ok: true, value: requested };
+      return {ok: true, value: requested, requiresApproval: status.requiresApproval};
     } catch (err) {
       let reason = String(err && err.message || err);
-      if (previous) {
+      if (previous && (key !== 'startHidden' || process.platform !== 'darwin')) {
         try { applyLaunchAtLogin(previous.openAtLogin, previous.startHidden); }
         catch (rollbackError) { reason += '; login setting rollback failed: ' + String(rollbackError && rollbackError.message || rollbackError); }
       }

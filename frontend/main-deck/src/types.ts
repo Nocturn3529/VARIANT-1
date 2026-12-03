@@ -402,6 +402,8 @@ export type AboutState = {
 export type GeneralState = {
   connected: boolean;
   launchAtLogin: boolean;
+  launchAtLoginSupported: boolean;
+  launchRequiresApproval: boolean;
   startHidden: boolean;
   mode: string;
   model: string;
@@ -431,6 +433,7 @@ export type GeneralState = {
 };
 
 export type RuntimeApi = {
+  onCloseFocusedPane?: (callback: () => void) => () => void;
   pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;
   supportsNativeWindows?: boolean;
@@ -514,9 +517,11 @@ export type RuntimeApi = {
     paths?: Record<string, string>;
     update?: UpdateState;
   } | null | undefined>;
+  getStartupStatus?: () => Promise<{supported: boolean; enabled: boolean; requiresApproval: boolean} | null>;
   getLaunchAtLogin?: () => Promise<boolean>;
   setLaunchAtLogin?: (on: boolean) => Promise<boolean | {
     ok: boolean;
+    requiresApproval?: boolean;
     value?: boolean;
     reason?: string;
   }>;

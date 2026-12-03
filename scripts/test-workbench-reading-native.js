@@ -17,7 +17,10 @@ async function launch() {
       outdir:path.join(deck,'dist'),bundle:true,jsx:'automatic',format:'esm',platform:'browser',loader:{'.woff2':'file'},logLevel:'silent'});
     for (const file of ['index.html', 'popout.html']) fs.copyFileSync(path.join(root,'frontend/main-deck',file),path.join(deck,file));
     fs.writeFileSync(path.join(temp,'preload.js'), `const {ipcRenderer,contextBridge}=require('electron');
-      contextBridge.exposeInMainWorld('variant1Deck',{supportsNativeWindows:true,controlNativeWindow:(...args)=>ipcRenderer.invoke('workbench:window:control',...args)});`);
+      contextBridge.exposeInMainWorld('variant1Deck',{supportsNativeWindows:true,
+        onCloseFocusedPane:callback=>{const listener=()=>callback();ipcRenderer.on('deck:close-focused-pane',listener);return()=>ipcRenderer.removeListener('deck:close-focused-pane',listener);},
+        readWorkbenchFile:async()=>({ok:true,text:'<p>fixture</p>',editable:true,mtimeMs:1}),
+        controlNativeWindow:(...args)=>ipcRenderer.invoke('workbench:window:control',...args)});`);
     const child = require('node:child_process').spawn(require('electron'), [
       '--force-device-scale-factor=1', `--user-data-dir=${path.join(temp,'user')}`, __filename,
     ], {windowsHide:true,stdio:'inherit',env:{...process.env, VARIANT1_READING_FIXTURE:temp, VARIANT1_FIXTURE_EVIDENCE:out}});
@@ -65,6 +68,24 @@ async function check() {
   try {
     await win.loadURL('variant1://app/frontend/main-deck/index.html');
     await wait('window.readingFixture && document.querySelector(".peer-chat__bubble")');
+    const html = await run('readingFixture.html(false)');
+    await wait("Array.from(document.querySelectorAll('.workbench-file-preview button')).some(button=>button.textContent==='Edit')");
+    if (process.platform === 'darwin') {
+      require('../electron-app-windows').installMacCloseMenu(() => win);
+      const item = require('electron').Menu.getApplicationMenu().items.flatMap(menu => menu.submenu?.items || [])
+        .find(command => command.accelerator === 'Command+W');
+      assert.ok(item);
+      await run("document.querySelector('[data-pane-tab^=\"preview:\"] button').focus()");
+      item.click(undefined,win,win.webContents);
+      await wait("!document.querySelector('.workbench-file-preview')");
+      assert.equal(win.isDestroyed(),false);
+      const intercepted = await run("['k','n'].map(key=>!document.querySelector('#composer-input').dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey:true,bubbles:true,cancelable:true})))");
+      assert.deepEqual(intercepted,[false,false]);
+    } else await run('readingFixture.closePreview('+JSON.stringify(html)+')');
+    const rendered = await run('readingFixture.html(true)');
+    await wait("document.querySelector('.workbench-file-preview iframe[srcdoc]')");
+    assert.equal(await run("Array.from(document.querySelectorAll('.workbench-file-preview button')).some(button=>button.textContent==='Edit')"),false);
+    await run('readingFixture.closePreview('+JSON.stringify(rendered)+')');
     await run('readingFixture.hideFiles()');
     fs.mkdirSync(out,{recursive:true});
     for (const [width,height] of [[1440,900],[1000,700]]) {
