@@ -37,5 +37,8 @@ export function parseDiff(value: string, fullContents = false) {
   return {rows,added,removed,truncated:value.length>MAX_CHARS || lines.length>MAX_LINES};
 }
 
-export const reviewPath=(root:string,file:string)=>`${root.replace(/[\\/]$/,"")}${root.includes("\\")?"\\":"/"}${file.replace(/[\\/]/g,root.includes("\\")?"\\":"/")}`;
+export function reviewPath(root: string, file: string): string {
+  if (root.startsWith("/")) return (root.endsWith("/") ? root : root + "/") + file;
+  return root.replace(/[\\/]$/, "") + "\\" + file.replace(/\//g, "\\");
+}
 export const reviewDeleted=(file:{status:string})=>file.status.trim()==="D" || file.status[1]==="D";

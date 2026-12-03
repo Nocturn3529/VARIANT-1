@@ -96,8 +96,19 @@ function createEditorWriter(io = fs.promises) {
     let published = false;
     try {
       try {
+        if (process.platform === 'darwin') {
+          const {stderr} = await runFile('/bin/cp', ['-p', physical, temp]);
+          const staged = await file.stat();
+          if (stderr || staged.uid !== before.stat.uid || staged.gid !== before.stat.gid || staged.mode !== before.stat.mode) {
+            throw new Error('macOS could not preserve the file’s permissions or metadata.');
+          }
+          await file.truncate(0);
+        }
         await file.writeFile(bytes);
-        await file.chmod(before.stat.mode & 0o777);
+        if (process.platform !== 'darwin') await file.chmod(before.stat.mode & 0o777);
+        if (process.platform === 'darwin' && (await file.stat()).mode !== before.stat.mode) {
+          throw new Error('macOS could not preserve the file’s mode.');
+        }
         await file.sync();
       } finally { await file.close(); }
       if (await io.realpath(target) !== physical) return {ok: false, conflict: true};

@@ -215,6 +215,21 @@ def test_status_fingerprint_tracks_exact_tracked_and_untracked_bytes(tmp_path):
     assert third.fingerprint != second.fingerprint
 
 
+@pytest.mark.skipif(os.sep != "/", reason="literal backslashes require a POSIX filesystem")
+def test_status_distinguishes_a_literal_backslash_from_a_git_separator(tmp_path):
+    root = _repo(tmp_path)
+    nested = root / "guide" / "intro.md"
+    nested.parent.mkdir()
+    nested.write_text("nested\n")
+    literal = root / r"guide\intro.md"
+    literal.write_text("literal\n")
+    git = GitProcess()
+    before = git.status(str(root))
+    assert {entry.path for entry in before.entries} == {r"guide\intro.md", "guide/intro.md"}
+    literal.write_text("edited\n")
+    assert git.status(str(root)).fingerprint != before.fingerprint
+
+
 def test_machine_parsers_preserve_rename_paths_and_reject_truncation():
     oid_a = b"a" * 40
     oid_b = b"b" * 40

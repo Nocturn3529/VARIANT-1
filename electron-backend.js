@@ -161,10 +161,12 @@ function createBackendManager(deps) {
   let restartBudgetTimer = null;
   let restartStabilityTimer = null;
   let backendStopPromise = null;
+  let retirement = null;
 
   function setPortFile(p) { portFile = p; }
 
   async function getInfo() {
+    if (retirement || backendStopping) return null;
     if (backendInfo && backendInfo.port && backendInfo.token) {
       const cached = backendInfo;
       if (now() - backendLastVerifiedAt < timings.cachedHealthTtlMs) {
@@ -184,7 +186,7 @@ function createBackendManager(deps) {
     if (!data) return null;
     const ok = await pingHealth(data.port, timings.probeTimeoutMs, data);
     if (!ok) return null;
-    if (backendStopping) return null;
+    if (backendStopping || retirement || !infoMatchesRecord(data, readPortFile())) return null;
     adoptBackend(data, 're-attached to');
     return plainInfo(backendInfo);
   }
@@ -217,14 +219,9 @@ function createBackendManager(deps) {
     }
 
     log(`[backend] cached backend at 127.0.0.1:${cached.port} is no longer healthy`);
-    const proc = backendProc;
-    backendProc = null;
-    backendInfo = null;
-    backendLastVerifiedAt = 0;
-    backendHealthMissStartedAt = 0;
+    const retiring = retireBeforeRestart(backendProc, cached);
     setBackendStatus('down');
-    await terminateOwnedBackend(proc, cached);
-    removePortFileFor(cached);
+    await retiring;
     scheduleRestart();
     return null;
   }
@@ -366,10 +363,10 @@ function createBackendManager(deps) {
     return { command: sysPy, args: [serverPy, ...backendArgs], label: 'system python' };
   }
 
-  async function terminateOwnedBackend(proc, record) {
+  async function terminateOwnedBackend(proc, record, signal = 'SIGTERM') {
     const signaled = [];
     if (proc?.pid > 1 && !exitedChildren.has(proc) && proc.exitCode == null && proc.signalCode == null) {
-      await terminateProcessTree(proc.pid);
+      await terminateProcessTree(proc.pid, signal);
       signaled.push(Number(proc.pid));
     }
     const pid = Number(record?.pid);
@@ -386,7 +383,7 @@ function createBackendManager(deps) {
       } catch {  }
     }
     if (owned) {
-      await terminateProcessTree(pid);
+      await terminateProcessTree(pid, signal);
       signaled.push(pid);
     } else {
       log(`[backend] skipping unverified port-file PID ${pid}`);
@@ -394,11 +391,38 @@ function createBackendManager(deps) {
     return signaled;
   }
 
-  function terminateProcessTree(pid) {
+  function retireBeforeRestart(proc, record) {
+    const prior = retirement ||= {proc, record, pids: new Set(), pending: null};
+    if (prior.pending) return prior.pending;
+    backendInfo = null;
+    backendLastVerifiedAt = 0;
+    backendHealthMissStartedAt = 0;
+    prior.pending = (async () => {
+      for (const signal of ['SIGTERM', 'SIGKILL']) {
+        for (const pid of await terminateOwnedBackend(prior.proc, prior.record, signal)) prior.pids.add(pid);
+        const pids = [...prior.pids];
+        const deadline = performance.now() + timings.forceKillTimeoutMs;
+        const alive = pid => !(pid === prior.proc?.pid && (exitedChildren.has(prior.proc)
+          || prior.proc.exitCode != null || prior.proc.signalCode != null)) && processIsAlive(pid);
+        while (pids.some(alive) && performance.now() < deadline) await pause(timings.shutdownPollMs);
+        if (!pids.some(alive)) {
+          removePortFileFor(prior.record);
+          if (backendProc === prior.proc) backendProc = null;
+          retirement = null;
+          return true;
+        }
+      }
+      log('[backend] previous backend still running; replacement deferred');
+      return false;
+    })().finally(() => { prior.pending = null; });
+    return prior.pending;
+  }
+
+  function terminateProcessTree(pid, signal) {
     if (!pid) return Promise.resolve(false);
     if (typeof deps.killProcessTree === 'function') {
       try {
-        return Promise.resolve(deps.killProcessTree(Number(pid)))
+        return Promise.resolve(deps.killProcessTree(Number(pid), signal))
           .then(() => true, () => false);
       } catch (_) {
         return Promise.resolve(false);
@@ -418,9 +442,9 @@ function createBackendManager(deps) {
     }
     try {
       try {
-        process.kill(-pid, 'SIGTERM');
+        process.kill(-pid, signal);
       } catch (_) {
-        process.kill(pid, 'SIGTERM');
+        process.kill(pid, signal);
       }
       return Promise.resolve(true);
     } catch (_) {
@@ -440,7 +464,7 @@ function createBackendManager(deps) {
     try {
       const dataRoot = getDataDir();
       if (dataRoot) {
-        roots.push(path.join(dataRoot, 'models', 'speech', 'whisper'));
+        roots.push(path.join(dataRoot, 'models', 'speech', 'whisper'), path.join(dataRoot, 'runtime', 'llamacpp'));
       }
     } catch (_) {}
     const uniqueRoots = [...new Set(
@@ -480,7 +504,13 @@ function createBackendManager(deps) {
       }
     } else {
       try {
-        await sweepPosixEngines(uniqueRoots, {platform: process.platform, runFile, timeout: timings.forceKillTimeoutMs, log});
+        const readMacIdentity = async pid => {
+          const {command, args} = resolveBackendCommand(['--engine-identity', String(pid)]);
+          const {stdout} = await runFile(command, args, {encoding:'utf8', timeout: timings.forceKillTimeoutMs});
+          return JSON.parse(stdout);
+        };
+        const physicalRoots = uniqueRoots.map(root => { try { return fs.realpathSync(root); } catch { return root; } });
+        await sweepPosixEngines(physicalRoots, {platform: process.platform, runFile, readMacIdentity, timeout: timings.forceKillTimeoutMs, log});
       } catch (error) {
         log('[backend] POSIX engine lookup failed: ' + String(error.code || error.message));
       }
@@ -605,6 +635,7 @@ function createBackendManager(deps) {
   }
 
   async function startBackend() {
+    if (backendStopPromise) await backendStopPromise;
     if (backendStartPromise) return backendStartPromise;
     backendStopping = false;
     startupController = new AbortController();
@@ -620,7 +651,16 @@ function createBackendManager(deps) {
 
   async function startBackendOnce(controller) {
     const {signal} = controller;
+    if (retirement) {
+      if (!await retireBeforeRestart(retirement.proc, retirement.record)) return scheduleRestart();
+      if (backendStopping || signal.aborted) return;
+    }
     const existing = readPortFile();
+    if (backendProc && (!existing || (backendInfo && !infoMatchesRecord(backendInfo, existing)))) {
+      if (!await retireBeforeRestart(backendProc, backendInfo)) return scheduleRestart();
+      if (backendStopping || signal.aborted) return;
+      return startBackendOnce(controller);
+    }
     if (existing) {
       try {
         await healthCheck(existing.port, Math.min(4000, timings.healthTimeoutMs), existing, signal);
@@ -649,9 +689,8 @@ function createBackendManager(deps) {
         }
         log('[backend] existing port-file backend not healthy; spawning fresh');
         if (backendStopping) return;
-        await terminateOwnedBackend(null, existing);
-        if (backendStopping) return;
-        removePortFileFor(existing);
+        if (!await retireBeforeRestart(backendProc, existing)) return scheduleRestart();
+        if (backendStopping || signal.aborted) return;
         const replacement = readPortFile();
         if (replacement && !infoMatchesRecord(existing, replacement)) return startBackendOnce(controller);
       }
@@ -752,12 +791,11 @@ function createBackendManager(deps) {
       adoptBackend(data, 'ready on');
     } catch (err) {
       log('[backend] failed to become ready: ' + err.message);
-      if (backendProc === child) backendProc = null;
       if (backendStopping) return;
       const record = readPortFile();
       const launched = record?.instance_id === launchInstanceId ? record : null;
-      await terminateOwnedBackend(child, launched);
-      if (launched) removePortFileFor(launched);
+      if (!await retireBeforeRestart(child, launched)) return scheduleRestart();
+      if (backendStopping) return;
       await killVariant1EngineProcesses();
       await cleanupOrphanedSearch(child, launched);
       backendInfo = null;
@@ -774,7 +812,7 @@ function createBackendManager(deps) {
       setBackendStatus('failed');
       restartBudgetTimer = setTimer(() => {
         restartBudgetTimer = null;
-        if (backendStopping || backendInfo || backendProc) return;
+        if (backendStopping || (!retirement && (backendInfo || backendProc))) return;
         backendRestarts = 0;
         log('[backend] restart budget reset; trying again');
         startBackend();
@@ -853,8 +891,9 @@ function createBackendManager(deps) {
   async function stopBackendOnce() {
     backendStopping = true;
     clearScheduledRestarts();
-    const proc = backendProc;
-    let info = backendInfo;
+    await retirement?.pending;
+    const proc = retirement?.proc || backendProc;
+    let info = retirement?.record || backendInfo;
     const candidate = info ? null : readPortFile();
     backendProc = null;
     backendInfo = null;
@@ -897,8 +936,12 @@ function createBackendManager(deps) {
     } else {
       log('[backend] graceful shutdown complete');
     }
-    if (info) removePortFileFor(info);
-    else if (candidate) removePortFileFor(candidate);
+    if (stoppedGracefully || ![...pids].some(processIsAlive)) {
+      removePortFileFor(info || candidate);
+      retirement = null;
+    } else {
+      retirement ||= {proc, record: info || candidate, pids, pending: null};
+    }
     lastStopped = {pids: [...pids], info};
   }
 

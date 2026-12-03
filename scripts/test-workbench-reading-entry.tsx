@@ -1,6 +1,7 @@
 import {createRoot} from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "../frontend/main-deck/src/styles/index.css";
+import {openFilePreview, openPreview, closePreview} from "../frontend/main-deck/src/workbench/previewStore";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
 import {AppearanceBindings, setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
 import {getSessionState, ingestSessions, noteDisplayedSession, setSessionConnection, setSessionContext} from "../frontend/main-deck/src/state/sessionStore";
@@ -48,6 +49,12 @@ ingestTerminal({type:"execution:snapshot", chat_id:a, terminals:[{id:"owner-term
 setAppearance({density:"comfortable",motion:"reduced"});
 createRoot(document.getElementById("variant1-react-root")!).render(<><AppearanceBindings/><DeckApp api={window.variant1Deck || null}/></>);
 Object.assign(window, {readingFixture: {
+  html: (rendered: boolean) => {
+    const path = "/fixture/" + (rendered ? "rendered.htm" : "editable.html");
+    return rendered ? openPreview({kind:"file",source:path,path,url:path,label:"rendered.htm",renderMode:"preview"}, {ownerChatId:a})
+      : openFilePreview(path,undefined,a);
+  },
+  closePreview,
   compact: (compact: boolean) => setAppearance({density:compact ? "compact" : "comfortable"}),
   hideFiles: () => hidePane(chatPaneId("files",a)),
   reveal: () => revealPane(chatPaneId("terminal",a),"bottom"),

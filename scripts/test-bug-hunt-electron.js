@@ -18,7 +18,7 @@ function load(name,overrides){const file=path.join(root,name),local=createRequir
   ipc.registerDeckIpc({app:{},appRoot:root,getDeckWindow:()=>deck,getMonitorWindow:()=>null,
     isTrustedIpcSender:(event,expected)=>event.sender===expected,readSettings:()=>({avatar:{size:240},secret:'must-not-leak'})});
   const run=handlers.get('workbench:git:run');
-  for(const selected of ['../outside','a/../outside',path.join(path.dirname(repo),'outside'),'C:relative','\\\\host\\share\\file','bad\0name',{}]) {
+  for(const selected of ['../outside','a/../outside',path.join(path.dirname(repo),'outside'),...(process.platform === 'win32' ? ['C:relative','\\\\host\\share\\file'] : []),'bad\0name',{}]) {
     const result=await run({sender:deck},'stage',repo,{file:selected});assert.equal(result.ok,false);assert.match(result.error,/invalid_repository_file/);
   }
   assert.equal(commands.filter(row=>row.args.includes('add')).length,0,'invalid selections never become a stage-all command');

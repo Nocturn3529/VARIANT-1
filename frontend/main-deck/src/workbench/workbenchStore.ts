@@ -688,9 +688,9 @@ function findGroupById(node: LayoutNode, groupId: string): ReturnType<typeof fin
   return null;
 }
 
-export function closeFocusedPane(): string | null {
+export function closeFocusedPane(groupId?: string): string | null {
   const state = store.getState();
-  const groupValue = findGroupById(state.layout, state.hoveredGroupId || state.activeGroupId);
+  const groupValue = findGroupById(state.layout, groupId || state.hoveredGroupId || state.activeGroupId);
   if (!groupValue?.active || groupValue.active === PANE.workspace) return null;
   closePane(groupValue.active);
   return groupValue.active;

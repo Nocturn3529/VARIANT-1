@@ -2,6 +2,7 @@ import {installChatWindowInventory,useChatWindows} from "./workbench/chatWindowS
 import {detachedChatId,isDockedChat} from "./runtime/viewIdentity";
 import {StartupCover} from "./ui/StartupCover";
 import {ChatDestination} from "./ChatDestination";
+import {macKeyboard, primaryShortcut} from "./ui/keyboardShortcuts";
 import {ActionPalette} from "./ui/ActionPalette";
 import {openPalette} from "./state/paletteStore";
 import {Icon} from "./ui/Icon";
@@ -18,7 +19,7 @@ import {ToastHost} from "./ui/ToastHost";
 import {requestNewSession} from "./state/sessionStore";
 import {toggleMic} from "./state/micStore";
 import {Workbench} from "./workbench/Workbench";
-import {isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
+import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
 import {NativeSurface} from "./workbench/NativeSurface";
 import {installNativeWindowBridge, nativeUtilityKey, openNativeWindow, useNativeWindows} from "./workbench/nativeWindowStore";
 import {setOverviewDetached} from "./overviewStore";
@@ -90,7 +91,7 @@ function WorkbenchTitlebarTools() {
     <Tip label="Panels and windows">
       <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
     </Tip>
-    <Tip label="Find an action or chat" hint="Ctrl K">
+    <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
       <button type="button" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/></button>
     </Tip>
   </div>;
@@ -135,11 +136,18 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     const unsubscribe = api?.onVoiceToggle?.(() => { navigateTo("chat"); toggleMic(); });
     return typeof unsubscribe === "function" ? unsubscribe : undefined;
   }, [api]);
+  useEffect(() => api?.onCloseFocusedPane?.(() => {
+    if (document.querySelector("dialog[open]")) return;
+    const focusedGroup = document.activeElement?.closest<HTMLElement>("[data-group-id]")?.dataset.groupId;
+    if (app.view === "chat" && closeFocusedPane(focusedGroup || getWorkbenchState().activeGroupId)) return;
+    api.close?.();
+  }), [api, app.view]);
+
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       const ownerDocument = event.currentTarget as Document;
       if (event.defaultPrevented || (ownerDocument === document && app.view !== "chat") || ownerDocument.querySelector("dialog[open]")) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "n") {
+      if (primaryShortcut(event) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (requestNewSession()) focusMainComposer();
       } else if (event.key === "Escape" && chat.turnActive) {

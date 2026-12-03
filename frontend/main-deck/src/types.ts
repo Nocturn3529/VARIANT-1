@@ -402,6 +402,8 @@ export type AboutState = {
 export type GeneralState = {
   connected: boolean;
   launchAtLogin: boolean;
+  launchAtLoginSupported: boolean;
+  launchRequiresApproval: boolean;
   startHidden: boolean;
   mode: string;
   model: string;
@@ -431,6 +433,8 @@ export type GeneralState = {
 };
 
 export type RuntimeApi = {
+  onCloseFocusedPane?: (callback: () => void) => () => void;
+  pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;
   supportsNativeWindows?: boolean;
   controlNativeWindow?: (id: string, action: "focus" | "minimize" | "maximize" | "pin" | "close" | "ready" | "bounds" | "resize", size?: {width: number; height: number}) => Promise<{ok?: boolean; pinned?: boolean; bounds?: {x: number; y: number; width: number; height: number}}>;
@@ -513,9 +517,11 @@ export type RuntimeApi = {
     paths?: Record<string, string>;
     update?: UpdateState;
   } | null | undefined>;
+  getStartupStatus?: () => Promise<{supported: boolean; enabled: boolean; requiresApproval: boolean} | null>;
   getLaunchAtLogin?: () => Promise<boolean>;
   setLaunchAtLogin?: (on: boolean) => Promise<boolean | {
     ok: boolean;
+    requiresApproval?: boolean;
     value?: boolean;
     reason?: string;
   }>;
@@ -560,6 +566,7 @@ export type UpdateState = {
 
 export type WorkbenchGitFile = {
   path: string;
+  directoryPath?: string;
   originalPath?: string;
   status: string;
   staged?: boolean;

@@ -85,8 +85,28 @@ loaded.exports.registerDeckIpc({app: {}, appRoot: root, getDeckWindow: () => dec
       assert.equal((await write({}, target, 'forced save')).ok, true);
       assert.equal(await fs.promises.readFile(stream, 'utf8'), 'retained metadata');
     }
+    if (process.platform === 'darwin') {
+      const {execFileSync} = require('node:child_process');
+      const attribute = 'com.apple.metadata:_kMDItemUserTags';
+      const tag = '<plist version="1.0"><array><string>Editor test</string></array></plist>';
+      execFileSync('/usr/bin/xattr', ['-w', attribute, tag, target]);
+      execFileSync('/bin/chmod', ['+a', 'everyone allow readattr', target]);
+      const acl = () => execFileSync('/bin/ls', ['-le', target], {encoding:'utf8'}).split('\n').slice(1).join('\n');
+      const before = acl();
+      assert.match(before, /everyone allow readattr/);
+      assert.equal((await write({}, target, 'x')).ok, true);
+      assert.equal(await fs.promises.readFile(target, 'utf8'), 'x');
+      assert.equal(execFileSync('/usr/bin/xattr', ['-p', attribute, target], {encoding:'utf8'}).trimEnd(), tag);
+      assert.equal(acl(), before);
+    }
+    const rename = handlers.get('workbench:fs:rename');
+    const design = path.join(dir, 'Design.md');
+    await fs.promises.writeFile(design, 'design');
+    assert.equal((await rename({}, design, 'design.md')).ok, true);
+    assert.ok((await fs.promises.readdir(dir)).includes('design.md'));
     const alias = path.join(documents, 'hard-linked.txt');
     await fs.promises.link(target, alias);
+    assert.equal((await rename({}, target, path.basename(alias))).error, 'destination_exists');
     const linked = await read({}, target);
     for (const expected of [[linked.mtimeMs, linked.revision], []]) {
       const result = await write({}, target, 'would split the link', ...expected);

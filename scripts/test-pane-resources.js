@@ -10,6 +10,26 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const target=path.resolve(__dirname,'..');
 class Sender extends EventEmitter { constructor(){super();this.sent=[]} isDestroyed(){return false} send(_channel,value){this.sent.push(value)} }
 (async()=>{
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'variant-workspace-watch-'));
+    const owner = new Sender();
+    const watchers = createWorkbenchWatchers({delay: 15});
+    let id;
+    try {
+      fs.mkdirSync(path.join(dir, 'nested'));
+      const file = path.join(dir, 'nested', 'document.md');
+      fs.writeFileSync(file, 'before');
+      id = watchers.start(owner, dir, 'workspace');
+      await pause(100);
+      fs.appendFileSync(file, 'after');
+      const deadline = Date.now() + 4000;
+      while (!owner.sent.length && Date.now() < deadline) await pause(20);
+      assert.ok(owner.sent.some(event => event.id === id));
+    } finally {
+      if (id) watchers.stop(owner, id);
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  }
   const native=[];
   const fileSystem={readFileSync:file=>{
     if(file===path.join(target,'.gitignore'))return 'logs/\n*.cache\n';

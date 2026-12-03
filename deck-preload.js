@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   onBackendStatus: cb => {const listener=(_event,payload)=>cb(payload);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  getStartupStatus: () => ipcRenderer.invoke('settings:getStartupStatus'),
   getLaunchAtLogin: () => ipcRenderer.invoke('settings:getLaunchAtLogin'),
   setLaunchAtLogin: (on) => ipcRenderer.invoke('settings:setLaunchAtLogin', !!on),
   setStartHidden: (on) => ipcRenderer.invoke('settings:setStartHidden', !!on),
@@ -66,6 +67,12 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   writeWorkbenchFile: (localPath, text, expectedMtimeMs, revision) => (
     ipcRenderer.invoke('workbench:fs:writeFile', localPath, text, expectedMtimeMs, revision)
   ),
+  onCloseFocusedPane: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('deck:close-focused-pane', listener);
+    return () => ipcRenderer.removeListener('deck:close-focused-pane', listener);
+  },
+  pasteInTerminal: () => ipcRenderer.invoke('workbench:terminal:paste'),
   confirmFileDiscard: message => ipcRenderer.sendSync('workbench:fs:confirmDiscard', message),
   renameWorkbenchPath: (localPath, name) => ipcRenderer.invoke('workbench:fs:rename', localPath, name),
   trashWorkbenchPath: (localPath) => ipcRenderer.invoke('workbench:fs:trash', localPath),

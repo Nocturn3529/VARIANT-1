@@ -7,7 +7,7 @@ const { createBackendManager, registerBackendIpc } = require('./electron-backend
 const { createLogger } = require('./electron-logging');
 const { createSettingsStore } = require('./electron-settings-store');
 const { createTray } = require('./electron-tray');
-const { createAppWindows } = require('./electron-app-windows');
+const { createAppWindows, installMacCloseMenu } = require('./electron-app-windows');
 const { resolveWindowIcon, applyDockIcon } = require('./electron-app-icon');
 const { registerDeckIpc } = require('./electron-deck-ipc');
 const { registerBrowserCapture } = require('./electron-browser-capture');
@@ -265,6 +265,7 @@ function openMonitorWindow() {
 
 function installTray() {
   // Dev runs only: a packaged .app keeps its crisp bundle icon in the Dock.
+  installMacCloseMenu(() => deckWindow);
   applyDockIcon({ app, appRoot: APP_ROOT, log: logToFile });
   tray = createTray({
     appRoot: APP_ROOT,
@@ -283,6 +284,7 @@ registerDeckIpc({
   getDeckWindow: () => deckWindow,
   getMonitorWindow: () => monitorWindow,
   openMonitorWindow,
+  isNativeHost: nativePopouts.isHost,
   isTrustedIpcSender,
   readSettings: () => readSettings(),
   writeSettings: (s) => writeSettings(s),

@@ -57,8 +57,8 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-keyboard-test-'));
       state=await snapshot('printable case');
       check('Printable case, shifted character, space and plus inserted',()=>assert.equal(state.text,'aA!B +'));
       check('Shift reaches printable char event',()=>assert.ok(state.events.some(e=>e.type==='keypress'&&e.key==='B'&&e.shift)));
-      await keys(text,'Control+a');await keys(text,'z');state=await snapshot('select all');
-      check('Control+a selects all without injecting a character',()=>assert.equal(state.text,'z'));
+      await keys(text,'ControlOrMeta+a');await keys(text,'z');state=await snapshot('select all');
+      check('The platform Select All command selects the entire input',()=>assert.equal(state.text,'z'));
       for(const invalid of ['ImaginaryKey','Bogus+ArrowRight','KeyA','Control+']){
         const before=await snapshot('before invalid '+invalid);
         const result=await command({action:'keys',tab_id:'keyboard',target:slider,keys:invalid});

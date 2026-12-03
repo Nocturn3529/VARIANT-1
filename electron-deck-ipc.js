@@ -9,7 +9,7 @@ const { isAllowedExternalUrl } = require('./electron-security');
 const {createWorkbenchWatchers, createReadCache, limitReadConcurrency, sharePendingRead} = require('./electron-workbench-watchers');
 const { isEditableText, readFileSnapshot, createEditorWriter } = require('./electron-workbench-files');
 const {projectGitDiff, COMMAND_BYTES} = require('./electron-workbench-diff');
-const {createGitReviewReader} = require('./electron-workbench-review');
+const {createGitReviewReader, repositoryFile} = require('./electron-workbench-review');
 
 function normalizeAbsoluteLocalPath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
@@ -18,17 +18,6 @@ function normalizeAbsoluteLocalPath(rawPath) {
   if (!path.isAbsolute(rawPath)) return null;
   const normalized = path.normalize(rawPath);
   return path.isAbsolute(normalized) ? normalized : null;
-}
-
-function repositoryFile(root, raw) {
-  if (typeof raw !== 'string' || !raw || raw.includes('\0') || path.isAbsolute(raw)
-      || path.win32.isAbsolute(raw) || /^[a-z]:/i.test(raw) || raw.split(/[\\/]/).includes('..')) {
-    throw new Error('invalid_repository_file');
-  }
-  const absolute = path.resolve(root, raw);
-  const relative = path.relative(root, absolute);
-  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('invalid_repository_file');
-  return {absolute, relative: relative.split(path.sep).join('/')};
 }
 
 const WORKBENCH_HIDDEN_NAMES = new Set([
@@ -99,7 +88,7 @@ async function gitRoot(startPath) {
   const base = fs.existsSync(startPath) && fs.statSync(startPath).isDirectory()
     ? startPath : path.dirname(startPath);
   const result = await readGit(['rev-parse', '--show-toplevel'], { cwd: base });
-  return path.normalize(result.stdout.trim());
+  return path.normalize(result.stdout.replace(/\r?\n$/, ''));
 }
 
 async function workbenchGitStatus(startPath) {
@@ -122,12 +111,32 @@ async function workbenchGitStatus(startPath) {
     }
     files.push({ path: filePath, originalPath, status: `${x}${y}`, staged: x !== ' ' && x !== '?' });
   }
+  const directories = new Map();
+  async function directorySpelling(gitPath) {
+    if (process.platform !== 'darwin' || gitPath.normalize('NFD') === gitPath.normalize('NFC')) return gitPath;
+    const parts = gitPath.split('/');
+    let directory = root;
+    for (let i = 0; i < parts.length; i++) {
+      const name = parts[i];
+      if (name.normalize('NFD') !== name.normalize('NFC')) {
+        if (!directories.has(directory)) directories.set(directory, await fs.promises.readdir(directory).catch(() => []));
+        const names = directories.get(directory);
+        if (!names.includes(name)) {
+          const equivalent = names.filter(other => other.normalize('NFC') === name.normalize('NFC'));
+          if (equivalent.length !== 1 || !await fs.promises.lstat(path.join(directory, name)).then(() => true, () => false)) return gitPath;
+          parts[i] = equivalent[0];
+        }
+      }
+      directory = path.join(directory, parts[i]);
+    }
+    return parts.join('/');
+  }
   const counts = new Map();
   const parseNumstat = (text) => {
-    for (const line of String(text || '').split(/\r?\n/)) {
+    for (const line of String(text || '').split('\0')) {
       if (!line) continue;
       const [added, removed, ...nameParts] = line.split('\t');
-      const name = nameParts.join('\t').replace(/^.* => /, '').replace(/[{}]/g, '');
+      const name = nameParts.join('\t');
       if (!name) continue;
       const prior = counts.get(name) || { added: 0, removed: 0 };
       prior.added += /^\d+$/.test(added) ? Number(added) : 0;
@@ -136,12 +145,16 @@ async function workbenchGitStatus(startPath) {
     }
   };
   const [workingCounts, stagedCounts] = await Promise.all([
-    readGit(['diff', '--no-ext-diff', '--no-textconv', '--numstat', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
-    readGit(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--numstat', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
+    readGit(['diff', '--no-ext-diff', '--no-textconv', '--numstat', '-z', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
+    readGit(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--numstat', '-z', '--no-renames'], { cwd: root }).catch(() => ({ stdout: '' })),
   ]);
   parseNumstat(workingCounts.stdout);
   parseNumstat(stagedCounts.stdout);
-  for (const file of files) Object.assign(file, counts.get(file.path) || { added: 0, removed: 0 });
+  for (const file of files) {
+    Object.assign(file, counts.get(file.path) || {added: 0, removed: 0});
+    const spelling = await directorySpelling(file.path);
+    if (spelling !== file.path) file.directoryPath = spelling;
+  }
   return {
     ok: true,
     root,
@@ -198,7 +211,14 @@ function registerDeckIpc(deps) {
     return { ok: true };
   });
   const loginItemOptions = startHidden => ({args: startHidden ? ['--hidden'] : []});
-  const readLaunchAtLogin = startHidden => !!app.getLoginItemSettings(loginItemOptions(startHidden)).openAtLogin;
+  const startupSupported = process.platform === 'darwin' || process.platform === 'win32';
+  const startupStatus = startHidden => {
+    if (!startupSupported) return {supported: false, enabled: false, requiresApproval: false};
+    const item = app.getLoginItemSettings(loginItemOptions(startHidden));
+    const requiresApproval = process.platform === 'darwin' && item.status === 'requires-approval';
+    return {supported: true, enabled: !!item.openAtLogin || requiresApproval, requiresApproval};
+  };
+  const readLaunchAtLogin = startHidden => startupStatus(startHidden).enabled;
   const applyLaunchAtLogin = (openAtLogin, startHidden) => app.setLoginItemSettings({
     openAtLogin: !!openAtLogin,
     ...loginItemOptions(startHidden),
@@ -254,23 +274,35 @@ function registerDeckIpc(deps) {
     try { return readLaunchAtLogin(readSettings().general?.startHidden); } catch (_) { return false; }
   });
 
+  ipcMain.handle('settings:getStartupStatus', event => {
+    if (!isTrustedIpcSender(event, deckWin())) return null;
+    return startupStatus(readSettings().general?.startHidden);
+  });
+
   function setStartupPreference(event, key, on) {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, value: false, reason: 'untrusted_sender' };
     let previous;
     try {
       const settings = readSettings();
       const general = settings.general || {};
-      previous = {openAtLogin: readLaunchAtLogin(general.startHidden), startHidden: !!general.startHidden};
       const requested = !!on;
+      if (!startupSupported) {
+        if (key === 'autoStart') return {ok: false, value: false, reason: 'unsupported'};
+        settings.general = {...general, startHidden: requested};
+        writeSettings(settings);
+        return {ok: true, value: requested};
+      }
+      previous = {openAtLogin: readLaunchAtLogin(general.startHidden), startHidden: !!general.startHidden};
       const next = {...previous, [key === 'autoStart' ? 'openAtLogin' : 'startHidden']: requested};
-      applyLaunchAtLogin(next.openAtLogin, next.startHidden);
-      if (readLaunchAtLogin(next.startHidden) !== next.openAtLogin) throw new Error('login_item_not_applied');
+      if (key !== 'startHidden' || process.platform !== 'darwin') applyLaunchAtLogin(next.openAtLogin, next.startHidden);
+      const status = startupStatus(next.startHidden);
+      if (status.enabled !== next.openAtLogin) throw new Error('login_item_not_applied');
       settings.general = {...general, [key]: requested};
       writeSettings(settings);
-      return { ok: true, value: requested };
+      return {ok: true, value: requested, requiresApproval: status.requiresApproval};
     } catch (err) {
       let reason = String(err && err.message || err);
-      if (previous) {
+      if (previous && (key !== 'startHidden' || process.platform !== 'darwin')) {
         try { applyLaunchAtLogin(previous.openAtLogin, previous.startHidden); }
         catch (rollbackError) { reason += '; login setting rollback failed: ' + String(rollbackError && rollbackError.message || rollbackError); }
       }
@@ -394,6 +426,17 @@ function registerDeckIpc(deps) {
   });
 
   const writeEditorFile = createEditorWriter(fs.promises);
+  ipcMain.handle('workbench:terminal:paste', async event => {
+    const deck = deckWin();
+    if (!isTrustedIpcSender(event, deck)) return false;
+    const host = BrowserWindow.getFocusedWindow();
+    if (!host || (host !== deck && !deps.isNativeHost?.(host.webContents))) return false;
+    const contents = host.webContents;
+    const focused = await contents.executeJavaScript("Boolean(document.activeElement?.closest('.workbench-terminal-instance.is-active .xterm'))");
+    if (!focused || contents.isDestroyed() || !contents.isFocused() || host !== BrowserWindow.getFocusedWindow()) return false;
+    contents.paste();
+    return true;
+  });
   ipcMain.on('workbench:fs:confirmDiscard', (event, message) => {
     const owner = deckWin();
     event.returnValue = Boolean(owner && isTrustedIpcSender(event, owner) && typeof message === 'string'
@@ -444,13 +487,25 @@ function registerDeckIpc(deps) {
   ipcMain.handle('workbench:fs:rename', async (event, rawPath, rawName) => {
     if (!isTrustedIpcSender(event, deckWin())) return { ok: false, error: 'untrusted_sender' };
     const source = normalizeAbsoluteLocalPath(rawPath);
-    const name = String(rawName || '').trim();
-    if (!source || !name || name === '.' || name === '..' || /[\\/\0]/.test(name)) {
+    const name = typeof rawName === 'string' ? rawName : '';
+    if (!source || !name || name === '.' || name === '..' || name.includes('\0') || path.basename(name) !== name
+        || (process.platform === 'win32' && (/[:<>\"|?*]/.test(name) || /[. ]$/.test(name)))) {
       return { ok: false, error: 'invalid_rename' };
     }
     const destination = path.join(path.dirname(source), name);
     try {
-      if (fs.existsSync(destination)) return { ok: false, error: 'destination_exists' };
+      const from = await fs.promises.lstat(source);
+      if (source === destination) return {ok: true, path: destination};
+      const to = await fs.promises.lstat(destination).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      if (to) {
+        const names = await fs.promises.readdir(path.dirname(source));
+        if (from.dev !== to.dev || from.ino !== to.ino || names.includes(name) || !names.includes(path.basename(source))) {
+          return {ok: false, error: 'destination_exists'};
+        }
+      }
       await fs.promises.rename(source, destination);
       return { ok: true, path: destination };
     } catch (error) {

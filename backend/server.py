@@ -17,6 +17,13 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--cleanup-searxng"]:
 
     raise SystemExit(cleanup_main(sys.argv[2:]))
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--engine-identity"]:
+    import json
+    from lifecycle import engine_identity
+
+    print(json.dumps(engine_identity(sys.argv[2:])))
+    raise SystemExit(0)
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--check-backend-owner"]:
     from lifecycle import owns_backend_process
 

@@ -2,6 +2,7 @@ import {ChatViewPane,PersistentChatViews} from "./ChatViewPane";
 import {useChatViews,chatViewId} from "./chatViewStore";
 import {getSessionState,useSessionState} from "../state/sessionStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
+import {primaryShortcut} from "../ui/keyboardShortcuts";
 import {chatPaneId,paneOwner} from "./workbenchStore";
 import {openDirectoryPreview, previewPaneTitle} from "./previewStore";
 import {workbenchBrowserTargets} from "./browserBridge";
@@ -515,8 +516,8 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     const key = (event: KeyboardEvent) => {
       const ownerDocument = event.currentTarget as Document;
       if (event.defaultPrevented || (ownerDocument === document && app.view !== "chat") || ownerDocument.querySelector("dialog[open], [data-deck-menu]")) return;
-      const command = event.ctrlKey || event.metaKey;
-      if (!command) return;
+      const command = primaryShortcut(event);
+      if (!command && !(event.ctrlKey && (event.key === "Tab" || (event.shiftKey && event.key.toLowerCase() === "w")))) return;
       const groupId = ownerDocument !== document ? ownerDocument.querySelector<HTMLElement>(".workbench-group")?.dataset.groupId : undefined;
       const nativePane=ownerDocument !== document ? ownerDocument.querySelector<HTMLElement>("[data-pane-id]")?.dataset.paneId || "" : "";
       const actionChat = ownerDocument === document ? getSessionState().displayedSessionId || ""

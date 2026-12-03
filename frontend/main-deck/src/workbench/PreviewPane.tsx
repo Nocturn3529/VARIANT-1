@@ -457,6 +457,8 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const wasEditing = useRef(editing);
   const kind = useMemo(() => mediaKind(tab), [tab.target]);
+  const sourceView = kind === "text" || (kind === "html" && tab.target.renderMode !== "preview");
+  const canEdit = sourceView && editable && !editing;
   const load = (discard = false) => loadFileDocument(tab.id, path, api?.readWorkbenchFile, discard);
 
   useEffect(() => { void load(); }, [tab.id, path, api]);
@@ -472,7 +474,7 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
   },[tab.target,editing,loaded]);
   useEffect(() => { setPreviewDirty(tab.id, text !== original); }, [tab.id, text !== original]);
   useEffect(() => {
-    const cut = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+    const cut = path.startsWith("/") ? path.lastIndexOf("/") : Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
     const parent = cut > 1 ? path.slice(0, cut) : path;
     const name = path.slice(cut + 1).toLowerCase();
     return watchPath(api, parent, () => { void load(); }, {
@@ -487,14 +489,14 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && editing) {
       event.preventDefault(); event.stopPropagation();
       void saveFileDocument(tab.id, path, api?.writeWorkbenchFile);
-    } else if (event.key.toLowerCase() === "e" && !event.ctrlKey && !event.metaKey && kind === "text" && editable && !editing) {
+    } else if (event.key.toLowerCase() === "e" && !event.ctrlKey && !event.metaKey && canEdit) {
       event.preventDefault(); beginFileEdit(tab.id);
     }
   }}>
     <header>
       <span title={path}>{path}</span>
       <div>
-        {kind === "text" && editable && !editing ? <button onClick={() => beginFileEdit(tab.id)}>Edit</button> : null}
+        {canEdit ? <button onClick={() => beginFileEdit(tab.id)}>Edit</button> : null}
         {editing ? <><button disabled={saving} onClick={() => cancelFileEdit(tab.id)}>Cancel</button><button disabled={saving || !editable} onClick={() => void saveFileDocument(tab.id, path, api?.writeWorkbenchFile)}>{saving ? "Saving…" : "Save"}</button></> : null}
         <button onClick={() => void api?.revealWorkbenchPath?.(path)}>Reveal</button>
         <button disabled={saving} onClick={() => void load()}>Reload</button>
@@ -509,7 +511,7 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
     {kind === "image" ? <div className="workbench-file-preview__media"><img src={dataUrl} alt={tab.target.label}/></div> : null}
     {kind === "pdf" ? <PdfPreview source={dataUrl} label={tab.target.label}/> : null}
     {kind === "html" && tab.target.renderMode === "preview" ? <iframe className="workbench-file-preview__media" title={tab.target.label} sandbox="allow-scripts" srcDoc={text}/> : null}
-    {kind === "text" || (kind === "html" && tab.target.renderMode !== "preview") ? (
+    {sourceView ? (
       editing
         ? <textarea ref={editorRef} aria-label={`Edit ${tab.target.label}`} disabled={saving} className="workbench-file-preview__editor" value={text} onChange={event => updateFileDraft(tab.id, event.target.value)} spellCheck={false}/>
         : state.kind === "binary" ? <div className="workbench-preview__state"><strong>Binary file</strong><span>A text preview is unavailable. Use Reveal to open it in another application.</span></div>

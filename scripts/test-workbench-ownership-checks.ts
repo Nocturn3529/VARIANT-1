@@ -37,13 +37,13 @@ export async function checkWorkbench(base: string) {
   await until(()=>row("changed.ts")?.querySelector(".workbench-file-row__git")?.textContent === "A","subproject status");
   if (row("README.md")?.querySelector(".workbench-file-row__git")) throw new Error("The root README badge leaked onto the subproject copy");
 
-  for (const name of ["backend/tests/test_pdf_jp_kr.py","htmlParser.ts","pdf/source.ts","document.pdf","page.htm"]) {
+  for (const name of ["backend/tests/test_pdf_jp_kr.py","htmlParser.ts","pdf/source.ts","document.pdf","source.html","page.htm"]) {
     const path = root + "/" + name, html = name.endsWith(".htm");
     const id = html ? openPreview({kind:"file",source:path,path,url:path,label:name,renderMode:"preview"},{ownerChatId:a}) : openFilePreview(path,undefined,a);
     await until(() => {
       const pane = [...document.querySelectorAll(".workbench-file-preview")].find(el=>el.querySelector("header span")?.getAttribute("title") === path);
       if (name.endsWith(".pdf")) return pane?.querySelector('iframe[aria-label^="PDF preview"]');
-      if (html) return pane?.querySelector("iframe[srcdoc]");
+      if (html) return pane?.querySelector("iframe[srcdoc]") && ![...pane.querySelectorAll("button")].some(button => button.textContent === "Edit");
       return [...pane?.querySelectorAll("button") || []].some(button=>button.textContent === "Edit");
     },name+" viewer");
     closePreview(id);

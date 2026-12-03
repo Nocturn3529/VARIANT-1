@@ -13,10 +13,10 @@ const fileSystem = {...fs, renameSync: (...args) => {
   if (failDisk) throw Object.assign(new Error('ENOSPC'), {code: 'ENOSPC'});
   return fs.renameSync(...args);
 }};
-function load(file, dependencies) {
+function load(file, dependencies, platform = 'win32') {
   const filename = path.join(root, file); const localRequire = createRequire(filename); const loaded = {exports: {}};
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {module: loaded, exports: loaded.exports,
-    require: name => dependencies[name] || localRequire(name), __dirname: root, process, Buffer, console, setTimeout, clearTimeout}, {filename});
+    require: name => dependencies[name] || localRequire(name), __dirname: root, process: {...process, platform}, Buffer, console, setTimeout, clearTimeout}, {filename});
   return loaded.exports;
 }
 try {
@@ -63,6 +63,25 @@ try {
   change('settings:setLaunchAtLogin', true); checkLogin(true, true);
   change('settings:setStartHidden', false); checkLogin(true, false);
   change('settings:setLaunchAtLogin', false); checkLogin(false, false);
+  for (const platform of ['darwin','linux']) {
+    const native = new Map();
+    let status = 'not-registered';
+    const app = {getLoginItemSettings: () => ({openAtLogin: status === 'enabled', status}),
+      setLoginItemSettings: value => {assert.equal(platform, 'darwin'); status = value.openAtLogin ? 'requires-approval' : 'not-registered';}};
+    load('electron-deck-ipc.js', {electron: {ipcMain:{handle:(n,h)=>native.set(n,h),on(){}}}}, platform)
+      .registerDeckIpc({app,appRoot:root,getDeckWindow:()=>({}),getMonitorWindow:()=>null,isTrustedIpcSender:()=>true,...settings,log(){}});
+    const set = native.get('settings:setLaunchAtLogin')({}, true);
+    assert.equal(set.ok, platform === 'darwin');
+    assert.equal(native.get('settings:getStartupStatus')({}).requiresApproval, platform === 'darwin');
+    assert.equal(native.get('settings:setStartHidden')({}, true).ok, true);
+    if (platform === 'darwin') {
+      assert.equal(status, 'requires-approval');
+      status = 'enabled';
+      assert.equal(native.get('settings:getStartupStatus')({}).enabled, true);
+      assert.equal(native.get('settings:getStartupStatus')({}).requiresApproval, false);
+      assert.equal(native.get('settings:setLaunchAtLogin')({}, false).ok, true);
+    }
+  }
   console.log('M07: atomic replacement, truthful IPC failures, OS rollback, and successful persistence passed');
 } finally {
   const resolved = path.resolve(directory);

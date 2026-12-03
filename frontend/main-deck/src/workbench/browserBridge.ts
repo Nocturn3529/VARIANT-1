@@ -18,6 +18,7 @@ export type WorkbenchWebview = HTMLElement & {
   reload?: () => void | Promise<void>;
   reloadIgnoringCache?: () => void | Promise<void>;
   executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+  selectAll?: () => void | Promise<void>;
   sendInputEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   openDevTools?: () => void;
   closeDevTools?: () => void;
@@ -597,6 +598,11 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     if (command.target || command.backend_ref) {
       const ref = targetRef(command.target || command.backend_ref, handle.epoch);
       await executeElement(ref, "element.focus?.(); return true;");
+    }
+    if (/Mac/i.test(navigator.platform) && input.keyCode.toLowerCase() === "a" && input.modifiers.length === 1 && input.modifiers[0] === "meta") {
+      if (!webview.selectAll) throw new BrowserCommandError("GUEST_NOT_READY", "Select All is unavailable in this browser", action);
+      await webview.selectAll();
+      return {ok: true, message: "selected all", state: current()};
     }
     await webview.sendInputEvent?.({type: "keyDown", ...input});
     if (input.keyCode.length === 1 && !input.modifiers.some(value => ["control", "meta", "alt"].includes(value))) {

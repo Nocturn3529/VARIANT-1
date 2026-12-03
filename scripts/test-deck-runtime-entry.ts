@@ -2154,6 +2154,13 @@ function testChatResourceOwnership(): void {
   assert.equal(getChatProjects().projects["owner-b"],undefined);
   ingestChatProjects({type:"chat:project:result",chat_id:"owner-a",request_id:request.request_id,ok:true,project:{root:"C:/project-a",name:"project-a"}});
   assert.equal(getChatProjects().projects["owner-a"]?.root,"C:/project-a");
+  const snapshot = (revision: number, project: {root: string} | null) => ingestChatProjects({type:"chat:sessions",
+    items:[{id:"owner-a",project,project_revision:revision}]});
+  snapshot(2,{root:"/selected"});
+  snapshot(1,null);
+  assert.equal(getChatProjects().projects["owner-a"]?.root,"/selected");
+  snapshot(3,null);
+  assert.equal(getChatProjects().projects["owner-a"],null);
   assert.equal(getSessionState().displayedSessionId,"owner-b");
   disposeTerminalRuntime();__resetSessionStoreForTests();
 }

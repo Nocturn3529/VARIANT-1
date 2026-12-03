@@ -19,7 +19,7 @@ an Electron/React interface and a CPython backend; see
 ## Status
 
 VARIANT-1 is an early public **preview**, under active development. Unsigned
-Windows x64, Linux x86_64, and macOS arm64 packages are available in
+Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are available in
 [GitHub Releases](https://github.com/Nocturn3529/VARIANT-1/releases), with checksums
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
