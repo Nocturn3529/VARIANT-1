@@ -155,6 +155,7 @@ def test_subprocess_launches_remain_in_explicit_drivers():
         "model_runtime/llama_runtime.py",      # pinned runtime acquisition/verification driver
         "model_runtime/llama_server.py",       # shared-owner inference worker
         "model_runtime/ollama_cloud.py",       # user-selected desktop service
+        "model_runtime/opencode_console.py",
         "model_runtime/runtime_installer.py",  # managed runtime driver
         "model_runtime/runtime_recipes.py",    # shared-owner runtime worker
         "openai_codex_oauth.py",               # user-selected Codex auth refresh driver

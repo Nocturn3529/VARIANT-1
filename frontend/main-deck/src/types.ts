@@ -52,7 +52,7 @@ export type OAuthStatus = {
 export type OAuthFlowState = {
   requestId: string;
   provider: string;
-  phase: "idle" | "starting" | "pending" | "complete" | "error";
+  phase: "idle" | "starting" | "pending" | "interrupted" | "complete" | "error";
   verificationUrl: string;
   userCode: string;
   error: string;

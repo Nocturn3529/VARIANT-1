@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useRef, useState, type ReactNode} from "react";
 import {send, usePlatformState, refreshProviderCredentials} from "./store";
 import {createRequestIdFactory} from "./state/storePrimitives";
 import type {CredentialInfo, ProviderInfo} from "./types";
@@ -8,8 +8,8 @@ import {useSurfaceDocument} from "./ui/SurfaceDocument";
 const nextId = createRequestIdFactory("provider-keys");
 type Operation = "add" | "remove" | "enable" | "priority" | "strategy";
 
-export function ProviderKeyRow({provider, credentials, expanded, onToggle}: {
-  provider: ProviderInfo; credentials: CredentialInfo[]; expanded: boolean; onToggle: () => void;
+export function ProviderKeyRow({provider, credentials, expanded, onToggle, children}: {
+  provider: ProviderInfo; credentials: CredentialInfo[]; expanded: boolean; onToggle: () => void; children?: ReactNode;
 }) {
   const state = usePlatformState(), doc = useSurfaceDocument();
   const [draft, setDraft] = useState(""), [label, setLabel] = useState("");
@@ -59,6 +59,7 @@ export function ProviderKeyRow({provider, credentials, expanded, onToggle}: {
         <Button type="submit" tone="quiet" disabled={busy || !draft.trim()}>{pending?.operation === "add" ? "Adding…" : "Add key"}</Button>
       </form>
     </div>
+    {children}
     {error ? <p className="runtime-error" role="alert">{error}</p> : feedback ? <p role="status" className="platform-note">{feedback}</p> : null}
     {expanded ? <div className="provider-key-row__details">
       <p>{provider.description || "Keys are stored securely on this device. Adding a key keeps your existing keys."}</p>

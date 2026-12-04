@@ -115,7 +115,7 @@ def test_provider_catalog_exposes_hermes_style_auth_metadata(tmp_path):
     assert providers["ollama"]["auth_methods"] == ["external"]
     assert "opencode-free" not in providers
     assert providers["opencode-zen"]["auth_methods"] == ["api_key"]
-    assert providers["opencode-go"]["auth_methods"] == ["api_key"]
+    assert providers["opencode-go"]["auth_methods"] == ["oauth", "api_key"]
     assert providers["fireworks"]["credential_env_vars"] == [
         "FIREWORKS_API_KEY",
     ]

@@ -10,6 +10,7 @@ import {asRecord, createRequestIdFactory} from "./state/storePrimitives";
 import {notifyToast} from "./state/toastStore";
 
 const oauthRequestId = createRequestIdFactory("oauth-flow");
+const unsentOAuthCancellations = new Map<string, WsCommand>();
 const credentialRequestId = createRequestIdFactory("credential-list");
 const credentialRequests = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
 const providerChecks = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
@@ -70,11 +71,21 @@ export function setPlatformConnection(status: string) {
   const open = status === "connected";
   if (store.getState().connected === open) return;
   store.setConnected(open);
-  if (!open) {
+  if (open) {
+    for (const [requestId, cancel] of unsentOAuthCancellations) {
+      if (send(cancel)) unsentOAuthCancellations.delete(requestId);
+    }
+  } else {
     for (const check of providerChecks.values()) clearTimeout(check.timer);
     providerChecks.clear();
     for (const provider of credentialRequests.keys()) forgetCredentialRequest(provider);
-    store.setState({config: {...store.getState().config, credential_revision_by_provider: {}}});
+    const {config, oauthFlow} = store.getState();
+    const waiting = oauthFlow.phase === "starting" || oauthFlow.phase === "pending";
+    store.setState({
+      config: {...config, credential_revision_by_provider: {}},
+      oauthFlow: waiting ? {...oauthFlow, phase: "interrupted", verificationUrl: "", userCode: "",
+        error: "Sign-in was interrupted. Check the account once VARIANT-1 reconnects."} : oauthFlow,
+    });
   }
 }
 
@@ -156,8 +167,12 @@ export function dismissOAuthFlow() {
 
 export function cancelOAuthFlow() {
   const flow = store.getState().oauthFlow;
-  if (flow.phase === "starting" || flow.phase === "pending") {
-    send({type: "cloud:oauth:cancel", provider: flow.provider, request_id: flow.requestId});
+  if (flow.phase === "starting" || flow.phase === "pending" || flow.phase === "interrupted") {
+    const cancel = {type: "cloud:oauth:cancel", provider: flow.provider, request_id: flow.requestId};
+    if (!store.getState().connected || !send(cancel)) {
+      unsentOAuthCancellations.set(flow.requestId, cancel);
+      notifyToast("Cancellation will be sent when VARIANT-1 reconnects.");
+    }
   }
   dismissOAuthFlow();
 }

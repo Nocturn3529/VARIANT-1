@@ -353,7 +353,7 @@ def builtin_profiles() -> list[ProviderProfile]:
            headers={"User-Agent":"VARIANT-1"}, prompt_cache_header="x-opencode-session",
            sampling_forbidden_patterns=("gpt-*", "muse-spark-*"),
            wire_model_rules=(*_OPENCODE_COMMON_WIRES,{"patterns":(*_OPENCODE_QWEN_MESSAGES,"qwen3.8-max","minimax-m3","minimax-m2.7"),"api_style":"anthropic"}),
-           description="OpenCode Go subscription-backed API-key inference; choose a model from its live catalog."),
+           description="Use OpenCode Go with browser sign-in through OpenCode Console or a workspace API key."),
         _o("qwen", "Qwen Portal", "https://portal.qwen.ai/v1", ("QWEN_API_KEY",),
            "qwen3-coder-plus", aliases=("qwen-portal",)),
         _o("stepfun", "StepFun", "https://api.stepfun.ai/step_plan/v1", ("STEPFUN_API_KEY",),

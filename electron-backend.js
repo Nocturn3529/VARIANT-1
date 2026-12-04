@@ -66,6 +66,7 @@ function backendSpawnEnv(
     ...(baseEnv || {}),
     VARIANT1_DATA_DIR: dataDir,
     VARIANT1_UI_PID: String(uiPid),
+    VARIANT1_NODE_EXECUTABLE: process.execPath,
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
   };

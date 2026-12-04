@@ -128,6 +128,12 @@ class SupportMatrix:
                            for rule in rules):
                     rules.append(SupportRule(ACTION_SURFACE, "hermes", model, adapter, "developer", evidence))
         oauth = (((cfg or {}).get('cloud') or {}).get('oauth') or {})
+        go = oauth.get("opencode-go") or {}
+        if go.get("console_profile") and isinstance(go.get("console_models"), dict):
+            for model, wire in go["console_models"].items():
+                if wire in {"openai", "anthropic", "gemini"} and model and not any(c in model for c in "*?[]"):
+                    rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",
+                        "The signed-in Go workspace advertises this coding model. Its VARIANT-1 adapter has local tool-call coverage."))
         for provider, models, adapter in (
             ('google-antigravity', 'gemini-*', 'gemini.*'),
             ('minimax-oauth', '*', 'anthropic.*'),
