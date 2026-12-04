@@ -55,6 +55,16 @@ def test_malformed_llm_config_is_preserved_before_defaults(tmp_path):
         encoding="utf-8") == broken
 
 
+def test_clean_checkout_uses_shipped_routes_until_user_config_exists(tmp_path):
+    path = tmp_path / "llm_config.json"
+    template = tmp_path / "llm_config.default.json"
+    template.write_text(json.dumps({"mode": "cloud", "action_surface": {"support_matrix": ["shipped"]}}))
+    assert load_llm_config(str(path))["action_surface"]["support_matrix"] == ["shipped"]
+    assert not path.exists()
+    path.write_text('{"mode":"cloud","action_surface":{"support_matrix":[]}}')
+    assert load_llm_config(str(path))["action_surface"]["support_matrix"] == []
+
+
 def test_load_removes_retired_settings_controls(tmp_path):
     path = tmp_path / "llm_config.json"
     path.write_text(json.dumps({

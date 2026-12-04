@@ -69,6 +69,10 @@ def load_llm_config(path: str, *, preserve_invalid: bool = True) -> dict:
                 voice.pop(key, None)
         return cfg
     except FileNotFoundError:
+        if Path(path).name == "llm_config.json":
+            defaults = Path(path).with_name("llm_config.default.json")
+            if defaults.is_file():
+                return load_llm_config(str(defaults), preserve_invalid=False)
         return deepcopy(DEFAULT_LLM_CONFIG)
     except OSError as exc:
         raise RuntimeError(f"LLM config could not be read: {exc}") from exc

@@ -48,12 +48,14 @@ def hermes_executable_path() -> Path:
     discovered = shutil.which("hermes")
     if discovered:
         candidates.append(Path(discovered))
+    if os.name != "nt":
+        candidates.append(Path.home() / ".local" / "bin" / "hermes")
     for candidate in candidates:
-        if candidate.is_file():
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve()
     raise HermesProxyError(
         "Hermes Agent is not installed. Install Hermes or set "
-        "VARIANT1_HERMES_EXECUTABLE to hermes.exe."
+        "VARIANT1_HERMES_EXECUTABLE to its launcher."
     )
 
 
@@ -186,15 +188,20 @@ async def manage_account(*, logout: bool = False, on_verification=None, can_comm
     """Use Hermes's environment/store; never import a bearer into VARIANT-1."""
     executable = hermes_executable_path()
     python = executable.with_name("python.exe" if os.name == "nt" else "python")
-    if not python.is_file():
-        raise HermesProxyError("Hermes Python is unavailable. Reconnect from Hermes instead.")
-    worker = Path(__file__).with_name("hermes_auth_worker.py")
+    worker = Path(__file__).resolve().with_name("hermes_auth_worker.py")
     if not worker.is_file():
         raise HermesProxyError("The Nous account helper is missing from this build.")
-    root = executable.parent.parent.parent if os.name == "nt" else executable.parent.parent
-    env = dict(os.environ, PYTHONPATH=str(root), PYTHONUNBUFFERED="1")
+    operation = "logout" if logout else "login"
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    if python.is_file() and (os.name == "nt" or (python.parent.parent / "pyvenv.cfg").is_file()):
+        root = python.parent.parent.parent
+        env["PYTHONPATH"] = str(root)
+        command = [str(python), str(worker), operation]
+    else:
+        root = worker.parent
+        command = [str(executable), "--run-module", "pm._venv_entry", str(root), str(worker), operation]
     process = await asyncio.create_subprocess_exec(
-        str(python), str(worker), "logout" if logout else "login", cwd=str(root), env=env,
+        *command, cwd=str(root), env=env,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
         start_new_session=os.name != "nt",
