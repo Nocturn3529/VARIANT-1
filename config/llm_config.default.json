@@ -175,6 +175,22 @@
         "adapter": "openai.*",
         "status": "developer",
         "evidence": "Native VARIANT-1 Python-tool and correlated peer smoke through the signed-in Nous proxy on 2026-11-21."
+      },
+      {
+        "profile": "trusted-local.v1",
+        "provider": "hermes",
+        "model": "stepfun/step-3.7-flash:free",
+        "adapter": "openai.chat_completions",
+        "status": "developer",
+        "evidence": "Step 3.7 Flash issued a native VARIANT-1 ipython call and read a test file through the signed-in Nous proxy on 2026-12-04."
+      },
+      {
+        "profile": "trusted-local.v1",
+        "provider": "hermes",
+        "model": "upstage/solar-mini-4-5:free",
+        "adapter": "openai.chat_completions",
+        "status": "developer",
+        "evidence": "Solar Mini 4.5 issued three native VARIANT-1 ipython calls to read, edit and read back a test file through the signed-in Nous proxy on 2026-12-04."
       }
     ]
   },

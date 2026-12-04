@@ -38,6 +38,17 @@ function errorResult(error) {
   return {ok:false,error:String(error?.stderr || error?.message || error).slice(0, 2000)};
 }
 
+function repositoryFile(root, raw) {
+  if (typeof raw !== 'string' || !raw || raw.includes('\0') || path.isAbsolute(raw)
+      || (path.sep === '\\' && /^[a-z]:/i.test(raw)) || raw.split(path.sep === '\\' ? /[\\/]/ : '/').includes('..')) {
+    throw new Error('invalid_repository_file');
+  }
+  const absolute = path.resolve(root, raw);
+  const relative = path.relative(root, absolute);
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('invalid_repository_file');
+  return {absolute, relative: relative.split(path.sep).join('/')};
+}
+
 function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitStatus, projectGitDiff = defaultProjection, now = Date.now}) {
   const observations = new Map();
   const run = (root, args) => readGit(['--no-pager', '--literal-pathspecs', ...args], {cwd:root,timeout:30000,maxBuffer:COMMAND_BYTES});
@@ -353,4 +364,4 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
   }
   return {branches,history,files,diff,invalidate:()=>observations.clear()};
 }
-module.exports={createGitReviewReader,MAX_CONTEXT,MAX_FILES};
+module.exports={createGitReviewReader,repositoryFile,MAX_CONTEXT,MAX_FILES};

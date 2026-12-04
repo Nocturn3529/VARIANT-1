@@ -47,6 +47,7 @@ except Exception:
 
 _DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 MISFIRE_POLICIES = {"latest", "skip"}
+SCHEDULE_GRACE_SECONDS = 60
 
 
 def execution_task_snapshot(task: dict) -> dict:
@@ -105,9 +106,31 @@ def _replace_with_retry(source: str, destination: str) -> None:
             time.sleep(0.02 * (2 ** attempt))
 
 
+def _interval_seconds(trigger):
+    value = trigger.get("seconds", 3600)
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if isinstance(value, bool) or seconds <= 0 or isinstance(value, float) and seconds != value:
+        return None
+    return max(60, seconds)
+
+
+def _validate_interval(trigger):
+    if not isinstance(trigger, dict):
+        raise ValueError("A schedule must be an object.")
+    if trigger.get("type") == "interval" and _interval_seconds(trigger) is None:
+        raise ValueError("Interval seconds must be a positive whole number.")
+
+
 def schedule_error(trigger: dict | None) -> str:
     """Return a user-visible reason a saved schedule cannot be evaluated."""
     trigger = trigger or {}
+    try:
+        _validate_interval(trigger)
+    except ValueError as exc:
+        return str(exc)
     if trigger.get("type") != "cron":
         return ""
     expr = str(trigger.get("expr") or "").strip()
@@ -130,8 +153,8 @@ def _cron_due(expr: str, last: float, now_ts: float, *, catch_up: bool = True) -
     if not HAS_CRONITER or not (expr or "").strip():
         return False
     try:
-        prev = croniter(expr, datetime.fromtimestamp(now_ts)).get_prev(datetime)
-        if not catch_up and now_ts - prev.timestamp() > 60:
+        prev = croniter(expr, datetime.fromtimestamp(now_ts) + timedelta(microseconds=1)).get_prev(datetime)
+        if not catch_up and now_ts - prev.timestamp() > SCHEDULE_GRACE_SECONDS:
             return False
         return prev.timestamp() > float(last or 0)
     except Exception:
@@ -168,56 +191,45 @@ def is_due(task: dict, now_ts: float) -> bool:
     if not task.get("enabled"):
         return False
     tr = task.get("trigger", {}) or {}
+    if not isinstance(tr, dict):
+        return False
     ttype = tr.get("type")
     last = max(float(task.get("last_run") or 0), float(task.get("schedule_started_at") or 0))
 
     if ttype == "interval":
-        sec = max(60, int(tr.get("seconds", 3600)))
-        return (now_ts - last) >= sec
+        sec = _interval_seconds(tr)
+        return sec is not None and (now_ts - last) >= sec
 
     if ttype == "cron":
         return _cron_due(tr.get("expr", ""), last, now_ts,
                          catch_up=_misfire_policy(task) == "latest")
 
     now = datetime.fromtimestamp(now_ts)
+    hh, mm = _parse_hhmm(tr.get("time", "09:00"))
     if ttype == "daily":
-        hh, mm = _parse_hhmm(tr.get("time", "09:00"))
-        target = (_latest_daily(now, hh, mm) if _misfire_policy(task) == "latest"
-                  else now.replace(hour=hh, minute=mm, second=0, microsecond=0))
-        return now >= target and last < target.timestamp()
-
-    if ttype == "weekdays":
-        hh, mm = _parse_hhmm(tr.get("time", "09:00"))
-        if _misfire_policy(task) == "latest":
-            target = _latest_weekday(now, hh, mm)
-        else:
-            if now.weekday() >= 5:
-                return False
-            target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        return now >= target and last < target.timestamp()
-
-    if ttype == "weekly":
+        occurrence = _latest_daily(now, hh, mm)
+    elif ttype == "weekdays":
+        occurrence = _latest_weekday(now, hh, mm)
+    elif ttype == "weekly":
         day = str(tr.get("day", "mon")).lower()[:3]
         if day not in _DAYS:
             return False
-        hh, mm = _parse_hhmm(tr.get("time", "09:00"))
-        days_since = (now.weekday() - _DAYS.index(day)) % 7
-        occ = (now - timedelta(days=days_since)).replace(
-            hour=hh, minute=mm, second=0, microsecond=0)
-        if occ > now:
-            occ -= timedelta(days=7)
-        if _misfire_policy(task) == "skip":
-            if now.weekday() != _DAYS.index(day) or occ.date() != now.date():
-                return False
-        return now >= occ and last < occ.timestamp()
-
-    return False
+        occurrence = _latest_daily(now, hh, mm)
+        occurrence -= timedelta(days=(occurrence.weekday() - _DAYS.index(day)) % 7)
+    else:
+        return False
+    scheduled = occurrence.timestamp()
+    return last < scheduled and (
+        _misfire_policy(task) == "latest" or now_ts - scheduled <= SCHEDULE_GRACE_SECONDS
+    )
 
 
 def describe_trigger(tr: dict) -> str:
     t = (tr or {}).get("type")
     if t == "interval":
-        s = int(tr.get("seconds", 3600))
+        s = _interval_seconds(tr)
+        if s is None:
+            return "Invalid interval"
         return f"every {s // 3600}h" if s >= 3600 and s % 3600 == 0 else f"every {max(1, s // 60)} min"
     if t == "daily":
         return f"daily at {tr.get('time', '09:00')}"
@@ -306,7 +318,7 @@ class AutomationStore:
                 "enabled": bool(t.get("enabled")),
                 "prompt": t.get("prompt", ""),
                 "trigger": trigger,
-                "schedule": describe_trigger(trigger),
+                "schedule": error or describe_trigger(trigger),
                 "schedule_error": error,
                 "schedule_runnable": bool(t.get("enabled")) and not error,
                 "last_run": t.get("last_run", 0),
@@ -340,6 +352,7 @@ class AutomationStore:
     def add(self, name: str, prompt: str, trigger: dict, enabled: bool = True, *,
             misfire_policy: str = "latest", model_route: dict | None = None,
             create_request_id: str = "") -> dict:
+        _validate_interval(trigger or {})
         trigger = dict(trigger or {})
         definition = {
             "name": name or "(unnamed)", "enabled": bool(enabled), "prompt": prompt or "",
@@ -386,6 +399,8 @@ class AutomationStore:
             t = next((row for row in next_tasks if row.get("id") == tid), None)
             if not t:
                 return False
+            if "trigger" in fields:
+                _validate_interval(fields["trigger"])
             for k in ("name", "prompt", "enabled", "trigger", "durable_checkpoints",
                       "misfire_policy", "model_route"):
                 if k in fields:

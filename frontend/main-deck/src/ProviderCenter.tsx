@@ -57,14 +57,17 @@ function providerOAuthStatus(provider: ProviderInfo, config: ReturnType<typeof u
 }
 
 
+const browserSignInNames = new Map([
+  ["openai-codex", "ChatGPT or Codex Subscription"],
+  ["opencode-go", "OpenCode Console"],
+]);
+
 function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
   const {oauthFlow} = usePlatformState();
   const [copied, setCopied] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const provider = providers.find(item => item.name === oauthFlow.provider);
-  const title = oauthFlow.provider === "openai-codex"
-    ? "ChatGPT or Codex Subscription"
-    : provider?.display_name || oauthFlow.provider || "provider";
+  const title = browserSignInNames.get(oauthFlow.provider) || provider?.display_name || oauthFlow.provider || "provider";
 
   function close() { cancelOAuthFlow(); }
 
@@ -94,14 +97,15 @@ function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
         <i className="provider-spinner"/> Starting sign-in…
       </div> : null}
       {oauthFlow.phase === "pending" ? <>
-        <p>We opened {title} in your browser. {oauthFlow.userCode ? "Enter this code there:" : "Finish authorization there."}</p>
+        <p>{oauthFlow.userCode ? `Enter this code on the ${title} verification page.` : `Finish signing in with ${title} in your browser.`}
+          {oauthFlow.provider === "opencode-go" && " Choose the workspace with your Go subscription."}</p>
         {oauthFlow.userCode ? <button className={copied ? "provider-device-code provider-device-code--copied" : "provider-device-code"} type="button" aria-label="Copy device code" onClick={() => void copyCode()}>
           {[...oauthFlow.userCode].map((character, index) => character === "-" || character === " "
             ? <span className="provider-device-code__separator" key={index}>–</span>
             : <span className="provider-device-code__cell" key={index}>{character}</span>)}
         </button> : null}
         <footer className="provider-oauth-dialog__footer">
-          {oauthFlow.verificationUrl ? <a href={oauthFlow.verificationUrl} target="_blank" rel="noreferrer">↗ Re-open verification page</a> : <span/>}
+          {oauthFlow.verificationUrl ? <a href={oauthFlow.verificationUrl} target="_blank" rel="noreferrer">Open verification page ↗</a> : <span/>}
           <span className="provider-oauth-dialog__waiting"><i className="provider-spinner"/> Waiting for you to authorize…</span>
           <Button tone="quiet" onClick={close}>Cancel</Button>
         </footer>
@@ -109,8 +113,9 @@ function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
       {oauthFlow.phase === "complete" ? <div className="provider-oauth-dialog__result" role="status">
         <Status ok/> <span>{title} is connected.</span><Button tone="primary" onClick={close}>Done</Button>
       </div> : null}
-      {oauthFlow.phase === "error" ? <div className="provider-oauth-dialog__error" role="alert">
-        <p>{oauthFlow.error || "Sign-in failed."}</p><Button tone="quiet" onClick={close}>Close</Button>
+      {oauthFlow.phase === "error" || oauthFlow.phase === "interrupted" ? <div className="provider-oauth-dialog__error" role="alert">
+        <p>{oauthFlow.error || "Sign-in failed."}</p>
+        <Button tone="quiet" onClick={close}>{oauthFlow.phase === "interrupted" ? "Cancel sign-in" : "Close"}</Button>
       </div> : null}
       {oauthFlow.userCode ? <small className="provider-oauth-dialog__hint">Click the code to copy it.</small> : null}
     </section>
@@ -135,12 +140,18 @@ function ProviderAccountRow({
   onCheck: () => void;
   stateLabel: string;
 }) {
+  const consoleLogin = provider.name === "opencode-go";
+  const removeLabel = consoleLogin ? "Sign out of OpenCode Console" : `Remove ${provider.display_name}`;
+  const selectLabel = consoleLogin ? "Sign in with OpenCode Console for OpenCode Go"
+    : `${providerMethods(provider).includes("oauth") ? "Connect or reconnect" : "Manage"} ${provider.display_name}`;
+  const description = provider.description || (consoleLogin ? "Sign in with OpenCode Console."
+    : external ? "Managed by its desktop service." : "Connect your account in the browser.");
   return <article className="provider-account-row">
     <button className="provider-account-row__main" type="button" onClick={onSelect}
-      aria-label={`${providerMethods(provider).includes("oauth") ? "Connect or reconnect" : "Manage"} ${provider.display_name}`}>
+      aria-label={selectLabel}>
       <span className="provider-account-row__copy">
         <span className="provider-account-row__title"><strong>{provider.display_name}</strong><em className="deck-status" data-tone={connected ? "positive" : "neutral"}>{stateLabel}</em></span>
-        <small>{provider.description || (external ? "Managed by its desktop service." : "Connect your account in the browser.")}</small>
+        <small>{provider.connection?.state === "refresh_needed" && provider.connection.detail || description}</small>
       </span>
       <span className="provider-account-row__trail" aria-hidden="true">{external ? "↗" : "›"}</span>
     </button>
@@ -148,8 +159,8 @@ function ProviderAccountRow({
     {onRemove ? <button
       className="provider-account-row__remove"
       type="button"
-      title={`Remove ${provider.display_name}`}
-      aria-label={`Remove ${provider.display_name}`}
+      title={removeLabel}
+      aria-label={removeLabel}
       onClick={onRemove}
     ><TrashIcon/></button> : null}
   </article>;
@@ -169,13 +180,18 @@ export function ProviderAccounts() {
   const accountProviders = providers.filter(provider => (
     providerMethods(provider).includes("oauth") || providerMethods(provider).includes("external")
   )).sort((left, right) => (priority[left.name] ?? 50) - (priority[right.name] ?? 50) || left.display_name.localeCompare(right.display_name));
-  const connected = accountProviders.filter(provider => {
+  function hasSavedAccount(provider: ProviderInfo) {
+    const account = providerOAuthStatus(provider, config);
+    return !!(account?.stored || account?.connected);
+  }
+
+  function needsBrowserSignIn(provider: ProviderInfo) {
     const methods = providerMethods(provider);
-    if (methods.includes("oauth")) {
-      return provider.connection?.state === "ready" && now - provider.connection.checked_at < 300;
-    }
-    return methods.includes("external") && provider.connection?.state === "ready" && now - provider.connection.checked_at < 300;
-  });
+    return methods.includes("oauth") && methods.includes("api_key") && !hasSavedAccount(provider);
+  }
+
+  const connected = accountProviders.filter(provider => !needsBrowserSignIn(provider)
+    && provider.connection?.state === "ready" && now - provider.connection.checked_at < 300);
   const others = accountProviders.filter(provider => !connected.includes(provider));
   const showOthers = others.length > 0 && (showAll || !connected.length);
   const collapsible = connected.length > 0 && others.length > 0;
@@ -196,7 +212,7 @@ export function ProviderAccounts() {
   function remove(provider: ProviderInfo) {
     const confirmation = provider.name === "hermes"
       ? "Sign out of Nous Portal in the installed Hermes account? This also signs Hermes out; you can reconnect here afterward."
-      : `Remove the stored ${provider.display_name} account from VARIANT-1?`;
+      : `Sign out of ${provider.name === "opencode-go" ? "OpenCode Console" : provider.display_name} in VARIANT-1?`;
     if (!window.confirm(confirmation)) return;
     if (!send({type: "cloud:oauth:disconnect", provider: provider.name})) {
       notifyToast("Could not remove the account — backend offline");
@@ -206,10 +222,11 @@ export function ProviderAccounts() {
   function statusLabel(provider: ProviderInfo) {
     const state = provider.connection?.checked_at && now - provider.connection.checked_at >= 300
       ? "unchecked" : provider.connection?.state;
-    if (state === "ready" && now - (provider.connection?.checked_at || 0) < 300) return "Connection checked";
-    if (state === "service_ready" && now - (provider.connection?.checked_at || 0) < 300) return "Service available";
     if (state === "unavailable") return "Unavailable";
     if (state === "refresh_needed") return "Refresh needed";
+    if (needsBrowserSignIn(provider)) return "Signed out";
+    if (state === "ready" && now - (provider.connection?.checked_at || 0) < 300) return "Connection checked";
+    if (state === "service_ready" && now - (provider.connection?.checked_at || 0) < 300) return "Service available";
     if (state === "saved" || providerOAuthStatus(provider, config)?.connected) return "Account saved";
     return "Not checked";
   }
@@ -250,7 +267,7 @@ export function ProviderAccounts() {
           connected={false}
           stateLabel={statusLabel(provider)}
           onCheck={() => check(provider)}
-          onRemove={providerMethods(provider).includes("oauth") && (provider.name === "hermes" || !!providerOAuthStatus(provider, config)?.connected || !!providerOAuthStatus(provider, config)?.stored)
+          onRemove={providerMethods(provider).includes("oauth") && (provider.name === "hermes" || hasSavedAccount(provider))
             ? () => remove(provider) : undefined}
           external={providerMethods(provider).includes("external")}
           onSelect={() => select(provider)}
@@ -275,7 +292,7 @@ export function ProviderKeys() {
   const filtered = providers.filter(provider => {
     const needle = query.trim().toLowerCase();
     if (!needle) return true;
-    return [provider.name, provider.display_name, provider.description, ...(provider.credential_env_vars || [])]
+    return [provider.name, provider.display_name, ...(provider.credential_env_vars || [])]
       .some(value => String(value || "").toLowerCase().includes(needle));
   });
 

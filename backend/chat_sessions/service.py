@@ -549,6 +549,7 @@ class ChatSessionService:
             "updated_at": max(conversation.updated_at, branch.updated_at),
             "messages": self._messages(conversation, branch, state),
             "project": stored_project_binding(state.get("project")),
+            "project_revision": state.get("project_revision", 0),
         }
         if conversation.pinned:
             session["pinned"] = True
@@ -587,12 +588,14 @@ class ChatSessionService:
                 "counts AS (SELECT a.id,COUNT(*) AS total FROM ancestry a CROSS JOIN conversation_node n "
                 "WHERE n.node_id=a.node AND n.conversation_id=a.cid AND n.role IN ('user','assistant') GROUP BY a.id) "
                 "SELECT t.*,COALESCE(counts.total,0) AS total,CASE WHEN json_valid(s.state_json) THEN "
-                "json_extract(s.state_json,'$.project') END AS project FROM targets t "
+                "json_extract(s.state_json,'$.project') END AS project, CASE WHEN json_valid(s.state_json) THEN "
+                "json_extract(s.state_json,'$.project_revision') END AS project_revision FROM targets t "
                 "LEFT JOIN counts ON counts.id=t.id LEFT JOIN conversation_session_state s ON s.runtime_chat_id=t.id "
                 "ORDER BY t.pinned DESC,t.updated DESC,t.id", target or ()).fetchall()
         return [{"id": row["id"], "title": row["title"], "created_at": row["created"],
                  "updated_at": row["updated"], "message_count": row["total"],
                  "project": stored_project_binding(_load_state(row["project"])),
+                 "project_revision": row["project_revision"] or 0,
                  **({"pinned": True} if row["pinned"] else {}), **({"archived": True} if row["archived"] else {})}
                 for row in rows]
 
@@ -730,22 +733,26 @@ class ChatSessionService:
         return project
 
     def set_project(self, sid: str, root: str | None) -> dict[str, str] | None:
-        if self._resolve(sid) is None:
-            raise ConversationNotFound(f"unknown chat session: {sid}")
+        return self.set_project_snapshot(sid, root)["project"]
+
+    def set_project_snapshot(self, sid: str, root: str | None) -> dict[str, Any]:
         project = canonical_project_binding(root)
 
         def change(state: dict[str, Any]) -> bool:
             current = stored_project_binding(state.get("project"))
             if current == project:
                 return False
+            state["project_revision"] = state.get("project_revision", 0) + 1
             if project is None:
                 state.pop("project", None)
             else:
                 state["project"] = copy.deepcopy(project)
             return True
 
-        self._change_state(sid, change)
-        return copy.deepcopy(project)
+        if self._resolve(sid) is None:
+            raise ConversationNotFound(f"unknown chat session: {sid}")
+        _, state = self._change_state(sid, change)
+        return {"project": stored_project_binding(state.get("project")), "project_revision": state.get("project_revision", 0)}
 
     def get_context_projection(self, sid: str) -> dict[str, Any]:
         with self.repository._read() as conn:

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import uuid
@@ -58,7 +59,7 @@ async def _thread(fn):
 
 
 async def read_file(args):
-    path = (args.get("path") or "").strip()
+    path = args.get("path") or ""
     if not path:
         raise tools.ToolError("read_file needs a 'path'")
     try:
@@ -325,7 +326,7 @@ def _internal_file_runtime_path(path: str) -> bool:
 
 async def glob_files(args):
     """List a folder, or recursively find files with real glob matching."""
-    path = (args.get("path") or ".").strip()
+    path = args.get("path") or "."
     pattern = (args.get("pattern") or args.get("query") or "").strip()
     if not pattern or pattern in ("*", "."):
         rp = _check(path)
@@ -425,7 +426,7 @@ class _BoundedSearchReader(io.RawIOBase):
 async def grep_files(args):
     """Search text contents with ignore-aware traversal and glob filtering."""
     import re as _re
-    path = (args.get("path") or ".").strip()
+    path = args.get("path") or "."
     pattern_mode = args.get("pattern_mode") or "auto"
     if pattern_mode not in ("auto", "regex", "literal"):
         raise tools.ToolError("grep pattern_mode must be auto, regex, or literal")
@@ -630,7 +631,7 @@ def _prepare_patch(args: dict) -> list[dict]:
                 action = "write"
             elif "find" in raw or "replace" in raw:
                 action = "replace"
-        path = str(raw.get("path") or "").strip()
+        path = str(raw.get("path") or "")
         if action not in {"write", "replace", "delete"}:
             raise tools.ToolError(
                 f"apply_patch change {index} action must be create/write, replace, or delete")
@@ -782,11 +783,24 @@ def _file_sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _copy_mac_file_metadata(source_fd: int, target_fd: int) -> None:
+    import ctypes
+
+    copy_metadata = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).fcopyfile
+    copy_metadata.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    copy_acl, copy_xattr = 1, 4
+    if copy_metadata(source_fd, target_fd, None, copy_acl | copy_xattr):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def _copy_patch_file(source: str, target: str, fd: int) -> None:
     with os.fdopen(fd, "wb") as staged, open(source, "rb") as original:
         shutil.copyfileobj(original, staged)
         staged.flush()
         shutil.copystat(source, target)
+        if sys.platform == "darwin":
+            _copy_mac_file_metadata(original.fileno(), staged.fileno())
         os.fsync(staged.fileno())
 
 
@@ -1099,6 +1113,9 @@ def _apply_direct_patch(
                         handle.flush()
                         if original.exists and os.name == "posix":
                             os.fchmod(handle.fileno(), stat.S_IMODE(original.mode))
+                            if sys.platform == "darwin":
+                                with open(path, "rb") as source:
+                                    _copy_mac_file_metadata(source.fileno(), handle.fileno())
                         os.fsync(handle.fileno())
                     item["published_signature"] = list(_file_signature(candidate))
                     item["published_sha256"] = _file_sha256(candidate)

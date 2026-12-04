@@ -853,7 +853,7 @@ def register(on):
     async def _cloud_oauth_start(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or uuid.uuid4().hex).strip()[:128]
-        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes"}:
+        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go"}:
             await websocket.send_json({
                 "type": "cloud:oauth:error",
                 "provider": provider,
@@ -877,10 +877,8 @@ def register(on):
 
         async def finish_login() -> None:
             try:
-                if provider == "hermes":
-                    from model_runtime.hermes_proxy import manage_account
-
-                    async def authorize_nous(url, code):
+                if provider in {"hermes", "opencode-go"}:
+                    async def authorize(url, code):
                         if _oauth_owner(srv, provider, attempt_id):
                             await websocket.send_json({"type": "cloud:oauth:pending",
                                 "provider": provider, "request_id": attempt_id,
@@ -889,13 +887,24 @@ def register(on):
                                 import webbrowser
                                 await asyncio.to_thread(webbrowser.open, url)
 
-                    await manage_account(on_verification=authorize_nous,
-                        can_commit=lambda: _oauth_owner(srv, provider, attempt_id))
-                    if not _oauth_owner(srv, provider, attempt_id):
-                        return
-                    from model_runtime.provider_accounts import invalidate_account, check_account
-                    invalidate_account(srv.router, provider)
-                    await check_account(srv.router, provider)
+                    if provider == "opencode-go":
+                        console = srv.router.opencode_console
+                        previous = srv.router._oauth_rec(provider).get("console_profile")
+                        async with console.sign_in(authorize) as (profile, models):
+                            if not _oauth_owner(srv, provider, attempt_id):
+                                raise asyncio.CancelledError
+                            srv.router.set_opencode_connection(profile, models)
+                        if previous:
+                            await console.remove(previous)
+                    else:
+                        from model_runtime.hermes_proxy import manage_account
+                        await manage_account(on_verification=authorize,
+                            can_commit=lambda: _oauth_owner(srv, provider, attempt_id))
+                        if not _oauth_owner(srv, provider, attempt_id):
+                            return
+                        from model_runtime.provider_accounts import invalidate_account, check_account
+                        invalidate_account(srv.router, provider)
+                        await check_account(srv.router, provider)
                 elif provider == "openai-codex":
                     import openai_codex_oauth
 
@@ -1074,7 +1083,7 @@ def register(on):
     async def _cloud_oauth_disconnect(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "").strip()[:128]
-        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes"}:
+        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go"}:
             await websocket.send_json({
                 "type": "cloud:oauth:error",
                 "provider": provider,
@@ -1089,6 +1098,11 @@ def register(on):
             if provider == "hermes":
                 from model_runtime.hermes_proxy import manage_account
                 await manage_account(logout=True)
+            elif provider == "opencode-go":
+                previous = srv.router._oauth_rec(provider).get("console_profile")
+                srv.router.clear_oauth(provider)
+                if previous:
+                    await srv.router.opencode_console.remove(previous)
             else:
                 srv.router.clear_oauth(provider)
         except Exception:

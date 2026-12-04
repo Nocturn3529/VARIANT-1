@@ -59,7 +59,6 @@ import {guardEditorUnload} from "./workbench/previewStore";
 import {installInputModality} from "./ui/inputModality";
 import {ingestBrowserSettings, setBrowserSettingsConnection, setBrowserSettingsContext} from "./browserSettingsStore";
 import {ingestLocalModels, setLocalModelsConnection, setLocalModelsContext} from "./localModelsStore";
-import {ingestDesktop, refreshDesktopStatus, setDesktopConnection, setDesktopContext} from "./desktopStore";
 import {ingestServiceSettings, setServiceSettingsConnection, setServiceSettingsContext} from "./serviceSettingsStore";
 import {ingestExternalContextSettings,setExternalContextSettingsConnection,setExternalContextSettingsContext} from "./externalContextSettingsStore";
 import {ingestProviderRouting,setProviderRoutingConnection,setProviderRoutingContext} from "./providerRoutingStore";
@@ -252,10 +251,20 @@ reg("react-runtime-local-models", storeModuleHooks({
   setContext: setLocalModelsContext, setConnection: setLocalModelsConnection, ingest: ingestLocalModels,
 }));
 
-reg("react-runtime-desktop", storeModuleHooks({
-  setContext: setDesktopContext, setConnection: setDesktopConnection, ingest: ingestDesktop,
-  settingsCategory: "desktop", onSettings: refreshDesktopStatus,
-}));
+let desktopStoreLoaded: Promise<void> | undefined;
+function loadDesktopStore(): void {
+  desktopStoreLoaded ??= import("./desktopStore").then(desktop => {
+    reg("react-runtime-desktop", storeModuleHooks({
+      setContext: desktop.setDesktopContext, setConnection: desktop.setDesktopConnection, ingest: desktop.ingestDesktop,
+      settingsCategory: "desktop", onSettings: desktop.refreshDesktopStatus,
+    }));
+  });
+}
+if (api?.desktopPermissionOnboarding?.pending()) loadDesktopStore();
+deckRuntime.register({
+  id: "desktop-settings-loader", messageTypes: [],
+  settingsCategory: (_context, category) => { if (category === "desktop") loadDesktopStore(); },
+});
 
 reg("react-runtime-browser-settings", storeModuleHooks({
   setContext: setBrowserSettingsContext,

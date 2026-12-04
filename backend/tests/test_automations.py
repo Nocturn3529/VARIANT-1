@@ -916,3 +916,29 @@ async def test_websocket_disable_and_remove_cancel_owned_work(tmp_path):
     delete_worker.assert_awaited_once_with(
         source="automation", key=removed["id"],
     )
+
+
+@pytest.mark.parametrize("kind", ["daily", "weekdays", "weekly"])
+def test_calendar_skip_uses_minute_grace(kind):
+    at = datetime(2026, 12, 4, 9).timestamp()
+    task = {"enabled": True, "last_run": at - 86400, "misfire_policy": "skip",
+            "trigger": {"type": kind, "time": "09:00", "day": "fri"}}
+    assert is_due(task, at)
+    assert is_due(task, at + 59)
+    assert not is_due(task, at + 61)
+    assert not is_due(task, at + 9 * 3600)
+
+
+def test_invalid_saved_interval_does_not_block_healthy_tasks(tmp_path):
+    store = AutomationStore(str(tmp_path / "tasks.json"))
+    with pytest.raises(ValueError, match="Interval seconds"):
+        store.add("Bad", "Prompt", {"type": "interval", "seconds": "1h"})
+    good = store.add("Healthy", "Prompt", {"type": "interval", "seconds": 60})
+    bad = store.add("Legacy", "Prompt", {"type": "interval", "seconds": 60})
+    with pytest.raises(ValueError, match="Interval seconds"):
+        store.update(good["id"], {"trigger": {"type": "interval", "seconds": []}})
+    next(row for row in store.tasks if row["id"] == bad["id"])["trigger"]["seconds"] = "1h"
+    store.save()
+    restored = AutomationStore(str(tmp_path / "tasks.json"))
+    assert next(row for row in restored.list() if row["id"] == bad["id"])["schedule_error"]
+    assert [claim["task"]["id"] for claim in restored.claim_due_tasks(good["schedule_started_at"] + 120)] == [good["id"]]

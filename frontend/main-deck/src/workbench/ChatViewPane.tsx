@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {createExternalStore} from "../state/createModuleStore";
 import {closePane} from "./workbenchStore";
+import {primaryShortcut} from "../ui/keyboardShortcuts";
 import {openPalette} from "../state/paletteStore";
 
 const slots=new Map<string,HTMLElement>();
@@ -36,7 +37,7 @@ export function PersistentChatViews({views,dragging}:{views:readonly {id:string;
     src={`variant1://app/frontend/main-deck/index.html?detached_chat=${encodeURIComponent(view.id)}&docked=1`}
     onLoad={event=>{
       try {const child=event.currentTarget.contentWindow;if(!child||child.location.origin!==location.origin)return;
-        child.document.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&!e.shiftKey&&["k","w"].includes(e.key.toLowerCase())){e.preventDefault();e.stopPropagation();if(e.key.toLowerCase()==="w")closePane(`chatview:${view.id}`);else openPalette();}},true);
+        child.document.addEventListener("keydown",e=>{if(primaryShortcut(e)&&!e.shiftKey&&["k","w"].includes(e.key.toLowerCase())){e.preventDefault();e.stopPropagation();if(e.key.toLowerCase()==="w")closePane(`chatview:${view.id}`);else openPalette();}},true);
       }catch{ }
     }} allow="microphone"/>)}</>,document.body);
 }

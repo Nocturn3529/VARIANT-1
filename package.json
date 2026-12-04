@@ -13,7 +13,7 @@
     "setup:backend": "node scripts/setup-backend.js",
     "test:python": "node scripts/test-python.js",
     "test:python:desktop": "node scripts/test-python.js --desktop",
-    "test:deck:e2e": "npm run build:deck && node scripts/test-browser-retained-native.js && node scripts/test-native-popouts-electron.js && node scripts/test-pdf-preview-electron.js && node scripts/test-browser-host-native.js && node scripts/test-terminal-selection-electron.js && node scripts/test-browser-downloads-native.js && node scripts/test-browser-keys-native.js && node scripts/test-browser-wrapped-click-native.js && node scripts/test-browser-element-refs-native.js && node scripts/test-chat-ownership-native.js && node scripts/test-composer-native.js && node scripts/test-chat-windows-native.js && node scripts/test-editor-close-native.js && node scripts/test-workbench-reading-native.js && node scripts/test-chat-trace-native.js && node scripts/test-review-native.js && node scripts/test-peer-native.js && node scripts/test-settings-context-routing-native.js && node scripts/test-terminal-selection-electron.js --resize",
+    "test:deck:e2e": "npm run build:deck && node scripts/test-browser-retained-native.js && node scripts/test-native-popouts-electron.js && node scripts/test-pdf-preview-electron.js && node scripts/test-browser-host-native.js && node scripts/test-terminal-selection-electron.js && node scripts/test-browser-downloads-native.js && node scripts/test-browser-keys-native.js && node scripts/test-browser-wrapped-click-native.js && node scripts/test-browser-element-refs-native.js && node scripts/test-chat-ownership-native.js && node scripts/test-composer-native.js && node scripts/test-chat-windows-native.js && node scripts/test-editor-close-native.js && node scripts/test-workbench-reading-native.js && node scripts/test-chat-trace-native.js && node scripts/test-review-native.js && node scripts/test-peer-native.js && node scripts/test-settings-context-routing-native.js && node scripts/test-terminal-selection-electron.js --resize && node scripts/test-desktop-onboarding-native.js",
     "test:backend:frozen": "node scripts/test-frozen-backend-smoke.js",
     "test:kernel:frozen": "node scripts/test-frozen-kernel-smoke.js",
     "test:astb:frozen": "node scripts/test-frozen-kernel-smoke.js --astb",
@@ -32,6 +32,7 @@
     "ignore": "^7.0.6"
   },
   "devDependencies": {
+    "@opencode/console": "0.1.16",
     "@types/jsdom": "21.1.7",
     "@types/react": "19.1.10",
     "@types/react-dom": "19.1.7",
@@ -80,6 +81,11 @@
       "!node_modules/**/*.d.ts"
     ],
     "extraResources": [
+      {
+        "from": "node_modules/@opencode/console",
+        "to": "opencode-console",
+        "filter": ["*.js", "package.json", "LICENSE", "THIRD_PARTY_LICENSES.md"]
+      },
       {
         "from": "config",
         "to": "config",
@@ -153,6 +159,7 @@
       ]
     },
     "mac": {
+      "minimumSystemVersion": "14.0",
       "target": [
         "dmg",
         "zip"

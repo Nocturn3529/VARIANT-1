@@ -115,7 +115,7 @@ def test_provider_catalog_exposes_hermes_style_auth_metadata(tmp_path):
     assert providers["ollama"]["auth_methods"] == ["external"]
     assert "opencode-free" not in providers
     assert providers["opencode-zen"]["auth_methods"] == ["api_key"]
-    assert providers["opencode-go"]["auth_methods"] == ["api_key"]
+    assert providers["opencode-go"]["auth_methods"] == ["oauth", "api_key"]
     assert providers["fireworks"]["credential_env_vars"] == [
         "FIREWORKS_API_KEY",
     ]
@@ -196,3 +196,43 @@ def test_legacy_process_default_provider_selection_commits_cloud_mode(tmp_path):
     persisted = load_llm_config(str(path))
     assert persisted["mode"] == "cloud"
     assert persisted["cloud"]["provider"] == "xai"
+
+
+def test_config_read_error_keeps_existing_document(tmp_path, monkeypatch):
+    import builtins
+    import pytest
+
+    path = tmp_path / "llm.json"
+    original = '{"mode":"cloud","cloud":{"model":"selected"}}'
+    path.write_text(original)
+    with monkeypatch.context() as patch:
+        def deny(*args, **kwargs):
+            raise PermissionError("temporarily unavailable")
+        patch.setattr(builtins, "open", deny)
+        with pytest.raises(RuntimeError, match="could not be read"):
+            load_llm_config(str(path))
+    assert path.read_text() == original
+    assert not list(tmp_path.glob("*.corrupt*"))
+
+
+def test_independent_router_writes_merge_disjoint_preferences(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from llm_router_config import save_config
+
+    path = str(tmp_path / "llm.json")
+    save_config(path, {"mode": "cloud", "cloud": {"shared": "yes"}}, strict=True)
+    routers = [LLMRouter(load_llm_config(path), str(tmp_path), config_path=path) for _ in range(2)]
+    both = Barrier(2)
+
+    def update(index):
+        routers[index].cfg["cloud"][str(index)] = index
+        routers[index].cfg["sampling"] = {str(index): index}
+        both.wait(timeout=5)
+        assert routers[index].save_config(strict=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(update, (0, 1)))
+    saved = load_llm_config(path)
+    assert saved["cloud"] == {"shared": "yes", "0": 0, "1": 1}
+    assert saved["sampling"] == {"0": 0, "1": 1}

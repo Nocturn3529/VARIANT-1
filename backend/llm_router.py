@@ -17,6 +17,7 @@ and cloud after a request starts. Provider wire formats and manifest mining
 stay out of this file.
 """
 
+from copy import deepcopy
 from contextlib import aclosing
 
 import asyncio
@@ -104,6 +105,7 @@ class LLMRouter:
     def __init__(self, cfg: dict, app_root: str, config_path: str = None,
                  data_dir: str = None):
         self.cfg = cfg
+        self._config_baseline = deepcopy(cfg) if config_path else None
         self.app_root = app_root
         self.data_dir = data_dir or app_root
         self.config_path = config_path
@@ -113,6 +115,8 @@ class LLMRouter:
         self._nous_models: dict[str, dict] | None = None
         self._nous_catalog_at = 0.0
         self._nous_catalog_lock = asyncio.Lock()
+        from model_runtime.opencode_console import OpenCodeConsole
+        self.opencode_console = OpenCodeConsole(app_root, self.data_dir)
         self.mode = cfg.get("mode", "local")
         self.sampling = cfg.get("sampling", {})
         self.engine = self.build_inference_runtime(
@@ -334,6 +338,10 @@ class LLMRouter:
                 value = os.environ.get(env_name) or ""
                 if value:
                     rows.append((f"env.{env_name}", value))
+            if provider == "opencode-go":
+                token = self.get_oauth_access_token(provider)
+                if token:
+                    rows.append(("oauth.opencode-go.access_token", token))
             oauth = (
                 ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {})
                 .get(provider) or {}
@@ -625,7 +633,7 @@ class LLMRouter:
         return projection_budget_tokens(self, route or self.bound_model_route())
 
     def save_config(self, *, strict: bool = False) -> bool:
-        return _cfg_save_config(self.config_path, self.cfg, strict=strict)
+        return _cfg_save_config(self.config_path, self.cfg, strict=strict, baseline=self._config_baseline)
 
     @property
     def inference_runtime_id(self) -> str:
@@ -753,8 +761,13 @@ class LLMRouter:
                 row[key] = updates[key]
         self.save_config()
 
-    def provider_base_url(self, provider: str, lease: CredentialLease = None) -> str:
+    def provider_base_url(self, provider: str, lease: CredentialLease = None, *, api_style: str = "") -> str:
         name = self._kn(provider)
+        if name == "opencode-go" and (lease.source == "oauth" if lease else self.oauth_required_for_route(name)):
+            from model_runtime.opencode_console import inference_base
+            if not api_style:
+                api_style = self.provider_profile(name).for_model(self.get_cloud_model(name)).api_style
+            return inference_base(api_style)
         if name == "ollama":
             from model_runtime.ollama_cloud import OLLAMA_CLOUD_OPENAI_BASE
 
@@ -807,7 +820,7 @@ class LLMRouter:
                 configured=configured, credential_count=len(records),
                 model=self.get_cloud_model(name), base_url=self.provider_base_url(name))
             auth_methods = []
-            if name in _NATIVE_OAUTH_PROVIDERS or name == "hermes":
+            if name in _NATIVE_OAUTH_PROVIDERS or name in {"hermes", "opencode-go"}:
                 auth_methods.append("oauth")
             if profile.env_vars:
                 auth_methods.append("api_key")
@@ -1120,6 +1133,8 @@ class LLMRouter:
 
     def has_oauth(self, provider: str) -> bool:
         rec = self._oauth_rec(provider)
+        if self._kn(provider) == "opencode-go" and rec.get("console_profile"):
+            return self.opencode_console.directory(rec["console_profile"]).is_dir()
         if (
             self._kn(provider) == "openai-codex"
             and rec.get("auth_flow") == "codex_cli"
@@ -1135,6 +1150,9 @@ class LLMRouter:
 
     def get_oauth_access_token(self, provider: str) -> str:
         rec = self._oauth_rec(provider)
+        if self._kn(provider) == "opencode-go" and rec.get("console_profile"):
+            token = self.opencode_console.cached(rec["console_profile"])
+            return token.value if token else ""
         if (
             self._kn(provider) == "openai-codex"
             and rec.get("auth_flow") == "codex_cli"
@@ -1169,8 +1187,8 @@ class LLMRouter:
                          expires_at: int = None, auth_flow: str = None,
                          account_id: str = None,
                          project_id: str = None, account_tier: str = None,
-                         managed_external: bool = None,
-                         replace: bool = False):
+                         managed_external: bool = None, console_profile: str = None,
+                         console_models: dict = None, replace: bool = False):
         """Upsert the OAuth record for a provider. Only the fields passed are
         changed (mirrors credential-pool persistence), so a refresh that returns
         just a new access token keeps the existing refresh token."""
@@ -1203,6 +1221,10 @@ class LLMRouter:
             rec['account_tier'] = str(account_tier or '').strip()
         if managed_external is not None:
             rec["managed_external"] = bool(managed_external)
+        if console_profile is not None:
+            rec["console_profile"] = console_profile
+        if console_models is not None:
+            rec["console_models"] = console_models
         oauth[name] = rec
         self._oauth_revisions[name] = previous_revision + 1
         try:
@@ -1220,6 +1242,17 @@ class LLMRouter:
         if replace or any(rec.get(key) != (previous or {}).get(key) for key in ("account_id", "project_id", "auth_flow")):
             self.clear_provider_recovery_cooldown(name)
 
+    def set_opencode_connection(self, profile_id: str, rows: list[dict]) -> None:
+        from model_runtime.context import catalog_context_windows
+        provider = self.provider_profile("opencode-go")
+        models = {row["id"]: provider.for_model(row["id"]).api_style for row in rows}
+        previous = self._oauth_rec("opencode-go")
+        changed_account = previous.get("console_profile") != profile_id
+        if changed_account or previous.get("console_models") != models:
+            self.set_oauth_tokens("opencode-go", console_profile=profile_id, console_models=models,
+                                  auth_flow="console_cli", managed_external=True, replace=changed_account)
+        self._model_context_windows["opencode-go"] = catalog_context_windows(rows)
+
     def oauth_account_id(self, provider: str) -> str:
         return str(self._oauth_rec(provider).get("account_id") or "").strip()
 
@@ -1229,6 +1262,8 @@ class LLMRouter:
             return True
         if not self._oauth_rec(name):
             return False
+        if name == "opencode-go":
+            return bool(self._oauth_rec(name).get("console_profile"))
         if name == "openai-codex":
             return True
         if name == "xai":
@@ -1244,6 +1279,10 @@ class LLMRouter:
 
         name = self._kn(provider)
         rec = self._oauth_rec(name)
+        if name == "opencode-go" and rec.get("console_profile"):
+            self.opencode_console.tokens.pop(rec["console_profile"], None)
+            self.credential_pools.clear_runtime_status(name, "oauth")
+            return
         if not rec or (
             name == "openai-codex"
             and rec.get("auth_flow") == "codex_cli"
@@ -1285,6 +1324,12 @@ class LLMRouter:
                     "managed_external": True, "source": "hermes", "refresh_managed_by": "Hermes"}
         rec = self._oauth_rec(provider)
         name = self._kn(provider)
+        if name == "opencode-go" and rec.get("console_profile"):
+            saved = self.has_oauth(name)
+            token = self.opencode_console.cached(rec["console_profile"])
+            return {"provider": name, "stored": True, "connected": saved, "usable": bool(token),
+                    "needs_refresh": not saved, "managed_external": True, "source": "opencode_console",
+                    "refresh_managed_by": "OpenCode Console", "expires_at": token.expires_at if token else 0}
         if (
             name == "openai-codex"
             and rec.get("auth_flow") == "codex_cli"
@@ -1365,6 +1410,18 @@ class LLMRouter:
         def still_owned():
             return (self._oauth_revisions.get(name, 0) == revision
                     and self._oauth_rec(name) == admitted_record)
+        if name == "opencode-go" and rec.get("console_profile"):
+            from model_runtime.opencode_console import ConsoleError
+            profile = rec["console_profile"]
+            try:
+                await self.opencode_console.access(profile, skew=60 if skew is None else skew)
+            except (ConsoleError, OSError, ValueError):
+                self.opencode_console.tokens.pop(profile, None)
+                return False
+            if not still_owned():
+                self.opencode_console.tokens.pop(profile, None)
+                return False
+            return True
         if (
             name == "openai-codex"
             and rec.get("auth_flow") == "codex_cli"
@@ -1447,6 +1504,10 @@ class LLMRouter:
                 return bound_model
         model_key = f"{p}_model"
         selected = (self.cfg.get("cloud", {}) or {}).get(model_key, "") or ""
+        if p == "opencode-go" and not selected:
+            models = self._oauth_rec(p).get("console_models") or {}
+            if "gpt-6-luna" in models:
+                return "gpt-6-luna"
         profile = self.provider_profile(p)
         return selected or (profile.default_model if profile else "")
 
@@ -1523,7 +1584,7 @@ class LLMRouter:
                 (self.cfg.get("cloud", {}) or {}).get("xai_credential_policy")
                 or "subscription_first"
             ).strip().lower() or "subscription_first"
-        elif name == "openai-codex":
+        elif name == "openai-codex" or (name == "opencode-go" and self.oauth_required_for_route(name)):
             policy = "subscription_only"
         elif name in _MINIMAX_OAUTH_PROVIDERS or name == 'google-antigravity':
             policy = "subscription_only"
@@ -1651,6 +1712,16 @@ class LLMRouter:
                 return sorted(models)
             except HermesProxyError as exc:
                 raise LocalEngineError(str(exc)) from exc
+        if prov == "opencode-go" and self.oauth_required_for_route(prov):
+            profile_id = self._oauth_rec(prov)["console_profile"]
+            from model_runtime.opencode_console import workspace_models
+            if not await self.ensure_oauth_fresh(prov):
+                raise LocalEngineError("Reconnect OpenCode Console to load your Go models.")
+            rows = await workspace_models(self.get_oauth_access_token(prov))
+            if self._oauth_rec(prov).get("console_profile") != profile_id:
+                raise LocalEngineError("Your OpenCode connection changed. Load the model list again.")
+            self.set_opencode_connection(profile_id, rows)
+            return sorted(row["id"] for row in rows)
         if prov == 'google-antigravity':
             import google_ai_oauth
             if not await self.ensure_oauth_fresh(prov):

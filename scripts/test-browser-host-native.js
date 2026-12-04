@@ -5,11 +5,11 @@ const os = require('node:os');
 const path = require('node:path');
 const {spawn} = require('node:child_process');
 const root = path.resolve(__dirname, '..');
-const forcedScale = Number(process.argv.find(value=>/^--capture-scale=[12]$/.test(value))?.split('=')[1]) || 0;
+const forcedScale = Number(process.argv.find(value=>/^--capture-scale=(?:1|1\.25|1\.5|2)$/.test(value))?.split('=')[1]) || 0;
 const workbenchOnly = process.argv.includes('--workbench');
 const controlsOnly = process.argv.includes('--controls');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-browser-host-'));
-const out = require('./native-test-artifacts')(forcedScale ? 'browser-host-'+forcedScale+'x' : 'browser-host');
+const out = require('./native-test-artifacts')(forcedScale ? 'browser-host-'+String(forcedScale).replace('.', '-')+'x' : 'browser-host');
 fs.mkdirSync(out, {recursive: true});
 (async () => {
   await require('./native-browser-fixture')(temp);
@@ -32,12 +32,12 @@ fs.mkdirSync(out, {recursive: true});
     getWorkbenchRoot:async()=>({ok:false}),log:message=>console.log(message)
   });`);
   fs.writeFileSync(path.join(temp,'main.cjs'), `
-    const {app,BrowserWindow,protocol,nativeImage,screen,ipcMain}=require('electron');
+    const {app,BrowserWindow,protocol,screen,ipcMain}=require('electron');
+    const {inspectSrgbPng,browserMarker}=require(${JSON.stringify(path.join(__dirname,'native-screenshot-pixels.js'))});
     const fs=require('node:fs'), http=require('node:http'), assert=require('node:assert/strict');
     const boot=require(${JSON.stringify(path.join(root,'electron-app-boot.js'))});
     const {createNativePopoutManager}=require(${JSON.stringify(path.join(root,'electron-native-popouts.js'))});
     boot.applyGpuFlags(app); boot.registerVariant1Scheme(protocol);
-    if (${forcedScale}) app.commandLine.appendSwitch('force-device-scale-factor',String(${forcedScale}));
     app.setPath('userData',${JSON.stringify(path.join(temp,'profile'))});
     const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     const logs=[], previousReceipts=[]; let win, server, cover;
@@ -62,19 +62,18 @@ fs.mkdirSync(out, {recursive: true});
       });
       const command=value=>{console.log('E01_COMMAND',value.action,value.tab_id);return evaluate('window.e01.command('+JSON.stringify(value)+')')};
       const check=(result,label)=>{assert.equal(result.ok,true,label+': '+JSON.stringify(result));return result};
+      const paintMarkerGreen='document.querySelector("[style*=fixed]").style.background="#00ff00"';
       let frameNumber=0;
-      const readable=result=>{
+      const readable=async(result,expected=[255,255,255])=>{
         assert.ok(result.viewport.width>=800&&result.viewport.height>=480,JSON.stringify(result.viewport));
         const png=Buffer.from(result.image,'base64');
         fs.writeFileSync(${JSON.stringify(out)}+'/frame-'+(++frameNumber)+'.png',png);
         assert.equal(png.readUInt32BE(16),result.image_width);assert.equal(png.readUInt32BE(20),result.image_height);
         const scaleX=result.image_width/result.viewport.width,scaleY=result.image_height/result.viewport.height;
         assert.ok(Math.abs(scaleX-scaleY)<0.01,'raster and CSS viewport preserve aspect ratio');
-        const pixels=nativeImage.createFromBuffer(png).toBitmap();
-        const at=(Math.floor(370*scaleY)*result.image_width+Math.floor(700*scaleX))*4;
-        const beside=(Math.floor(370*scaleY)*result.image_width+Math.floor(670*scaleX))*4;
-        assert.ok(pixels[at]>240&&pixels[at+1]>240&&pixels[at+2]>240,'the rendered frame includes page content beyond a narrow dock');
-        assert.ok(pixels[beside]<48&&pixels[beside+1]<48&&pixels[beside+2]<48,'CSS coordinates also map correctly just outside the feature');
+        const marker=await inspectSrgbPng(win.webContents,png,browserMarker,result.viewport,expected);
+        assert.ok(marker.matches,'expected page marker '+expected+' with dark surroundings at its CSS coordinates: '+JSON.stringify(marker));
+        return marker.center;
       };
       await win.loadURL('variant1://app/frontend/main-deck/index.html');
       win.showInactive(); console.log('E01_LOADED');
@@ -93,6 +92,10 @@ fs.mkdirSync(out, {recursive: true});
       if (${controlsOnly}) {await checkBrowserControls({command,evaluate,base});return;}
       // The agent shows this tab on purpose; later steps handle it as the user would.
       check(await command({action:'new_page',tab_id:'native-a',url:base+'/one',visible:true}),'new page');
+      if (await evaluate('devicePixelRatio') === 1.25) {
+        const {checkFractionalCapture} = require(${JSON.stringify(path.join(__dirname,'check-browser-capture-edges-native.js'))});
+        await checkFractionalCapture({command,evaluate,views,deck:win.webContents,base,readable});
+      }
       check(await command({action:'read',tab_id:'native-a'}),'read first page');
       check(await command({action:'evaluate',tab_id:'native-a',expression:'window.cloneProbe = 0'}),'initialize clone diagnostic');
       const cloneFailure=await command({action:'evaluate',tab_id:'native-a',expression:'(window.cloneProbe++, () => document.title)'});
@@ -108,7 +111,7 @@ fs.mkdirSync(out, {recursive: true});
         await cover.loadURL('about:blank');cover.showInactive();await pause(200);
       }
       const active=check(await command({action:'screenshot',tab_id:'native-a'}),'active capture');
-      readable(active);
+      await readable(active);
       if(cover){cover.destroy();cover=null;console.log('Windows covered-window guest capture passed');}
       fs.writeFileSync(${JSON.stringify(path.join(out,'native-active.png'))},Buffer.from(active.image,'base64'));
       check(await command({action:'new_page',tab_id:'native-b',url:base+'/two'}),'second page');
@@ -116,15 +119,19 @@ fs.mkdirSync(out, {recursive: true});
       // Opened in the background: the user's tab stays in front, yet the hidden page captures.
       assert.equal(await evaluate('window.e01.active("native-a")'),'preview:native-a','a background tab does not replace the shown one');
       const hidden=check(await command({action:'screenshot',tab_id:'native-b'}),'background tab capture');
-      assert.ok(hidden.state.url.endsWith('/two'));assert.equal(hidden.viewport.background,true);readable(hidden);
+      assert.ok(hidden.state.url.endsWith('/two'));assert.equal(hidden.viewport.background,true);await readable(hidden);
       const sized=check(await command({action:'set_viewport',tab_id:'native-b',width:1024,height:640}),'background viewport');
       assert.deepEqual([sized.viewport.width,sized.viewport.height],[1024,640]);
       const sizedShot=check(await command({action:'screenshot',tab_id:'native-b'}),'background sized capture');
       assert.deepEqual([sizedShot.viewport.width,sizedShot.viewport.height],[1024,640],'requested viewport dimensions are CSS pixels');
-      readable(sizedShot);
+      await readable(sizedShot);
       if (${forcedScale}) {
         assert.equal(sizedShot.viewport.device_scale_factor,${forcedScale});
         assert.deepEqual([sizedShot.image_width,sizedShot.image_height],[1024*${forcedScale},640*${forcedScale}],'PNG retains the native raster at the forced device scale');
+        check(await command({action:'evaluate',tab_id:'native-b',expression:paintMarkerGreen}),'change hidden marker at requested scale');
+        const changedShot=check(await command({action:'screenshot',tab_id:'native-b'}),'changed hidden marker at requested scale');
+        assert.deepEqual([changedShot.image_width,changedShot.image_height],[sizedShot.image_width,sizedShot.image_height]);
+        await readable(changedShot,[0,255,0]);
         console.log('Native capture',sizedShot.image_width,sizedShot.image_height,'pixels at scale',sizedShot.viewport.device_scale_factor);
         return;
       }
@@ -137,13 +144,13 @@ fs.mkdirSync(out, {recursive: true});
       console.log('Background (never shown) tab capture passed');
       const inactive=check(await command({action:'screenshot',tab_id:'native-a'}),'inactive tab capture');
       assert.ok(inactive.state.url.endsWith('/one'));
-      readable(inactive);
+      await readable(inactive);
       const viewport=check(await command({action:'set_viewport',tab_id:'native-a',width:1280,height:720}),'explicit viewport');
       assert.equal(viewport.viewport.width,1280);assert.equal(viewport.viewport.height,720);
-      readable(check(await command({action:'screenshot',tab_id:'native-a'}),'explicit-size capture'));
+      await readable(check(await command({action:'screenshot',tab_id:'native-a'}),'explicit-size capture'));
       assert.equal((await command({action:'set_viewport',tab_id:'native-a',width:182,height:597})).code,'INVALID_VIEWPORT');
       await evaluate('[...document.querySelectorAll("[data-browser-expand]")].find(button=>button.closest(".workbench-pane-layer.is-active")).click(); true');await pause(150);
-      const expanded=check(await command({action:'screenshot',tab_id:'native-a'}),'expanded capture');readable(expanded);
+      const expanded=check(await command({action:'screenshot',tab_id:'native-a'}),'expanded capture');await readable(expanded);
       assert.equal(expanded.diagnostics.guest_generation,viewport.diagnostics.guest_generation,'expanding keeps the existing browser guest');
       await evaluate('[...document.querySelectorAll("[data-browser-expand]")].find(button=>button.getAttribute("aria-pressed")==="true").click(); true');await pause(100);
       await evaluate('window.e01.hide("native-a")'); await pause(80);
@@ -161,26 +168,26 @@ fs.mkdirSync(out, {recursive: true});
       check(await command({action:'click',tab_id:'native-a',target:referenceBefore}),'pre-detach reference still resolves');
       console.log('E09_NATIVE_GEOMETRY',JSON.stringify({windows:BrowserWindow.getAllWindows().map(w=>({bounds:w.getBounds(),content:w.getContentBounds()})),display:screen.getPrimaryDisplay().workArea}));
       console.log('E09_GUEST_GEOMETRY',JSON.stringify(await command({action:'evaluate',tab_id:'native-a',expression:'({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,screenX,screenY})'})));
-      const detached=check(await command({action:'screenshot',tab_id:'native-a'}),'detached capture');readable(detached);assert.equal(detached.viewport.width,1280);
+      const detached=check(await command({action:'screenshot',tab_id:'native-a'}),'detached capture');await readable(detached);assert.equal(detached.viewport.width,1280);
       check(await command({action:'set_viewport',tab_id:'native-a',width:1024,height:640}),'resize detached browser');
-      const resized=check(await command({action:'screenshot',tab_id:'native-a'}),'resized detached capture');readable(resized);assert.equal(resized.viewport.width,1024);
+      const resized=check(await command({action:'screenshot',tab_id:'native-a'}),'resized detached capture');await readable(resized);assert.equal(resized.viewport.width,1024);
       check(await command({action:'set_viewport',tab_id:'native-a',mode:'auto'}),'automatic detached viewport');
       BrowserWindow.getAllWindows().find(window=>window!==win && !window.isDestroyed()).setSize(1500,1000);await pause(200);
-      const auto=check(await command({action:'screenshot',tab_id:'native-a'}),'automatic viewport follows native window resize');assert.ok(auto.viewport.width>1200);readable(auto);
+      const auto=check(await command({action:'screenshot',tab_id:'native-a'}),'automatic viewport follows native window resize');assert.ok(auto.viewport.width>1200);await readable(auto);
       check(await command({action:'set_viewport',tab_id:'native-a',width:1280,height:720}),'restore detached viewport');
       await evaluate('window.e01.dock()'); await pause(300);
-      const docked=check(await command({action:'screenshot',tab_id:'native-a'}),'docked capture');readable(docked);assert.equal(docked.viewport.width,1280);
+      const docked=check(await command({action:'screenshot',tab_id:'native-a'}),'docked capture');await readable(docked);assert.equal(docked.viewport.width,1280);
       assert.deepEqual((await command({action:'evaluate',tab_id:'native-a',expression:'({marker:window.retainedMarker?.value,draft:document.querySelector("input").value})'})).value,{marker:17,draft:'unsent text'},'docking preserves page runtime/input');
       // Exercise capture while attachment/layout changes are still settling.
       // Each capture is a read; retained page effects and identity must survive.
       for(let transfer=0;transfer<4;transfer++) {
         await evaluate('window.e01.detach("native-a")');
         const freshDetached=check(await command({action:'screenshot',tab_id:'native-a'}),'immediate detached capture '+transfer);
-        readable(freshDetached);
+        await readable(freshDetached);
         assert.equal(freshDetached.diagnostics.guest_generation,generationBefore);
         await evaluate('window.e01.dock()');
         const freshDocked=check(await command({action:'screenshot',tab_id:'native-a'}),'immediate docked capture '+transfer);
-        readable(freshDocked);
+        await readable(freshDocked);
         assert.equal(freshDocked.diagnostics.guest_generation,generationBefore);
         assert.deepEqual((await command({action:'evaluate',tab_id:'native-a',expression:'({marker:window.retainedMarker?.value,draft:document.querySelector("input").value})'})).value,{marker:17,draft:'unsent text'});
       }
@@ -211,14 +218,12 @@ fs.mkdirSync(out, {recursive: true});
       check(await command({action:'read',owner_chat_id:'owner-a',tab_id:'owned-a'}),'background owned read');
       const retained=check(await command({action:'evaluate',owner_chat_id:'owner-a',tab_id:'owned-a',expression:'window.__ownershipSentinel'}),'retained background state');
       assert.equal(retained.value ?? retained.result,37,'chat switch preserves live page state');
-      check(await command({action:'evaluate',owner_chat_id:'owner-a',tab_id:'owned-a',expression:'document.querySelector("[style*=fixed]").style.background="#00ff00"'}),'change hidden document pixels');
+      check(await command({action:'evaluate',owner_chat_id:'owner-a',tab_id:'owned-a',expression:paintMarkerGreen}),'change hidden document pixels');
       const background=check(await command({action:'screenshot',owner_chat_id:'owner-a',tab_id:'owned-a'}),'background owned capture');
       assert.equal(background.diagnostics.end.visibility,'hidden','diagnostics report native hidden presentation');
-      const hiddenImage=nativeImage.createFromBuffer(Buffer.from(background.image,'base64')).resize({width:background.viewport.width,height:background.viewport.height});
-      const hiddenPixels=hiddenImage.toBitmap(),hiddenAt=(370*background.viewport.width+700)*4;
       fs.writeFileSync(${JSON.stringify(path.join(out,'background-capture.png'))},Buffer.from(background.image,'base64'));
-      console.log('Background frame pixel',Array.from(hiddenPixels.subarray(hiddenAt,hiddenAt+4)),background.viewport);
-      assert.ok(hiddenPixels[hiddenAt+1]>240 && hiddenPixels[hiddenAt]<16 && hiddenPixels[hiddenAt+2]<16,'background capture includes newly changed hidden page pixels');
+      const hiddenPixel=await readable(background,[0,255,0]);
+      console.log('Background frame sRGB pixel',hiddenPixel,background.viewport);
       assert.equal((await command({action:'screenshot',owner_chat_id:'owner-b',tab_id:'owned-a'})).code,'TAB_NOT_FOUND','capture preserves foreign-chat refusal');
       const selected=await evaluate('document.querySelector(".history-item.active")?.dataset.sessionId');
       assert.equal(selected,'owner-b','background operation cannot switch foreground chat');
@@ -244,7 +249,9 @@ fs.mkdirSync(out, {recursive: true});
       if(server) server.close(); app.exit(process.exitCode||0);
     });
   `);
-  const child=spawn(require('electron'),[path.join(temp,'main.cjs')],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
+  const args=forcedScale ? ['--force-device-scale-factor='+forcedScale] : [];
+  args.push(path.join(temp,'main.cjs'));
+  const child=spawn(require('electron'),args,{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
   let output=''; child.stdout.on('data',chunk=>{output+=chunk;process.stdout.write(chunk)}); child.stderr.on('data',chunk=>{output+=chunk;process.stderr.write(chunk)});
   const timer=setTimeout(()=>child.kill(),60000);
   const code=await new Promise(resolve=>child.once('exit',resolve)); clearTimeout(timer);

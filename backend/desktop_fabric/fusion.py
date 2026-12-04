@@ -91,6 +91,7 @@ def _element_from_raw(
         text=text, value=value, states=dict(state_value),
         patterns=tuple(sorted(set(str(v) for v in patterns_raw if v))),
         bounds=bounds, runtime_id=runtime_id, automation_id=automation_id,
+        screenshot_bounds=_bounds(raw.get("screenshot_bounds")),
         semantic_path=semantic_path,
         confidence=max(0.0, min(1.0, float(raw.get("confidence", 1.0)))),
         actionable=bool(raw.get("actionable", default_provenance == "vlm")),

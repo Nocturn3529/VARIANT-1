@@ -1,5 +1,38 @@
 'use strict';
 const {ipcMain, webContents} = require('electron');
+const MAX_CAPTURE_WIDTH = 3840;
+const MAX_CAPTURE_HEIGHT = 2160;
+
+function readLayoutViewport() {
+  const width = innerWidth, height = innerHeight;
+  const scale = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  function rasterLength(axis, cssLength) {
+    const nearest = Math.round(cssLength * scale);
+    let low = Math.ceil((cssLength - 0.5) * scale);
+    let high = Math.floor((cssLength + 0.5) * scale);
+    if (low >= high || !Number.isSafeInteger(low) || !Number.isSafeInteger(high)) return nearest;
+    while (low < high) {
+      const middle = low + Math.floor((high - low) / 2);
+      const threshold = (middle + 0.5) / scale;
+      const query = '(min-' + axis + ': ' + threshold + 'px)';
+      let matches;
+      try {
+        matches = globalThis.matchMedia(query).matches;
+      } catch {
+        return nearest;
+      }
+      if (typeof matches !== 'boolean') return nearest;
+      if (matches) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  }
+  return {
+    width, height, scale,
+    rasterWidth: rasterLength('width', width),
+    rasterHeight: rasterLength('height', height),
+  };
+}
 
 function registerBrowserCapture({getDeckWindow, isTrustedIpcSender, isNativeHost, getRetainedGuest, lendCaptureSurface, log = () => {}}) {
   ipcMain.handle('workbench:browser:capture', async (event, id) => {
@@ -50,7 +83,7 @@ function registerBrowserCapture({getDeckWindow, isTrustedIpcSender, isNativeHost
             const finish = () => {
               if (settled) return;
               settled = true; clearTimeout(timer); cancelAnimationFrame(frame);
-              resolve({width: innerWidth, height: innerHeight, scale: devicePixelRatio});
+              resolve((${readLayoutViewport.toString()})());
             };
             const timer = setTimeout(finish, 200);
             frame = requestAnimationFrame(() => {frame = requestAnimationFrame(finish);});
@@ -64,12 +97,19 @@ function registerBrowserCapture({getDeckWindow, isTrustedIpcSender, isNativeHost
           if (abandoned) throw new Error('browser_capture_cancelled');
           if (changed || guest.isDestroyed() || !sameAttachment()) throw new Error('browser_document_changed_during_capture');
           if (!viewport || !Number.isInteger(viewport.width) || !Number.isInteger(viewport.height)
-            || viewport.width < 1 || viewport.width > 3840 || viewport.height < 1 || viewport.height > 2160) throw new Error('browser_capture_invalid_viewport');
+            || viewport.width < 1 || viewport.width > MAX_CAPTURE_WIDTH || viewport.height < 1 || viewport.height > MAX_CAPTURE_HEIGHT) throw new Error('browser_capture_invalid_viewport');
           capturedViewport = viewport;
+          const rect = {x:0, y:0, width:viewport.width, height:viewport.height};
+          const zoom = guest.getZoomFactor();
+          if (zoom !== 1) {
+            const pixelsPerDip = viewport.scale / zoom;
+            rect.width = Math.min(MAX_CAPTURE_WIDTH, Math.ceil(viewport.rasterWidth / pixelsPerDip));
+            rect.height = Math.min(MAX_CAPTURE_HEIGHT, Math.ceil(viewport.rasterHeight / pixelsPerDip));
+          }
           while (!abandoned) {
             if (changed || guest.isDestroyed() || !sameAttachment()) throw new Error('browser_document_changed_during_capture');
             try {
-              return await guest.capturePage({x:0,y:0,width:viewport.width,height:viewport.height}, {stayHidden:true});
+              return await guest.capturePage(rect, {stayHidden:true});
             } catch (error) {
               if (!/Current display surface not available for capture/.test(String(error?.message || error))) throw error;
               await new Promise(resolve => setTimeout(resolve, 50));
@@ -84,8 +124,9 @@ function registerBrowserCapture({getDeckWindow, isTrustedIpcSender, isNativeHost
       const scale = Number.isFinite(capturedViewport.scale) && capturedViewport.scale > 0 ? capturedViewport.scale : 1;
       const png = image.toPNG();
       const width = png.readUInt32BE(16), height = png.readUInt32BE(20);
-      if (!((width === capturedViewport.width && height === capturedViewport.height)
-        || (width === Math.round(capturedViewport.width * scale) && height === Math.round(capturedViewport.height * scale)))) {
+      const matchesCssSize = width === capturedViewport.width && height === capturedViewport.height;
+      const matchesRasterSize = width === capturedViewport.rasterWidth && height === capturedViewport.rasterHeight;
+      if (!matchesCssSize && !matchesRasterSize) {
         return {ok:false,error:'browser_capture_clipped: move or enlarge the browser panel, or request a smaller viewport'};
       }
       return {ok:true, image:png.toString('base64'), image_width:width, image_height:height,

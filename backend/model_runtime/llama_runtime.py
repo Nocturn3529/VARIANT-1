@@ -293,11 +293,17 @@ def verify_install(folder: Path, tag: str) -> str:
     output = str(result.stdout or "").strip()
     if result.returncode != 0:
         raise LlamaRuntimeError(f"llama-server --version exited with {result.returncode}")
-    if re.search(r"\bversion\s*:?\s*b?" + re.escape(tag.removeprefix("b")) + r"\b", output, re.IGNORECASE) is None:
+    version_line = next((line.strip() for line in output.splitlines()
+                         if re.match(r"^\s*version\b", line, re.IGNORECASE)), "")
+    build = re.fullmatch(
+        r"version\s*:?\s*(?:\d+\.\d+\.\d+[\w.+-]*\s+\(\s*build\s+)?"
+        r"b?(\d+)(?:[ ,)].*)?", version_line, re.IGNORECASE,
+    )
+    if build is None or build.group(1) != tag.removeprefix("b"):
         raise LlamaRuntimeError(
             f"runtime version mismatch: expected {tag}, received {output[:160] or 'no version'}"
         )
-    return output.splitlines()[0] if output else tag
+    return version_line
 
 
 def installed_builds(data_dir: str) -> list[dict]:

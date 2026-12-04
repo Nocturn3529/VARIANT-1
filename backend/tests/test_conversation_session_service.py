@@ -110,12 +110,16 @@ def test_chat_project_binding_is_durable_and_new_chats_are_unbound(tmp_path):
 
     reopened = build_chat_sessions(path=path)
     assert reopened.get_project(session_id) == expected
+    assert reopened.get_session(session_id)["project_revision"] == 1
+    assert reopened.list_sessions()[0]["project_revision"] == 1
+    assert reopened.set_project_snapshot(session_id, str(project_root)) == {"project": expected, "project_revision": 1}
     assert reopened.get_session(session_id)["project"] == expected
     assert reopened.list_sessions()[0]["project"] == expected
     independent = reopened.create_session("Independent")
     assert reopened.get_session(independent)["project"] is None
 
     assert reopened.set_project(session_id, None) is None
+    assert reopened.get_session(session_id)["project_revision"] == 2
     assert build_chat_sessions(path=path).get_project(session_id) is None
 
 
@@ -235,3 +239,24 @@ def test_activity_annotation_preserves_call_identity_and_timing(tmp_path):
     assert step["completed_at"] == 1_700_000_000_125
     assert step["duration_ms"] == 125
     assert step["admission_ms"] == 4
+
+
+def test_literal_picker_path_survives_reload_and_execution_context(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from project_context import chat_project_context, current_project_context
+
+    monkeypatch.setenv("VARIANT_REVIEW_SEASON", "Spring")
+    selected = tmp_path / "Client-$VARIANT_REVIEW_SEASON"
+    sibling = tmp_path / "Client-Spring"
+    selected.mkdir()
+    sibling.mkdir()
+    database = str(tmp_path / "sessions.db")
+    sessions = build_chat_sessions(path=database)
+    chat = sessions.create_session()
+    assert sessions.set_project(chat, str(selected))["root"] == str(selected.resolve())
+    sessions = build_chat_sessions(path=database)
+    host = SimpleNamespace(app_root=str(tmp_path), data_dir=str(tmp_path),
+                           require_runtime=lambda: SimpleNamespace(sessions=sessions))
+    assert sessions.get_project(chat)["name"] == selected.name
+    assert chat_project_context(host, chat).cwd == str(selected.resolve())
+    assert current_project_context(str(selected)).cwd == str(selected.resolve())

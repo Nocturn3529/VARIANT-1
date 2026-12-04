@@ -10,6 +10,8 @@ def account_snapshot(router, provider: str) -> dict:
     if cached and time.time() - cached["checked_at"] < 300:
         return dict(cached)
     oauth = router.oauth_status(provider)
+    if oauth.get("reconnect_required"):
+        return {"state": "refresh_needed", "checked_at": 0, "detail": oauth["error"]}
     if oauth.get("connected") or oauth.get("stored"):
         state = "refresh_needed" if oauth.get("needs_refresh") or not oauth.get("connected") else "saved"
     else:
@@ -32,6 +34,10 @@ async def check_account(router, provider: str) -> dict:
                 from .ollama_cloud import available_cloud_models
                 await available_cloud_models(start_if_needed=False)
             else:
+                if provider == "openai-codex":
+                    oauth = router.oauth_status(provider)
+                    if oauth.get("reconnect_required"):
+                        return save("refresh_needed", oauth["error"])
                 profile = router.provider_profile(provider)
                 if profile is None:
                     raise ValueError("Unknown provider")

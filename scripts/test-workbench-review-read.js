@@ -6,15 +6,8 @@ const os=require('node:os');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const execute=promisify(execFile);
-const {createGitReviewReader,MAX_CONTEXT}=require('../electron-workbench-review');
+const {createGitReviewReader,repositoryFile,MAX_CONTEXT}=require('../electron-workbench-review');
 const {projectGitDiff,COMMAND_BYTES}=require('../electron-workbench-diff');
-
-function repositoryFile(root,raw) {
-  if(typeof raw!=='string' || !raw || raw.includes('\0') || path.isAbsolute(raw) || path.win32.isAbsolute(raw) || /^[a-z]:/i.test(raw) || raw.split(/[\\/]/).includes('..'))throw new Error('invalid_repository_file');
-  const absolute=path.resolve(root,raw),relative=path.relative(root,absolute);
-  if(!relative || relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative))throw new Error('invalid_repository_file');
-  return {absolute,relative:relative.split(path.sep).join('/')};
-}
 
 (async()=>{
   const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'variant1-review-read-'));

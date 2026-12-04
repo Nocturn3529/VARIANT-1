@@ -221,9 +221,8 @@ def register(on):
                 error = ValueError("unknown chat session")
                 error.code = "unknown_chat"
                 raise error
-            project = _sessions(srv).set_project(chat_id, msg.get("root"))
+            response.update(_sessions(srv).set_project_snapshot(chat_id, msg.get("root")))
             response["ok"] = True
-            response["project"] = project
         except Exception as exc:
             response["error"] = {
                 "code": str(getattr(exc, "code", "project_update_failed")),

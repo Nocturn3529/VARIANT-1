@@ -154,7 +154,7 @@ class CodingRuntime:
                     os.path.expandvars(str(change.get("path") or ""))
                 ))
                 try:
-                    relative = os.path.relpath(candidate, root).replace("\\", "/")
+                    relative = os.path.relpath(candidate, root).replace(os.sep, "/")
                 except ValueError:
                     continue
                 if relative and relative != ".." and not relative.startswith("../"):

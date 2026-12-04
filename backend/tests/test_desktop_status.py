@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from desktop_fabric import cua_adapter
-from desktop_fabric.cua_client import CuaDriverError
+from desktop_fabric.cua_client import CuaDriverError, CuaPermissionsRequired
 from desktop_fabric.status import desktop_status, request_desktop_permissions
 from desktop_fabric.unsupported import UnsupportedDesktopAdapter
 
@@ -81,6 +81,23 @@ def test_macos_reports_grants_and_can_ask_for_them(tmp_path, monkeypatch):
     status = desktop_status(_fabric(adapter))
     assert status["driver"]["state"] == "waiting_permissions"
     assert status["permissions"] == {"accessibility": True, "screen_recording": False}
+
+
+def test_completed_permissions_clear_first_use_wait_and_report_failed_requests(tmp_path, monkeypatch):
+    adapter = _mac_adapter(tmp_path, monkeypatch)
+    permissions = adapter.host.permissions
+
+    def pending(_argv):
+        raise CuaPermissionsRequired("Waiting for macOS")
+
+    adapter.host._factory = pending
+    with pytest.raises(CuaPermissionsRequired):
+        adapter.host.call("list_windows", {}, read_only=True)
+    permissions.last_status = {"accessibility": True, "screen_recording": True}
+    assert desktop_status(_fabric(adapter))["driver"]["state"] == "stopped"
+    permissions.last_error = "CuaDriver could not confirm Screen Recording"
+    driver = desktop_status(_fabric(adapter))["driver"]
+    assert driver["state"] == "error" and driver["error"] == permissions.last_error
 
 
 @pytest.mark.asyncio

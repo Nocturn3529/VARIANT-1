@@ -221,7 +221,9 @@ export function VoiceSettings() {
   return <div className="voice-settings">
     <ProviderPanel capability="stt" providers={state.sttProviders} selectedId={state.sttProvider}/>
     {state.sttProvider === "local" && !state.sttLocalAvailable ? <LocalAssetNotice path={state.sttDropPath}>
-      Drop whisper-server.exe, its adjacent DLLs, and a compatible ggml .bin model here.
+      {/Win/i.test(navigator.platform)
+        ? "Place whisper-server.exe, its required DLLs, and a compatible ggml .bin model here."
+        : "Place an executable whisper-server and a compatible ggml .bin model here."}
     </LocalAssetNotice> : null}
     <ProviderPanel capability="tts" providers={state.ttsProviders} selectedId={state.ttsProvider}/>
     {state.ttsProvider === "kokoro" ? <p className="gen-notice">

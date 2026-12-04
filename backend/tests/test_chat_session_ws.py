@@ -211,6 +211,7 @@ def test_chat_project_protocol_is_correlated_and_persistent(server, tmp_path):
             "chat_id": session_id,
             "request_id": "project-set-1",
             "ok": True,
+            "project_revision": 1,
             "project": {
                 "root": str(project_root.resolve()), "name": "project",
             },
@@ -236,6 +237,7 @@ def test_chat_project_protocol_is_correlated_and_persistent(server, tmp_path):
         })
         cleared = receive_until(ws, "chat:project:result")
         assert cleared["ok"] is True and cleared["project"] is None
+        assert cleared["project_revision"] == 2
 
 
 @pytest.mark.asyncio

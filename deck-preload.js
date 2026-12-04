@@ -3,8 +3,35 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+function desktopPermissionOnboarding() {
+  if (typeof window === 'undefined' || window !== window.top || !process.argv.includes('--variant1-desktop-permission-onboarding')) return;
+  if (location.protocol !== 'variant1:' || location.host !== 'app' || location.pathname !== '/frontend/main-deck/index.html') return;
+  if (Array.from(new URLSearchParams(location.search).keys()).some(key => key !== 'view')) return;
+  const key = 'variant1.desktop-permission-onboarding';
+  return {
+    pending() {
+      try { return window.localStorage.getItem(key) === null; } catch { return false; }
+    },
+    claim(requestId) {
+      try {
+        const profile = window.localStorage;
+        if (profile.getItem(key) !== null) return false;
+        profile.setItem(key, requestId);
+        return true;
+      } catch { return false; }
+    },
+    release(requestId) {
+      try {
+        const profile = window.localStorage;
+        if (profile.getItem(key) === requestId) profile.removeItem(key);
+      } catch {}
+    },
+  };
+}
+
 contextBridge.exposeInMainWorld('variant1Deck', {
   supportsNativeWindows: true,
+  desktopPermissionOnboarding: desktopPermissionOnboarding(),
   workbenchBrowser: command => ipcRenderer.invoke('workbench:browser:view', command),
   onWorkbenchBrowserEvent: callback => {
     const listener = (_event, value) => callback(value);
@@ -34,6 +61,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   onBackendStatus: cb => {const listener=(_event,payload)=>cb(payload);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  getStartupStatus: () => ipcRenderer.invoke('settings:getStartupStatus'),
   getLaunchAtLogin: () => ipcRenderer.invoke('settings:getLaunchAtLogin'),
   setLaunchAtLogin: (on) => ipcRenderer.invoke('settings:setLaunchAtLogin', !!on),
   setStartHidden: (on) => ipcRenderer.invoke('settings:setStartHidden', !!on),
@@ -66,6 +94,12 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   writeWorkbenchFile: (localPath, text, expectedMtimeMs, revision) => (
     ipcRenderer.invoke('workbench:fs:writeFile', localPath, text, expectedMtimeMs, revision)
   ),
+  onCloseFocusedPane: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('deck:close-focused-pane', listener);
+    return () => ipcRenderer.removeListener('deck:close-focused-pane', listener);
+  },
+  pasteInTerminal: () => ipcRenderer.invoke('workbench:terminal:paste'),
   confirmFileDiscard: message => ipcRenderer.sendSync('workbench:fs:confirmDiscard', message),
   renameWorkbenchPath: (localPath, name) => ipcRenderer.invoke('workbench:fs:rename', localPath, name),
   trashWorkbenchPath: (localPath) => ipcRenderer.invoke('workbench:fs:trash', localPath),

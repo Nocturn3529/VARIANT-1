@@ -1,3 +1,4 @@
+import {macKeyboard, primaryShortcut} from "./keyboardShortcuts";
 import {useChatWindows} from "../workbench/chatWindowStore";
 import {openChatView} from "../workbench/chatViewStore";
 import {useEffect, useMemo, useRef, useState} from "react";
@@ -84,7 +85,7 @@ function PaletteDialog({mode}: {mode: "all" | "windows"}) {
         onMouseMove={() => setSelected(index)} onClick={() => choose(item)}><Icon name={item.icon}/><span><strong>{item.label}</strong>{item.detail ? <small>{item.detail}</small> : null}</span><em>{item.group}</em></button>)}
       {!results.length ? <p className="command-palette__empty">{mode === "windows" && !Object.keys(windows).length ? "No detached windows. Open a chat or panel in a separate window." : "No matches. Try a panel name or chat title."}</p> : null}
     </div>
-    <footer className="command-palette__footer"><span><kbd>↑ ↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>Ctrl K</kbd> Actions</span></footer>
+    <footer className="command-palette__footer"><span><kbd>↑ ↓</kbd> Navigate</span><span><kbd>Enter</kbd> Open</span><span><kbd>{macKeyboard() ? "⌘ K" : "Ctrl K"}</kbd> Actions</span></footer>
   </Overlay>;
 }
 
@@ -93,7 +94,7 @@ export function ActionPalette() {
   const windows = useNativeWindows();
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k" && !event.isComposing) {
+      if (primaryShortcut(event) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k" && !event.isComposing) {
         event.preventDefault(); event.stopPropagation(); openPalette();
       }
     };

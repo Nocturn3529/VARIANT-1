@@ -157,20 +157,28 @@ def _capturing_client_for(response, captured):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider,model,path",[
-    ("opencode-zen","gpt-6.1-sol","responses"),
-    ("opencode-go","grok-4.7","responses"),
-    ("opencode-zen","claude-sonnet-4-6","messages"),
-    ("opencode-go","qwen3.8-max","messages"),
-    ("opencode-zen","qwen3.8-max","chat/completions"),
-    ("opencode-go","minimax-m2.7","messages"),
-    ("opencode-zen","minimax-m2.7","chat/completions"),
-    ("opencode-zen","gemini-3.8-flash","models/gemini-3.8-flash:streamGenerateContent?alt=sse"),
+@pytest.mark.parametrize("provider,model,path,oauth_base",[
+    ("opencode-zen","gpt-6.1-sol","responses", ""),
+    ("opencode-go","grok-4.7","responses", ""),
+    ("opencode-zen","claude-sonnet-4-6","messages", ""),
+    ("opencode-go","qwen3.8-max","messages", ""),
+    ("opencode-zen","qwen3.8-max","chat/completions", ""),
+    ("opencode-go","minimax-m2.7","messages", ""),
+    ("opencode-go","deepseek-v4.1-flash","chat/completions", ""),
+    ("opencode-go","gemini-4-argon","models/gemini-4-argon:streamGenerateContent?alt=sse", ""),
+    ("opencode-zen","minimax-m2.7","chat/completions", ""),
+    ("opencode-zen","gemini-3.8-flash","models/gemini-3.8-flash:streamGenerateContent?alt=sse", ""),
+    ("opencode-go", "deepseek-v4.1-flash", "chat/completions", "openai/v1"),
+    ("opencode-go", "grok-4.7", "responses", "openai/v1"),
+    ("opencode-go", "qwen3.8-max", "messages", "anthropic/v1"),
+    ("opencode-go", "gemini-4-argon", "models/gemini-4-argon:streamGenerateContent?alt=sse", "google/v1beta"),
 ])
-async def test_opencode_wire_endpoint_headers_and_session_identity(monkeypatch,provider,model,path):
+async def test_opencode_wire_endpoint_headers_and_session_identity(monkeypatch,provider,model,path,oauth_base):
     from model_runtime.prompt_cache import resolve_prompt_cache_identity
     router = _router()
     profile = router.provider_profile(provider)
+    if oauth_base:
+        router.set_provider_options(provider, {"base_url": "https://overridden.example/v1"})
     rows = {
         "responses": ['data: {"type":"response.output_text.delta","delta":"done"}',
                       'data: {"type":"response.completed","response":{"status":"completed"}}'],
@@ -187,10 +195,11 @@ async def test_opencode_wire_endpoint_headers_and_session_identity(monkeypatch,p
     identity=resolve_prompt_cache_identity("same-durable-test-chat")
     for _purpose in ("main","auxiliary"):
         output=[token async for token in cloud.call_cloud_once(router,profile,
-            CredentialLease(provider,"test","Test","dummy-test-key"),model,[{"role":"user","content":"fixture"}],
+            CredentialLease(provider,"test","Test","dummy-test-key", source="oauth" if oauth_base else "pool"),model,[{"role":"user","content":"fixture"}],
             {"max_tokens":32},False,None,None,prompt_cache_identity=identity,tools=[IPYTHON_PROVIDER_SPEC])]
         assert output == ["done"]
-        assert captured["url"] == profile.base_url+"/"+path
+        base = "https://opencode.ai/inference/go/" + oauth_base if oauth_base else profile.base_url
+        assert captured["url"] == base + "/" + path
         assert captured["headers"]["Authorization"] == "Bearer dummy-test-key"
         assert captured["headers"]["User-Agent"] == "VARIANT-1"
         assert captured["headers"]["x-opencode-session"] == identity.key

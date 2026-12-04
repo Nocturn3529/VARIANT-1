@@ -178,7 +178,16 @@ async function run(resourcesPath) {
   assert.strictEqual(state.releaseUrl, 'https://github.com/Nocturn3529/VARIANT-1/releases/tag/v0.1.1-preview.4');
   assert.ok(t.states.some(s => s.status === 'checking'), 'the first check is shown as checking');
 
-  // Installing before downloading is refused.
+  let finishCheck;
+  const offer = t.updater.next;
+  t.updater.next = new Promise(resolve => { finishCheck = resolve; });
+  const checking = t.svc.check();
+  assert.equal(t.svc.getState().status, 'checking');
+  assert.deepEqual(await t.svc.download(), {ok:false, reason:'not_available'});
+  finishCheck(offer);
+  await checking;
+  t.updater.next = offer;
+
   assert.deepStrictEqual(await t.svc.install(), {ok: false, reason: 'not_downloaded'});
 
   // A download can be cancelled back to "available".

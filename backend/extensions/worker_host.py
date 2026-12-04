@@ -213,6 +213,7 @@ class _WorkerProcess:
         self.process: asyncio.subprocess.Process | None = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._write_lock = asyncio.Lock()
+        self._teardown_task: asyncio.Task[None] | None = None
         self._reader_task: asyncio.Task[Any] | None = None
         self._stderr_task: asyncio.Task[Any] | None = None
         self._diagnostics: deque[str] = deque(maxlen=100)
@@ -344,7 +345,7 @@ class _WorkerProcess:
                     f"{self.diagnostics or 'no diagnostic'}"
                 )
             )
-            if process.returncode is None:
+            if process.returncode is None and self._teardown_task is None:
                 await self.terminate()
 
     def _fail_pending(self, error: BaseException) -> None:
@@ -427,6 +428,11 @@ class _WorkerProcess:
         await self.terminate()
 
     async def terminate(self) -> None:
+        if self._teardown_task is None:
+            self._teardown_task = asyncio.create_task(self._terminate())
+        await asyncio.shield(self._teardown_task)
+
+    async def _terminate(self) -> None:
         process = self.process
         self._closed = True
         self._fail_pending(PluginWorkerLost("plugin worker was terminated"))
@@ -437,7 +443,10 @@ class _WorkerProcess:
                 self._process_job = None
             elif os.name != "nt":
                 with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except PermissionError:
+                        process.terminate()
             else:
                 with suppress(ProcessLookupError):
                     process.terminate()
@@ -446,7 +455,10 @@ class _WorkerProcess:
             except (asyncio.TimeoutError, ProcessLookupError):
                 if os.name != "nt":
                     with suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except PermissionError:
+                            process.kill()
                 else:
                     with suppress(ProcessLookupError):
                         process.kill()
@@ -1222,7 +1234,10 @@ class PluginWorkerHost:
                     raise
                 except PluginWorkerLost as exc:
                     if worker is not None:
-                        await self._drop_worker(str(package["package_digest"]), worker)
+                        try:
+                            await self._drop_worker(str(package["package_digest"]), worker)
+                        except OSError as cleanup_error:
+                            exc.add_note(f"Worker cleanup failed: {cleanup_error}")
                     effect = str(package["effect_class"])
                     error = {"code": type(exc).__name__, "message": _without_credential_values(str(exc), credentials)}
                     if (

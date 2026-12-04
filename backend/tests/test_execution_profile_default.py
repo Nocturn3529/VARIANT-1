@@ -11,6 +11,7 @@ def test_empty_profile_is_powershell_on_windows_and_sh_elsewhere(monkeypatch):
         "execution_hosts.profiles.shutil.which",
         lambda name: "/bin/sh" if name == "sh" else None,
     )
+    monkeypatch.delenv("SHELL", raising=False)
     posix = registry.resolve("")
     assert posix.name == "sh"
     assert posix.argv[0] == "/bin/sh"
@@ -29,3 +30,17 @@ def test_empty_profile_is_powershell_on_windows_and_sh_elsewhere(monkeypatch):
     windows = registry.resolve("")
     assert windows.name == "powershell"
     assert windows.argv[0] == powershell
+
+
+def test_mac_reports_installed_login_shell_and_posix_profiles(monkeypatch):
+    import os
+    import sys
+    import pytest
+
+    if sys.platform != "darwin":
+        pytest.skip("macOS login shell")
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    registry = ExecutionProfileRegistry()
+    assert "zsh" in registry.names() and "cmd" not in registry.names()
+    assert os.path.samefile(registry.resolve("").argv[0], "/bin/zsh")
+    assert os.path.samefile(registry.resolve("zsh").argv[0], "/bin/zsh")

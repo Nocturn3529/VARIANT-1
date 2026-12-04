@@ -485,6 +485,21 @@ def test_desktop_action_status_matches_its_display_and_keeps_mapping_precedence(
     assert view.action_status == 'no_effect'
 
 
+def test_sent_shortcut_with_unchanged_text_explains_selection():
+    view = Variant1DesktopViewResult({"action": {"name": "press_key", "status": "no_effect", "input_sent": True}})
+    assert "Select All can change the selection" in repr(view)
+    view["action"]["input_sent"] = False
+    assert "Select All" not in repr(view)
+
+
+def test_incomplete_accessibility_reason_is_visible_in_the_desktop_view():
+    view = Variant1DesktopViewResult({
+        "observation_status": "degraded", "text_included": True,
+        "controls_hint": "ax_window_unresolved: the window is unavailable", "controls": [],
+    })
+    assert view.controls_hint in repr(view)
+
+
 def test_missing_post_action_observation_does_not_recommend_the_old_window():
     closed = Variant1DesktopViewResult({
         'window_id':'old-window','action':{'name':'click','status':'unknown_effect','input_sent':True},

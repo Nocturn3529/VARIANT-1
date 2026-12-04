@@ -28,7 +28,7 @@ from desktop_fabric.cua_client import (
     unwrap_tool_result,
 )
 from desktop_fabric.driver_host import CuaDriverHost, session_label
-from desktop_fabric.models import DesktopElement, DesktopUnavailable, WindowRecord
+from desktop_fabric.models import DesktopElement, DesktopObservation, DesktopStaleReference, DesktopUnavailable, WindowRecord
 from desktop_fabric.unsupported import UnsupportedDesktopAdapter
 
 
@@ -64,10 +64,10 @@ class _ScriptedClient:
         return result
 
 
-def _adapter(responses, started=100.0, *, run_id="", locked=False):
+def _adapter(responses, started=100.0, *, run_id="", locked=False, platform="linux"):
     client = _ScriptedClient(responses)
     adapter = CuaDesktopAdapter(
-        client=client, platform="linux", started_at=lambda _pid: started,
+        client=client, platform=platform, started_at=lambda _pid: started,
         locked=lambda: locked, run_id=lambda: run_id,
     )
     return adapter, client
@@ -94,6 +94,16 @@ def test_windows_process_start_time_identifies_this_process():
     started = host_process_started_at(os.getpid())
     assert started > 0
     assert abs(started - psutil.Process(os.getpid()).create_time()) < 0.01
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process identity")
+@pytest.mark.parametrize("locale", ["C", "fr_FR.UTF-8", "de_DE.UTF-8", "ja_JP.UTF-8"])
+def test_macos_process_identity_is_independent_of_date_language(monkeypatch, locale):
+    import psutil
+
+    monkeypatch.setenv("LC_ALL", locale)
+    started = host_process_started_at(os.getpid())
+    assert started == int(psutil.Process(os.getpid()).create_time()) > 0
 
 
 def test_catalog_reads_the_driver_window_rows():
@@ -213,6 +223,8 @@ async def test_windows_driver_delivery_reaches_durable_service_receipts(
                         result["tree_markdown"] = '- [0] Edit "Document"'
                 if arguments["include_screenshot"]:
                     result.update(screenshot_base64="iVBORw0KGgo=", screenshot_width=400, screenshot_height=500)
+                    if result.get("elements"):
+                        result["elements"][0]["screenshot_frame"] = {"x": 14, "y": 20, "w": 30, "h": 15}
                 return result
             assert name in {"click", "set_value"}
             assert arguments["element_token"] == f"{self.snapshot}:0"
@@ -240,7 +252,9 @@ async def test_windows_driver_delivery_reaches_durable_service_receipts(
         assert adapter.validate_window(_window())["foreground"] is (foreground_hwnd == 7)
         source = await fabric.observe(window, mode="uia", include_image=True)
         assert source.image_ref and len(source.elements) == 2
-        page = _view_result(_window(), source, include_text=True)["control_page"]
+        view = _view_result(_window(), source, include_text=True)
+        assert view["controls"][0]["bounds"] == [14, 20, 44, 35]
+        page = view["control_page"]
         assert page == {"returned": 2, "total": 2, "has_more": False, "source_complete": False}
         label = next(item for item in source.elements if item.role == "Text")
         assert label.value == "caption" and not label.actionable
@@ -287,6 +301,20 @@ async def test_right_click_double_click_and_drag_use_the_driver_argument_names()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("reported_mode", "selected"), [(None, "background"), ("foreground", "physical")])
+async def test_mac_targeted_events_use_the_driver_delivery_mode(reported_mode, selected):
+    receipt = {"effect": "unverifiable", "route": "synthetic_events"}
+    if reported_mode:
+        receipt["delivery_mode"] = reported_mode
+    adapter = CuaDesktopAdapter(client=_ScriptedClient([receipt]), platform="darwin", locked=lambda: False)
+    result = await adapter.dispatch(_window(), action="click", delivery="auto", element=None,
+                                    arguments={"x": 110, "y": 210})
+    assert result.delivered
+    assert result.metadata["selected_delivery"] == selected
+    assert result.metadata["effect"] == "unverifiable"
+
+
+@pytest.mark.asyncio
 async def test_delivery_follows_the_fabric_and_retries_in_the_foreground_when_asked():
     refusal = CuaToolError(
         "Background delivery is not available for target window class 'TkTopLevel' on this event "
@@ -316,6 +344,74 @@ async def test_unconfirmed_input_with_foreground_hint_in_diagnostics_is_not_retr
         await adapter.dispatch(_window(), action="type_text", delivery="auto", element=None,
                                arguments={"text": "send once"})
     assert [args["delivery_mode"] for _, args in client.calls] == ["background"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "reason"), [
+    ("focus", "ax_window_unresolved"),
+    ("observe", "ax_app_launching"),
+    ("observe_with_capture", "ax_tree_empty"),
+])
+async def test_first_mac_observation_recovers_the_same_window(method, reason):
+    blocked = {"degraded": True, "degraded_reason": reason + ": not ready", "elements": [],
+               "observations": [{"role": "Text", "value": "old"}]}
+    window = _window()
+    windows = {"windows": [{"pid": window.pid, "window_id": window.hwnd,
+                           "bounds": {"x": 110, "y": 220, "width": 400, "height": 500}}]}
+    ready = {"snapshot_id": "new", "elements": [{"role": "AXTextArea", "value": "ready", "element_token": "new:0"}],
+             "_image_base64": base64.b64encode(b"new frame").decode(), "screenshot_width": 400, "screenshot_height": 500}
+    adapter, client = _adapter([blocked, windows, ready], platform="darwin")
+    if method == "focus":
+        result = (await adapter.focus(window)).observation
+    else:
+        result = await getattr(adapter, method)(window, mode="uia")
+    assert [name for name, _ in client.calls] == ["get_window_state", "list_windows", "get_window_state"]
+    first, _, last = [args for _, args in client.calls]
+    assert first == last
+    assert (last["pid"], last["window_id"], last["include_screenshot"]) == (window.pid, window.hwnd, method == "observe_with_capture")
+    assert [(node["backend_key"], node["value"]) for node in result.uia] == [("new:0", "ready")]
+    assert result.metadata["initial_degraded_reason"] == reason
+    assert result.metadata["window_rect"] == [110, 220, 510, 720]
+    assert result.metadata["snapshot_id"] == "new" and not result.metadata["degraded"]
+    if method == "observe_with_capture":
+        assert result.image.png == b"new frame"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("platform", "state"), [
+    ("darwin", {"degraded": True, "degraded_reason": "screen_locked: locked"}),
+    ("darwin", {"elements_complete": True, "elements": []}),
+    ("darwin", {"degraded": True, "degraded_reason": "ax_tree_empty", "elements": [{"role": "AXButton"}]}),
+    ("win32", {"degraded": True, "degraded_reason": "ax_window_unresolved"}),
+    ("linux", {"degraded": True, "degraded_reason": "ax_tree_empty"}),
+])
+async def test_non_startup_observations_use_a_single_snapshot(platform, state):
+    adapter, client = _adapter([state], platform=platform)
+    await adapter.observe(_window(), mode="uia")
+    assert [name for name, _ in client.calls] == ["get_window_state"]
+
+
+@pytest.mark.asyncio
+async def test_unresolved_mac_window_reports_incomplete_controls_after_one_retry():
+    reason = "ax_window_unresolved: window still unavailable"
+    blocked = {"degraded": True, "degraded_reason": reason, "elements_complete": True}
+    window = _window()
+    adapter, client = _adapter([blocked, {"windows": [{"pid": window.pid, "window_id": window.hwnd}]}, blocked], platform="darwin")
+    result = await adapter.observe(window, mode="uia")
+    observation = DesktopObservation("obs", window.window_id, 1, "uia", (), capture={"adapter": result.metadata})
+    view = _view_result(window, observation, include_text=True)
+    assert view["controls"] == [] and view["control_page"]["source_complete"] is False
+    assert view["observation_status"] == "degraded" and view["controls_hint"] == reason
+    assert len(client.calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_mac_accessibility_retry_rejects_a_replaced_process():
+    blocked = {"degraded": True, "degraded_reason": "ax_app_launching"}
+    adapter, client = _adapter([blocked], started=150.0, platform="darwin")
+    with pytest.raises(DesktopStaleReference):
+        await adapter.observe(_window(), mode="uia")
+    assert [name for name, _ in client.calls] == ["get_window_state"]
 
 
 @pytest.mark.asyncio

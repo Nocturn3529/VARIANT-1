@@ -112,9 +112,9 @@ def normalize_options(selection: dict) -> dict:
     return result
 
 
-def settings_catalog() -> dict:
+def settings_catalog(*, has_personal_profiles: bool = True) -> dict:
     return {
-        "modes": list(MODES), "defaults": dict(DEFAULTS),
+        "modes": [mode for mode in MODES if mode != "personal" or has_personal_profiles], "defaults": dict(DEFAULTS),
         "cloud_providers": [{"id": name, "credential_service": "browser"} for name in CLOUD_PROVIDERS],
         "fields": [
             {"key": "cdp_url", "type": "string", "modes": ["cdp"]},

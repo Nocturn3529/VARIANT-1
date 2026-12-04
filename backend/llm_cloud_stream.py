@@ -1125,7 +1125,10 @@ async def call_cloud_once(router, profile, lease: CredentialLease, model: str,
     resolve = getattr(profile, "for_model", None)
     if callable(resolve):
         profile = resolve(model)
-    base = router.provider_base_url(profile.name, lease)
+    if profile.name == "opencode-go" and lease.source == "oauth":
+        base = router.provider_base_url(profile.name, lease, api_style=profile.api_style)
+    else:
+        base = router.provider_base_url(profile.name, lease)
     if not base:
         raise ProviderRequestError(
             profile.name, f"no base URL configured for {profile.name}")

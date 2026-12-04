@@ -67,6 +67,7 @@ export function retainedBrowser(id:string,url:string,api:RuntimeApi,navigationRe
   };
   guest.loadURL=async value=>{await call("loadURL",[value]);};
   guest.executeJavaScript=(code,userGesture)=>call("executeJavaScript",[code,!!userGesture]);
+  guest.selectAll=async()=>{await call("selectAll",[]);};
   guest.sendInputEvent=async event=>{await call("sendInputEvent",[event]);};
   guest.goBack=async()=>{await call("goBack");};guest.goForward=async()=>{await call("goForward");};
   guest.reload=async()=>{await call("reload");};guest.reloadIgnoringCache=async()=>{await call("reloadIgnoringCache");};

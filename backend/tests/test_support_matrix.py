@@ -78,7 +78,8 @@ def test_longcat_exact_route_addition_preserves_operator_revocation():
         matrix.validate(profile=ACTION_SURFACE, provider="hermes", model=row["model"], adapter="openai.chat_completions")
 
 
-@pytest.mark.parametrize("model", ["meituan/longcat-2.5:free", "qwen/qwen4-max:free"])
+@pytest.mark.parametrize("model", ["meituan/longcat-2.5:free", "qwen/qwen4-max:free",
+                                   "stepfun/step-3.7-flash:free", "upstage/solar-mini-4-5:free"])
 def test_live_checked_nous_routes_are_exact_and_preserve_operator_rules(model):
     config_path = Path(__file__).resolve().parents[2] / "config" / "llm_config.default.json"
     defaults = json.loads(config_path.read_text(encoding="utf-8"))
@@ -102,6 +103,17 @@ def test_live_checked_nous_routes_are_exact_and_preserve_operator_rules(model):
     matrix = SupportMatrix.from_config({"action_surface": {"support_matrix": [legacy, revoked_legacy]}})
     with pytest.raises(UnsupportedModelRoute, match="no support-matrix"):
         matrix.validate(**coordinates)
+
+
+def test_session_selection_uses_the_exact_nous_transport():
+    route = {"mode": "cloud", "provider": "hermes", "model": "stepfun/step-3.7-flash:free"}
+    coordinates = model_route_support_coordinates(SimpleNamespace(), route)
+    assert coordinates == {"provider": "hermes", "model": route["model"], "adapter": "openai.chat_completions"}
+    defaults = json.loads((Path(__file__).resolve().parents[2] / "config" / "llm_config.default.json").read_text())
+    matrix = SupportMatrix.from_config(defaults)
+    assert matrix.validate(profile=ACTION_SURFACE, **coordinates).status == "developer"
+    with pytest.raises(UnsupportedModelRoute):
+        matrix.validate(profile=ACTION_SURFACE, **{**coordinates, "adapter": "openai.responses"})
 
 
 def test_support_matrix_keeps_one_profile_but_rejects_unqualified_models():

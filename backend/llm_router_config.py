@@ -9,6 +9,10 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import os
+from pathlib import Path
+import tempfile
+
+from file_lock import locked_file
 
 DEFAULT_LLM_CONFIG: dict = {
     "mode": "local",
@@ -23,7 +27,7 @@ def provider_recovery_config(cfg: dict) -> dict:
     from model_runtime.provider_recovery import normalize_recovery_config
     return normalize_recovery_config(cfg.get("provider_recovery"))
 
-def load_llm_config(path: str) -> dict:
+def load_llm_config(path: str, *, preserve_invalid: bool = True) -> dict:
     """Load configuration without silently overwriting malformed state.
 
     A missing file starts from defaults. A malformed existing file is moved to
@@ -65,10 +69,16 @@ def load_llm_config(path: str) -> dict:
                 voice.pop(key, None)
         return cfg
     except FileNotFoundError:
+        if Path(path).name == "llm_config.json":
+            defaults = Path(path).with_name("llm_config.default.json")
+            if defaults.is_file():
+                return load_llm_config(str(defaults), preserve_invalid=False)
         return deepcopy(DEFAULT_LLM_CONFIG)
-    except Exception as exc:
-        if not path or not os.path.exists(path):
-            raise RuntimeError(f"LLM config could not be read: {exc}") from exc
+    except OSError as exc:
+        raise RuntimeError(f"LLM config could not be read: {exc}") from exc
+    except ValueError as exc:
+        if not preserve_invalid:
+            raise
         candidate = path + ".corrupt"
         index = 1
         while os.path.exists(candidate):
@@ -87,11 +97,25 @@ def load_llm_config(path: str) -> dict:
         return deepcopy(DEFAULT_LLM_CONFIG)
 
 
+def _merge_config_changes(before: dict, after: dict, current: dict) -> None:
+    for key in before.keys() - after.keys():
+        current.pop(key, None)
+    for key, value in after.items():
+        if key in before and before[key] == value:
+            continue
+        previous = before.get(key, {})
+        if all(isinstance(item, dict) for item in (previous, value, current.get(key))):
+            _merge_config_changes(previous, value, current[key])
+        else:
+            current[key] = deepcopy(value)
+
+
 def save_config(
     config_path: str | None,
     cfg: dict,
     *,
     strict: bool = False,
+    baseline: dict | None = None,
 ) -> bool:
     """Atomically write cfg to ``config_path``.
 
@@ -104,15 +128,31 @@ def save_config(
             raise RuntimeError("LLM config path is not configured")
         return False
     try:
-        d = os.path.dirname(config_path)
-        if d:
-            os.makedirs(d, exist_ok=True)
-        tmp = config_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, config_path)
+        target = Path(config_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with locked_file(str(target) + ".lock"):
+            snapshot = deepcopy(cfg)
+            value = snapshot
+            if baseline is not None and target.is_file():
+                value = load_llm_config(config_path, preserve_invalid=False)
+                _merge_config_changes(baseline, snapshot, value)
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", dir=target.parent, prefix=target.name + ".", suffix=".tmp",
+                    encoding="utf-8", delete=False,
+                ) as handle:
+                    temporary = Path(handle.name)
+                    json.dump(value, handle, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temporary, target)
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            if baseline is not None:
+                baseline.clear()
+                baseline.update(snapshot)
         return True
     except Exception as e:
         if strict:

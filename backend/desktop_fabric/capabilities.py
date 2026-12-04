@@ -129,17 +129,21 @@ def _window_reference(runtime: Any, value: Any) -> str:
 
 def _compact_element(
     element: Any, *, origin_x: int = 0, origin_y: int = 0,
+    screenshot_scale: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     backend_key = str(element.backend_key or "")
     control_id: Any = int(backend_key) if backend_key.isdecimal() else backend_key
     bounds = None
-    if element.bounds:
+    if screenshot_scale is not None and element.screenshot_bounds:
+        bounds = list(element.screenshot_bounds)
+    elif element.bounds:
         left, top, right, bottom = element.bounds
+        scale_x, scale_y = screenshot_scale or (1, 1)
         bounds = [
-            int(left) - int(origin_x),
-            int(top) - int(origin_y),
-            int(right) - int(origin_x),
-            int(bottom) - int(origin_y),
+            round((left - origin_x) * scale_x),
+            round((top - origin_y) * scale_y),
+            round((right - origin_x) * scale_x),
+            round((bottom - origin_y) * scale_y),
         ]
     return {
         "id": control_id or None,
@@ -200,9 +204,17 @@ def _view_result(
     selected = list(observation.elements[:_MAX_ELEMENTS]) if include_text else []
     screenshot = _screenshot_mapping(observation)
     observed_rect = _observed_window_rect(observation)
+    screenshot_scale = None
     if screenshot is not None:
         origin_x = int(screenshot.get("origin_x") or 0)
         origin_y = int(screenshot.get("origin_y") or 0)
+        screenshot_scale = (1, 1)
+        if observed_rect and screenshot["width"] and screenshot["height"]:
+            left, top, right, bottom = observed_rect
+            screenshot_scale = (
+                screenshot["width"] / (right - left),
+                screenshot["height"] / (bottom - top),
+            )
         coordinate_space = "screenshot"
     else:
         window_bounds = observed_rect or window.bounds or (0, 0, 0, 0)
@@ -226,7 +238,8 @@ def _view_result(
         "screenshot": screenshot,
         "coordinate_space": coordinate_space,
         "controls": [
-            _compact_element(item, origin_x=origin_x, origin_y=origin_y)
+            _compact_element(item, origin_x=origin_x, origin_y=origin_y,
+                             screenshot_scale=screenshot_scale)
             for item in selected
         ],
         "control_page": {
@@ -239,6 +252,9 @@ def _view_result(
     source_complete = adapter.get("elements_complete") if isinstance(adapter, Mapping) else None
     if include_text and isinstance(source_complete, bool):
         result["control_page"]["source_complete"] = source_complete
+    if include_text and isinstance(adapter, Mapping) and adapter.get("degraded"):
+        result["observation_status"] = "degraded"
+        result["controls_hint"] = adapter.get("degraded_reason") or "The window's accessibility data is incomplete."
     if action:
         result["action"] = dict(action)
         result["action_status"] = action.get("status")

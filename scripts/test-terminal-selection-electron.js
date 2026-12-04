@@ -15,10 +15,18 @@ const output=require('./native-test-artifacts')(resize ? 'terminal-resize' : 'te
     app.whenReady().then(async()=>{
       boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
       ${resize ? "app.on('browser-window-created',(_event,child)=>child.webContents.once('did-finish-load',()=>child.showInactive()));" : ""}
-      const win=new BrowserWindow({show:false,width:800,height:600,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+      const win=new BrowserWindow({show:false,width:800,height:600,webPreferences:{preload:${JSON.stringify(path.join(root,'deck-preload.js'))},sandbox:true,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+      const security=boot.createWindowSecurity({getDeckWindow:()=>win,getMonitorWindow:()=>null,log(){}});
+      security.configurePermissionHandlers();
+      require(${JSON.stringify(path.join(root,'electron-deck-ipc.js'))}).registerDeckIpc({app,appRoot:${JSON.stringify(root)},getDeckWindow:()=>win,getMonitorWindow:()=>null,isTrustedIpcSender:security.isTrustedIpcSender});
+      if (!${resize}) {
+        win.show(); win.focus();
+        win.webContents.paste=()=>win.webContents.executeJavaScript("(() => {const data=new DataTransfer();data.setData('text/plain','first line\\\\nsecond line');document.activeElement.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));})()");
+      }
       win.webContents.setWindowOpenHandler(()=>({action:'allow',overrideBrowserWindowOptions:{show:false,backgroundThrottling:false}}));
       await win.loadURL('variant1://app/frontend/main-deck/index.html');
 ${resize ? "win.showInactive();win.webContents.on('did-create-window',child=>child.showInactive());" : ""}
+      if (!${resize}) { app.focus({steal:true}); win.focus(); win.webContents.focus(); }
       const result=await win.webContents.executeJavaScript(${JSON.stringify(resize?'window.runTerminalResize()':'window.runTerminalSelection()')},true);
       fs.writeFileSync(${JSON.stringify(path.join(output,resize?'terminal-resize.json':before?'terminal-before.json':'terminal-after.json'))},JSON.stringify(result,null,2));
       console.log(JSON.stringify(result));

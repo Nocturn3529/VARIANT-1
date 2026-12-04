@@ -14,6 +14,8 @@ const store = createModuleStore<GeneralState>({
   initialState: {
     connected: false,
     launchAtLogin: false,
+    launchAtLoginSupported: false,
+    launchRequiresApproval: false,
     startHidden: false,
     mode: "local",
     model: "",
@@ -228,11 +230,13 @@ export async function loadLocalShellSettings() {
   try {
     const context = store.getContext();
     const [launchAtLogin, settings] = await Promise.all([
-      context?.api?.getLaunchAtLogin?.(),
+      context?.api?.getStartupStatus ? context.api.getStartupStatus() : context?.api?.getLaunchAtLogin?.(),
       context?.api?.getSettings?.(),
     ]);
     store.setState({
-      launchAtLogin: !!launchAtLogin,
+      launchAtLogin: typeof launchAtLogin === "object" ? !!launchAtLogin?.enabled : !!launchAtLogin,
+      launchAtLoginSupported: typeof launchAtLogin === "object" ? !!launchAtLogin?.supported : typeof launchAtLogin === "boolean",
+      launchRequiresApproval: typeof launchAtLogin === "object" && !!launchAtLogin?.requiresApproval,
       startHidden: !!(settings && settings.general && settings.general.startHidden),
     });
   } catch {
@@ -307,7 +311,7 @@ export async function setLaunchAtLogin(on: boolean) {
         : "setting was not applied";
       throw new Error(reason || "setting was not applied");
     }
-    store.setState({launchAtLogin: on});
+    store.setState({launchAtLogin: on, launchRequiresApproval: typeof result === "object" && !!result?.requiresApproval});
     return true;
   } catch {
     notifyGeneral("Could not update launch setting");

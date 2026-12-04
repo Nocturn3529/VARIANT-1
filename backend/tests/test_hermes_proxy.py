@@ -24,6 +24,18 @@ def _router(cfg=None):
     )
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX user launcher")
+def test_gui_finds_the_installed_hermes_launcher_without_shell_path(tmp_path, monkeypatch):
+    launcher = tmp_path / ".local" / "bin" / "hermes"
+    launcher.parent.mkdir(parents=True)
+    launcher.touch(mode=0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("VARIANT1_HERMES_EXECUTABLE", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.setenv("PATH", "")
+    assert hermes_proxy.hermes_executable_path() == launcher
+
+
 def test_hermes_is_one_fixed_oauth_proxy_provider():
     registry = ProviderRegistry()
     profile = registry.get("hermes-agent")
@@ -111,11 +123,18 @@ async def test_router_lists_models_through_the_proxy_without_credentials(monkeyp
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("url,allowed", [("https://portal.nousresearch.com/device?user_code=TEST", True), ("https://example.invalid/device", False)])
-async def test_managed_login_allowlists_verification_and_grant_commit(tmp_path, monkeypatch, url, allowed):
-    executable = tmp_path / "venv" / ("Scripts" if os.name == "nt" else "bin") / ("hermes.exe" if os.name == "nt" else "hermes")
+@pytest.mark.parametrize("managed", [False, True], ids=["venv", "managed-launcher"])
+async def test_managed_login_allowlists_verification_and_grant_commit(tmp_path, monkeypatch, url, allowed, managed):
+    install = tmp_path / ("launcher" if managed else "venv")
+    executable = install / ("Scripts" if os.name == "nt" else "bin") / ("hermes.exe" if os.name == "nt" else "hermes")
     executable.parent.mkdir(parents=True)
     executable.touch()
-    executable.with_name("python.exe" if os.name == "nt" else "python").touch()
+    python = executable.with_name("python.exe" if os.name == "nt" else "python")
+    if not managed:
+        (install / "pyvenv.cfg").touch()
+        python.touch()
+    elif os.name != "nt":
+        python.touch()
     monkeypatch.setattr(hermes_proxy, "hermes_executable_path", lambda: executable)
     reader = asyncio.StreamReader()
     for row in ({"event": "pending", "verification_url": url, "user_code": "TEST"}, {"event": "ready"}, {"event": "complete"}):
@@ -133,6 +152,13 @@ async def test_managed_login_allowlists_verification_and_grant_commit(tmp_path, 
         with pytest.raises(hermes_proxy.HermesProxyError, match="unexpected verification"):
             await hermes_proxy.manage_account(on_verification=verification)
         process.stdin.write.assert_not_called()
+    from pathlib import Path
+    worker = Path(hermes_proxy.__file__).with_name("hermes_auth_worker.py")
+    command = hermes_proxy.asyncio.create_subprocess_exec.await_args.args
+    if managed:
+        assert command == (str(executable), "--run-module", "pm._venv_entry", str(worker.parent), str(worker), "login")
+    else:
+        assert command == (str(python), str(worker), "login")
 
 
 def test_longcat_context_and_reasoning_policy_do_not_invent_effort_levels():

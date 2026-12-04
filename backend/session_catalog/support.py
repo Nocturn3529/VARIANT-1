@@ -115,12 +115,25 @@ class SupportMatrix:
                 "meituan/longcat-2.5-preview:free", "openai.*", "developer",
                 "Explicit Nous proxy route with Python-tool protocol fixtures; model task benchmark qualification remains pending."))
         if any(rule and rule.status in QUALIFIED_STATUSES for rule in legacy_qualifications):
-            for model in ("meituan/longcat-2.5:free", "qwen/qwen4-max:free"):
+            november_smoke = "Native VARIANT-1 Python-tool smoke through the signed-in Nous proxy on 2026-11-21."
+            for model, adapter, evidence in (
+                ("meituan/longcat-2.5:free", "openai.*", november_smoke),
+                ("qwen/qwen4-max:free", "openai.*", november_smoke),
+                ("stepfun/step-3.7-flash:free", "openai.chat_completions",
+                 "Step 3.7 Flash issued a native VARIANT-1 ipython call and read a test file through the signed-in Nous proxy on 2026-12-04."),
+                ("upstage/solar-mini-4-5:free", "openai.chat_completions",
+                 "Solar Mini 4.5 issued three native VARIANT-1 ipython calls to read, edit and read back a test file through the signed-in Nous proxy on 2026-12-04."),
+            ):
                 if not any(rule.matches(ACTION_SURFACE, "hermes", model, "openai.chat_completions")
                            for rule in rules):
-                    rules.append(SupportRule(ACTION_SURFACE, "hermes", model, "openai.*", "developer",
-                        "Native VARIANT-1 Python-tool smoke through the signed-in Nous proxy on 2026-11-21."))
+                    rules.append(SupportRule(ACTION_SURFACE, "hermes", model, adapter, "developer", evidence))
         oauth = (((cfg or {}).get('cloud') or {}).get('oauth') or {})
+        go = oauth.get("opencode-go") or {}
+        if go.get("console_profile") and isinstance(go.get("console_models"), dict):
+            for model, wire in go["console_models"].items():
+                if wire in {"openai", "anthropic", "gemini"} and model and not any(c in model for c in "*?[]"):
+                    rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",
+                        "The signed-in Go workspace advertises this coding model. Its VARIANT-1 adapter has local tool-call coverage."))
         for provider, models, adapter in (
             ('google-antigravity', 'gemini-*', 'gemini.*'),
             ('minimax-oauth', '*', 'anthropic.*'),

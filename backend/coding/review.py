@@ -568,7 +568,7 @@ class ReviewService:
         resolved = self._scope(scope)
         review = self.repository.get_review(review_id)
         self._assert_scope(review, resolved)
-        selected_path = str(path or "").replace("\\", "/")
+        selected_path = str(path or "").replace(os.sep, "/")
         known = {item.path for item in self.repository.list_review_files(review_id)}
         if selected_path not in known:
             raise CodingValidationError("finding path is not part of the review snapshot")

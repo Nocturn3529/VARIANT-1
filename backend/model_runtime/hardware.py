@@ -9,6 +9,7 @@ import json
 import platform
 import shutil
 import subprocess
+from functools import lru_cache
 import threading
 import time
 
@@ -26,6 +27,9 @@ _PREVIOUS_SAMPLE = None
 
 def _total_ram_mb() -> int:
     try:
+        if platform.system() == "Darwin":
+            import psutil
+            return psutil.virtual_memory().total // (1024 * 1024)
         if platform.system() == "Windows":
             import ctypes
 
@@ -74,6 +78,9 @@ def _nvidia_gpu():
 
 def _avail_ram_mb() -> int:
     try:
+        if platform.system() == "Darwin":
+            import psutil
+            return psutil.virtual_memory().available // (1024 * 1024)
         if platform.system() == "Windows":
             import ctypes
 
@@ -218,8 +225,12 @@ def _variant1_process_snapshot() -> dict:
                 rss += process_rss
                 cpu = process.cpu_times()
                 cpu_seconds += float(cpu.user) + float(cpu.system)
-                io = process.io_counters()
-                io_bytes += int(io.read_bytes) + int(io.write_bytes)
+                try:
+                    io = process.io_counters()
+                except (AttributeError, NotImplementedError, psutil.Error, OSError):
+                    io = None
+                if io is not None:
+                    io_bytes += int(io.read_bytes) + int(io.write_bytes)
                 details.append({"pid": process.pid, "name": process.name(),
                                 "rss_mb": round(process_rss / (1024 * 1024), 1)})
             except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
@@ -239,6 +250,9 @@ def _variant1_process_snapshot() -> dict:
 
 
 def _runtime_backends() -> list:
+    if platform.system() == "Darwin":
+        from .llama_runtime import available_backends
+        return available_backends("darwin")
     try:
         from paths import APP_ROOT
         binary_dir = os.path.join(APP_ROOT, "bin")
@@ -330,7 +344,19 @@ def _cpu_temperature_c():
     return None
 
 
+@lru_cache(maxsize=1)
+def _apple_chip_name():
+    try:
+        return subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], text=True, timeout=2,
+        ).strip() or "Apple Silicon"
+    except (OSError, subprocess.SubprocessError):
+        return platform.machine()
+
+
 def _cpu_name() -> str:
+    if platform.system() == "Darwin":
+        return _apple_chip_name()
     if platform.system() == "Windows":
         try:
             import winreg
@@ -351,7 +377,10 @@ def _sample_system_performance(process_snapshot: dict) -> dict:
         cpu_total = float(psutil.cpu_percent(interval=None))
         logical = int(psutil.cpu_count(logical=True) or 1)
         physical = int(psutil.cpu_count(logical=False) or 0)
-        frequency = psutil.cpu_freq()
+        try:
+            frequency = psutil.cpu_freq()
+        except (AttributeError, NotImplementedError, RuntimeError, OSError):
+            frequency = None
         memory = psutil.virtual_memory()
         disk = psutil.disk_io_counters()
         current = {
@@ -484,6 +513,8 @@ def detect_hardware() -> dict:
     recommended_backend = ("cuda" if vendor == "nvidia" and "cuda" in backends
                            else "vulkan" if vendor in {"amd", "intel"} and "vulkan" in backends
                            else "cpu")
+    if "metal" in backends:
+        gpu_name, vendor, recommended_backend = _apple_chip_name(), "apple", "metal"
     accelerator_supported = recommended_backend != "cpu"
 
     if accelerator_supported and vram >= 8000:

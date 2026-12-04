@@ -1100,3 +1100,23 @@ def test_apply_patch_recovers_a_process_crash_after_partial_replacement(
     assert second.read_text(encoding="utf-8") == "before-two"
     assert not list(journal_root.glob("*.json"))
     assert not list(file_scope.glob(".variant1-patch-*"))
+
+
+@pytest.mark.asyncio
+async def test_mac_patch_preserves_selected_name_metadata_and_literal_project(tmp_path):
+    import subprocess
+    import sys
+    if sys.platform != "darwin":
+        pytest.skip("macOS file metadata")
+    selected = tmp_path / "draft "
+    sibling = tmp_path / "draft"
+    selected.write_text("selected")
+    sibling.write_text("sibling")
+    attribute = "com.apple.metadata:_kMDItemUserTags"
+    import plistlib
+    tag = plistlib.dumps(["Review"], fmt=plistlib.FMT_BINARY).hex()
+    subprocess.run(["/usr/bin/xattr", "-wx", attribute, tag, str(selected)], check=True)
+    await builtin_tools.apply_patch({"path": str(selected), "content": "updated"})
+    assert selected.read_text() == "updated" and sibling.read_text() == "sibling"
+    result = subprocess.check_output(["/usr/bin/xattr", "-px", attribute, str(selected)], text=True)
+    assert bytes.fromhex(result) == bytes.fromhex(tag)

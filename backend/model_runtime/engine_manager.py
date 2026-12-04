@@ -13,6 +13,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
 
 _ENGINE_LOCK = asyncio.Lock()
@@ -303,9 +304,25 @@ async def eject_local_model(router) -> dict:
         return {'status': 'ejected', 'model': str(getattr(router.engine, 'model', '') or '')}
 
 
+def same_model_path(left, right):
+    if not left or not right:
+        return False
+    try:
+        return os.path.samefile(left, right)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def _selection_in_directory(value, directory):
+    if not value:
+        return False
+    path = Path(value).absolute()
+    return any(same_model_path(parent, directory)
+               for parent in (*path.parents, *path.resolve().parents))
+
+
 async def remove_local_model_directory(router, directory: str, *, library_root: str, staging_root: str) -> None:
     """Withdraw an idle owned download atomically before clearing its selection."""
-    from pathlib import Path
     import shutil
     import uuid
     target, root = Path(directory).resolve(), Path(library_root).resolve()
@@ -315,7 +332,7 @@ async def remove_local_model_directory(router, directory: str, *, library_root: 
     async with local_model_files_slot(router):
         engine = router.engine
         old_model, old_projector = str(getattr(engine, 'model', '') or ''), str(getattr(engine, 'mmproj', '') or '')
-        selected = any(value and Path(value).resolve().is_relative_to(target) for value in (old_model, old_projector))
+        selected = any(_selection_in_directory(value, target) for value in (old_model, old_projector))
         if selected and (getattr(engine, 'ready', False) or getattr(engine, 'proc', None) is not None):
             raise ValueError('Eject the running model before deleting its files.')
         snapshot = _snapshot_model_selection(router)

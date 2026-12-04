@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from weakref import WeakValueDictionary
 import json
 import os
 import secrets
@@ -66,7 +67,7 @@ class MessagingGateway:
         self.router = None
         self.state_sink = None
         self._locks: dict[str, asyncio.Lock] = {}
-        self._outbound_locks: dict[str, asyncio.Lock] = {}
+        self._outbound_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._lifecycle_lock = asyncio.Lock()
         self._inflight: set[asyncio.Task] = set()
         self._recovery_active: set[str] = set()

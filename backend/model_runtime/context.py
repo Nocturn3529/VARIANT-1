@@ -273,6 +273,8 @@ def model_route_support_coordinates(router: Any, route: dict | None = None) -> d
     if callable(resolve):
         profile = resolve(str(selected.get("model") or ""))
     adapter = f"{getattr(profile, 'api_style', 'unknown')}.*"
+    if provider == "hermes":
+        adapter = "openai.chat_completions"
     if provider == "openai-codex":
         adapter = "openai_codex.responses"
     if provider == "xai":

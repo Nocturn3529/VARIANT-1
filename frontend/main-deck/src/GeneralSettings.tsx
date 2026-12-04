@@ -1,4 +1,6 @@
+import {useEffect} from "react";
 import {
+  loadLocalShellSettings,
   notifyGeneral,
   sendGeneral,
   setLaunchAtLogin,
@@ -17,6 +19,14 @@ export function GeneralSettings({page = "general"}: {page?: GeneralSettingsPage}
   const s = useGeneralState();
   const {config: platformConfig} = usePlatformState();
 
+  useEffect(() => {
+    if (page !== "general") return;
+    const refresh = () => { void loadLocalShellSettings(); };
+    window.addEventListener("focus", refresh);
+    refresh();
+    return () => window.removeEventListener("focus", refresh);
+  }, [page]);
+
   const cap = s.capabilities;
   const capPassed = cap
     ? [cap.tools, cap.thinking, cap.vision, Number(cap.ctx_size || 0) > 0].filter(Boolean).length
@@ -25,10 +35,13 @@ export function GeneralSettings({page = "general"}: {page?: GeneralSettingsPage}
   return <div className={`gen-shell gen-shell--${page}`}>
     {page === "general" ? <AppearanceSettings/> : null}
     {page === "local-models" ? <LocalRuntimePanel/> : null}
-    {page === "general" ? <SettingsSection eyebrow="Startup" title="When Windows starts">
+    {page === "general" ? <SettingsSection eyebrow="Startup" title="When you sign in">
         <SettingToggleRow
           title="Launch VARIANT-1 at login"
-          description="Start the AI host automatically when you sign in."
+          disabled={!s.launchAtLoginSupported}
+          description={!s.launchAtLoginSupported ? "Startup registration is unavailable on this system."
+            : s.launchRequiresApproval ? "Approve VARIANT-1 in System Settings under General → Login Items."
+            : "Start the AI host automatically when you sign in."}
           checked={s.launchAtLogin}
           onChange={value => { void setLaunchAtLogin(value); }}
         />

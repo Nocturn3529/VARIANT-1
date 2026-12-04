@@ -77,7 +77,8 @@ class LocalModelLibrary:
                          if isinstance(row, dict) and isinstance(row.get('id'), str) and isinstance(row.get('status'), str)}
             changed = False
             for job in self.jobs.values():
-                if job['status'] not in _TERMINAL:
+                if job['status'] not in _TERMINAL or job['status'] == 'failed':
+                    was_failed = job['status'] == 'failed'
                     target_id = str(job.get('target', ''))
                     manifest = self.library / target_id / 'variant1-download.json'
                     committed = False
@@ -89,6 +90,8 @@ class LocalModelLibrary:
                             pass
                     if committed:
                         job.update(status='done', phase='done', error='', done_bytes=job.get('total_bytes', 0))
+                    elif was_failed:
+                        continue
                     else:
                         job.update(status='interrupted', error='Download interrupted by application restart; partial data was not published.')
                         stage = self.staging / job['id']
@@ -175,7 +178,7 @@ class LocalModelLibrary:
 
     def installed(self):
         engine = self.host.router.engine
-        active = os.path.normcase(os.path.abspath(getattr(engine, 'model', '') or '.'))
+        active = getattr(engine, 'model', '') if getattr(engine, 'ready', False) else ''
         rows = []
         for row in engine_manager.scan_models(str(self.root.parent)):
             path = Path(row['path'])
@@ -189,7 +192,7 @@ class LocalModelLibrary:
                     if projector.is_file() and projector.resolve().is_relative_to(manifest.parent.resolve()):
                         row = {**row, 'mmproj': str(projector), 'vision': True}
             rows.append({**row, 'id': _model_id(path), 'managed_download': bool(owned),
-                         'source': owned or {}, 'active': bool(getattr(engine, 'ready', False)) and os.path.normcase(str(path)) == active})
+                         'source': owned or {}, 'active': engine_manager.same_model_path(path, active)})
         return rows
 
     async def snapshot(self):
@@ -309,8 +312,12 @@ class LocalModelLibrary:
                 if not stage.resolve().is_relative_to(self.staging.resolve()) or not target.resolve().is_relative_to(self.library.resolve()):
                     raise ValueError('Model publication path changed.')
                 stage.rename(target)
-                job.update(status='done', phase='done', finished_at=time.time())
-                self._save()
+                job.update(status='done', phase='done', error='', finished_at=time.time())
+                try:
+                    self._save()
+                except OSError as exc:
+                    self.state_warning = 'Model installed. Its download history will be recovered on restart.'
+                    _LOG.warning('Published model history could not be saved: %s', type(exc).__name__)
         except asyncio.CancelledError:
             job.update(status='cancelled', phase='cancelled', error='Download cancelled.', finished_at=time.time())
             self._save()

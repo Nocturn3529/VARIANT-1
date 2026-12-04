@@ -71,6 +71,12 @@ function TerminalInstance({id,active,live,output,outputStart,cols,rows,chatId,on
 
   async function paste(terminal: Terminal, clipboard: Clipboard) {
     try {
+      if (terminal.options.disableStdin || terminalRef.current !== terminal) return;
+      terminal.focus();
+      if (window.variant1Deck?.pasteInTerminal) {
+        if (!await window.variant1Deck.pasteInTerminal()) notifyToast("Could not paste into the terminal");
+        return;
+      }
       const text = await clipboard.readText();
       if (terminalRef.current === terminal && !terminal.options.disableStdin) terminal.paste(text);
     } catch { notifyToast("Could not read the clipboard"); }

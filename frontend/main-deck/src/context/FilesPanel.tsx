@@ -9,7 +9,7 @@ import {PopupMenu} from "../ui/PopupMenu";
 import ignore, {type Ignore} from "ignore";
 import {addChatPathAttachment} from "../chatStore";
 import type {WorkbenchGitStatus} from "../types";
-import {openFilePreview} from "../workbench/previewStore";
+import {openFilePreview, renamePreviewPath} from "../workbench/previewStore";
 
 type FileEntry = {
   name: string;
@@ -23,19 +23,18 @@ type FileEntry = {
 type MenuState = {entry: FileEntry; x: number; y: number} | null;
 
 function hostSep(root: string): "\\" | "/" {
-  if (/^[A-Za-z]:/.test(root) || root.includes("\\")) return "\\";
-  return "/";
+  return root.startsWith("/") ? "/" : "\\";
 }
 
 function withTrailingSep(root: string): string {
-  if (root.endsWith("\\") || root.endsWith("/")) return root;
+  if (root.endsWith(hostSep(root)) || root.endsWith("/")) return root;
   return `${root}${hostSep(root)}`;
 }
 
 function relativePath(root: string, fullPath: string): string {
-  const prefix = withTrailingSep(root).replace(/\\/g, "/");
-  const path = fullPath.replace(/\\/g, "/");
-  const windows = /^[a-z]:\//i.test(prefix) || prefix.startsWith("//");
+  const windows = hostSep(root) === "\\";
+  const prefix = windows ? withTrailingSep(root).replace(/\\/g, "/") : withTrailingSep(root);
+  const path = windows ? fullPath.replace(/\\/g, "/") : fullPath;
   const matches = windows ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix);
   return matches ? path.slice(prefix.length) : path;
 }
@@ -120,8 +119,8 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
   }
 
   const gitByPath = useMemo(() => new Map((gitStatus?.files || []).flatMap(file => [
-    [file.path.replace(/\\/g, "/"), file],
-    ...(file.originalPath ? [[file.originalPath.replace(/\\/g, "/"), file] as const] : []),
+    [file.directoryPath || file.path, file],
+    ...(file.originalPath ? [[file.originalPath, file] as const] : []),
   ])), [gitStatus]);
 
   async function loadDirectory(path: string, replace = false): Promise<void> {
@@ -151,10 +150,7 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
       while (cursor && cursor.toLowerCase().startsWith(root.toLowerCase())) {
         const matcher = ignoreRules.current.get(cursor);
         if (matcher) {
-          const prefix = withTrailingSep(cursor);
-          const relative = entry.path.toLowerCase().startsWith(prefix.toLowerCase())
-            ? entry.path.slice(prefix.length).replace(/\\/g, "/")
-            : entry.name;
+          const relative = relativePath(cursor, entry.path);
           try { if (matcher.ignores(relative + (entry.directory ? "/" : ""))) return false; }
           catch {  }
         }
@@ -220,6 +216,7 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
     try {
       const result = await api?.renameWorkbenchPath?.(entry.path, renameValue);
       if (!result?.ok) throw new Error(result?.error || "Rename failed");
+      if (result.path) renamePreviewPath(entry.path, result.path);
       setRenaming("");
       setSelected(result.path || "");
       await loadDirectory(parentPath(entry.path));
@@ -245,9 +242,9 @@ export function FilesPanel({directory = "",chatId = "",onChooseProject}: {direct
   }
 
   function parentPath(value: string): string {
-    const normalized = value.replace(/[\\/]+$/, "");
-    const index = Math.max(normalized.lastIndexOf("\\"), normalized.lastIndexOf("/"));
-    return index > 2 ? normalized.slice(0, index) : root;
+    const separator = hostSep(value);
+    const index = Math.max(value.lastIndexOf(separator), value.lastIndexOf("/"));
+    return index > 0 ? value.slice(0, index) : root;
   }
 
   function rows(path: string, depth: number): React.ReactNode {

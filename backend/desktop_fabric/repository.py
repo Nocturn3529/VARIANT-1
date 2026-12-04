@@ -348,6 +348,7 @@ class DesktopFabricRepository:
             text=str(raw.get("text") or ""), value=str(raw.get("value") or ""),
             states=dict(raw.get("states") or {}),
             patterns=tuple(str(v) for v in raw.get("patterns") or ()), bounds=bounds,
+            screenshot_bounds=tuple(map(int, raw["screenshot_bounds"])) if raw.get("screenshot_bounds") else None,
             runtime_id=tuple(int(v) for v in raw.get("runtime_id") or ()),
             automation_id=str(raw.get("automation_id") or ""),
             semantic_path=str(raw.get("semantic_path") or ""),

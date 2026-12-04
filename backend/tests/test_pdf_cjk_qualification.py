@@ -162,3 +162,23 @@ def test_exported_pdf_embeds_both_weights_and_renders_chinese():
     bold_fraction = sum(lines[1]) / len(lines[1])
     assert regular_fraction > 0.01
     assert bold_fraction > regular_fraction
+
+
+def test_pdf_uses_native_mac_font_for_nepali():
+    import sys
+    import pytest
+    from pathlib import Path
+
+    if sys.platform != "darwin" or not Path("/System/Library/Fonts/Supplemental/Arial Unicode.ttf").is_file():
+        pytest.skip("macOS supplemental font")
+    sample = "नेपाल"
+    artifact = build_artifact({"blocks": [{"type": "paragraph", "text": sample}]}, "pdf")
+    assert sample in PdfReader(BytesIO(artifact.payload)).pages[0].extract_text()
+    doc = pdfium.PdfDocument(artifact.payload)
+    page = doc[0]
+    bitmap = page.render(scale=1)
+    image = bitmap.to_pil().convert("L")
+    assert image.getextrema()[0] < 64
+    bitmap.close()
+    page.close()
+    doc.close()

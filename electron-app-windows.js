@@ -2,7 +2,7 @@
 
 
 const path = require('path');
-const { BrowserWindow } = require('electron');
+const { app, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
@@ -154,6 +154,8 @@ function createAppWindows(deps) {
       ...windowIconOption(),
       webPreferences: {
         preload: path.join(appRoot, 'deck-preload.js'),
+        additionalArguments: process.platform === 'darwin' && process.env.VARIANT1_E2E_SMOKE !== '1' && !app.commandLine.hasSwitch('headless')
+          ? ['--variant1-desktop-permission-onboarding'] : [],
         contextIsolation: true,
         webviewTag: true,
         nodeIntegration: false,
@@ -244,4 +246,18 @@ function createAppWindows(deps) {
   };
 }
 
-module.exports = { createAppWindows, DECK_VIEWS, wireWindowReveal, WINDOW_REVEAL_FALLBACK_MS };
+function installMacCloseMenu(getDeckWindow) {
+  if (process.platform !== 'darwin') return;
+  const close = {label: 'Close Pane or Window', accelerator: 'Command+W', click: (_item, focused) => {
+    if (focused && focused === getDeckWindow() && !focused.webContents.isLoadingMainFrame()) {
+      focused.webContents.send('deck:close-focused-pane');
+    } else {
+      focused?.close();
+    }
+  }};
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    {role:'appMenu'}, {role:'fileMenu', submenu:[close]}, {role:'editMenu'}, {role:'viewMenu'}, {role:'windowMenu'},
+  ]));
+}
+
+module.exports = { installMacCloseMenu, createAppWindows, DECK_VIEWS, wireWindowReveal, WINDOW_REVEAL_FALLBACK_MS };

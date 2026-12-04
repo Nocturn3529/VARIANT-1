@@ -19,7 +19,7 @@ an Electron/React interface and a CPython backend; see
 ## Status
 
 VARIANT-1 is an early public **preview**, under active development. Unsigned
-Windows x64, Linux x86_64, and macOS arm64 packages are available in
+Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are available in
 [GitHub Releases](https://github.com/Nocturn3529/VARIANT-1/releases), with checksums
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
@@ -110,6 +110,12 @@ npm start
 Backend setup installs the pinned cua-driver for computer use. After updating
 an existing checkout, run `node scripts/install-cua-driver.js` to refresh its
 local copy.
+
+On the first Mac launch, VARIANT-1 opens CuaDriver’s permission guide if desktop
+access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
+under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows a
+separate cursor during desktop actions. To finish setup later, open
+**Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
 
 After launch, configure a supported provider or local runtime in the app.
 Provider Settings distinguishes saved accounts from recently checked connections.

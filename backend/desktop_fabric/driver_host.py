@@ -17,7 +17,7 @@ import threading
 from collections import OrderedDict
 from typing import Any, Callable, Mapping
 
-from .cua_client import CuaDriverClient, CuaDriverError, CuaToolError, pinned_cua_driver_version
+from .cua_client import CuaDriverClient, CuaDriverError, CuaPermissionsRequired, CuaToolError, pinned_cua_driver_version
 
 
 _DEFAULT_SESSION = "variant1"
@@ -79,7 +79,7 @@ class CuaDriverHost:
             client.open()
             self._check_version(client)
         except Exception as exc:
-            self.last_error = str(exc)[:500]
+            self.last_error = "" if isinstance(exc, CuaPermissionsRequired) else str(exc)[:500]
             if client is not None:
                 self._client = client
                 self._discard(client)

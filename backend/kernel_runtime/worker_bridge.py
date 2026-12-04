@@ -1356,6 +1356,12 @@ class Variant1DesktopViewResult(dict):
             f"mode={str(self.get('mode') or '')!r}, controls={len(controls)}/{total}"
             f"{action_text})"
         ]
+        if action.get("name") == "press_key" and action.get("input_sent") is True and action.get("status") == "no_effect":
+            lines.append(
+                "The keys were sent and the observed content stayed the same. "
+                "Select All can change the selection without changing the text. "
+                "Check the next visible result before repeating the shortcut."
+            )
         preview = _desktop_preview_indices(controls, self._DISPLAY_CONTROLS)
         for index in preview:
             lines.append(_desktop_control_summary(index, controls[index]))
@@ -1366,7 +1372,7 @@ class Variant1DesktopViewResult(dict):
                 "computer.list_windows()/computer.focus() before observing; "
                 "the action may have closed or replaced its window."
             )
-        elif self.get("text_included") is False:
+        elif self.get("controls_hint") or self.get("text_included") is False:
             lines.append(str(self.get("controls_hint") or
                 "Controls omitted; use computer.observe(window=view.window, include_text=True)."))
         elif total > shown:

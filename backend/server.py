@@ -7,10 +7,22 @@ backend packages; this module retains only composition and live boundary calls.
 
 import sys
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--pty-exec"]:
+    from execution_hosts.pty_exec import main as _pty_exec
+
+    raise SystemExit(_pty_exec(sys.argv[2:]))
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--cleanup-searxng"]:
     from web_search.searxng import cleanup_main
 
     raise SystemExit(cleanup_main(sys.argv[2:]))
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--engine-identity"]:
+    import json
+    from lifecycle import engine_identity
+
+    print(json.dumps(engine_identity(sys.argv[2:])))
+    raise SystemExit(0)
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--check-backend-owner"]:
     from lifecycle import owns_backend_process

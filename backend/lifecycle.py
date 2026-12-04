@@ -17,6 +17,21 @@ from typing import Any, Awaitable, Callable
 import psutil
 
 
+def engine_identity(arguments: list[str]) -> dict | None:
+    if len(arguments) != 1:
+        return None
+    try:
+        process = psutil.Process(int(arguments[0]))
+        if process.pid <= 1:
+            return None
+        executable = process.exe()
+        if os.path.basename(executable) not in {"llama-server", "whisper-server"} or not process.is_running():
+            return None
+        return {"path": executable, "started": process.create_time()}
+    except (ValueError, OSError, psutil.Error):
+        return None
+
+
 def owns_backend_process(arguments: list[str]) -> bool:
     """Read-only check for Electron before it uses a PID from a saved handshake."""
     if len(arguments) != 4:
