@@ -432,11 +432,18 @@ export type GeneralState = {
   speechReceipt: {requestId: string; accepted: boolean; error: string} | null;
 };
 
+export type DesktopPermissionOnboarding = {
+  pending(): boolean;
+  claim(requestId: string): boolean;
+  release(requestId: string): void;
+};
+
 export type RuntimeApi = {
   onCloseFocusedPane?: (callback: () => void) => () => void;
   pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;
   supportsNativeWindows?: boolean;
+  desktopPermissionOnboarding?: DesktopPermissionOnboarding;
   controlNativeWindow?: (id: string, action: "focus" | "minimize" | "maximize" | "pin" | "close" | "ready" | "bounds" | "resize", size?: {width: number; height: number}) => Promise<{ok?: boolean; pinned?: boolean; bounds?: {x: number; y: number; width: number; height: number}}>;
   onNativeWindowClosed?: (listener: (id: string) => void) => (() => void);
   openMonitor?: () => Promise<{ok?: boolean; reason?: string}>;

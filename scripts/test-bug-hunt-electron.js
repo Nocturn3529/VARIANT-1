@@ -37,7 +37,7 @@ function load(name,overrides){const file=path.join(root,name),local=createRequir
     constructor(){super();this.dead=false;this.sent=[];this.loading=true;this.webContents=new EventEmitter();this.webContents.isLoading=()=>this.loading;this.webContents.send=(...args)=>this.sent.push(args);}
     show(){}focus(){}setMenuBarVisibility(){}maximize(){}loadURL(url){this.url=url;}isDestroyed(){return this.dead;}
   }
-  const windows=load('electron-app-windows.js',{'electron':{BrowserWindow:Window}}).createAppWindows({appRoot:root,hardenAppWindow(){}});
+  const windows=load('electron-app-windows.js',{'electron':{app:{commandLine:{hasSwitch:()=>false}},BrowserWindow:Window}}).createAppWindows({appRoot:root,hardenAppWindow(){}});
   const first=windows.openDeckWindow('chat');
   for(let i=0;i<20;i++)windows.openDeckWindow(i%2?'settings':'chat');
   assert.equal(first.webContents.listenerCount('did-finish-load'),1);

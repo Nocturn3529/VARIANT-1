@@ -2,7 +2,7 @@
 
 
 const path = require('path');
-const { BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
@@ -154,6 +154,8 @@ function createAppWindows(deps) {
       ...windowIconOption(),
       webPreferences: {
         preload: path.join(appRoot, 'deck-preload.js'),
+        additionalArguments: process.platform === 'darwin' && process.env.VARIANT1_E2E_SMOKE !== '1' && !app.commandLine.hasSwitch('headless')
+          ? ['--variant1-desktop-permission-onboarding'] : [],
         contextIsolation: true,
         webviewTag: true,
         nodeIntegration: false,
