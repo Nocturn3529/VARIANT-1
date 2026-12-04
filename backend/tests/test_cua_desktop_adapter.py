@@ -96,6 +96,16 @@ def test_windows_process_start_time_identifies_this_process():
     assert abs(started - psutil.Process(os.getpid()).create_time()) < 0.01
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS process identity")
+@pytest.mark.parametrize("locale", ["C", "fr_FR.UTF-8", "de_DE.UTF-8", "ja_JP.UTF-8"])
+def test_macos_process_identity_is_independent_of_date_language(monkeypatch, locale):
+    import psutil
+
+    monkeypatch.setenv("LC_ALL", locale)
+    started = host_process_started_at(os.getpid())
+    assert started == int(psutil.Process(os.getpid()).create_time()) > 0
+
+
 def test_catalog_reads_the_driver_window_rows():
     adapter, _client = _adapter([{
         "windows": [

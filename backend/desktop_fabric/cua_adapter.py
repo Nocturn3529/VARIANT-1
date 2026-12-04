@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
-import subprocess
 import sys
 from datetime import datetime
 from typing import Any, Callable, Mapping
@@ -81,21 +80,11 @@ def host_process_started_at(pid: int, *, platform: str | None = None) -> float:
                 return linux_started_at_from_stat(
                     handle.read(), btime=btime, clk_tck=float(clk),
                 )
-        if system == "darwin":
-            completed = subprocess.run(
-                ["/bin/ps", "-p", str(pid), "-o", "lstart="],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if completed.returncode != 0:
-                return 0.0
-            return parse_darwin_lstart(completed.stdout)
-        if system.startswith("win"):
+        if system == "darwin" or system.startswith("win"):
             import psutil
 
-            return float(psutil.Process(int(pid)).create_time())
+            started_at = psutil.Process(pid).create_time()
+            return float(int(started_at)) if system == "darwin" else float(started_at)
     except Exception:
         return 0.0
     return 0.0
