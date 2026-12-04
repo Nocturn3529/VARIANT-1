@@ -292,7 +292,7 @@ export function ProviderKeys() {
   const filtered = providers.filter(provider => {
     const needle = query.trim().toLowerCase();
     if (!needle) return true;
-    return [provider.name, provider.display_name, provider.description, ...(provider.credential_env_vars || [])]
+    return [provider.name, provider.display_name, ...(provider.credential_env_vars || [])]
       .some(value => String(value || "").toLowerCase().includes(needle));
   });
 
@@ -311,14 +311,9 @@ export function ProviderKeys() {
         credentials={config.credentials_by_provider?.[provider.name] || []}
         expanded={expanded === provider.name}
         onToggle={() => setExpanded(current => current === provider.name ? "" : provider.name)}
-      >
-        {provider.name === "opencode-go" && providerMethods(provider).includes("oauth") ? <button type="button" className="provider-inline-link" onClick={() => beginOAuthFlow(provider.name)}>
-          {providerOAuthStatus(provider, config)?.connected ? "Reconnect OpenCode Console" : "Sign in with OpenCode Console"}
-        </button> : null}
-      </ProviderKeyRow>)}
+      />)}
       {!filtered.length ? <p className="provider-empty">No providers match “{query}”.</p> : null}
     </div>
-    <OAuthDialog providers={providers}/>
   </section>;
 }
 

@@ -113,31 +113,62 @@ const strategy = document.querySelector('.provider-pool-label select');
 React.act(() => {strategy.value = "round_robin"; strategy.dispatchEvent(new dom.window.Event("change", {bubbles: true}));});
 assert.equal(sent.at(-1).type, "cloud:credential:strategy:set"); assert.equal(sent.at(-1).strategy, "round_robin");
 function checkOpenCodeGo() {
-  const go = {name: "opencode-go", display_name: "OpenCode Go", auth_methods: ["api_key"]};
+  const go = {name: "opencode-go", display_name: "OpenCode Go", auth_methods: ["api_key"], credential_env_vars: ["OPENCODE_GO_API_KEY"],
+    description: "Use OpenCode Go with browser sign-in through OpenCode Console or a workspace API key."};
+  const dual = {...go, auth_methods: ["oauth", "api_key"]};
   const zen = {name: "opencode-zen", display_name: "OpenCode Zen", auth_methods: ["api_key"]};
-  const configure = providers => React.act(() => api.ingest({type: "config", providers, oauth_by_provider: {}}));
+  const configure = (providers, accounts = {}) => React.act(() => api.ingest({type: "config", providers, oauth_by_provider: accounts}));
   const reply = (attempt, event, payload = {}) => React.act(() => api.ingest({
     type: `cloud:oauth:${event}`, provider: go.name, request_id: attempt.request_id, ...payload,
   }));
   const click = node => { assert.ok(node); React.act(() => node.click()); };
   const dialog = () => document.querySelector(".provider-oauth-overlay[open]");
-  const consoleButton = () => findButton("Sign in with OpenCode Console");
+  const goKey = () => document.querySelector('[aria-label="OpenCode Go API key"]');
+  const enter = (field, value) => React.act(() => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(field, value);
+    field.dispatchEvent(new dom.window.Event("input", {bubbles: true}));
+  });
+  const checkKeyPage = () => {
+    assert.ok(goKey());
+    assert.doesNotMatch(document.body.textContent, /OpenCode Console|browser sign-in|OAuth|reconnect/i);
+    assert.equal(dialog(), null);
+  };
   const accountButton = () => document.querySelector('[aria-label="Sign in with OpenCode Console for OpenCode Go"]');
   const signOut = () => document.querySelector('[aria-label="Sign out of OpenCode Console"]');
   const verify = {verification_url: "https://opencode.ai/console/device", user_code: "ABCD-1234"};
 
+  const firstKeyCommand = sent.length;
   configure([go, zen]);
-  assert.ok(document.querySelector('[aria-label="OpenCode Go API key"]'));
-  assert.equal(consoleButton(), undefined, "a key-only backend keeps its existing path");
-  configure([{...go, auth_methods: ["oauth", "api_key"]}, zen]);
-  const keyField = document.querySelector('[aria-label="OpenCode Go API key"]');
-  assert.ok(keyField.closest("article").contains(consoleButton()));
-  assert.doesNotMatch(document.querySelector('[aria-label="OpenCode Zen API key"]').closest("article").textContent, /Console/);
+  checkKeyPage();
+  configure([dual, zen], {[go.name]: {connected: true, stored: true}});
+  click(goKey().closest("article").querySelector(".provider-key-row__label"));
+  assert.match(goKey().closest("article").textContent, /No stored keys/);
+  checkKeyPage();
+  configure([dual, zen]);
+  checkKeyPage();
+  const search = document.querySelector('[aria-label="Search API-key providers"]');
+  enter(search, "OpenCode Console");
+  assert.equal(goKey(), null, "account sign-in copy is not indexed by the key search");
+  enter(search, "OPENCODE_GO_API_KEY");
+  assert.ok(goKey());
+  enter(search, "");
+  const keyField = goKey();
+  enter(keyField, "fixture-go-key");
+  click(keyField.form.querySelector("button"));
+  const add = sent.at(-1);
+  assert.equal(add.type, "cloud:credential:add");
+  assert.equal(add.provider, go.name);
+  assert.equal(add.key, "fixture-go-key");
+  assert.ok(sent.slice(firstKeyCommand).every(command => command.type.startsWith("cloud:credential:")));
   React.act(() => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(keyField, "fixture-go-key");
-    keyField.dispatchEvent(new dom.window.Event("input", {bubbles: true}));
+    api.ingest({type: "cloud:credential:accepted", provider: go.name, request_id: add.request_id, operation: "add"});
+    api.ingest({type: "cloud:credential:items", provider: go.name, items: [{id: "go-key", label: "Go key", enabled: true}], revision: 1});
+    api.ingest({type: "config", providers: [{...dual, connection: {state: "ready", checked_at: Date.now() / 1000, detail: "Connection checked"}}, zen]});
+    mount.render(React.createElement(api.ProviderAccounts));
   });
-  click(consoleButton());
+  assert.equal(signOut(), null, "a working API key does not create a browser account");
+  assert.match(accountButton().textContent, /Signed out/);
+  click(accountButton());
   const first = sent.at(-1);
   assert.deepEqual(first, {type: "cloud:oauth:start", provider: go.name, request_id: first.request_id, open_browser: true});
   assert.ok(first.request_id);
@@ -146,26 +177,15 @@ function checkOpenCodeGo() {
   assert.equal(dialog().querySelector("a").href, verify.verification_url);
   assert.equal(dialog().querySelector('[aria-label="Copy device code"]').textContent, "ABCD–1234");
   assert.match(dialog().textContent, /workspace with your Go subscription/);
+  React.act(() => mount.render(React.createElement(api.ProviderKeys)));
+  checkKeyPage();
+  React.act(() => mount.render(React.createElement(api.ProviderAccounts)));
+  assert.equal(dialog().querySelector("a").href, verify.verification_url);
   click(findButton("Cancel"));
   assert.deepEqual(sent.at(-1), {type: "cloud:oauth:cancel", provider: go.name, request_id: first.request_id});
   reply(first, "complete", {status: {connected: true}});
   assert.equal(dialog(), null);
   assert.equal(api.getPlatformState().config.oauth_by_provider[go.name], undefined);
-  assert.equal(keyField.value, "fixture-go-key");
-  click(keyField.form.querySelector("button"));
-  const add = sent.at(-1);
-  assert.equal(add.type, "cloud:credential:add");
-  assert.equal(add.provider, go.name);
-  assert.equal(add.key, "fixture-go-key");
-  React.act(() => {
-    api.ingest({type: "cloud:credential:accepted", provider: go.name, request_id: add.request_id, operation: "add"});
-    api.ingest({type: "cloud:credential:items", provider: go.name, items: [{id: "go-key", label: "Go key", enabled: true}], revision: 1});
-    api.ingest({type: "config", providers: [{...go, auth_methods: ["oauth", "api_key"],
-      connection: {state: "ready", checked_at: Date.now() / 1000, detail: "Connection checked"}}, zen]});
-    mount.render(React.createElement(api.ProviderAccounts));
-  });
-  assert.equal(signOut(), null, "a working API key does not create a browser account");
-  assert.match(accountButton().textContent, /Signed out/);
   click(accountButton());
   const second = sent.at(-1);
   assert.notEqual(second.request_id, first.request_id);
