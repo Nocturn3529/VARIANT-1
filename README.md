@@ -113,8 +113,9 @@ local copy.
 
 On the first Mac launch, VARIANT-1 opens CuaDriver’s permission guide if desktop
 access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
-under **Accessibility** and **Screen & System Audio Recording**. To finish later,
-open **Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
+under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows a
+separate cursor during desktop actions. To finish setup later, open
+**Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
 
 After launch, configure a supported provider or local runtime in the app.
 Provider Settings distinguishes saved accounts from recently checked connections.

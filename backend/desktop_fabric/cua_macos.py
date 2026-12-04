@@ -92,6 +92,7 @@ class MacDriverDaemon:
         *,
         env: Mapping[str, str],
         gate: bool = False,
+        show_cursor: bool = False,
         run: Run = subprocess.run,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
@@ -101,6 +102,7 @@ class MacDriverDaemon:
         self.app = app_bundle_for(binary)
         self.env = dict(env)
         self.gate = gate
+        self.show_cursor = show_cursor
         token = uuid.uuid4().hex[:12]
         self.socket_path = os.path.join(socket_dir or tempfile.gettempdir(), f"v1cua-{token}.sock")
         self._run = run
@@ -112,8 +114,10 @@ class MacDriverDaemon:
     def serve_arguments(self) -> list[str]:
         if self.gate:
             return ["serve", "--socket", self.socket_path, "--no-overlay"]
-        return ["serve", "--embedded", "--socket", self.socket_path,
-                "--no-permissions-gate", "--no-overlay"]
+        args = ["serve", "--embedded", "--socket", self.socket_path, "--no-permissions-gate"]
+        if not self.show_cursor:
+            args.append("--no-overlay")
+        return args
 
     def launch_command(self) -> list[str]:
         env_flags: list[str] = []
@@ -326,7 +330,7 @@ class MacDriverClient:
     def open(self) -> None:
         if self.permissions.active():
             raise CuaPermissionsRequired("CuaDriver is still waiting for its macOS permissions. " + PERMISSION_HINT)
-        daemon = self._daemon_factory(self.binary, env=self.env)
+        daemon = self._daemon_factory(self.binary, env=self.env, show_cursor=True)
         daemon.start()
         client: Any = None
         try:

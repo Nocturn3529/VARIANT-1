@@ -104,6 +104,8 @@ def test_the_daemon_starts_through_launchservices_with_telemetry_off(tmp_path):
     assert os.path.basename(runner.calls[0][0]) == "codesign"
     gate = MacDriverDaemon(binary, env=env, gate=True, run=runner, socket_dir=str(tmp_path))
     assert gate.serve_arguments() == ["serve", "--socket", gate.socket_path, "--no-overlay"]
+    live = MacDriverDaemon(binary, env=env, show_cursor=True, run=runner, socket_dir=str(tmp_path))
+    assert "--no-overlay" not in live.serve_arguments()
 
 
 def test_a_daemon_that_never_listens_is_stopped(tmp_path):
@@ -127,8 +129,9 @@ def test_a_daemon_that_never_listens_is_stopped(tmp_path):
 
 
 class _Daemon:
-    def __init__(self, binary, *, env, gate=False):
+    def __init__(self, binary, *, env, gate=False, show_cursor=False):
         self.binary, self.env, self.gate = binary, env, gate
+        self.show_cursor = show_cursor
         self.socket_path = "/tmp/v1cua-test.sock"
         self.started = self.stopped = False
         self.up = True
@@ -183,8 +186,8 @@ class _Proxy:
 def _client(permissions=None, error=None, request=None):
     made = {}
 
-    def daemon_factory(binary, *, env, gate=False):
-        made.setdefault("daemons", []).append(_Daemon(binary, env=env, gate=gate))
+    def daemon_factory(binary, *, env, gate=False, show_cursor=False):
+        made.setdefault("daemons", []).append(_Daemon(binary, env=env, gate=gate, show_cursor=show_cursor))
         return made["daemons"][-1]
 
     def proxy_factory(argv, *, env):
@@ -201,6 +204,7 @@ def test_the_proxy_talks_only_to_the_private_daemon():
     client, made = _client()
     client.open()
     assert made["proxy"].argv == made["daemons"][0].proxy_command()
+    assert made["daemons"][0].show_cursor is True
     assert client.server_info == {"version": "0.28.2"}
     assert client.call_tool("click", {}) == {"ok": True}
     client.close()
@@ -262,7 +266,7 @@ def test_the_permission_request_runs_the_gated_app_until_granted():
     release.set()
     assert request.granted.wait(5)
     request._thread.join(5)
-    assert len(daemons) == 1 and daemons[0].gate and daemons[0].stopped
+    assert len(daemons) == 1 and daemons[0].gate and daemons[0].stopped and not daemons[0].show_cursor
     assert proxies[0].closed and not request.last_error
     assert request.last_status == {"accessibility": True, "screen_recording": True}
 
