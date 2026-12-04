@@ -252,6 +252,9 @@ def _view_result(
     source_complete = adapter.get("elements_complete") if isinstance(adapter, Mapping) else None
     if include_text and isinstance(source_complete, bool):
         result["control_page"]["source_complete"] = source_complete
+    if include_text and isinstance(adapter, Mapping) and adapter.get("degraded"):
+        result["observation_status"] = "degraded"
+        result["controls_hint"] = adapter.get("degraded_reason") or "The window's accessibility data is incomplete."
     if action:
         result["action"] = dict(action)
         result["action_status"] = action.get("status")

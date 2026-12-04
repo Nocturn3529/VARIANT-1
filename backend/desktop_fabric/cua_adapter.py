@@ -13,6 +13,7 @@ import base64
 import math
 import os
 import sys
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Callable, Mapping
 
@@ -41,6 +42,7 @@ from .models import (
 
 
 _UNPROVEN_CAPTURE = "surface_identity_unproven"
+_MAC_AX_STARTUP_REASONS = {"ax_app_launching", "ax_window_unresolved", "ax_tree_empty"}
 _STATE_CONTEXT_FIELDS = ("focused_element", "selected_text", "document_text")
 _FOREGROUND_RETRY = 'retry this action with delivery_mode:"foreground"'
 
@@ -250,7 +252,7 @@ class CuaDesktopAdapter:
         self, window: WindowRecord, *, mode: str, include_image: bool,
     ) -> AdapterObservation:
         self._refuse_locked()
-        state = await self._atool("get_window_state", {
+        arguments = {
             "pid": int(window.pid),
             "window_id": int(window.hwnd),
             "include_screenshot": include_image,
@@ -258,7 +260,21 @@ class CuaDesktopAdapter:
             "tree_format": "elements",
             "max_elements": 5000,
             **({"max_image_dimension": 0} if include_image else {}),
-        }, read_only=True)
+        }
+        state = await self._atool("get_window_state", arguments, read_only=True)
+        first_reason = str(state.get("degraded_reason") or "").partition(":")[0]
+        retry = (
+            self.platform == "darwin" and state.get("degraded") is True
+            and not state.get("elements") and first_reason in _MAC_AX_STARTUP_REASONS
+        )
+        if retry:
+            await asyncio.sleep(0.15)
+            identity = await asyncio.to_thread(self.validate_window, window)
+            if not identity.get("live"):
+                raise DesktopStaleReference(f"Window {window.window_id} disappeared or changed during observation")
+            if identity.get("bounds"):
+                window = replace(window, bounds=identity["bounds"])
+            state = await self._atool("get_window_state", arguments, read_only=True)
         elements = [_element(row) for row in _element_rows(state, "elements")]
         elements.extend(_element(row, display_only=True) for row in _element_rows(state, "observations"))
         metadata: dict[str, Any] = {
@@ -267,11 +283,16 @@ class CuaDesktopAdapter:
             "window_rect": list(window.bounds or ()),
             "degraded": bool(state.get("degraded")),
             "elements_complete": (
-                bool(state.get("elements_complete", not state.get("truncated")))
+                not state.get("degraded")
+                and bool(state.get("elements_complete", not state.get("truncated")))
                 and not state.get("observations_truncated")
             ),
             "mode": mode,
         }
+        if retry:
+            metadata["initial_degraded_reason"] = first_reason
+        if state.get("degraded") and state.get("degraded_reason"):
+            metadata["degraded_reason"] = str(state["degraded_reason"])
         for key in _STATE_CONTEXT_FIELDS:
             if state.get(key) not in (None, ""):
                 metadata[key] = state.get(key)
@@ -392,7 +413,10 @@ class CuaDesktopAdapter:
             metadata["selected_delivery"] = "semantic"
         elif observed_mode == "foreground":
             metadata["selected_delivery"] = "physical"
-        elif observed_mode == "background":
+        elif observed_mode == "background" or (
+            self.platform == "darwin" and not observed_mode and path == "synthetic_events"
+            and payload.get("delivery_mode") == "background"
+        ):
             metadata["selected_delivery"] = "background"
         return AdapterDispatch(
             delivered=delivered,
