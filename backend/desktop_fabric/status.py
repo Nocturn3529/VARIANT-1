@@ -25,17 +25,18 @@ def desktop_status(fabric: Any, *, environ: Mapping[str, str] | None = None) -> 
     permissions = getattr(host, "permissions", None)
     waiting = bool(permissions is not None and permissions.active())
     available = bool(report.get("supported")) and host is not None
+    error = str(getattr(permissions, "last_error", "") or driver.get("last_error") or "")
     if not available:
         state = "unavailable"
+        error = str(report.get("reason") or "")
     elif waiting:
         state = "waiting_permissions"
     elif driver.get("running"):
         state = "running"
-    elif driver.get("last_error"):
+    elif error:
         state = "error"
     else:
         state = "stopped"
-    error = str(driver.get("last_error") or "") if available else str(report.get("reason") or "")
     status: dict[str, Any] = {
         "platform": platform,
         "driver": {

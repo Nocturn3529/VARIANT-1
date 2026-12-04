@@ -27,7 +27,7 @@ import time
 import uuid
 from typing import Any, Callable, Mapping
 
-from .cua_client import CuaDriverClient, CuaDriverError, CuaToolError, cua_driver_env
+from .cua_client import CuaDriverClient, CuaDriverError, CuaPermissionsRequired, CuaToolError, cua_driver_env
 
 
 BUNDLE_ID = "com.trycua.driver"
@@ -186,16 +186,19 @@ class MacPermissionRequest:
     """Ask macOS for CuaDriver's grants once, in the background."""
 
     def __init__(self, binary: str, *, env: Mapping[str, str],
-                 daemon_factory: Callable[..., MacDriverDaemon] = MacDriverDaemon) -> None:
+                 daemon_factory: Callable[..., MacDriverDaemon] = MacDriverDaemon,
+                 client_factory: Callable[..., Any] = CuaDriverClient) -> None:
         self._binary = binary
         self._env = dict(env)
         self._factory = daemon_factory
+        self._client_factory = client_factory
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._daemon: MacDriverDaemon | None = None
         self._cancel = threading.Event()
         self.granted = threading.Event()
         self.last_status: dict[str, bool | None] = {"accessibility": None, "screen_recording": None}
+        self.last_error = ""
 
     def active(self) -> bool:
         thread = self._thread
@@ -209,6 +212,7 @@ class MacPermissionRequest:
                 return False
             self.granted.clear()
             self._cancel.clear()
+            self.last_error = ""
             self._thread = threading.Thread(target=self._wait, name="cua-driver-grant", daemon=True)
             self._thread.start()
             return True
@@ -229,20 +233,50 @@ class MacPermissionRequest:
             thread.join(timeout_s)
 
     def _wait(self) -> None:
-        daemon = self._factory(self._binary, env=self._env, gate=True)
+        deadline = time.monotonic() + _GRANT_TIMEOUT_S
+        error = ""
+        for gate in (True, False):
+            if self._cancel.is_set():
+                return
+            try:
+                confirmed = self._check(gate=gate, deadline=deadline)
+            except CuaDriverError as exc:
+                error = str(exc)
+                continue
+            if confirmed and not self._cancel.is_set():
+                self.granted.set()
+                return
+        if not self._cancel.is_set():
+            self.last_error = error or "CuaDriver could not confirm both macOS permissions. " + PERMISSION_HINT
+
+    def _check(self, *, gate: bool, deadline: float) -> bool:
+        daemon = self._factory(self._binary, env=self._env, gate=gate)
+        client = None
         with self._lock:
             self._daemon = daemon
         try:
             if self._cancel.is_set():
-                return
+                return False
             daemon.launch()
-            if not self._cancel.is_set() and daemon.wait_listening(_GRANT_TIMEOUT_S) \
-                    and not self._cancel.is_set():
-                self.last_status = {"accessibility": True, "screen_recording": True}
-                self.granted.set()
-        except CuaDriverError:
-            pass
+            if self._cancel.is_set() or not daemon.wait_listening(_START_TIMEOUT_S) or self._cancel.is_set():
+                return False
+            client = self._client_factory(daemon.proxy_command(), env=self._env, timeout_s=3)
+            client.open()
+            while not self._cancel.is_set():
+                grants = _grant_status(client)
+                if not gate or any(value is not None for value in grants.values()):
+                    self.last_status = grants
+                if all(value is True for value in grants.values()):
+                    return True
+                remaining = deadline - time.monotonic()
+                if not gate or remaining <= 0 or not client.alive() or not daemon.listening():
+                    break
+                self._cancel.wait(min(1.0, remaining))
+            return False
         finally:
+            if client is not None:
+                with contextlib.suppress(CuaDriverError, OSError):
+                    client.close()
             daemon.stop()
             with self._lock:
                 if self._daemon is daemon:
@@ -282,7 +316,7 @@ class MacDriverClient:
         self._daemon_factory = daemon_factory
         self._client_factory = client_factory
         self.permissions = permissions or MacPermissionRequest(
-            self.binary, env=self.env, daemon_factory=daemon_factory,
+            self.binary, env=self.env, daemon_factory=daemon_factory, client_factory=client_factory,
         )
         self.daemon: MacDriverDaemon | None = None
         self._client: Any = None
@@ -291,7 +325,7 @@ class MacDriverClient:
 
     def open(self) -> None:
         if self.permissions.active():
-            raise CuaDriverError("CuaDriver is still waiting for its macOS permissions. " + PERMISSION_HINT)
+            raise CuaPermissionsRequired("CuaDriver is still waiting for its macOS permissions. " + PERMISSION_HINT)
         daemon = self._daemon_factory(self.binary, env=self.env)
         daemon.start()
         client: Any = None
@@ -310,7 +344,9 @@ class MacDriverClient:
             client.close()
             daemon.stop()
             self.permissions.start()
-            raise CuaDriverError("VARIANT-1 asked macOS for CuaDriver's permissions. " + PERMISSION_HINT)
+            raise CuaPermissionsRequired("VARIANT-1 asked macOS for CuaDriver's permissions. " + PERMISSION_HINT)
+        if all(value is True for value in grants.values()):
+            self.permissions.last_error = ""
         self.daemon, self._client, self._dead = daemon, client, False
         self.server_info = dict(getattr(client, "server_info", {}) or {})
 

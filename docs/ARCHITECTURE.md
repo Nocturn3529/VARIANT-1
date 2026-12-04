@@ -61,9 +61,11 @@ Accessibility and Screen Recording to the responsible app and VARIANT-1 has no
 Developer ID. The backend checks the bundle's signature (`com.trycua.driver`,
 trycua's team) before each launch, starts a private daemon through LaunchServices
 so CuaDriver holds the grants across VARIANT-1 updates, and talks MCP to it
-through `cua-driver mcp --embedded --socket`. When the daemon reports missing
-grants, the backend launches CuaDriver once with its permission gate, which asks
-macOS for them, and restarts the daemon after they are given.
+through `cua-driver mcp --embedded --socket`. On the first Mac launch, the
+main Deck requests permission setup when it connects to the backend. CuaDriver
+guides the user through any missing grants. The backend keeps the guide open
+while macOS is waiting and confirms both grants with a read-only
+`check_permissions` call. Users can retry from Settings → Desktop control.
 
 Provider configuration and live connection evidence are separate. Settings checks
 refresh native OAuth when needed and verify model listings; recent checks expire

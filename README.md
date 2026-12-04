@@ -111,6 +111,11 @@ Backend setup installs the pinned cua-driver for computer use. After updating
 an existing checkout, run `node scripts/install-cua-driver.js` to refresh its
 local copy.
 
+On the first Mac launch, VARIANT-1 opens CuaDriver’s permission guide if desktop
+access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
+under **Accessibility** and **Screen & System Audio Recording**. To finish later,
+open **Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
+
 After launch, configure a supported provider or local runtime in the app.
 Provider Settings distinguishes saved accounts from recently checked connections.
 Use **Check** to refresh a service's status; model listing access does not certify

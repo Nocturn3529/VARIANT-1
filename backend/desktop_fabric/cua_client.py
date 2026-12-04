@@ -25,6 +25,10 @@ class CuaToolError(CuaDriverError):
     """The driver explicitly rejected this JSON-RPC request."""
 
 
+class CuaPermissionsRequired(CuaDriverError):
+    pass
+
+
 _DRIVER_ENV_KEYS = frozenset({
     "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
     "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
@@ -355,6 +359,7 @@ def _error_text(result: Mapping[str, Any]) -> str:
 __all__ = [
     "CuaDriverClient",
     "CuaDriverError",
+    "CuaPermissionsRequired",
     "CuaToolError",
     "cua_driver_env",
     "pinned_cua_driver_version",
