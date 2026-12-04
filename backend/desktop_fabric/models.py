@@ -209,6 +209,7 @@ class DesktopElement:
     provenance: tuple[str, ...] = ("uia",)
     fingerprint: str = ""
     backend_key: str = ""
+    screenshot_bounds: tuple[int, int, int, int] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -220,6 +221,7 @@ class DesktopElement:
             "value": self.value, "states": json_value(self.states),
             "patterns": list(self.patterns),
             "bounds": list(self.bounds) if self.bounds else None,
+            **({"screenshot_bounds": list(self.screenshot_bounds)} if self.screenshot_bounds else {}),
             "runtime_id": list(self.runtime_id),
             "automation_id": self.automation_id or None,
             "semantic_path": self.semantic_path or None,

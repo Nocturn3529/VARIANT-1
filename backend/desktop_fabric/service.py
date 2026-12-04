@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 import time
 import uuid
@@ -224,6 +224,8 @@ class DesktopFabric:
             raise DesktopStaleReference(
                 f"window {record.window_id} failed strong live identity validation: "
                 f"{live.get('reason') or 'unknown'}")
+        if live.get("bounds") and tuple(live["bounds"]) != record.bounds:
+            return replace(record, bounds=tuple(live["bounds"]))
         return record
 
     async def capture(self, window: str | WindowRecord) -> DesktopCapture:
@@ -488,7 +490,7 @@ class DesktopFabric:
                 if before.window_generation != record.generation:
                     raise DesktopStaleReference(
                         "source view belongs to a stale window generation")
-                self.bind(record)
+                record = self.bind(record)
             geometry_check = getattr(
                 self.adapter, "validate_source_geometry", None
             )
@@ -503,6 +505,12 @@ class DesktopFabric:
             identity_check = getattr(self.adapter, "validate_target_identity", None)
             if callable(identity_check):
                 await identity_check(record, element)
+            dispatch_arguments = arguments_value
+            pointer_scale = getattr(self.adapter, "pointer_scale", None)
+            has_point = "x" in arguments_value or "x1" in arguments_value
+            if element is None and has_point and callable(pointer_scale):
+                scale = await pointer_scale(record, before)
+                dispatch_arguments = {**arguments_value, "pixels_per_unit": scale}
             operation = self.repository.prepare_operation(
                 window=record, scope=coerce_scope(scope),
                 idempotency_key=str(idempotency_key or ""), action=str(action),
@@ -523,7 +531,7 @@ class DesktopFabric:
             try:
                 dispatch: AdapterDispatch = await self.adapter.dispatch(
                     record, action=str(action), delivery=normalized_delivery,
-                    element=element, arguments=arguments_value)
+                    element=element, arguments=dispatch_arguments)
             except asyncio.CancelledError:
                 try:
                     self.repository.transition_operation(

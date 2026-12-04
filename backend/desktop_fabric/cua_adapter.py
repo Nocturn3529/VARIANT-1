@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import os
 import sys
 from datetime import datetime
@@ -31,6 +32,8 @@ from .driver_host import CuaDriverHost, CuaRunEnded
 from .models import (
     AppRecord,
     DesktopElement,
+    DesktopObservation,
+    DesktopStaleReference,
     DesktopUnavailable,
     ProcessIdentity,
     WindowRecord,
@@ -226,6 +229,8 @@ class CuaDesktopAdapter:
                 "pid": int(window.pid),
                 "pid_started_at": window.pid_started_at,
             }
+            if self.platform == "darwin":
+                state["bounds"] = _bounds(row)
             foreground_hwnd = _windows_foreground_hwnd() if self.platform.startswith("win") else 0
             if foreground_hwnd:
                 state.update(foreground=foreground_hwnd == native_id, foreground_hwnd=foreground_hwnd)
@@ -309,7 +314,8 @@ class CuaDesktopAdapter:
             raise DesktopUnavailable("cua-driver returned no window screenshot")
         width = int(state.get("screenshot_width") or state.get("width") or 0)
         height = int(state.get("screenshot_height") or state.get("height") or 0)
-        left, top, right, bottom = window.bounds or (0, 0, width, height)
+        capture_rect = _rect(state.get("window_bounds")) if state.get("screenshot_frame_valid") is True else None
+        left, top, right, bottom = capture_rect or window.bounds or (0, 0, width, height)
         return AdapterCapture(
             png=png,
             width=width or max(0, right - left),
@@ -321,8 +327,27 @@ class CuaDesktopAdapter:
                 "screen_origin": [left, top],
                 "capture_size": [width or max(0, right - left), height or max(0, bottom - top)],
                 "mode": "window",
+                **({"pixels_per_point": state["screenshot_scale"]}
+                   if capture_rect and "screenshot_scale" in state else {}),
             },
         )
+
+    async def pointer_scale(self, window: WindowRecord, observation: DesktopObservation) -> float:
+        if self.platform != "darwin":
+            return 1
+        transform = observation.capture.get("coordinate_transform") or {}
+        rect = _rect(transform.get("window_rect"))
+        if not rect or rect != window.bounds:
+            raise DesktopStaleReference("window geometry changed; observe again before using coordinates")
+        if observation.image_ref:
+            return 1
+        capture = await self.capture(window)
+        if _rect(capture.coordinate_transform["window_rect"]) != rect:
+            raise DesktopStaleReference("window geometry changed; observe again before using coordinates")
+        scale = capture.coordinate_transform.get("pixels_per_point")
+        if not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+            raise DesktopUnavailable("cua-driver could not verify the window's pixel scale")
+        return scale
 
 
     async def preflight(
@@ -597,6 +622,7 @@ def _element(row: Mapping[str, Any], *, display_only: bool = False) -> dict[str,
     if enabled and "invoke" not in patterns:
         patterns.append("invoke")
     rect = _rect(row.get("frame") or row.get("bounds"))
+    screenshot_rect = _rect(row.get("screenshot_frame"))
     return {
         "role": str(row.get("role") or "control"),
         "name": str(row.get("label") or row.get("name") or ""),
@@ -607,6 +633,7 @@ def _element(row: Mapping[str, Any], *, display_only: bool = False) -> dict[str,
         **({"states": {"display_only": True}} if display_only else {}),
         "actionable": enabled,
         "bounds": list(rect) if rect else None,
+        **({"screenshot_bounds": list(screenshot_rect)} if screenshot_rect else {}),
         "provenance": "uia",
     }
 
@@ -624,11 +651,6 @@ def _png_bytes(payload: Mapping[str, Any]) -> bytes:
         return base64.b64decode(str(raw))
     except (ValueError, TypeError):
         return b""
-
-
-def _local_point(window: WindowRecord, x: Any, y: Any) -> tuple[int, int]:
-    left, top = (window.bounds or (0, 0, 0, 0))[:2]
-    return int(x) - int(left), int(y) - int(top)
 
 
 def _action_call(
@@ -649,6 +671,15 @@ def _action_call(
         "window_id": int(window.hwnd),
         "delivery_mode": "background",
     }
+
+    def local_point(x_key: str, y_key: str) -> tuple[int, int]:
+        left, top = (window.bounds or (0, 0, 0, 0))[:2]
+        scale = arguments.get("pixels_per_unit", 1)
+        return (
+            round((int(arguments[x_key]) - left) * scale),
+            round((int(arguments[y_key]) - top) * scale),
+        )
+
     token = str(element.backend_key or "") if element is not None else ""
     if normalized in {"click", "invoke"}:
         if token:
@@ -656,7 +687,7 @@ def _action_call(
             return "click", payload
         if arguments.get("x") is None or arguments.get("y") is None:
             raise DesktopUnavailable("cua-driver click needs a control or a point")
-        x, y = _local_point(window, arguments.get("x"), arguments.get("y"))
+        x, y = local_point("x", "y")
         payload.update({"x": x, "y": y})
         button = str(arguments.get("button") or "left").casefold()
         if button == "right":
@@ -684,7 +715,7 @@ def _action_call(
         return "set_value", payload
     if normalized in {"scroll", "scroll_into_view"}:
         if arguments.get("x") is not None and arguments.get("y") is not None:
-            x, y = _local_point(window, arguments.get("x"), arguments.get("y"))
+            x, y = local_point("x", "y")
             payload.update({"x": x, "y": y})
         payload["direction"] = str(arguments.get("direction") or "down")
         payload["amount"] = int(arguments.get("amount") or 1)
@@ -692,8 +723,8 @@ def _action_call(
             payload["element_token"] = token
         return "scroll", payload
     if normalized == "drag":
-        x1, y1 = _local_point(window, arguments.get("x1"), arguments.get("y1"))
-        x2, y2 = _local_point(window, arguments.get("x2"), arguments.get("y2"))
+        x1, y1 = local_point("x1", "y1")
+        x2, y2 = local_point("x2", "y2")
         payload.update({"from_x": x1, "from_y": y1, "to_x": x2, "to_y": y2})
         return "drag", payload
     if token:

@@ -8,6 +8,7 @@ import pytest
 from artifacts import ContentAddressedArtifactStore
 from capability_broker import CapabilityBroker, InvocationContext
 from desktop_fabric import tool as desktop_registry
+from desktop_fabric.cua_adapter import CuaDesktopAdapter
 from desktop_fabric import (
     AdapterCapture,
     AdapterDispatch,
@@ -178,9 +179,10 @@ class FakeAdapter:
         return None
 
 
-def _stack(tmp_path, *, with_artifacts=False):
+def _stack(tmp_path, *, with_artifacts=False, adapter=None):
     artifacts = ContentAddressedArtifactStore(str(tmp_path / "artifacts"))
-    adapter = FakeAdapter()
+    if adapter is None:
+        adapter = FakeAdapter()
     fabric = create_desktop_fabric(
         path=str(tmp_path / "desktop.sqlite3"),
         artifact_store=artifacts,
@@ -455,6 +457,106 @@ async def test_coordinate_action_uses_window_space_without_a_screenshot(tmp_path
     assert adapter.dispatches[-1]["arguments"]["x"] == 101
     assert adapter.dispatches[-1]["arguments"]["y"] == 202
     assert result["coordinate_space"] == "window"
+
+
+@pytest.fixture(params=[1, 2], ids=["1x", "2x"])
+def mac_window(tmp_path, request):
+    scale = request.param
+    fixture = SimpleNamespace(
+        scale=scale, bounds={"x": -480, "y": 120, "width": 420, "height": 242},
+        pointers=[], captures=[], frame_valid=True,
+    )
+
+    def call(name, args, **_kwargs):
+        if name == "list_windows":
+            return {"windows": [{"pid": 50, "window_id": 7, "bounds": fixture.bounds}]}
+        if name != "get_window_state":
+            fixture.pointers.append((name, args))
+            return {"effect": "confirmed", "delivery_mode": "background"}
+        state = {}
+        if args["include_accessibility_tree"]:
+            x, y = fixture.bounds["x"], fixture.bounds["y"]
+            button = {"element_token": "s1:4", "label": "Confirm", "role": "AXButton",
+                      "frame": {"x": x + 44, "y": y + 75.5, "w": 72, "h": 30}}
+            if args["include_screenshot"]:
+                button["screenshot_frame"] = {"x": 44 * scale, "y": round(75.5 * scale),
+                                              "w": 72 * scale, "h": 30 * scale}
+            state["elements"] = [button]
+            state["observations"] = [{"role": "AXStaticText", "label": "Status",
+                                      "frame": {"x": x + 30, "y": y + 45, "w": 60, "h": 15}}]
+        if args["include_screenshot"]:
+            fixture.captures.append(args["include_accessibility_tree"])
+            assert args["max_image_dimension"] == 0
+            state.update(screenshot_base64="iVBORw0KGgo=", window_bounds=dict(fixture.bounds),
+                         screenshot_width=420 * scale, screenshot_height=242 * scale,
+                         screenshot_scale=scale, screenshot_frame_valid=fixture.frame_valid)
+        return state
+
+    host = SimpleNamespace(call=call, close=lambda: None)
+    adapter = CuaDesktopAdapter(host=host, platform="darwin", started_at=lambda _pid: 100)
+    fabric, _, broker, context = _stack(tmp_path, adapter=adapter)
+    try:
+        _, (record,) = fabric.refresh_catalog()
+        yield fixture, record.window_id, broker, context
+    finally:
+        fabric.close()
+
+
+async def test_mac_control_centers_use_the_units_of_the_supplied_view(mac_window):
+    driver, window_id, broker, context = mac_window
+    driver.bounds["x"] -= 50
+    for image in (False, True, False):
+        driver.captures.clear()
+        view = await _call(broker, context, "observe", window=window_id,
+                           include_text=True, include_screenshot=image)
+        assert view["coordinate_space"] == ("screenshot" if image else "window")
+        assert view["window"]["bounds"][:2] == [driver.bounds["x"], driver.bounds["y"]]
+        assert driver.captures == ([True] if image else [])
+        button, status = view["controls"]
+        unit = driver.scale if image else 1
+        top = round(75.5 * unit) if image else 75
+        assert button["bounds"] == [44 * unit, top, 116 * unit, top + 30 * unit]
+        assert status["bounds"] == [v * unit for v in (30, 45, 90, 60)]
+        left, top, right, bottom = button["bounds"]
+        x, y = (left + right) // 2, (top + bottom) // 2
+        result = await _call(broker, context, "click", view=view, x=x, y=y)
+        name, args = driver.pointers[-1]
+        assert name == "click" and "element_token" not in args
+        expected = (x, y) if image else (x * driver.scale, y * driver.scale)
+        assert (args["x"], args["y"]) == expected
+        assert result["controls"][0]["bounds"] == button["bounds"]
+        assert driver.captures == ([True, True] if image else [False])
+
+
+async def test_mac_drag_and_scroll_scale_text_only_points(mac_window):
+    driver, window_id, broker, context = mac_window
+    view = await _call(broker, context, "observe", window=window_id, include_screenshot=False)
+    await _call(broker, context, "drag", view=view, from_x=32, from_y=15, to_x=60, to_y=21)
+    name, args = driver.pointers[-1]
+    assert name == "drag"
+    assert [args[k] for k in ("from_x", "from_y", "to_x", "to_y")] == [
+        v * driver.scale for v in (32, 15, 60, 21)
+    ]
+    await _call(broker, context, "scroll", view=view, x=60, y=21, delta=100)
+    name, args = driver.pointers[-1]
+    assert (name, args["x"], args["y"]) == ("scroll", 60 * driver.scale, 21 * driver.scale)
+
+
+@pytest.mark.parametrize("failure", ["resized", "unproven"])
+async def test_mac_refuses_a_point_without_matching_verified_geometry(mac_window, failure):
+    driver, window_id, broker, context = mac_window
+    view = await _call(broker, context, "observe", window=window_id, include_screenshot=False)
+    if failure == "resized":
+        driver.bounds["width"] += 20
+    else:
+        driver.frame_valid = False
+    receipt = await broker.invoke_name(
+        "computer", {"operation": "click", "view": view, "x": 80, "y": 90},
+        replace(context, nested_call_id=failure),
+    )
+    assert not receipt.ok
+    assert ("observe again" if failure == "resized" else "prove") in receipt.error.message
+    assert driver.pointers == []
 
 
 @pytest.mark.asyncio

@@ -223,6 +223,8 @@ async def test_windows_driver_delivery_reaches_durable_service_receipts(
                         result["tree_markdown"] = '- [0] Edit "Document"'
                 if arguments["include_screenshot"]:
                     result.update(screenshot_base64="iVBORw0KGgo=", screenshot_width=400, screenshot_height=500)
+                    if result.get("elements"):
+                        result["elements"][0]["screenshot_frame"] = {"x": 14, "y": 20, "w": 30, "h": 15}
                 return result
             assert name in {"click", "set_value"}
             assert arguments["element_token"] == f"{self.snapshot}:0"
@@ -250,7 +252,9 @@ async def test_windows_driver_delivery_reaches_durable_service_receipts(
         assert adapter.validate_window(_window())["foreground"] is (foreground_hwnd == 7)
         source = await fabric.observe(window, mode="uia", include_image=True)
         assert source.image_ref and len(source.elements) == 2
-        page = _view_result(_window(), source, include_text=True)["control_page"]
+        view = _view_result(_window(), source, include_text=True)
+        assert view["controls"][0]["bounds"] == [14, 20, 44, 35]
+        page = view["control_page"]
         assert page == {"returned": 2, "total": 2, "has_more": False, "source_complete": False}
         label = next(item for item in source.elements if item.role == "Text")
         assert label.value == "caption" and not label.actionable
