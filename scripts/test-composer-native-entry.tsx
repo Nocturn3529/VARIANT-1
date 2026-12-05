@@ -1,7 +1,8 @@
 import {createRoot} from "react-dom/client";
-import {useState} from "react";
-import {MicGlyph,MutationSwitch} from "../frontend/main-deck/src/chat/ComposerMotion";
+import {MicGlyph} from "../frontend/main-deck/src/chat/ComposerMotion";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
+import {setAboutContext} from "../frontend/main-deck/src/aboutStore";
+import {version as buildVersion} from "../package.json";
 import {AppearanceBindings,setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
 import {__resetChatStoreForTests} from "../frontend/main-deck/src/chatStore";
 import {getChatState,setChatContext,setChatState} from "../frontend/main-deck/src/chat/stateCore";
@@ -25,7 +26,7 @@ const context={isOpen:()=>true,notify() {},send(command:Record<string,unknown>){
   commands.push(command);
   queueMicrotask(()=>{
     if(command.type==="chat:context") ingestSessionContext({type:"chat:context",session_id:command.id,status:"ready",route:routes.mode,...routes,
-      used_tokens:14200,context_limit_tokens:128000,available_tokens:113800,percent_used:11.1,
+      cached_input_tokens:3200,cached_input_tokens_reported:true,used_tokens:14200,context_limit_tokens:128000,available_tokens:113800,percent_used:11.1,
       categories:[{id:"messages",label:"Messages",tokens:9000,percent:7},{id:"tools",label:"Tools",tokens:3500,percent:2.7},{id:"memory",label:"Memory",tokens:1700,percent:1.4}]});
     if(command.type==="model:options") ingestSessionContext({type:"model:options",session_id:command.id,request_id:command.request_id,providers:models});
     if(command.type==="mode:set"||command.type==="reasoning:effort:set") pendingSetting=command;
@@ -34,16 +35,15 @@ const context={isOpen:()=>true,notify() {},send(command:Record<string,unknown>){
   });
   return true;
 }};
+setAboutContext({...context, api:{getAppInfo:async () => ({version:buildVersion, packaged:false})}});
 const root=createRoot(document.getElementById("variant1-react-root")!);
 let version=0;
 function MotionStudy(){
-  const [enabled,setEnabled]=useState(false);
   return <div className="app-shell" style={{display:"block",height:"auto",minHeight:0,minWidth:0,background:"#0e0e0e"}}>
     <div style={{padding:"16px 22px 0",color:"#919191",font:"12px Segoe UI"}}>CONTROL MOTION · LOCAL PREVIEW</div>
     <div className="composer" style={{display:"flex",alignItems:"center",gap:36,padding:"24px 22px",margin:0,border:0,background:"transparent"}}>
       <div style={{display:"grid",gap:10,color:"#919191",fontSize:12}}><span>Recording</span><span className="voice-button recording"><MicGlyph phase="recording"/></span></div>
       <div style={{display:"grid",gap:10,color:"#919191",fontSize:12}}><span>Transcribing</span><span className="voice-button"><MicGlyph phase="transcribing"/></span></div>
-      <div style={{display:"grid",gap:10,color:"#919191",fontSize:12}}><span>Confirmed activation</span><MutationSwitch sessionId="motion-study" className="composer-mutation-control" checked={enabled} onChange={setEnabled} framed label="Mutation" caption={enabled ? "On" : "Off"}/></div>
     </div>
   </div>;
 }
@@ -55,7 +55,7 @@ function seed(active=false) {
     active_admission_id:active ? "native-admission" : "",active_run_id:active ? "native-run" : "",kernel:{state:"ready",generation:3},mutation_enabled:true,mutation_effective_enabled:true,mutation_toggle_available:true}}}));
   setChatState({...getChatState(),draft:active ? "Keep the interface monochrome and preserve the existing controls." : "Review the frontend changes and keep the chat interactions consistent."});
   if(active)turnController.begin({sessionId:"A",clientId:getChatState().clientId,admissionId:"native-admission",runId:"native-run"});
-  root.render(<><AppearanceBindings/><DeckApp key={++version} api={null}/></>);
+  root.render(<><AppearanceBindings/><DeckApp key={++version} api={{nativeWindowControls:window.variant1Deck?.nativeWindowControls}}/></>);
 }
 const fixture={commands,seed,
   setMutation(enabled:boolean){setChatState({...getChatState(),runtime:{...getChatState().runtime!,mutationEnabled:enabled,mutationEffectiveEnabled:enabled}});},

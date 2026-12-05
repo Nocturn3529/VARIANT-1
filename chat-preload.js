@@ -1,6 +1,7 @@
 'use strict';
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 contextBridge.exposeInMainWorld('variant1Deck',{
+  nativeWindowControls: process.platform === 'darwin',
   getBackendInfo:()=>ipcRenderer.invoke('chat-window:backendInfo'),
   openDeckUpdates:()=>ipcRenderer.invoke('chat-window:openUpdates'),
   onBackendStatus:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},

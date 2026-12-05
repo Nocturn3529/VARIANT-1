@@ -633,8 +633,8 @@ The Sessions sidebar stays on the left. Each chat opens in its own tile. Restori
 older layout separates stacked chats and preserves the selected tool tab.
 An empty chat shows only the product mark. Model readiness is still read
 for the chat's selected model route from backend projections.
-Mutation authoring is available under
-Session tools; disabling authoring preserves already activated overlays.
+The Mutation button in the window footer controls tool authoring for the focused chat.
+Activated overlays stay available when authoring is off.
 
 Production renderer builds strip fixture event ingress. The separate development
 entry and fixture payloads are excluded from packages. Runtime stop hooks dispose

@@ -1,7 +1,10 @@
 import {lazy, Suspense, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
-import {useChatSelection} from "../chatStore";
+import {version} from "../../../../package.json";
+import {setMutationWriteEnabled, shallowChatSelection, useChatSelection} from "../chatStore";
+import {openUpdatesModal} from "../aboutStore";
 import {Icon} from "../ui/Icon";
+import {mutationToggleControlState} from "../chat/mutationControl";
 import {useSessionState} from "../state/sessionStore";
 import {useSessionContextState} from "../sessionContextStore";
 import {detachedChatId} from "../runtime/viewIdentity";
@@ -16,10 +19,13 @@ const setRuntimeOpen = (open: boolean) => navigateTo(open ? "runtime" : "chat");
 
 function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: boolean) => void}) {
   const anchor = useRef<HTMLButtonElement>(null);
-  const sessionId = useChatSelection(state => state.sessionId);
+  const chat = useChatSelection(state => ({
+    sessionId: state.sessionId, runtime: state.runtime, pending: state.mutationTogglePending,
+    connected: state.connected, turnActive: state.turnActive,
+  }), shallowChatSelection);
   const navigating = !!useSessionState().pendingAction;
   const context = useSessionContextState();
-  const sameChat = !!sessionId && context.sessionId === sessionId;
+  const sameChat = !!chat.sessionId && context.sessionId === chat.sessionId;
   const changingModel = sameChat && !!context.settingsPending;
   const measured = sameChat && !navigating && !changingModel && context.status === "ready" && context.cachedInputTokensReported;
   const cached = context.cachedInputTokens;
@@ -27,15 +33,23 @@ function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: bo
   const cacheDetail = measured
     ? `The last model request in this chat reused ${cached.toLocaleString()} prompt tokens.`
     : "Prompt cache usage is unavailable for this chat’s latest request.";
+  const mutation = mutationToggleControlState(chat);
+  const blocked = navigating ? "Opening conversation…" : changingModel ? "Wait for the model change to finish" : "";
   return <>
     <button type="button" className="footer-cache" ref={anchor} data-cache={cacheState} title={cacheDetail}
       aria-label={`Prompt cache ${cacheState}. Open session runtime`} aria-haspopup="dialog" aria-expanded={open}
       onClick={() => setOpen(!open)}>
       <Icon name="layers"/>Cache {cacheState === "unknown" ? "—" : cacheState}
     </button>
-    {open && <Suspense fallback={null}><SessionRuntimePopover key={sessionId} anchor={anchor}
-      sessionId={navigating ? "" : sessionId || ""} cache={measured ? cached : null}
+    {open && <Suspense fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
+      sessionId={navigating ? "" : chat.sessionId || ""} cache={measured ? cached : null}
       onClose={() => setOpen(false)}/></Suspense>}
+    {mutation.visible && <button type="button" className="footer-mutation" aria-label="Mutation"
+      aria-pressed={mutation.checked} aria-busy={!!chat.pending || undefined} disabled={!!blocked || mutation.disabled}
+      title={blocked || (mutation.disabled ? mutation.title : `${mutation.title}. Turn ${mutation.checked ? "off" : "on"} tool authoring for this chat.`)}
+      onClick={() => setMutationWriteEnabled(!mutation.checked, chat.sessionId)}>
+      <Icon name="edit"/>Mutation <span>{mutation.valueText}</span>
+    </button>}
   </>;
 }
 
@@ -76,5 +90,7 @@ export function FooterStatus() {
     <div className="section-footer__session" key={owner} data-footer-chat={owner} data-runtime-open={runtimeOpen}>
       {owner ? null : <ChatFooterControls open={runtimeOpen} setOpen={setRuntimeOpen}/>}
     </div>
+    <button type="button" className="footer-version" aria-haspopup="dialog" aria-label={`Open updates for VARIANT-1 v${version}`}
+      title="Open updates" onClick={openUpdatesModal}>v{version}<Icon name="chevron"/></button>
   </div>;
 }

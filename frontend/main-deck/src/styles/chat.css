@@ -638,22 +638,6 @@
 .chat-recovery-banner p { margin:0; overflow-wrap:anywhere; color:var(--deck-text-muted); }
 
 .execution-trace__owner { font:600 var(--deck-label-text) var(--font-ui); color:var(--deck-text-primary); }
-.composer-session-tools { position: relative; color: var(--deck-text-secondary); font-size: var(--deck-label-text); }
-.composer-session-tools summary { height: var(--deck-control-height); display: flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--deck-radius-md); color: var(--deck-text-secondary); font: 500 var(--deck-label-text)/1 var(--font-ui); white-space: nowrap; list-style: none; cursor: pointer; }
-.composer-session-tools summary::-webkit-details-marker { display: none; }
-.composer-session-tools summary:hover, .composer-session-tools[open] summary { color: var(--deck-text-primary); border-color: var(--deck-line); background: var(--deck-surface-raised); }
-.composer-session-tools summary:focus-visible { outline: 2px solid var(--deck-text-primary); }
-.composer-session-tools summary > .deck-icon:first-child { width: 13px; height: 13px; color: var(--deck-text-muted); transition: color var(--deck-motion-fast) ease; }
-.composer-session-tools summary:hover > .deck-icon:first-child, .composer-session-tools[open] summary > .deck-icon:first-child { color: currentColor; }
-.composer-session-tools summary > small { color: var(--deck-text-faint); font-size: var(--deck-text-xs); }
-.composer-session-tools summary.is-authoring > small { color: var(--deck-mutation); }
-.composer-session-tools summary.is-authoring > .deck-icon:first-child { color: var(--deck-mutation); }
-.composer-session-tools__chevron { width: 11px; height: 11px; opacity: .6; transition: transform var(--deck-motion-fast) ease, opacity var(--deck-motion-fast) ease; }
-.composer-session-tools summary:hover .composer-session-tools__chevron, .composer-session-tools[open] .composer-session-tools__chevron { opacity: 1; }
-.composer-session-tools[open] .composer-session-tools__chevron { transform: rotate(180deg); }
-.composer-session-tools__content { position: absolute; left: 0; bottom: calc(100% + 8px); width: 300px; max-width: 70vw; padding: 14px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-lg); background: var(--deck-surface-panel); z-index: var(--z-popover); box-shadow: var(--deck-shadow-elevated); animation: dock-panel-in var(--deck-motion-panel) var(--deck-ease-out); }
-.composer-session-tools__content p { margin: 12px 0 0; color: var(--deck-text-muted); line-height: 1.55; }
-.composer-session-tools__content small { display: block; margin-top: 8px; color: var(--deck-text-secondary); }
 .message__goal-label { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; color: var(--deck-text-muted); font-size: var(--deck-text-xs); font-style: normal; letter-spacing: .02em; text-transform: uppercase; }
 .message__goal-label svg, .message__goal-turn svg, .message__goal-achieved svg { width: 12px; height: 12px; }
 .message--goal-turn .message__goal-turn { display: flex; align-items: center; gap: 7px; margin: 0; color: var(--deck-text-muted); font-size: var(--deck-text-compact); }

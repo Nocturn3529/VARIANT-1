@@ -9,7 +9,7 @@ import {DeckApp} from "../frontend/main-deck/src/DeckApp";
 import {getAppState} from "../frontend/main-deck/src/state/appStore";
 import type {RuntimeApi} from "../frontend/main-deck/src/types";
 import {KernelManager} from "../frontend/main-deck/src/runtime/KernelManager";
-import {ChatComposer} from "../frontend/main-deck/src/chat/ChatComposer";
+import {version} from "../package.json";
 import {initialChatState, setChatState, setChatContext} from "../frontend/main-deck/src/chat/stateCore";
 import {ingest as ingestPlatform} from "../frontend/main-deck/src/store";
 import {noteDisplayedSession} from "../frontend/main-deck/src/state/sessionStore";
@@ -47,16 +47,13 @@ export async function run() {
   await act(async () => {
     applyRuntimeSnapshot("A", {action_surface: "trusted-local.v1", mutation_enabled: false,
       mutation_toggle_available: true, kernel: {state: "ready", generation: 1}});
-    root.render(<ChatComposer/>);
+    root.render(<DeckApp api={null}/>);
   });
-  const tools = host.querySelector<HTMLDetailsElement>(".composer-session-tools")!;
-  assert.ok(tools && !tools.open, "mutation authoring is in collapsed advanced session tools");
-  await act(async () => {tools.open = true;});
-  assert.match(tools.textContent || "", /already activated tools/);
-  assert.ok(tools.querySelector("[role=switch]"), "advanced authoring remains accessible");
-
-  await act(async () => root.render(<DeckApp api={null}/>));
   const footer = host.querySelector<HTMLElement>(".section-footer")!;
+  const mutation = footer.querySelector<HTMLButtonElement>("button.footer-mutation[aria-pressed=false]")!;
+  assert.ok(mutation && !mutation.disabled);
+  assert.equal(host.querySelector("#composer .footer-mutation"), null);
+  assert.equal(footer.querySelector(".footer-version")?.textContent, `v${version}`);
   const cache = () => footer.querySelector<HTMLElement>(".footer-cache")!;
   const usage = {type:"chat:context", session_id:"A", status:"ready", measurement:"provider_reported"};
   await act(async () => ingestSessionContext({...usage, cached_input_tokens:240, cached_input_tokens_reported:true}));
@@ -91,6 +88,11 @@ export async function run() {
   assert.equal(popup(), null);
   await act(async () => ingestSessionContext({...usage, cached_input_tokens:0, measurement:"estimated_projection"}));
   assert.equal(cache().dataset.cache, "unknown");
+  assert.equal(host.querySelectorAll(".window-actions button").length, 3);
+  await act(async () => root.render(<DeckApp api={{nativeWindowControls:true}}/>));
+  assert.equal(host.querySelector(".window-actions"), null);
+  assert.ok(host.querySelector(".titlebar[data-native-controls]"));
+
   setKernelInventoryContext(context);
   await act(async () => {setKernelInventoryConnection("connected"); root.render(<KernelManager/>);});
   const requestId = getKernelInventory().requestId;
@@ -173,6 +175,7 @@ export async function run() {
   const ipc = new EventEmitter();
   let api: RuntimeApi = {};
   runInNewContext(readFileSync(path.join(__dirname, "../deck-preload.js"), "utf8"), {
+    process: {platform: "win32"},
     require: () => ({ipcRenderer: ipc, contextBridge: {
       exposeInMainWorld: (_name: string, bridge: RuntimeApi) => { api = {onNavigate:bridge.onNavigate}; },
     }}),
@@ -187,5 +190,5 @@ export async function run() {
   assert.equal(getAppState().view, "settings", "the mounted Deck receives navigation");
   await act(async () => root.unmount()); host.remove();
   assert.equal(ipc.listenerCount("deck:navigate"), 0);
-  console.log("Session experience: authoritative readiness, no auto-send, per-chat prompt cache and kernel status, correlated inventory, generation-fenced release, kernel history across reconnects and catch-up, and partial memory totals passed");
+  console.log("Session experience: authoritative readiness, no auto-send, per-chat prompt cache and Mutation in the footer, correlated inventory, generation-fenced release, kernel history across reconnects and catch-up, and partial memory totals passed");
 }

@@ -231,7 +231,7 @@ assert.doesNotMatch(chat + chatMessages, /chat-jump-latest|>\s*Latest\s*</,
   'Chat must not restore the retired floating Latest bubble');
 assert.doesNotMatch(deckApp + shellCss + designSystem, /titlebar__center|window-title/,
   'the titlebar must not restore global route or conversation text');
-assert.match(deckApp, /<header className="titlebar">[\s\S]*titlebar__drag[\s\S]*<WindowControls/,
+assert.match(deckApp, /<header className="titlebar"[^>]*>[\s\S]*titlebar__drag[\s\S]*<WindowControls/,
   'the text-free titlebar must retain its drag surface and window controls');
 assert.match(read(path.join('frontend', 'main-deck', 'src', 'chat', 'ChatMessageList.tsx')), /runtime-chat-empty[\s\S]*chat-brand[\s\S]*<BrandMark/,
   'the brand mark lives at the center of an empty chat');

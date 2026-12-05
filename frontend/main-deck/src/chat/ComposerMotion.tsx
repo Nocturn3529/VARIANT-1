@@ -1,5 +1,4 @@
-import {useEffect, useRef, useState, type CSSProperties} from "react";
-import {Switch, type SwitchProps} from "../ui/Switch";
+import type {CSSProperties} from "react";
 import type {MicPhase} from "../runtime/MicController";
 import {useControlMotion} from "../motion/useControlMotion";
 
@@ -15,34 +14,4 @@ export function MicGlyph({phase}: {phase: MicPhase}) {
       <circle className="mic-glyph__orbit" cx="14" cy="14" r="11" strokeDasharray="12 58"/>
     </svg>
   </span>;
-}
-
-const sparks = [
-  [8,0,-8,-10],[35,0,-2,-12],[80,0,5,-9],[100,30,11,-4],
-  [100,75,10,7],[70,100,4,10],[25,100,-4,11],[0,60,-10,4],
-] as const;
-
-export function MutationSwitch({sessionId, ...props}: SwitchProps & {sessionId:string|null}) {
-  const motion = useControlMotion();
-  const previous = useRef({sessionId,checked:props.checked});
-  const [activating,setActivating] = useState(false);
-  useEffect(() => {
-    const prior=previous.current;
-    previous.current={sessionId,checked:props.checked};
-    const activate=motion && !!sessionId && sessionId===prior.sessionId && !prior.checked && props.checked;
-    setActivating(activate);
-    if(!activate)return;
-    const timer=setTimeout(()=>setActivating(false),1100);
-    return ()=>clearTimeout(timer);
-  },[sessionId,props.checked,motion]);
-
-  return <Switch {...props} className={[props.className,activating ? "is-energizing" : "",motion ? "" : "control-motion-off"].filter(Boolean).join(" ")}
-    decoration={<span className="mutation-decoration" aria-hidden="true">
-      <span className="mutation-sweep"><i/></span>
-      <svg className="mutation-lattice" viewBox="0 0 128 32" preserveAspectRatio="none" fill="none" stroke="currentColor">
-        <path d="M0 24 12 8 24 24 36 8 48 24 60 8 72 24 84 8 96 24 108 8 120 24 128 12M0 8 12 24 24 8 36 24 48 8 60 24 72 8 84 24 96 8 108 24 120 8 128 20"/>
-        {Array.from({length:10},(_,i)=><path key={i} d={`M${i*12+6} 12v8`} className="mutation-lattice__rung"/>)}
-      </svg>
-      <span className="mutation-sparks">{sparks.map(([left,top,x,y],i)=><i key={i} style={{left:`${left}%`,top:`${top}%`,"--spark-x":`${x}px`,"--spark-y":`${y}px`,"--spark-delay":`${i*28}ms`} as CSSProperties}/>)}</span>
-    </span>}/>;
 }

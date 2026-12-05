@@ -270,6 +270,7 @@ export function HistoryRail() {
   }
 
   return <>
+    <div className="history-panel__brand-slot"/>
     <div className="history-panel__header">
       <div>
         <span className="eyebrow">History</span>

@@ -65,6 +65,7 @@ function SettingsOverlayFallback() {
 }
 
 function WindowControls({api}: {api: RuntimeApi | null}) {
+  if (api?.nativeWindowControls) return null;
   return <div className="window-actions" aria-label="Window controls">
     <button type="button" aria-label="Minimize" onClick={() => api?.minimize?.()}><Icon name="minimize"/></button>
     <button type="button" aria-label="Maximize or restore" onClick={() => api?.toggleMaximize?.()}><Icon name="maximize"/></button>
@@ -99,7 +100,6 @@ function WorkbenchTitlebarTools() {
 }
 
 function SectionFooter({api}: {api: RuntimeApi | null}) {
-  useNativeWindows();
   const app = useAppState();
   return <footer className="section-footer" aria-label="Main Deck footer">
     <div className="section-footer__nav" aria-label="Utilities">
@@ -108,8 +108,8 @@ function SectionFooter({api}: {api: RuntimeApi | null}) {
           const result = await api?.openMonitor?.();
           if (!result?.ok) notifyChat(result?.reason || "Log monitor is available in the desktop app.");
         } catch { notifyChat("Could not open Log monitor."); }
-      }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 4 5-4 5m7 0h9"/></svg><span>Log monitor</span></button>
-      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3"/></svg><span>Overview</span></button>
+      }}><Icon name="terminal"/><span>Log monitor</span></button>
+      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><Icon name="overview"/><span>Overview</span></button>
     </div>
     <FooterStatus/>
   </footer>;
@@ -163,20 +163,22 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key));
   }, [app.view, chat.turnActive, nativeWindows]);
 
+  const settingsOpen = app.view === "settings";
+  const settings = settingsOpen && <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>;
+  const nativeControls = api?.nativeWindowControls || undefined;
   if(detachedChatId())return <div className="app-shell chat-shell chat-active compact-chat">
-    {!isDockedChat() ? <header className="titlebar"><div className="titlebar__drag"><span className="titlebar__name">{chat.title || "Chat"}</span></div><WindowControls api={api}/></header>:null}
+    {!isDockedChat() ? <header className="titlebar" data-native-controls={nativeControls}><div className="titlebar__drag"><span className="titlebar__name">{chat.title || "Chat"}</span></div><WindowControls api={api}/></header>:null}
     <main className="chat-workspace"><ChatDestination/></main>
     {isDockedChat() ? <DockedChatFooter/> : <footer className="section-footer" aria-label="Chat footer"><FooterStatus/></footer>}
-    {app.view === "settings" ? <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>:null}<StartupCover/><ToastHost/>
+    {settings}<StartupCover/><ToastHost/>
   </div>;
-  const settingsOpen = app.view === "settings";
   return <div className={["app-shell chat-shell chat-active", settingsOpen ? "settings-open" : "", workbench.hidden[PANE.history] ? "history-collapsed" : "", workbench.overlayPaneId === PANE.history ? "history-open-mobile" : ""].filter(Boolean).join(" ")} id="app-shell">
-    <header className="titlebar"><SessionsRailCap/><div className="titlebar__drag"/><WorkbenchTitlebarTools/><HeaderTools/><WindowControls api={api}/></header>
+    <header className="titlebar" data-native-controls={nativeControls}><SessionsRailCap nativeControls={nativeControls}/><div className="titlebar__drag"/><WorkbenchTitlebarTools/><HeaderTools/><WindowControls api={api}/></header>
     <div className="workspace"><main className="workbench-view"><Workbench api={api}/></main></div>
     <SectionFooter api={api}/>
     <UtilitySurface kind="overview" api={api}/>
     <UtilitySurface kind="automations" api={api}/>
-    {settingsOpen ? <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense> : null}
+    {settings}
     {updatesModalOpen ? <Suspense fallback={null}><UpdatesOverlay/></Suspense> : null}
     <ActionPalette/>
     <ToastHost/><StartupCover/>

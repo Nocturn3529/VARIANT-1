@@ -115,7 +115,7 @@
   --rail-width: var(--history-width);
   --context-width: 360px;
   --titlebar-height: 36px;
-  --footer-height: 28px;
+  --footer-height: 24px;
   /* Downward-weighted 4-layer elevation shadow + currentColor hairline. */
   --deck-hairline: color-mix(in srgb, currentColor 12%, transparent);
   --deck-specular: inset 0 1px 0 rgba(255, 255, 255, .06);

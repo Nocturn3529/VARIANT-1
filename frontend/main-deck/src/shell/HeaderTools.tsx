@@ -1,4 +1,5 @@
 import {useLayoutEffect, useRef, useState} from "react";
+import {createPortal} from "react-dom";
 import {BrandMark} from "../ui/BrandMark";
 import {Icon, type IconName} from "../ui/Icon";
 import {Tip} from "../ui/Tip";
@@ -61,10 +62,10 @@ export function HeaderTools() {
   </div>;
 }
 
-export function SessionsRailCap() {
+export function SessionsRailCap({nativeControls}: {nativeControls?: boolean}) {
   const workbench = useWorkbenchState();
   const cap = useRef<HTMLDivElement>(null);
-  const [docked, setDocked] = useState(false);
+  const [brandSlot, setBrandSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     let observer: ResizeObserver | null = null;
     const attach = () => {
@@ -72,12 +73,13 @@ export function SessionsRailCap() {
       observer = null;
       const panel = workbench.historyDrawer ? null : document.querySelector<HTMLElement>(".workbench .workbench-group:not(.is-floating) .history-panel");
       const workspace = document.querySelector<HTMLElement>(".app-shell > .workspace");
-      if (!panel || !workspace) { setDocked(false); return; }
+      const slot = panel?.querySelector<HTMLElement>(".history-panel__brand-slot");
+      if (!panel || !workspace || !slot) { setBrandSlot(null); return; }
       const measure = () => {
         const p = panel.getBoundingClientRect(), w = workspace.getBoundingClientRect();
         const corner = p.width > 0 && p.height > 0 && Math.abs(p.top - w.top) < 1 && Math.abs(p.left - w.left) < 1;
         if (corner) cap.current?.parentElement?.style.setProperty("--rail-width", `${p.width}px`);
-        setDocked(corner);
+        setBrandSlot(corner ? slot : null);
       };
       measure();
       observer = new ResizeObserver(measure);
@@ -88,7 +90,8 @@ export function SessionsRailCap() {
     window.addEventListener("variant1:surface-document", attach);
     return () => { window.removeEventListener("variant1:surface-document", attach); observer?.disconnect(); };
   }, [workbench.layout, workbench.hidden, workbench.historyDrawer, workbench.floating, workbench.editMode]);
-  return <div ref={cap} className="titlebar__rail" hidden={!docked}>
-    <BrandMark variant="wordmark" height={11} className="titlebar__brand" label="VARIANT-1"/>
+  const brand = <BrandMark variant="wordmark" height={16} className="sessions-wordmark" label="VARIANT-1"/>;
+  return <div ref={cap} className="titlebar__rail" hidden={!brandSlot}>
+    {nativeControls && brandSlot ? createPortal(brand, brandSlot) : brand}
   </div>;
 }

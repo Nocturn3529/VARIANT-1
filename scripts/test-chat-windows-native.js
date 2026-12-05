@@ -28,11 +28,12 @@ app.whenReady().then(async()=>{
   const url=new URL(request.url,'http://localhost'),role=url.searchParams.get('view_role'),pinned=url.searchParams.get('view_chat_id');
   sockets.push({socket,role,pinned});let sid=pinned||'main-a';
   const send=value=>socket.send(JSON.stringify(value));
-  const session=()=>({id:sid,title:sid==='main-a'?'Main chat':'Detached chat',messages:[],runtime:{busy:false,kernel:{state:'idle',generation:1}}});
+  const session=()=>({id:sid,title:sid==='main-a'?'Main chat':'Detached chat',messages:[],runtime:{busy:false,mutation_toggle_available:true,kernel:{state:'idle',generation:1}}});
   socket.on('message',raw=>{const m=JSON.parse(String(raw));frames.push({role,...m});
    if(m.type==='kernel:inventory:get')send({type:'kernel:inventory:result',request_id:m.request_id,items:[{chat_id:sid,title:sid,state:'ready',generation:1,busy:true,current_cell:sid==='chat-b'?{label:'Working with data'}:null,queued_cells:sid==='chat-b'?2:0}]});
    if(m.type==='chat:sessions')send({type:'chat:sessions',active_id:'main-a',items:[{id:'main-a',title:'Main chat',project:{root:'C:/Example/Project',name:'Project'}},{id:'chat-b',title:'Detached chat'},{id:'chat-c',title:'Third chat'}]});
    if(m.type==='chat:context')send({type:'chat:context',session_id:m.id,status:'ready',cached_input_tokens:m.id==='chat-b'?460:0,cached_input_tokens_reported:true});
+   if(m.type==='chat:runtime:mutation:set')send({type:'chat:runtime:mutation:set:done',id:m.id,request_id:m.request_id,enabled:m.enabled,effective_enabled:m.enabled,authority_revision:1});
    if(m.type==='chat:session:get')send({type:'chat:session',session:session()});
    if(m.type==='chat:session:switch'){sid=m.id;send({type:'chat:session',session:session(),navigation:{request_id:m.request_id,requested_id:sid,effective_id:sid,status:'switched'}});}
    if(m.type==='browser:host:register')send({type:'browser:host:registered'});
@@ -112,7 +113,8 @@ app.whenReady().then(async()=>{
  assert.equal(await child.webContents.executeJavaScript('document.querySelectorAll(".history-panel,.workbench,.titlebar-workbench-tools,.section-footer__nav").length'),0);
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  assert.ok(sockets.some(s=>s.role==='detached_chat'&&s.pinned==='chat-b'));
- await wait(child,'!!document.querySelector(".section-footer .footer-cache")');
+ await wait(child,'!!document.querySelector(".section-footer .footer-mutation")');
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".window-actions")'), process.platform!=='darwin');
  const peer=sockets.find(s=>s.role==='detached_chat');peer.socket.send(JSON.stringify({type:'chat:session',session:{id:'foreign',title:'Wrong chat',messages:[]}}));await pause(100);
  assert.match(await child.webContents.executeJavaScript('document.querySelector(".titlebar__name").textContent'),/Detached chat/);
  turnFrame(peer.socket,'chat-b',{type:'start'});
@@ -147,7 +149,12 @@ app.whenReady().then(async()=>{
  assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".updates-overlay")'),false);
  await main.webContents.executeJavaScript('document.querySelector(".updates-overlay__close").click()');
  await child.webContents.executeJavaScript('document.querySelector(".settings-overlay__close").click()');
- console.log('Installed update handoff: production detached chat preload opened the available release in the Deck');
+ await child.webContents.executeJavaScript('document.querySelector("button.footer-version").click()');
+ await wait(main,'document.querySelector("dialog.updates-overlay[open]")?.textContent.includes("0.1.1-preview.5")');
+ assert.equal(handoffs,2);
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".updates-overlay")'),false);
+ await main.webContents.executeJavaScript('document.querySelector(".updates-overlay__close").click()');
+ console.log('About and the detached chat footer both open the installed build’s Updates dialog in the Deck');
  child.showInactive();child.webContents.invalidate();await pause(250);
  fs.writeFileSync(${JSON.stringify(path.join(out,'detached-chat.png'))},(await child.webContents.capturePage()).toPNG());
 
@@ -167,7 +174,7 @@ app.whenReady().then(async()=>{
  assert.deepEqual(frameIds.sort(),['chat-b','chat-c']);
  for (const [id, cache] of [['chat-b','warm'],['chat-c','cold']]) {
    await main.webContents.executeJavaScript('(()=>{const frame=[...document.querySelectorAll(".workbench-chat-frame")].find(f=>new URL(f.src).searchParams.get("detached_chat")==='+JSON.stringify(id)+');const w=frame.contentWindow;w.document.getElementById("composer-input").dispatchEvent(new w.PointerEvent("pointerdown",{bubbles:true}));})()');
-   await wait(main,'document.querySelector("[data-footer-chat]")?.dataset.footerChat==='+JSON.stringify(id)+' && document.querySelector(".footer-cache")?.dataset.cache==='+JSON.stringify(cache)+'');
+   await wait(main,'document.querySelector("[data-footer-chat]")?.dataset.footerChat==='+JSON.stringify(id)+' && document.querySelector(".footer-cache")?.dataset.cache==='+JSON.stringify(cache)+' && document.querySelectorAll(".footer-mutation:enabled").length===1');
    await main.webContents.executeJavaScript('document.querySelector(".footer-cache").click()');
    await wait(main,'document.querySelector(".session-runtime")?.textContent.includes('+JSON.stringify(id==='chat-b'?'Queued cells2':'Python kernelReady')+')');
    await wait(main,'(()=>{const p=document.querySelector(".session-runtime");if(!p||Number(getComputedStyle(p).opacity)<.99)return false;const r=p.getBoundingClientRect();return p.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()');
@@ -178,8 +185,11 @@ app.whenReady().then(async()=>{
    if(id==='chat-b')fs.writeFileSync(${JSON.stringify(path.join(out,'chat-runtime-popover.png'))},(await main.webContents.capturePage()).toPNG());
    await main.webContents.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Escape"}))');
    await wait(main,'!document.querySelector(".session-runtime") && document.activeElement===document.querySelector(".footer-cache")');
+   await main.webContents.executeJavaScript('document.querySelector(".footer-mutation").click()');
+   await wait(main,'document.querySelector(".footer-mutation")?.getAttribute("aria-pressed")==="true"');
  }
- console.log('The cache and Python kernel readings follow the focused chat.');
+ assert.deepEqual(frames.filter(f=>f.type==='chat:runtime:mutation:set').map(f=>[f.role,f.id]),[['detached_chat','chat-b'],['detached_chat','chat-c']]);
+ console.log('The shared footer follows the focused chat and sends Mutation to its owning connection.');
  main.webContents.invalidate();await pause(150);
  fs.writeFileSync(${JSON.stringify(path.join(out,'three-chat-panes.png'))},(await main.webContents.capturePage()).toPNG());
 

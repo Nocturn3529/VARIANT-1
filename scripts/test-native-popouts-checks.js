@@ -202,7 +202,13 @@ module.exports = async function testNativePopouts({client, browser, waitFor, web
     await client.evaluate(`[...document.querySelectorAll('[aria-label="Expand browser"]')].find(button=>button.getClientRects().length > 0).click(); true`);
     await waitFor(client, `document.querySelector('.workbench-browser.is-expanded')`, 'full browser viewport before capture');
     await client.evaluate(`window.variant1Deck.controlNativeWindow('deck', 'focus')`);
-    await waitFor(client, `document.visibilityState === 'visible'`, 'visible capture owner');
+    await waitFor(client, `(() => {
+      const guest = document.querySelector('.workbench-browser.is-expanded:popover-open .workbench-browser__guest');
+      const applied = guest?.getBrowserPresentation();
+      const rect = guest?.getBoundingClientRect();
+      return document.visibilityState === 'visible' && applied?.visible && rect?.width > 0
+        && applied.viewport?.width === Math.round(rect.width) && applied.viewport?.height === Math.round(rect.height);
+    })()`, 'expanded native viewport applied before capture');
     await client.evaluate(`[...document.querySelectorAll('[aria-label="Capture screenshot"]')].find(button => button.getClientRects().length > 0).click(); true`);
     try { await waitFor(client, `Array.from(document.querySelectorAll('.workbench-file-preview__media img')).some(image => image.src.startsWith('data:image/png;base64,') && image.naturalWidth > 0)`, 'production native browser capture'); }
     catch (error) {

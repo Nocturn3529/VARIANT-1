@@ -1,5 +1,6 @@
 'use strict';
 const path = require('node:path');
+const {windowFrame} = require('./electron-app-windows');
 const {BrowserWindow, ipcMain, shell} = require('electron');
 const {isAllowedExternalUrl} = require('./electron-security');
 
@@ -24,7 +25,7 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
     if(!isTrustedIpcSender(event,getDeckWindow()) || typeof id !== 'string' || !/^[\w.:-]{1,256}$/.test(id))return {ok:false,error:'Invalid chat window request'};
     let win=windows.get(id);
     if(win && !win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();return {ok:true};}
-    win=new BrowserWindow({width:680,height:760,minWidth:380,minHeight:400,frame:false,show:false,
+    win=new BrowserWindow({width:680,height:760,minWidth:380,minHeight:400,...windowFrame,show:false,
       title:String(title || 'Chat').slice(0,160),backgroundColor:'#090a0a',autoHideMenuBar:true,
       webPreferences:{preload:path.join(appRoot,'chat-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
     windows.set(id,win);titles.set(id,String(title || "Chat").slice(0,160));hardenAppWindow(win);
