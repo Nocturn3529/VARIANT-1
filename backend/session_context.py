@@ -229,6 +229,7 @@ def empty_session_context(
         "available_tokens": limit or None,
         "output_reserve_tokens": 0,
         "cached_input_tokens": 0,
+        "cached_input_tokens_reported": False,
         "percent_used": 0.0,
         "categories": [
             {"id": key, "label": label, "tokens": 0, "percent": 0.0}
@@ -248,6 +249,8 @@ def session_context_from_manifest(manifest: dict) -> dict | None:
     usage = manifest.get("usage") if isinstance(manifest.get("usage"), dict) else {}
     estimated = _uint(budget.get("estimated_input_tokens_lower_bound"))
     used = _uint(usage.get("input_tokens")) if usage else estimated
+    cached = _uint(usage.get("cached_input_tokens"))
+    cached_reported = "cached_input_tokens" in (usage.get("reported_fields") or ()) or cached > 0
     measurement = str(usage.get("measurement") or "estimated") if usage else "estimated"
     limit = _uint(budget.get("context_limit_tokens"))
     weights = _reconcile(_estimated_category_weights(manifest), used)
@@ -276,7 +279,8 @@ def session_context_from_manifest(manifest: dict) -> dict | None:
         "context_limit_tokens": limit or None,
         "available_tokens": max(0, limit - used) if limit else None,
         "output_reserve_tokens": _uint(budget.get("output_reserve_tokens")),
-        "cached_input_tokens": _uint(usage.get("cached_input_tokens")),
+        "cached_input_tokens": cached,
+        "cached_input_tokens_reported": cached_reported,
         "percent_used": percent_used,
         "categories": [
             {
@@ -322,6 +326,7 @@ def estimated_session_context(
         "available_tokens": max(0, limit - used) if limit else None,
         "output_reserve_tokens": 0,
         "cached_input_tokens": 0,
+        "cached_input_tokens_reported": False,
         "percent_used": percent,
         "categories": [
             {

@@ -56,6 +56,7 @@ def test_collector_uses_authoritative_llama_timings():
 
 class _FakeResponse:
     status_code = 200
+    cache_timings = {}
 
     async def __aenter__(self):
         return self
@@ -69,6 +70,7 @@ class _FakeResponse:
             "choices": [],
             "usage": {"prompt_tokens": 44, "completion_tokens": 3, "total_tokens": 47},
             "timings": {
+                **self.cache_timings,
                 "prompt_n": 44, "prompt_per_second": 880,
                 "predicted_n": 3, "predicted_ms": 75,
                 "predicted_per_token_ms": 25, "predicted_per_second": 40,
@@ -92,12 +94,16 @@ class _FakeClient:
 
 
 @pytest.mark.asyncio
-async def test_router_broadcasts_streaming_and_final_llama_metrics(monkeypatch, tmp_path):
+@pytest.mark.parametrize("cache_timings", [{}, {"cache_n": 0}, {"cache_n": 16}])
+async def test_router_broadcasts_streaming_and_final_llama_metrics(monkeypatch, tmp_path, cache_timings):
     from llm_local_stream import call_local_inner
 
     monkeypatch.setattr("llm_local_stream.httpx.AsyncClient", _FakeClient)
     router = LLMRouter({"mode": "local", "local": {"model": "model.gguf"}}, str(tmp_path))
     router.engine.ready = True
+    monkeypatch.setattr(_FakeResponse, "cache_timings", cache_timings)
+    usage = []
+    monkeypatch.setattr(router, "_patch_model_request_manifest_usage", lambda ref, data: usage.append(data))
     snapshots = []
 
     async def collect(snapshot):
@@ -111,6 +117,9 @@ async def test_router_broadcasts_streaming_and_final_llama_metrics(monkeypatch, 
     assert snapshots[0]["state"] == "prefill"
     assert any(item["state"] == "decode" for item in snapshots)
     assert snapshots[-1]["state"] == "idle"
+    assert len(usage) == 1
+    assert usage[0]["cached_input_tokens"] == cache_timings.get("cache_n")
+    assert ("cached_input_tokens" in usage[0]["reported_fields"]) == ("cache_n" in cache_timings)
     assert snapshots[-1]["prompt_tokens"] == 44
     assert snapshots[-1]["output_tokens"] == 3
     assert snapshots[-1]["prompt_tps"] == 880

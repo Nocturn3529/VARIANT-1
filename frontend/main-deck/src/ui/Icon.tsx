@@ -15,6 +15,7 @@ const paths = {
   down: "m5 9 7 7 7-7",
   up: "m5 15 7-7 7 7",
   history: "M3 4h18v16H3ZM8 4v16",
+  layers: "m3 8 9-5 9 5-9 5-9-5Zm0 5 9 5 9-5",
   panels: "M3 4h18v16H3Zm13 0v16",
   layout: "M3 4h18v16H3Zm9 0v16M3 12h18",
   flip: "M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4",

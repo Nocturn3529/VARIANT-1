@@ -96,7 +96,22 @@
   overflow: hidden;
   background: var(--deck-canvas);
 }
-.workbench-group[data-pane-unfocused="true"] > .workbench-tabs {
+.workbench-chat-heading {
+  display: flex;
+  align-items: center;
+  flex: 0 0 var(--wb-strip);
+  gap: 7px;
+  padding: 0 8px;
+  min-width: 0;
+  border-bottom: 1px solid var(--deck-line);
+  color: var(--deck-text-secondary);
+  cursor: grab;
+}
+.workbench-chat-heading > svg { flex: none; width: 13px; color: var(--deck-text-muted); }
+.workbench-chat-heading strong { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--deck-text-xs); font-weight: 500; }
+.workbench-chat-heading button { display: grid; place-items: center; width: 25px; height: 24px; border: 0; border-radius: var(--deck-radius-sm); background: transparent; color: var(--deck-text-muted); }
+.workbench-chat-heading button:hover { background: var(--deck-surface-raised); color: var(--deck-text-primary); }
+.workbench-group[data-pane-unfocused="true"] > :is(.workbench-tabs, .workbench-chat-heading) {
   opacity: .68;
   transition: opacity var(--deck-motion-fast) ease;
 }

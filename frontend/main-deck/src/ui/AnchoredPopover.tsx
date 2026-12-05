@@ -12,7 +12,7 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
   focusSelector?: string;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const [position, setPosition] = useState<{left: number; top: number; width: number; maxHeight: number; placement: "top" | "bottom"}>({left:8,top:8,width,maxHeight:400,placement:"bottom"});
+  const [position, setPosition] = useState<{left: number; offset: number; width: number; maxHeight: number; placement: "top" | "bottom"}>({left:8,offset:8,width,maxHeight:400,placement:"bottom"});
   const document = anchor.current?.ownerDocument || window.document;
 
   useLayoutEffect(() => {
@@ -26,20 +26,19 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
       const available = Math.max(64, up ? above : below);
       const nextWidth = Math.min(width, view.innerWidth - gap * 2);
       const maxHeight = Math.min(480, available, view.innerHeight - gap * 2);
-      const height = Math.min(surface.scrollHeight || maxHeight, maxHeight);
       const next = {
         left:Math.max(gap,Math.min(rect.left,view.innerWidth-nextWidth-gap)),
-        top:Math.max(gap,Math.min(up ? rect.top-gap-height : rect.bottom+gap,view.innerHeight-height-gap)),
+        offset:Math.max(gap,Math.min(up ? view.innerHeight-rect.top+gap : rect.bottom+gap,view.innerHeight-maxHeight-gap)),
         width:nextWidth,maxHeight,placement:(up ? "top" : "bottom") as "top" | "bottom",
       };
       setPosition(previous => Object.keys(next).every(key => previous[key as keyof typeof next] === next[key as keyof typeof next]) ? previous : next);
     };
     const schedule = (event?: Event) => {
-      if (event?.type === "scroll" && event.target instanceof Node && surface.contains(event.target)) return;
+      if (event?.type === "scroll" && event.target instanceof view.Node && surface.contains(event.target)) return;
       view.cancelAnimationFrame(frame);frame=view.requestAnimationFrame(place);
     };
     place();
-    const observer = new ResizeObserver(() => schedule());observer.observe(surface);observer.observe(trigger);
+    const observer = new view.ResizeObserver(() => schedule());observer.observe(trigger);
     view.addEventListener("resize",schedule);document.addEventListener("scroll",schedule,true);
     return () => {observer.disconnect();view.cancelAnimationFrame(frame);view.removeEventListener("resize",schedule);document.removeEventListener("scroll",schedule,true);};
   },[anchor,document,width]);
@@ -50,7 +49,9 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
   },[document,focusSelector]);
 
   useEffect(() => {
-    const within=(target:EventTarget|null) => target instanceof Node && (panel.current?.contains(target) || anchor.current?.contains(target));
+    const view = document.defaultView;
+    if (!view) return;
+    const within=(target:EventTarget|null) => target instanceof view.Node && (panel.current?.contains(target) || anchor.current?.contains(target));
     const outside=(event:PointerEvent) => {if(!within(event.target)) onClose();};
     const focus=(event:FocusEvent) => {if(!within(event.target)) onClose();};
     const escape=(event:KeyboardEvent) => {
@@ -61,6 +62,7 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
     return () => {document.removeEventListener("pointerdown",outside);document.removeEventListener("focusin",focus);document.removeEventListener("keydown",escape,true);};
   },[anchor,document,onClose]);
 
-  const {placement, ...style} = position;
+  const {placement, offset, ...bounds} = position;
+  const style = {...bounds, [placement === "top" ? "bottom" : "top"]: offset};
   return createPortal(<section ref={panel} id={id} className={`composer-popover deck-pop ${className}`} data-placement={placement} role="dialog" aria-label={label} tabIndex={-1} style={style}>{children}</section>,document.body);
 }

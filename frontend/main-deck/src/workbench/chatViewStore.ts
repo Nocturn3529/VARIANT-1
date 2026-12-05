@@ -17,6 +17,6 @@ export function unregisterChatView(id:string):void {
   const next=store.getState().filter(row=>row.id!==id);
   store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{ }
 }
-export function openChatView(id:string,title:string,placement:"right"|"bottom"|"center"="right"):void {
+export function openChatView(id:string,title:string,placement:"right"|"bottom"="right"):void {
   revealChatPane(registerChatView(id,title),placement);
 }

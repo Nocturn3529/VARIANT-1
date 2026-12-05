@@ -24,6 +24,7 @@ import {NativeSurface} from "./workbench/NativeSurface";
 import {installNativeWindowBridge, nativeUtilityKey, openNativeWindow, useNativeWindows} from "./workbench/nativeWindowStore";
 import {setOverviewDetached} from "./overviewStore";
 import {HeaderTools, SessionsRailCap} from "./shell/HeaderTools";
+import {DockedChatFooter, FooterStatus} from "./shell/ChatFooter";
 
 const AutomationsDestination = lazy(() => import("./deferred/destinations").then(module => ({default: module.AutomationsDestination})));
 const OverviewDestination = lazy(() => import("./deferred/destinations").then(module => ({default: module.OverviewDestination})));
@@ -110,6 +111,7 @@ function SectionFooter({api}: {api: RuntimeApi | null}) {
       }}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 7 4 5-4 5m7 0h9"/></svg><span>Log monitor</span></button>
       <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3"/></svg><span>Overview</span></button>
     </div>
+    <FooterStatus/>
   </footer>;
 }
 
@@ -163,7 +165,9 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
 
   if(detachedChatId())return <div className="app-shell chat-shell chat-active compact-chat">
     {!isDockedChat() ? <header className="titlebar"><div className="titlebar__drag"><span className="titlebar__name">{chat.title || "Chat"}</span></div><WindowControls api={api}/></header>:null}
-    <main className="chat-workspace"><ChatDestination/></main>{app.view === "settings" ? <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>:null}<StartupCover/><ToastHost/>
+    <main className="chat-workspace"><ChatDestination/></main>
+    {isDockedChat() ? <DockedChatFooter/> : <footer className="section-footer" aria-label="Chat footer"><FooterStatus/></footer>}
+    {app.view === "settings" ? <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>:null}<StartupCover/><ToastHost/>
   </div>;
   const settingsOpen = app.view === "settings";
   return <div className={["app-shell chat-shell chat-active", settingsOpen ? "settings-open" : "", workbench.hidden[PANE.history] ? "history-collapsed" : "", workbench.overlayPaneId === PANE.history ? "history-open-mobile" : ""].filter(Boolean).join(" ")} id="app-shell">

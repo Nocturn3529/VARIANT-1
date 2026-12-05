@@ -91,6 +91,20 @@ def test_context_snapshot_uses_provider_total_and_reconciles_categories():
         assert by_id[category]["tokens"] > 0
 
 
+def test_cache_report_preserves_zero_and_missing_provider_counts():
+    from llm_usage import normalize_manifest_usage
+
+    manifest = _manifest()
+    for count in (None, 0, 450):
+        raw = {"prompt_tokens": 1000, "completion_tokens": 20}
+        if count is not None:
+            raw["prompt_tokens_details"] = {"cached_tokens": count}
+        manifest["usage"] = normalize_manifest_usage("openai", raw_usage=raw)
+        snapshot = session_context_from_manifest(manifest)
+        assert snapshot["cached_input_tokens"] == (count or 0)
+        assert snapshot["cached_input_tokens_reported"] is (count is not None)
+
+
 def test_latest_context_is_scoped_to_chat_session():
     other = _manifest()
     other["run"] = {"session_id": "s2"}

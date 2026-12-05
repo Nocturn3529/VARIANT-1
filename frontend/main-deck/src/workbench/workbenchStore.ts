@@ -16,6 +16,9 @@ import {
   group,
   insertAtGroup,
   isLayoutNode,
+  isChatPane,
+  mapGroups,
+  restoreWorkbenchLayout,
   movePane,
   normalize,
   removePane,
@@ -84,16 +87,22 @@ function builtInPreset(id: string): LayoutNode | null {
   if (id === "default") return defaultLayout();
   if (id === "focus") return split("row", [
     group([PANE.history]),
-    group([PANE.workspace, PANE.files, PANE.review, PANE.terminal], {active: PANE.workspace}),
-  ], [1, 4.6]);
-  if (id === "terminal-deck") return split("column", [
-    split("row", [group([PANE.history]), group([PANE.workspace]), group([PANE.files, PANE.review])], [1, 3.2, 1.2]),
-    group([PANE.terminal]),
-  ], [3, 1]);
-  if (id === "quad") return split("column", [
-    split("row", [group([PANE.history, PANE.files]), group([PANE.workspace])], [1, 3]),
-    split("row", [group([PANE.terminal]), group([PANE.review])], [1.4, 1]),
-  ], [3, 1]);
+    group([PANE.workspace]), group([PANE.files, PANE.review, PANE.terminal]),
+  ], [1, 4.6, 1]);
+  if (id === "terminal-deck") return split("row", [
+    group([PANE.history]),
+    split("column", [
+      split("row", [group([PANE.workspace]), group([PANE.files, PANE.review])], [3.2, 1.2]),
+      group([PANE.terminal]),
+    ], [3, 1]),
+  ], [1, 4]);
+  if (id === "quad") return split("row", [
+    group([PANE.history]),
+    split("column", [
+      split("row", [group([PANE.workspace]), group([PANE.files])], [3, 1]),
+      split("row", [group([PANE.terminal]), group([PANE.review])], [1.4, 1]),
+    ], [3, 1]),
+  ], [1, 4]);
   return null;
 }
 
@@ -141,29 +150,45 @@ export function listWorkbenchPresets(): WorkbenchPreset[] {
 export function getWorkbenchPreset(id: string) {
   const builtIn = builtInPreset(id);
   if (builtIn) return {layout: builtIn, hidden: undefined, windows: []};
-  return userPresets()[id];
+  const saved = userPresets()[id];
+  return saved && {...saved, layout: restoreWorkbenchLayout(saved.layout)};
 }
 
-function withLivePanes(layout:LayoutNode,owner:string,focus=false):LayoutNode {
-    const previews=getPreviewState().tabs.filter(t=>(t.ownerChatId || "")===owner);
-    const destination=findGroupOfPane(layout,focus ? PANE.workspace : chatPaneId(PANE.files,owner)) || findGroupOfPane(layout,PANE.workspace);
-    if(destination)for(const tab of previews)layout=insertAtGroup(layout,destination.id,`preview:${tab.id}`,"center") || layout;
-    const chatGroup=findGroupOfPane(layout,PANE.workspace);
-    if(chatGroup)for(const pane of allPaneIds(store.getState().layout).filter(p=>p.startsWith("chatview:")))layout=insertAtGroup(layout,chatGroup.id,pane,"center") || layout;
-    if(chatGroup)layout=setActivePane(layout,chatGroup.id,PANE.workspace);
+function withLivePanes(layout: LayoutNode, owner: string): LayoutNode {
+  const chat = findGroupOfPane(layout, PANE.workspace);
+  if (!chat) return layout;
+  let toolGroup = findGroupOfPane(layout, chatPaneId(PANE.files, owner));
+  for (const tab of getPreviewState().tabs.filter(tab => (tab.ownerChatId || "") === owner)) {
+    const pane = `preview:${tab.id}`;
+    layout = insertAtGroup(layout, toolGroup?.id || chat.id, pane, toolGroup ? "center" : "right") || layout;
+    toolGroup = findGroupOfPane(layout, pane);
+  }
+  let tile = chat;
+  for (const pane of allPaneIds(store.getState().layout).filter(id => id.startsWith("chatview:"))) {
+    layout = insertAtGroup(layout, tile.id, pane, "right") || layout;
+    tile = findGroupOfPane(layout, pane) || tile;
+  }
   return layout;
 }
 
 export function applyWorkbenchPreset(id: string): boolean {
   const saved = getWorkbenchPreset(id);
-  const base = saved?.layout;
-  const owner=getSessionState().displayedSessionId || "";
-  let layout=base ? normalize(mapPresetLayout(base, owner)) : null;
-  if(layout)layout=withLivePanes(layout,owner,id==="focus");
-  if (!layout) return false;
+  if (!saved) return false;
+  const owner = getSessionState().displayedSessionId || "";
+  const base = normalize(mapPresetLayout(saved.layout, owner));
+  if (!base) return false;
+  const layout = withLivePanes(base, owner);
+  const hidden: Record<string, boolean> = saved.hidden
+    ? {...presetHidden(saved.hidden, owner), [PANE.workspace]: false}
+    : {files: true, review: true, terminal: true};
+  if (id === "focus") {
+    for (const pane of allPaneIds(layout)) {
+      if (pane !== PANE.history && !isChatPane(pane)) hidden[pane] = true;
+    }
+  }
   dockAllNativeWindows();
-  replace({layout: structuredClone(layout), floating: {}, hidden: saved?.hidden ? {...presetHidden(saved.hidden, owner),[PANE.workspace]:false} : {[PANE.files]:true,[PANE.review]:true,[PANE.terminal]:true}});
-  for (const placement of saved?.windows || []) {
+  replace({layout, floating: {}, hidden});
+  for (const placement of saved.windows) {
     const isPane = placement.id.startsWith("pane:");
     const group = isPane ? findGroupById(layout, placement.id.slice(5)) : null;
     if (isPane && (!group || group.panes.some(id => id === PANE.workspace || id === PANE.history || id.startsWith("chatview:")))) continue;
@@ -201,7 +226,7 @@ export function deleteWorkbenchPreset(id: string): void {
 function readLayout(): LayoutNode {
   try {
     const value: unknown = JSON.parse(window.localStorage?.getItem(LAYOUT_KEY) || "null");
-    if (isLayoutNode(value) && allPaneIds(value).includes(PANE.workspace)) { restoredLayout = true; return value; }
+    if (isLayoutNode(value) && allPaneIds(value).includes(PANE.workspace)) { restoredLayout = true; return restoreWorkbenchLayout(value); }
   } catch {
   }
   return defaultLayout();
@@ -526,8 +551,10 @@ export function reopenLastClosed(): string | null {
   }
   replace({lastClosed: state.lastClosed.slice(0, -1)});
   if (paneId.startsWith("preview:")) reopenPreview(paneId.slice("preview:".length));
-  if (paneId.startsWith("chatview:")) {const id=paneId.slice(9);registerChatView(id,getSessionState().items.find(row=>row.id===id)?.title || "Chat");}
-  revealPane(paneId, "right");
+  if (paneId.startsWith("chatview:")) {
+    const id = paneId.slice(9);
+    revealChatPane(registerChatView(id, getSessionState().items.find(row => row.id === id)?.title || "Chat"));
+  } else revealPane(paneId, "right");
   return paneId;
 }
 
@@ -545,9 +572,21 @@ export function moveWorkbenchPane(
   if(position==="center" && sourceOwner && target?.panes.some(id=>owner(id) && owner(id)!==sourceOwner)) {
     notifyToast("Tabs from different chats stay in separate groups.");return;
   }
+  const layout = movePane(state.layout, paneId, {groupId, position, before});
+  if (layout === state.layout) return;
+  if (!source && paneId.startsWith("chatview:")) {
+    const id = paneId.slice(9);
+    const session = getSessionState().items.find(item => item.id === id);
+    if (!session) return;
+    registerChatView(id, session.title || "New chat");
+  }
   if (source) dockWorkbenchGroup(source.id);
   dockWorkbenchGroup(groupId);
-  replace({layout: movePane(state.layout, paneId, {groupId, position, before})});
+  replace({
+    layout,
+    hidden: {...state.hidden, [paneId]: false},
+    activeGroupId: findGroupOfPane(layout, paneId)?.id || state.activeGroupId,
+  });
 }
 
 export function reorderWorkbenchPane(groupId: string, paneId: string, before: string | null): void {
@@ -622,7 +661,11 @@ export function adoptWorkbenchOwner(owner: string): void {
   const current = store.getState().layout;
   const stale = allPaneIds(current).some(id => id === PANE.files || id === PANE.review || id === PANE.terminal);
   if (!stale) return;
-  const mapped = normalize(mapPresetLayout(current, owner));
+  const mapped = normalize(mapGroups(current, group => ({
+    ...group,
+    panes: group.panes.map(id => chatPaneId(id, owner)),
+    active: chatPaneId(group.active, owner),
+  })));
   if (!mapped) return;
   let hidden = store.getState().hidden;
   if (!initialOwnerAdopted && !restoredLayout && !restoredVisibility) {
@@ -631,7 +674,7 @@ export function adoptWorkbenchOwner(owner: string): void {
     automaticEmptyChat = owner;
   }
   initialOwnerAdopted = true;
-  replace({ layout: withLivePanes(mapped, owner), hidden }, true);
+  replace({layout: mapped, hidden}, true);
 }
 
 export function revealInitialProjectPane(owner: string): boolean {
@@ -734,7 +777,7 @@ export function rightPanelsVisible():boolean {
   });
 }
 
-export function revealChatPane(paneId:string,placement:"right"|"bottom"|"center"="right"):void {
+export function revealChatPane(paneId:string,placement:"right"|"bottom"="right"):void {
   const state=store.getState();let layout=state.layout;
   let target=findGroupOfPane(layout,paneId);
   if(!target) {const anchor=findGroupOfPane(layout,PANE.workspace);if(!anchor)return;layout=insertAtGroup(layout,anchor.id,paneId,placement) || layout;target=findGroupOfPane(layout,paneId);}

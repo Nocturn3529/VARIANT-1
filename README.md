@@ -32,9 +32,9 @@ Use the release notes for the behavior and qualification of a downloaded build.
 - **Continue work within a live session.** Reuse Python variables, imports, and
   helper functions across calls instead of recreating that working state for
   each step. Live state is not a guarantee of recovery after a restart.
-  Overview > Python shows every live kernel with its current cell, CPU, memory, and
-  actions, including retained sessions and explicit release
-  controls; closing a generation ends its live objects and background Python work.
+  Click Cache in the footer to see the focused chat’s prompt reuse and Python kernel.
+  Open Manage kernels for live cells, CPU, memory, and release controls. Closing a
+  generation ends its live objects and background Python work.
 - **Combine code and tools.** Work with files, processes, browser/desktop
   operations, and connectors through Python, with inspectable results. The ASTB
   tool-discovery layer exposes capabilities as needed through shared backend services.

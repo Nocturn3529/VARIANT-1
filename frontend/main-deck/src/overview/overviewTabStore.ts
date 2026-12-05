@@ -1,8 +1,8 @@
 import {createExternalStore} from "../state/createModuleStore";
 
-export type OverviewTab = "python" | "inference" | "system" | "cloud" | "models";
+export type OverviewTab = "inference" | "system" | "cloud" | "models";
 
-const store = createExternalStore<{tab: OverviewTab}>({tab: "python"});
+const store = createExternalStore<{tab: OverviewTab}>({tab: "inference"});
 
 export function selectOverviewTab(tab: OverviewTab): void {
   if (store.getState().tab !== tab) store.setState({tab});

@@ -89,8 +89,8 @@
 .deck-overlay.utility-overlay--overview .overview-scroll { display: flex; flex-direction: column; }
 .deck-overlay.utility-overlay--overview .overview-page { flex: 1 0 auto; display: flex; flex-direction: column; margin: 0; }
 .deck-overlay.utility-overlay--overview .overview-page > .overview-widget-stack { flex: 1 0 auto; }
-.deck-overlay.utility-overlay--overview .overview-page:is([data-tab="python"], [data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
-.deck-overlay.utility-overlay--overview .overview-page:is([data-tab="python"], [data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack > .deck-instrument { min-height: 0; display: flex; flex-direction: column; }
+.deck-overlay.utility-overlay--overview .overview-page:is([data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); }
+.deck-overlay.utility-overlay--overview .overview-page:is([data-tab="system"], [data-tab="inference"], [data-tab="cloud"]) > .overview-widget-stack > .deck-instrument { min-height: 0; display: flex; flex-direction: column; }
 .native-utility-content.utility-overlay--overview { background: var(--deck-surface-void); }
 .utility-overlay--automations { width: min(850px, calc(100vw - 40px)); }
 .utility-overlay > .deck-destination-scroll { flex: 1; }

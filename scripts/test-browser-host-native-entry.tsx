@@ -48,9 +48,10 @@ Object.assign(window, {e01: {
     openDirectoryPreview("C:/Example/Assets","owner-a");
   },
   selectChat(id:string) {ingestSessions({type:"chat:sessions",active_id:id,items:[{id:"owner-a",title:"Owner A"},{id:"owner-b",title:"Owner B"}]});noteDisplayedSession(id);},
-  stackWithChat(id: string) {
-    const chat = findGroupOfPane(getWorkbenchState().layout, PANE.workspace)!;
-    moveWorkbenchPane(`preview:${id}`, chat.id, "center");
+  stackWithFiles(id: string) {
+    const files = findGroupOfPane(getWorkbenchState().layout, PANE.files)!;
+    moveWorkbenchPane(`preview:${id}`, files.id, "center");
+    return findGroupOfPane(getWorkbenchState().layout, `preview:${id}`)?.panes;
   },
   hide(id: string) { hidePane(`preview:${id}`); },
   group(id: string) { return findGroupOfPane(getWorkbenchState().layout, `preview:${id}`)?.id; },

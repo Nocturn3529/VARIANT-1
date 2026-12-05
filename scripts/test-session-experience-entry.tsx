@@ -8,7 +8,7 @@ import {createRoot} from "react-dom/client";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
 import {getAppState} from "../frontend/main-deck/src/state/appStore";
 import type {RuntimeApi} from "../frontend/main-deck/src/types";
-import {PythonKernelsTab} from "../frontend/main-deck/src/overview/PythonKernelsTab";
+import {KernelManager} from "../frontend/main-deck/src/runtime/KernelManager";
 import {ChatComposer} from "../frontend/main-deck/src/chat/ChatComposer";
 import {initialChatState, setChatState, setChatContext} from "../frontend/main-deck/src/chat/stateCore";
 import {ingest as ingestPlatform} from "../frontend/main-deck/src/store";
@@ -55,13 +55,49 @@ export async function run() {
   assert.match(tools.textContent || "", /already activated tools/);
   assert.ok(tools.querySelector("[role=switch]"), "advanced authoring remains accessible");
 
+  await act(async () => root.render(<DeckApp api={null}/>));
+  const footer = host.querySelector<HTMLElement>(".section-footer")!;
+  const cache = () => footer.querySelector<HTMLElement>(".footer-cache")!;
+  const usage = {type:"chat:context", session_id:"A", status:"ready", measurement:"provider_reported"};
+  await act(async () => ingestSessionContext({...usage, cached_input_tokens:240, cached_input_tokens_reported:true}));
+  assert.equal(cache().dataset.cache, "warm");
+  assert.match(cache().title, /240/);
   setKernelInventoryContext(context);
-  await act(async () => {setKernelInventoryConnection("connected"); root.render(<PythonKernelsTab/>);});
+  await act(async () => {setKernelInventoryConnection("connected"); cache().click();});
+  const popup = () => document.querySelector<HTMLElement>('.session-runtime[role="dialog"]');
+  assert.equal(cache().getAttribute("aria-expanded"), "true");
+  assert.match(popup()?.textContent || "", /Tokens reused on last request240/);
+  const sample = {generation:1, state:"ready", busy:true, current_cell:{label:"Reading file"}, queued_cells:2};
+  await act(async () => ingestKernelInventory({type:"kernel:inventory:result", request_id:getKernelInventory().requestId,
+    items:[{...sample, chat_id:"A"}, {...sample, chat_id:"B", current_cell:{label:"Another chat cell"}}]}));
+  assert.match(popup()?.textContent || "", /Python kernelRunning.*Running cellReading file.*Queued cells2/);
+  assert.doesNotMatch(popup()?.textContent || "", /Another chat cell/);
+  await act(async () => setKernelInventoryConnection("offline"));
+  assert.match(popup()?.textContent || "", /Python kernelOffline/);
+  assert.doesNotMatch(popup()?.textContent || "", /Reading file/);
+  await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true})));
+  assert.equal(popup(), null);
+  assert.equal(document.activeElement, cache());
+  await act(async () => ingestSessionContext({...usage, session_id:"B", cached_input_tokens:0, cached_input_tokens_reported:true}));
+  assert.equal(cache().dataset.cache, "warm");
+  await act(async () => ingestSessionContext({...usage, cached_input_tokens:0, cached_input_tokens_reported:true}));
+  assert.equal(cache().dataset.cache, "cold");
+  await act(async () => ingestSessionContext({...usage, cached_input_tokens:0, cached_input_tokens_reported:false}));
+  assert.equal(cache().dataset.cache, "unknown");
+  await act(async () => cache().click());
+  assert.match(popup()?.textContent || "", /Prompt cacheUnreported/);
+  assert.doesNotMatch(popup()?.textContent || "", /Tokens reused/);
+  await act(async () => { document.body.dispatchEvent(new MouseEvent("pointerdown", {bubbles:true})); });
+  assert.equal(popup(), null);
+  await act(async () => ingestSessionContext({...usage, cached_input_tokens:0, measurement:"estimated_projection"}));
+  assert.equal(cache().dataset.cache, "unknown");
+  setKernelInventoryContext(context);
+  await act(async () => {setKernelInventoryConnection("connected"); root.render(<KernelManager/>);});
   const requestId = getKernelInventory().requestId;
   const row = {chat_id: "A", title: "Sample chat", generation: 1, state: "ready", busy: false,
     age_s: 120, idle_s: 30, resources: {process: {}, tree: {}, measurement_source: "unavailable"}};
   await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: "stale", items: [row]}));
-  assert.equal(getKernelInventory().items.length, 0);
+  assert.equal(getKernelInventory().items.length, 2, "a stale reply preserves the last observed inventory");
   await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: requestId, items: [row]}));
   assert.match(host.textContent || "", /Unknown/);
   const memoryMetric = () => {
@@ -82,6 +118,7 @@ export async function run() {
   await act(async () => ingestKernelInventory({type: "kernel:inventory:result", request_id: refreshId, items: [{...row, generation: 2, busy: true}]}));
   assert.match(host.textContent || "", /Stop the active run/, "authoritative refresh must preserve a failed close explanation");
   assert.ok(button("Release session").disabled, "active runs cannot be released");
+  assert.equal(host.querySelector(".python-kernel__now .deck-status")?.textContent, "Idle", "a chat between cells has an idle kernel even with a run admitted");
   await act(async () => {
     setKernelInventoryConnection("offline");
     ingestKernelInventory({type: "kernel:inventory:result", request_id: refreshId, items: []});
@@ -150,5 +187,5 @@ export async function run() {
   assert.equal(getAppState().view, "settings", "the mounted Deck receives navigation");
   await act(async () => root.unmount()); host.remove();
   assert.equal(ipc.listenerCount("deck:navigate"), 0);
-  console.log("Session experience: authoritative readiness, no auto-send, advanced mutation, correlated inventory, generation-fenced release, kernel history across reconnects and catch-up, and partial memory totals passed");
+  console.log("Session experience: authoritative readiness, no auto-send, per-chat prompt cache and kernel status, correlated inventory, generation-fenced release, kernel history across reconnects and catch-up, and partial memory totals passed");
 }

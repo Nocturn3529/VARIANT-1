@@ -40,14 +40,17 @@ module.exports = async function testNativePopouts({client, browser, waitFor, web
     }
   }
   try {
-    // The Python kernels live in Overview › Python; the Overview pops out,
-    // pins, leaves the Deck bounds and docks back with its selected tab.
+    await client.evaluate(`document.querySelector('.footer-cache').click(); true`);
+    await waitFor(client, `document.querySelector('.session-runtime')?.getAttribute('data-placement') === 'top'`, 'footer runtime opens above its trigger');
+    assert.ok(await client.evaluate(`document.querySelector('.session-runtime').innerText.includes('Python kernel')`));
+    await client.evaluate(`document.querySelector('.session-runtime__manage').click(); true`);
+    await waitFor(client, `document.querySelector('dialog[open] .python-kernels__header .kernel-glyph')`, 'kernel inventory');
+    await click(client, 'Close kernel manager');
     await click(client, 'Overview');
-    await waitFor(client, `document.querySelector('.python-kernels__header .kernel-glyph')`, 'kernel glyph in Overview › Python');
+    await waitFor(client, `document.querySelector('.overview-page[data-tab="inference"]')`, 'inference is the initial Overview page');
     await click(client, 'Pop out overview');
     const overview = await childFor('utility:overview');
-    await waitFor(overview, `document.querySelector('.python-kernels__header .kernel-glyph')`, 'kernel glyph in the detached Overview');
-    assert.ok(await overview.evaluate(`document.body.innerText.includes('Python kernel')`));
+    await waitFor(overview, `document.querySelector('.overview-page[data-tab="inference"] #overview-refresh')`, 'inference controls in the detached Overview');
     assert.equal(await client.evaluate(`document.querySelectorAll('.overview-scroll').length`), 0, 'Overview is moved, not duplicated');
     assert.equal(await overview.evaluate(`typeof window.variant1Deck`), 'undefined', 'child does not receive the privileged Deck bridge');
     assert.equal(await overview.evaluate(`document.querySelectorAll('script').length`), 0, 'child cannot bootstrap another backend socket');

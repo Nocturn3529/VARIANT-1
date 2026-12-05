@@ -85,7 +85,7 @@ import {
   useWorkbenchState,
   type WorkbenchState,
 } from "./workbenchStore";
-import {allPaneIds,findGroupOfPane, type DropPosition, type GroupNode, type LayoutNode, type SplitNode} from "./layoutModel";
+import {allPaneIds,findGroupOfPane, isChatPane, paneDropPosition, type DropPosition, type GroupNode, type LayoutNode, type SplitNode} from "./layoutModel";
 
 const FilesPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.FilesPanel})));
 const ReviewPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.ReviewPanel})));
@@ -294,13 +294,20 @@ function GroupView({
     return () => window.removeEventListener("resize", resize);
   }, [isFloating, floating]);
   if (!descriptor || !active) return null;
-  const showTabs = node.minimized || node.tabStrip === "always"
-    || (node.tabStrip !== "never" && (visible.length > 1 || !descriptor.tabless));
+  const chatTile = isChatPane(active);
+  const showTabs = active !== PANE.history && !chatTile && (node.minimized || node.tabStrip === "always"
+    || (node.tabStrip !== "never" && (visible.length > 1 || !descriptor.tabless)));
+
+  function startDrag(event: ReactDragEvent, paneId: string) {
+    setDragging(paneId);
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("application/x-variant1-pane", paneId);
+  }
 
   function drop(event: ReactDragEvent<HTMLDivElement>): void {
     event.preventDefault();
     const paneId = dragging || event.dataTransfer.getData("application/x-variant1-pane");
-    if (paneId && paneId !== active) moveWorkbenchPane(paneId, node.id, dropPosition || "center");
+    if (paneId && paneId !== active) moveWorkbenchPane(paneId, node.id, locateDrop(event));
     setDropPosition("");
     setDragging("");
   }
@@ -319,7 +326,7 @@ function GroupView({
   return <section
     ref={surface}
     popover={isFloating ? "manual" : undefined}
-    aria-label={isFloating ? `Detached ${descriptor.label} panel` : undefined}
+    aria-label={isFloating ? `Detached ${descriptor.label} panel` : chatTile && !descriptor.tabless ? `${descriptor.label} chat tile` : undefined}
     style={background ? {position:"fixed",left:-12000,top:0,width:900,height:700,visibility:"hidden",pointerEvents:"none"} : isFloating ? floating : undefined}
     aria-hidden={background || undefined}
     className={`workbench-group${isFloating ? " is-floating" : ""}${node.minimized ? ` is-minimized is-minimized--${parentAxis}` : ""}${dragging ? " is-dragging" : ""}`}
@@ -328,7 +335,12 @@ function GroupView({
     onPointerDown={() => noteActiveGroup(node.id)}
     onPointerEnter={() => noteHoveredGroup(node.id)}
     onPointerLeave={() => noteHoveredGroup("")}
-    onDragOver={event => { if (dragging || event.dataTransfer.types.includes("application/x-variant1-pane")) { event.preventDefault(); setDropPosition(locateDrop(event)); } }}
+    onDragOver={event => {
+      if (!dragging || dragging === active) return;
+      const position = paneDropPosition(dragging, node, locateDrop(event));
+      if (position) event.preventDefault();
+      setDropPosition(position || "");
+    }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropPosition(""); }}
     onDrop={drop}
   >
@@ -350,6 +362,14 @@ function GroupView({
       <button type="button" aria-label={`Dock ${descriptor.label} panel`} onClick={() => dockWorkbenchGroup(node.id)}>Dock</button>
       <button type="button" aria-label={`Hide ${descriptor.label} panel`} onClick={() => { node.panes.forEach(id => hidePane(id)); dockWorkbenchGroup(node.id); }}><Icon name="close"/></button>
     </header> : null}
+    {chatTile && !descriptor.tabless ? <header className="workbench-chat-heading" data-chat-tile={active}
+      draggable={!native} onDragStart={event => startDrag(event, active)} onDragEnd={() => setDragging("")}>
+      <Icon name="grip"/><strong title={descriptor.label}>{descriptor.label}</strong>
+      {active !== PANE.workspace && <>
+        {window.variant1Deck?.openChatWindow && <button type="button" aria-label={`Open ${descriptor.label} in a new window`} onClick={() => detachWorkbenchPane(active)}><Icon name="popout"/></button>}
+        <button type="button" aria-label={`Close ${descriptor.label} tile`} onClick={() => closePane(active)}><Icon name="close"/></button>
+      </>}
+    </header> : null}
     {showTabs ? <header className="workbench-tabs" role="tablist" aria-label="Pane tabs">
       <div className="workbench-tabs__scroll">
         {visible.map((paneId, index) => {
@@ -359,17 +379,14 @@ function GroupView({
             className={`workbench-tab${selected ? " is-active" : ""}`}
             data-pane-tab={paneId}
             draggable={!native}
-            onDragStart={event => {
-              setDragging(paneId);
-              event.dataTransfer.effectAllowed = "move";
-              event.dataTransfer.setData("application/x-variant1-pane", paneId);
-            }}
+            onDragStart={event => startDrag(event, paneId)}
             onDragEnd={() => setDragging("")}
             onDragOver={event => event.preventDefault()}
             onDrop={event => {
               event.stopPropagation();
               const moved = dragging || event.dataTransfer.getData("application/x-variant1-pane");
               if (moved) reorderWorkbenchPane(node.id, moved, paneId);
+              setDropPosition("");
               setDragging("");
             }}
             onAuxClick={event => { if (event.button === 1 && item.close !== "never") closePane(paneId); }}
@@ -568,10 +585,15 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key));
   }, [preview.tabs, state.editMode, app.view, nativeWindows]);
 
+  const tiledViews = useMemo(() => {
+    const panes = new Set(allPaneIds(state.layout));
+    return chatViews.filter(view => panes.has(chatViewId(view.id)));
+  }, [state.layout, chatViews]);
+  const showChatHeadings = tiledViews.some(view => !state.hidden[chatViewId(view.id)]);
   const descriptors = useMemo(() => {
     const rows = new Map<string, PaneDescriptor>();
     rows.set(PANE.history, {id: PANE.history, label: "Agent sessions", icon: "history", close: "hide", tabless: true, render: () => <div className="history-panel"><HistoryRail/></div>});
-    rows.set(PANE.workspace, {id: PANE.workspace, label: sessions.items.find(s=>s.id===chatId)?.title || "Chat", icon: "kernel", close: "never", tabless: !chatViews.length, keepAlive: true, render: () => <main className="chat-workspace"><ChatDestination/></main>});
+    rows.set(PANE.workspace, {id: PANE.workspace, label: sessions.items.find(s=>s.id===chatId)?.title || "Chat", icon: "kernel", close: "never", tabless: !showChatHeadings, keepAlive: true, render: () => <main className="chat-workspace"><ChatDestination/></main>});
     for(const view of chatViews) {
       const title=sessions.items.find(s=>s.id===view.id)?.title || view.title;
       rows.set(chatViewId(view.id),{id:chatViewId(view.id),label:title,icon:"history",close:"close",keepAlive:true,render:()=> <ChatViewPane chatId={view.id} title={title}/>});
@@ -599,7 +621,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       });
     }
     return rows;
-  }, [api, preview.tabs, preview.pages, sessions.items, projects,chatViews,chatId]);
+  }, [api, preview.tabs, preview.pages, sessions.items, projects,chatViews,chatId,showChatHeadings]);
 
   const hidden: Record<string, boolean> = {...state.hidden, [PANE.workspace]: false};
   if (state.historyDrawer && state.overlayPaneId === PANE.history) hidden[PANE.history] = false;
@@ -690,7 +712,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         {groupView({...overlayGroup, panes: overlayGroup.panes.filter(id => paneUsesDrawer(id, state) && !hidden[id]), active: overlayId, minimized: false, tabStrip: "always"}, "column", hidden)}
       </section>
     </> : null}
-    <PersistentChatViews views={chatViews.filter(view=>allPaneIds(state.layout).includes(chatViewId(view.id)))} dragging={!!dragging}/>
+    <PersistentChatViews views={tiledViews} dragging={!!dragging}/>
     {state.editMode ? <LazySurface label="Layout editor"><LayoutPresetEditor presetId={presetId} setPresetId={setPresetId}/></LazySurface> : null}
     {menu ? <PaneMenu menu={menu} close={() => setMenu(null)}/> : null}
   </div>;
