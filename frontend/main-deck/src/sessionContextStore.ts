@@ -54,6 +54,7 @@ export type SessionContextState = Readonly<{
   availableTokens: number | null;
   outputReserveTokens: number;
   cachedInputTokens: number;
+  cachedInputTokensReported: boolean;
   percentUsed: number;
   categories: SessionContextCategory[];
   modelOptionsStatus: "idle" | "loading" | "ready" | "error";
@@ -118,6 +119,7 @@ function emptyState(sessionId: string): SessionContextState {
     availableTokens: null,
     outputReserveTokens: 0,
     cachedInputTokens: 0,
+    cachedInputTokensReported: false,
     percentUsed: 0,
     categories: CATEGORY_ORDER.map(([id, label]) => ({
       id, label, tokens: 0, percent: 0,
@@ -173,6 +175,8 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
     availableTokens: optionalNumber(message.available_tokens),
     outputReserveTokens: Math.round(number(message.output_reserve_tokens)),
     cachedInputTokens: Math.round(number(message.cached_input_tokens)),
+    cachedInputTokensReported: typeof message.cached_input_tokens_reported === "boolean"
+      ? message.cached_input_tokens_reported : number(message.cached_input_tokens) > 0,
     percentUsed: Math.min(100, number(message.percent_used)),
     categories: CATEGORY_ORDER.map(([id, label]) => byId.get(id) || {
       id, label, tokens: 0, percent: 0,
@@ -307,6 +311,7 @@ function settingRoute(value:unknown,previous:SessionContextState):Partial<Sessio
   const sameRoute=route===previous.route && provider===previous.provider && model===previous.model;
   return {route,provider,model,
     modelConfigured:sameRoute ? previous.modelConfigured : null,
+    ...(!sameRoute && {cachedInputTokens:0, cachedInputTokensReported:false}),
     reasoningEffort:typeof row.reasoning_effort==="string" ? row.reasoning_effort : sameRoute ? previous.reasoningEffort : "",
     reasoningEnabled:typeof row.reasoning_enabled==="boolean" ? row.reasoning_enabled : undefined};
 }

@@ -128,8 +128,9 @@ function resolveTrayIcon({ appRoot, nativeImage = defaultNativeImage(), size = 1
  * at runtime hides it from macOS 26 Clear/Tinted Liquid Glass styling.
  * @param {{platform?: string, isPackaged: boolean}} opts
  */
-function shouldOverrideDockIcon({ platform = process.platform, isPackaged }) {
-  return platform === 'darwin' && !isPackaged;
+function shouldOverrideDockIcon({ platform = process.platform, isPackaged, executable = process.execPath }) {
+  const bundle = path.resolve(path.dirname(executable), '../..');
+  return platform === 'darwin' && !isPackaged && path.basename(bundle) === 'Electron.app';
 }
 
 /**
@@ -139,13 +140,10 @@ function shouldOverrideDockIcon({ platform = process.platform, isPackaged }) {
 function applyDockIcon({ app, appRoot, platform = process.platform, nativeImage = defaultNativeImage(), log }) {
   if (!app || !shouldOverrideDockIcon({ platform, isPackaged: !!app.isPackaged })) return false;
   if (!app.dock || typeof app.dock.setIcon !== 'function') return false;
-  const found = resolveIcon([
-    path.join(appRoot, 'assets', 'branding', 'icon_1024.png'),
-    path.join(appRoot, 'assets', 'tray', 'icon_1024.png'),
-  ], nativeImage);
-  if (!found) return false;
+  const icon = loadIconImage(path.join(appRoot, 'assets', 'branding', 'icon-mac.png'), nativeImage);
+  if (!icon) return false;
   try {
-    app.dock.setIcon(found.image);
+    app.dock.setIcon(icon);
     return true;
   } catch (error) {
     if (typeof log === 'function') log(`[icon] dock icon skipped: ${String((error && error.message) || error)}`);

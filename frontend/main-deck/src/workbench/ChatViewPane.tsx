@@ -1,9 +1,11 @@
 import {useEffect,useRef,useState} from "react";
 import {createPortal} from "react-dom";
 import {createExternalStore} from "../state/createModuleStore";
-import {closePane} from "./workbenchStore";
+import {closePane, getWorkbenchState, noteActiveGroup} from "./workbenchStore";
+import {findGroupOfPane} from "./layoutModel";
 import {primaryShortcut} from "../ui/keyboardShortcuts";
 import {openPalette} from "../state/paletteStore";
+import {getAppState, navigateTo} from "../state/appStore";
 
 const slots=new Map<string,HTMLElement>();
 const revision=createExternalStore(0);
@@ -37,6 +39,13 @@ export function PersistentChatViews({views,dragging}:{views:readonly {id:string;
     src={`variant1://app/frontend/main-deck/index.html?detached_chat=${encodeURIComponent(view.id)}&docked=1`}
     onLoad={event=>{
       try {const child=event.currentTarget.contentWindow;if(!child||child.location.origin!==location.origin)return;
+        const focusChat = () => {
+          if (getAppState().runtimeOpen) navigateTo("chat");
+          const group = findGroupOfPane(getWorkbenchState().layout, `chatview:${view.id}`);
+          if (group) noteActiveGroup(group.id);
+        };
+        child.addEventListener("focus", focusChat);
+        child.document.addEventListener("pointerdown", focusChat, true);
         child.document.addEventListener("keydown",e=>{if(primaryShortcut(e)&&!e.shiftKey&&["k","w"].includes(e.key.toLowerCase())){e.preventDefault();e.stopPropagation();if(e.key.toLowerCase()==="w")closePane(`chatview:${view.id}`);else openPalette();}},true);
       }catch{ }
     }} allow="microphone"/>)}</>,document.body);

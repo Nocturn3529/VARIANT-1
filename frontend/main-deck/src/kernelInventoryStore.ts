@@ -17,13 +17,13 @@ export type ChildrenCapacity = Readonly<{mode: string; maxActive: number; maxAdm
 export type KernelHistoryItem = Readonly<{sequence: number; executionId: string; status: string; startedAt: number | null; completedAt: number | null; durationMs: number | null; errorCode: string; label: string}>;
 type HistoryState = Readonly<{requestId: string; items: readonly KernelHistoryItem[]; error: string}>;
 export type KernelActionKind = "interrupt" | "restart";
-type InventoryState = {connected: boolean; items: readonly KernelInventoryRow[];
+type InventoryState = {connected: boolean; observed: boolean; items: readonly KernelInventoryRow[];
   requestId: string; closing: Readonly<Record<string, string>>; error: string;
   capacity: ChildrenCapacity | null;
   history: Readonly<Record<string, HistoryState>>;
   actions: Readonly<Record<string, Readonly<{kind: KernelActionKind; requestId: string}>>>};
 const store = createModuleStore<InventoryState>({initialState: {
-  connected: false, items: [], requestId: "", closing: {}, error: "", capacity: null, history: {}, actions: {}}});
+  connected: false, observed: false, items: [], requestId: "", closing: {}, error: "", capacity: null, history: {}, actions: {}}});
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 const cpuSamples = new Map<string, {seconds: number; at: number}>();
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -41,7 +41,7 @@ export function setKernelInventoryConnection(status: string) {
     staleHistory.clear();
     const history = Object.fromEntries(Object.entries(store.getState().history)
       .map(([chatId, entry]) => [chatId, entry.requestId ? {...entry, requestId: ""} : entry]));
-    store.setState({requestId: "", closing: {}, actions: {}, history});
+    store.setState({requestId: "", observed: false, closing: {}, actions: {}, history});
   }
   store.setConnected(connected);
 }
@@ -155,7 +155,7 @@ export function ingestKernelInventory(message: Record<string, unknown>): void {
     if (!requestId || state.requestId !== requestId || !state.connected) return;
     finish(requestId);
     if (!Array.isArray(message.items)) {store.setState({requestId: "", error: "Invalid kernel inventory reply"}); return;}
-    store.setState({items: message.items.flatMap(parseRow), requestId: "", capacity: parseCapacity(message.children_capacity)});
+    store.setState({items: message.items.flatMap(parseRow), observed: true, requestId: "", capacity: parseCapacity(message.children_capacity)});
   } else if (message.type === "kernel:release:result") {
     const chatId = String(message.chat_id || "");
     if (!requestId || state.closing[chatId] !== requestId || !state.connected) return;

@@ -30,7 +30,8 @@ function storeAt(search) {
   window.location.search = "";
   return route.exports.getAppState();
 }
-assert.equal(storeAt("?view=runtime").view, "overview", "a legacy runtime link opens Overview › Python, not the removed runtime page");
+const runtimeLink = storeAt("?view=runtime");
+assert.deepEqual([runtimeLink.view, runtimeLink.runtimeOpen], ["chat", true], "a runtime link opens the footer for the current chat");
 const memoryLink = storeAt("?view=memory");
 assert.deepEqual([memoryLink.view, memoryLink.settingsCategory], ["settings", "session-context"]);
 assert.equal(storeAt("?view=nonsense").view, "chat");

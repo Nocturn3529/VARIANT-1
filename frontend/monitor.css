@@ -28,6 +28,8 @@ svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width:
 .mon { height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--mon-line); }
 
 .mon-chrome { display: flex; flex: 0 0 34px; align-items: center; gap: 8px; padding-left: 12px; user-select: none; -webkit-app-region: drag; }
+:root[data-native-controls] .mon-chrome { padding-left: 82px; }
+:root[data-native-controls] .mon-chrome__button.is-icon { display: none; }
 .mon-chrome__title { font-size: 12px; font-weight: 600; }
 .mon-chrome__sub { min-width: 0; overflow: hidden; color: var(--mon-faint); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .mon-chrome__spacer { flex: 1; }

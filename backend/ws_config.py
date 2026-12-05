@@ -9,6 +9,7 @@ import os
 import uuid
 
 import background_tasks
+from model_providers import RETIRED_GOOGLE_OAUTH_PROVIDERS
 from ws_session_settings import mark_settings_applied, session_settings_command
 from observability import doctor
 from model_runtime import hardware
@@ -1083,7 +1084,7 @@ def register(on):
     async def _cloud_oauth_disconnect(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "").strip()[:128]
-        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go"}:
+        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go", *RETIRED_GOOGLE_OAUTH_PROVIDERS}:
             await websocket.send_json({
                 "type": "cloud:oauth:error",
                 "provider": provider,

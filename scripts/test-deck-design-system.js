@@ -185,8 +185,8 @@ assert.match(overviewDestination, /<LocalInferenceWidget[\s\S]*onRefresh=\{\(\) 
   'Overview refresh must be delegated to the first telemetry instrument');
 assert.match(localInference, /local-inference-header[\s\S]*id="overview-refresh"[\s\S]*local-inference-runtime/,
   'Overview refresh must remain between the first instrument title and runtime readout');
-assert.match(overviewDestination, /TABS[^\n]*"python"[\s\S]*<PythonKernelsTab\/>/,
-  'Python kernels are the Overview\'s first tab');
+assert.doesNotMatch(overviewDestination, /"python"|KernelManager/, 'kernel status belongs to the session footer');
+assert.match(overviewDestination, /TABS[^\n]*\["inference", "system", "cloud", "models"\]/);
 assert.doesNotMatch(overviewDestination, /"requests"/, 'the Overview has no Requests tab');
 
 const settingsApp = read(path.join('frontend', 'main-deck', 'src', 'DeckApp.tsx'));
@@ -231,7 +231,7 @@ assert.doesNotMatch(chat + chatMessages, /chat-jump-latest|>\s*Latest\s*</,
   'Chat must not restore the retired floating Latest bubble');
 assert.doesNotMatch(deckApp + shellCss + designSystem, /titlebar__center|window-title/,
   'the titlebar must not restore global route or conversation text');
-assert.match(deckApp, /<header className="titlebar">[\s\S]*titlebar__drag[\s\S]*<WindowControls/,
+assert.match(deckApp, /<header className="titlebar"[^>]*>[\s\S]*titlebar__drag[\s\S]*<WindowControls/,
   'the text-free titlebar must retain its drag surface and window controls');
 assert.match(read(path.join('frontend', 'main-deck', 'src', 'chat', 'ChatMessageList.tsx')), /runtime-chat-empty[\s\S]*chat-brand[\s\S]*<BrandMark/,
   'the brand mark lives at the center of an empty chat');

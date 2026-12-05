@@ -6,6 +6,9 @@ const { app, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
+const windowFrame = process.platform === 'darwin'
+  ? {titleBarStyle: 'hidden', trafficLightPosition: {x: 12, y: 10}}
+  : {frame: false};
 
 /** Bounded wait before a hidden window is revealed even without first paint. */
 const WINDOW_REVEAL_FALLBACK_MS = 4000;
@@ -148,7 +151,7 @@ function createAppWindows(deps) {
       minHeight: 520,
       title: 'VARIANT-1',
       backgroundColor: '#090a0a',
-      frame: false,
+      ...windowFrame,
       autoHideMenuBar: true,
       show: false,
       ...windowIconOption(),
@@ -203,7 +206,7 @@ function createAppWindows(deps) {
       minHeight: 280,
       title: 'VARIANT-1 — Logs',
       backgroundColor: '#090a0a',
-      frame: false,
+      ...windowFrame,
       transparent: false,
       alwaysOnTop: true,
       minimizable: true,
@@ -260,4 +263,4 @@ function installMacCloseMenu(getDeckWindow) {
   ]));
 }
 
-module.exports = { installMacCloseMenu, createAppWindows, DECK_VIEWS, wireWindowReveal, WINDOW_REVEAL_FALLBACK_MS };
+module.exports = { windowFrame, installMacCloseMenu, createAppWindows, DECK_VIEWS, wireWindowReveal, WINDOW_REVEAL_FALLBACK_MS };

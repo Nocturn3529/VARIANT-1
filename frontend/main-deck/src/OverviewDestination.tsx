@@ -4,10 +4,9 @@ import {LivePerformanceWidget} from "./overview/LivePerformanceWidget";
 import {ApiCostLimitsWidget} from "./overview/ApiCostLimitsWidget";
 import {ModelUsageWidget} from "./overview/ModelUsageWidget";
 import {requestTelemetry, useOverviewTelemetry} from "./overviewStore";
-import {PythonKernelsTab} from "./overview/PythonKernelsTab";
 import {selectOverviewTab, useOverviewTab, type OverviewTab} from "./overview/overviewTabStore";
 
-const TABS: ReadonlyArray<OverviewTab> = ["python", "inference", "system", "cloud", "models"];
+const TABS: ReadonlyArray<OverviewTab> = ["inference", "system", "cloud", "models"];
 
 export function OverviewDestination() {
   const telemetry = useOverviewTelemetry();
@@ -21,7 +20,6 @@ export function OverviewDestination() {
     </nav>
     <div className="overview-page deck-destination-page" key={tab} data-tab={tab}>
       <div className="overview-widget-stack">
-        {tab === "python" ? <PythonKernelsTab/> : null}
         {tab === "inference" ? <LocalInferenceWidget telemetry={telemetry.inference} onRefresh={() => requestTelemetry({notify: true})}/> : null}
         {tab === "system" ? <LivePerformanceWidget telemetry={telemetry.hardware}/> : null}
         {tab === "cloud" ? <ApiCostLimitsWidget telemetry={telemetry.cloudUsage}/> : null}

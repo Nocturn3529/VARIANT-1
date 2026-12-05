@@ -110,7 +110,43 @@ export function normalize(node: LayoutNode, seen = new Set<string>()): LayoutNod
   return {...node, children, weights};
 }
 
-function mapGroups(node: LayoutNode, mapper: (value: GroupNode) => GroupNode): LayoutNode {
+export function isChatPane(id: string): boolean {
+  return id === "workspace" || id.startsWith("chatview:");
+}
+
+export function paneDropPosition(pane: string, target: GroupNode, position: DropPosition): DropPosition | null {
+  if (pane === "history" || target.panes.includes("history")) return null;
+  if (position === "center" && (isChatPane(pane) || target.panes.some(isChatPane))) return "right";
+  return position;
+}
+
+export function restoreWorkbenchLayout(root: LayoutNode): LayoutNode {
+  const previous = findGroupOfPane(root, "history");
+  const rail = group(["history"], {id: previous?.panes.length === 1 ? previous.id : undefined});
+  function tiles(node: LayoutNode): LayoutNode {
+    if (node.type === "split") return {...node, children: node.children.map(tiles)};
+    if (!node.panes.some(isChatPane)) return node;
+    const tools = node.panes.filter(pane => !isChatPane(pane));
+    const owner = tools.length && !tools.includes(node.active) ? tools[0] : node.active;
+    const children = node.panes.flatMap(pane => {
+      if (isChatPane(pane)) return [group([pane], {id: pane === owner ? node.id : undefined})];
+      return pane === tools[0] ? [group(tools, {...node, active: owner})] : [];
+    });
+    return children.length === 1 ? children[0] : split("row", children);
+  }
+  if (root.type === "split" && root.orientation === "row" && root.children[0] === previous && previous.panes.length === 1) {
+    return {...root, children: [rail, ...root.children.slice(1).map(tiles)]};
+  }
+  const body = removePane(root, "history");
+  if (!body) return rail;
+  const content = tiles(body);
+  if (content.type === "split" && content.orientation === "row") {
+    return {...content, children: [rail, ...content.children], weights: [1, ...content.weights]};
+  }
+  return split("row", [rail, content], [1, 4]);
+}
+
+export function mapGroups(node: LayoutNode, mapper: (value: GroupNode) => GroupNode): LayoutNode {
   if (node.type === "group") return mapper(node);
   return {...node, children: node.children.map(child => mapGroups(child, mapper))};
 }
@@ -122,13 +158,13 @@ export function setActivePane(root: LayoutNode, groupId: string, paneId: string)
 }
 
 export function setGroupMinimized(root: LayoutNode, groupId: string, minimized: boolean): LayoutNode {
-  return mapGroups(root, current => current.id === groupId
+  return mapGroups(root, current => current.id === groupId && !current.panes.some(id => id === "history" || isChatPane(id))
     ? {...current, minimized}
     : current);
 }
 
 export function setGroupTabStrip(root: LayoutNode, groupId: string, mode?: TabStripMode): LayoutNode {
-  return mapGroups(root, current => current.id === groupId
+  return mapGroups(root, current => current.id === groupId && !current.panes.some(id => id === "history" || isChatPane(id))
     ? {...current, tabStrip: mode}
     : current);
 }
@@ -159,14 +195,16 @@ export function insertAtGroup(
   edgeWeights: readonly [number, number] = [1, 1],
 ): LayoutNode | null {
   const existing = findGroupOfPane(root, paneId);
-  if (existing && existing.id !== targetGroupId) return root;
+  const target = findGroup(root, targetGroupId);
+  if (!target || existing && existing.id !== targetGroupId) return root;
+  if (existing) return activate ? setActivePane(root, existing.id, paneId) : root;
+  const allowed = paneDropPosition(paneId, target, position);
+  if (!allowed) return root;
+  position = allowed;
   const walk = (node: LayoutNode): LayoutNode => {
     if (node.type === "group") {
       if (node.id !== targetGroupId) return node;
       if (position === "center") {
-        if (node.panes.includes(paneId)) {
-          return activate ? {...node, active: paneId, minimized: false} : node;
-        }
         const index = before ? node.panes.indexOf(before) : -1;
         const panes = index >= 0
           ? [...node.panes.slice(0, index), paneId, ...node.panes.slice(index)]
@@ -200,10 +238,12 @@ export function movePane(
   target: {groupId: string; position: DropPosition; before?: string | null},
 ): LayoutNode {
   const origin = findGroupOfPane(root, paneId);
-  if (origin?.id === target.groupId && origin.panes.length === 1 && target.position !== "center") return root;
+  const destination = findGroup(root, target.groupId);
+  const allowed = destination && paneDropPosition(paneId, destination, target.position);
+  if (!allowed || origin?.id === target.groupId && origin.panes.length === 1) return root;
   const without = removePane(root, paneId);
   if (!without || !findGroup(without, target.groupId)) return root;
-  const inserted = insertAtGroup(without, target.groupId, paneId, target.position, target.before) || root;
+  const inserted = insertAtGroup(without, target.groupId, paneId, allowed, target.before) || root;
   return shape(inserted) === shape(root) ? root : inserted;
 }
 

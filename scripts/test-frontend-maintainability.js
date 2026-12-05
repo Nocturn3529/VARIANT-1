@@ -9,7 +9,7 @@ Object.defineProperty(global, 'navigator', {value: dom.window.navigator, configu
 global.getComputedStyle = dom.window.getComputedStyle;
 global.requestAnimationFrame = callback => setTimeout(callback, 0);
 global.cancelAnimationFrame = clearTimeout;
-global.ResizeObserver = class {observe() {} disconnect() {}};
+dom.window.ResizeObserver = global.ResizeObserver = class {observe() {} disconnect() {}};
 global.IS_REACT_ACT_ENVIRONMENT = true;
 dom.window.focus = () => {};
 dom.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };

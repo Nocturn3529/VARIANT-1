@@ -40,6 +40,7 @@ export function NativeSurface({id, title, ownerChatId = "", children, onClosed,o
   callback.current = onClosed;
   const beforeClose=useRef(onBeforeClose);beforeClose.current=onBeforeClose;
   const [pinned, setPinned] = useState(false);
+  const nativeControls = window.variant1Deck?.nativeWindowControls;
   const [mount] = useState(() => {
     const element = document.createElement("div");
     element.className = "native-surface-mount";
@@ -77,13 +78,15 @@ export function NativeSurface({id, title, ownerChatId = "", children, onClosed,o
     <div ref={dock} className="native-surface-slot"/>
     {createPortal(<SurfaceDocumentContext.Provider value={targetDocument}>
       <div className={`native-surface${native ? " is-native" : ""}`}>
-        {native ? <header className="native-window-chrome" onDoubleClick={event => { if (!(event.target as HTMLElement).closest("button")) void control("maximize"); }}>
+        {native ? <header className="native-window-chrome" data-native-controls={nativeControls || undefined} onDoubleClick={event => { if (!(event.target as HTMLElement).closest("button")) void control("maximize"); }}>
           <NativeIdentity id={id} title={title} chatId={ownerChatId}/>
           <button type="button" aria-label={`Dock ${title} panel`} title="Return to VARIANT-1" onClick={() => closeNativeWindow(id, true)}>Dock</button>
           <button type="button" aria-label="Keep window on top" aria-pressed={pinned} title="Keep on top" onClick={() => void control("pin")}>Pin</button>
-          <button type="button" aria-label="Minimize panel window" onClick={() => void control("minimize")}><Icon name="minimize"/></button>
-          <button type="button" aria-label="Maximize or restore panel window" onClick={() => void control("maximize")}><Icon name="maximize"/></button>
-          <button type="button" aria-label={`Close ${title} window`} onClick={() => closeNativeWindow(id)}><Icon name="close"/></button>
+          {!nativeControls && <>
+            <button type="button" aria-label="Minimize panel window" onClick={() => void control("minimize")}><Icon name="minimize"/></button>
+            <button type="button" aria-label="Maximize or restore panel window" onClick={() => void control("maximize")}><Icon name="maximize"/></button>
+            <button type="button" aria-label={`Close ${title} window`} onClick={() => closeNativeWindow(id)}><Icon name="close"/></button>
+          </>}
         </header> : null}
         <div className="native-surface-content">{children}</div>
         {native ? <ToastHost surface={id}/> : null}

@@ -227,6 +227,48 @@ function checkOpenCodeGo() {
   assert.equal(sent.length, beforeCancel + 1, "a delivered cancellation is not sent again");
 }
 
-checkOpenCodeGo();
-React.act(() => {api.setPlatformConnection("offline"); mount.unmount();}); dom.window.close();
-console.log("Provider OAuth UI passed for OpenCode Console sign-in and API keys, device-code cancellation, retries, provider errors, disconnection and credential pools.");
+function checkGoogleAccounts() {
+  const providers = [
+    {name: "gemini", display_name: "Google Gemini", auth_methods: ["api_key"]},
+    {name: "anthropic", display_name: "Anthropic", auth_methods: ["api_key"]},
+    {name: "gemini-oauth", display_name: "Gemini API (Google Cloud)", auth_methods: ["oauth"]},
+    {name: "google-antigravity", display_name: "Retired Google connection", auth_methods: ["oauth"]},
+  ];
+  const configure = accounts => React.act(() => api.ingest({type: "config", providers, oauth_by_provider: accounts}));
+  React.act(() => {
+    api.dismissOAuthFlow();
+    mount.render(React.createElement(api.ProviderAccounts));
+  });
+  configure({});
+  assert.doesNotMatch(document.querySelector(".provider-account-list").textContent, /Gemini|Retired Google connection|Claude/);
+  assert.equal(findButton("Remove saved Gemini project connection"), undefined);
+  configure({"google-antigravity": {stored: true}, "gemini-oauth": {stored: true}});
+  const guidance = document.querySelector(".provider-account-guidance");
+  assert.match(guidance.textContent, /Max, Ultra and Team/);
+  assert.match(guidance.textContent, /Google AI Pro and Ultra/);
+  dom.window.confirm = () => false;
+  const before = sent.length;
+  React.act(() => findButton("Remove saved Gemini project connection").click());
+  assert.equal(sent.length, before);
+  dom.window.confirm = () => true;
+  for (const [provider, label] of [["google-antigravity", "Antigravity"], ["gemini-oauth", "Gemini project"]]) {
+    const button = () => findButton(`Remove saved ${label} connection`);
+    React.act(() => button().click());
+    assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider});
+    React.act(() => api.ingest({type: "cloud:oauth:disconnected", provider, status: {stored: false, connected: false}}));
+    assert.ok(!button());
+  }
+  React.act(() => mount.render(React.createElement(api.ProviderKeys)));
+  assert.ok(document.querySelector('[aria-label="Anthropic API key"]'));
+  assert.ok(document.querySelector('[aria-label="Google Gemini API key"]'));
+  assert.equal(document.querySelector(".provider-account-guidance"), null);
+}
+
+try {
+  checkOpenCodeGo();
+  checkGoogleAccounts();
+  console.log("Provider sign-in, retired Google accounts, API keys, cancellation, retries and credential pools passed.");
+} finally {
+  React.act(() => {api.setPlatformConnection("offline"); mount.unmount();});
+  dom.window.close();
+}

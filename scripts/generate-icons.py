@@ -542,8 +542,11 @@ def generate_all(out_dir: Path = BRANDING_DIR, flavor: str = "release") -> list[
 
     # 2. macOS HIG padded 824/1024 ICNS.
     icns_path = out_dir / "icon.icns"
-    save_icns(build_mac_hig_icon(src, flavor=flavor), icns_path)
-    written.append(icns_path)
+    mac_icon = build_mac_hig_icon(src, flavor=flavor)
+    save_icns(mac_icon, icns_path)
+    dock_png = out_dir / "icon-mac.png"
+    save_quantized_png(mac_icon, dock_png)
+    written.extend([icns_path, dock_png])
 
     # 3. macOS 26 Liquid Glass .icon bundle.
     icon_bundle = out_dir / "VARIANT-1.icon"
@@ -604,6 +607,15 @@ def check_all(out_dir: Path = BRANDING_DIR) -> int:
             im = Image.open(p)
             if im.format != "ICNS" or im.size != (1024, 1024):
                 problems.append(f"{icns_name}: got {im.format} {im.size}, expected ICNS (1024, 1024)")
+
+    dock_png = out_dir / "icon-mac.png"
+    bundle_icon = out_dir / "icon.icns"
+    if not dock_png.is_file():
+        problems.append("icon-mac.png: missing")
+    elif bundle_icon.is_file():
+        with Image.open(dock_png) as png, Image.open(bundle_icon) as icns:
+            if png.size != icns.size or png.convert("RGBA").tobytes() != icns.convert("RGBA").tobytes():
+                problems.append("icon-mac.png: artwork differs from icon.icns")
 
     bundle = out_dir / "VARIANT-1.icon"
     manifest_file = bundle / "icon.json"

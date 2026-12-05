@@ -94,7 +94,9 @@ export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi)
     const rect=surface.getBoundingClientRect(),guestRect=browser.guest.getBoundingClientRect();
     const left=Math.max(0,rect.left),top=Math.max(0,rect.top),right=Math.min(win.innerWidth,rect.left+surface.clientWidth),bottom=Math.min(win.innerHeight,rect.top+surface.clientHeight);
     const style=win.getComputedStyle(host);
-    const visible=host.isConnected && !owner.hidden && style.visibility!=="hidden" && guestRect.width>0 && right>left && bottom>top && !owner.querySelector("dialog[open],.workbench-browser__menu,.popup-menu,.workbench-menu");
+    const popup = owner.querySelector(".session-runtime")?.getBoundingClientRect();
+    const covered = popup && popup.left < right && popup.right > left && popup.top < bottom && popup.bottom > top;
+    const visible=!covered && host.isConnected && !owner.hidden && style.visibility!=="hidden" && guestRect.width>0 && right>left && bottom>top && !owner.querySelector("dialog[open],.workbench-browser__menu,.popup-menu,.workbench-menu");
     const previous=browser.state.viewport as {width?:number;height?:number}|undefined;
     const fixed=browser.guest.dataset.viewportMode==="fixed" ? {width:parseFloat(host.style.width),height:parseFloat(host.style.height)} : null;
     const payload={tabId:id,attachmentId:attachment.id,windowId,url:String(browser.state.url || "about:blank"),bounds:{x:Math.round(left),y:Math.round(top),width:Math.max(0,Math.round(right-left)),height:Math.max(0,Math.round(bottom-top))},viewport:{width:Math.round(guestRect.width || fixed?.width || previous?.width || 800),height:Math.round(guestRect.height || fixed?.height || previous?.height || 480)},scroll:{x:Math.max(0,Math.round(left-guestRect.left)),y:Math.max(0,Math.round(top-guestRect.top))},visible};

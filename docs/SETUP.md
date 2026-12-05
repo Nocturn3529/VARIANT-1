@@ -65,11 +65,19 @@ Other supported local runtimes and custom endpoints have their own installation
 requirements. No model weights, CUDA redistributables, or native executables are
 committed to this repository.
 
+## Claude and Google accounts in native chat
+
+**Claude.** In Settings → Providers → API keys, add a Claude Console API key. Max, Ultra and Team subscribers with the developer-credit benefit can claim their monthly credits in Claude, link the Console organization and use a key from that organization. Anthropic currently lists Free, Pro and Enterprise as ineligible for this benefit. Ordinary Console usage follows the organization’s billing settings. Claude Code subscription sign-in belongs to that agent. Claude Platform OAuth is a separate organization-linked billing product. [Anthropic subscriber credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) · [Claude authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview)
+
+**Gemini.** Add a Google AI Studio key under **Settings → API keys → Google Gemini**, then choose a Gemini model in the chat. Eligible Google AI Pro and Ultra subscribers can apply developer credits to eligible Gemini API usage. [Google AI Studio](https://aistudio.google.com/) · [Developer credit benefits](https://developers.google.com/profile/help/benefits)
+
+If a chat used an older Google sign-in, select a model for that chat. You can remove the saved Gemini project connection under **Settings → Providers → Using a Claude or Google plan in VARIANT-1 chat**.
+
 ## Google subscription OAuth limitation
 
 This public source build does not bundle a third-party Google OAuth client
-identity. Google AI subscription login and token refresh require an authorized
-client configured through `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and
+identity. Google AI subscription (Antigravity) login and token refresh require an
+authorized client configured through `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and
 `VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET` before app startup.
 
 An arbitrary Google Cloud client is not guaranteed access to the subscription

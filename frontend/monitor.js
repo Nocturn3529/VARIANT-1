@@ -17,6 +17,7 @@
   const levelButtons = Array.from(document.querySelectorAll('.mon-levels button'));
   const counts = {error: 0, warn: 0, activity: 0};
   const api = window.variant1Monitor || {};
+  document.documentElement.toggleAttribute('data-native-controls', !!api.nativeWindowControls);
   const pinButton = document.getElementById('mon-pin');
   for (const [id, action] of [['mon-pin', 'pin'], ['mon-minimize', 'minimize'], ['mon-maximize', 'maximize']]) {
     document.getElementById(id)?.addEventListener('click', async () => {

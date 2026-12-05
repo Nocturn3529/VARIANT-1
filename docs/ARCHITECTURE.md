@@ -116,8 +116,9 @@ Resource status reports a disabled memory quota and its pressure ratio as `null`
 while retaining available usage measurements. A configured quota with an unknown
 usage measurement also has an unknown pressure ratio.
 
-Overview > Python lists every live kernel with its current cell, queued cells, CPU,
-and memory, inventories retained sessions, and distinguishes live
+The Cache footer opens the focused chat’s prompt cache and Python kernel status.
+Its Manage kernels dialog lists live kernels, queued cells, CPU, and memory,
+inventories retained sessions, and distinguishes live
 interpreter measurements from earlier worker snapshots. Tree RSS is a sum of
 owned processes and can count shared pages more than once. Releasing a session
 is explicit, generation-fenced, and refused while a run is admitted, including
@@ -628,10 +629,12 @@ must be removed when the child connection stops.
 
 Fresh workbenches keep empty side panes hidden until requested or a first project
 is selected. Saved layouts and explicit visibility changes take precedence.
+The Sessions sidebar stays on the left. Each chat opens in its own tile. Restoring an
+older layout separates stacked chats and preserves the selected tool tab.
 An empty chat shows only the product mark. Model readiness is still read
 for the chat's selected model route from backend projections.
-Mutation authoring is available under
-Session tools; disabling authoring preserves already activated overlays.
+The Mutation button in the window footer controls tool authoring for the focused chat.
+Activated overlays stay available when authoring is off.
 
 Production renderer builds strip fixture event ingress. The separate development
 entry and fixture payloads are excluded from packages. Runtime stop hooks dispose
@@ -640,7 +643,9 @@ running against an inactive connection.
 
 ### Installer composition
 
-Published prereleases provide unsigned Windows, Linux, and macOS packages.
+Windows and Linux preview packages are unsigned. On macOS, the development launcher
+and packager ad-hoc sign Electron and its nested code. The packaged app seals the
+frozen Python runtime and preserves CuaDriver's vendor signature.
 CI builds and checks packaged startup and installation/removal on those platforms.
 Release notes record the exact build source and qualification limits; a current
 source checkout can be newer than a published binary.

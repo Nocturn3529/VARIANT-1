@@ -90,7 +90,7 @@ class SupportMatrix:
         self.rules = tuple(rules)
 
     @classmethod
-    def from_config(cls, cfg: dict[str, Any] | None) -> "SupportMatrix":
+    def from_config(cls, cfg: dict[str, Any] | None, *, native_api_keys: Iterable[str] = ()) -> "SupportMatrix":
         block = dict(
             ((cfg or {}).get("action_surface") or (cfg or {}).get("astb") or {})
         )
@@ -127,6 +127,14 @@ class SupportMatrix:
                 if not any(rule.matches(ACTION_SURFACE, "hermes", model, "openai.chat_completions")
                            for rule in rules):
                     rules.append(SupportRule(ACTION_SURFACE, "hermes", model, adapter, "developer", evidence))
+        native_keys = frozenset(native_api_keys)
+        for provider, models, adapter in (
+            ("anthropic", "claude-*", "anthropic.messages"),
+            ("gemini", "gemini-*", "gemini.generate_content"),
+        ):
+            if provider in native_keys:
+                rules.append(SupportRule(ACTION_SURFACE, provider, models, adapter, "developer",
+                    "Native API-key adapter verified with a local Python tool-call fixture."))
         oauth = (((cfg or {}).get('cloud') or {}).get('oauth') or {})
         go = oauth.get("opencode-go") or {}
         if go.get("console_profile") and isinstance(go.get("console_models"), dict):

@@ -31,6 +31,7 @@ function desktopPermissionOnboarding() {
 
 contextBridge.exposeInMainWorld('variant1Deck', {
   supportsNativeWindows: true,
+  nativeWindowControls: process.platform === 'darwin',
   desktopPermissionOnboarding: desktopPermissionOnboarding(),
   workbenchBrowser: command => ipcRenderer.invoke('workbench:browser:view', command),
   onWorkbenchBrowserEvent: callback => {

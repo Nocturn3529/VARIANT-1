@@ -79,6 +79,8 @@ def test_bundled_registry_has_hermes_aligned_profiles_and_aliases():
     assert len(registry.list()) == 47
     assert registry.get('google-ai').name == 'google-antigravity'
     assert registry.get('google-antigravity').api_style == 'gemini'
+    assert all(registry.get(name) is None for name in ("gemini-oauth",))
+    assert registry.get("google").auth_style == "x-goog-api-key"
     assert registry.canonical_name("claude") == "anthropic"
     assert registry.canonical_name("grok") == "xai"
     assert registry.get("lm-studio").name == "lmstudio"
@@ -449,3 +451,69 @@ async def test_cloud_discards_failed_attempt_reasoning_before_fallback(monkeypat
 
     assert calls == ["openai", "anthropic"]
     assert reasoning == []
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,model,adapter", [
+    ("anthropic", "claude-sonnet-4-6", "anthropic.messages"),
+    ("gemini", "gemini-2.5-flash", "gemini.generate_content"),
+])
+async def test_api_key_enables_native_python_chat_without_subscription(provider, model, adapter, monkeypatch, tmp_path):
+    import httpx
+    from session_catalog.profiles import ACTION_SURFACE
+    from session_catalog.support import UnsupportedModelRoute
+    from tests.test_provider_parity_hunt import _router
+
+    secret = "synthetic-workspace-api-key"
+    router = _router(tmp_path)
+    route = {"mode": "cloud", "provider": provider, "model": model}
+    coordinate = {"profile": ACTION_SURFACE, "provider": provider, "model": model, "adapter": adapter}
+    for var in router.provider_profile(provider).env_vars:
+        monkeypatch.delenv(var, raising=False)
+    router.set_oauth_tokens(provider, access_token="synthetic-unrelated-grant", refresh_token="synthetic-unrelated-refresh")
+    assert not router.has_oauth(provider)
+    assert not await router.ensure_oauth_fresh(provider)
+    with pytest.raises(UnsupportedModelRoute):
+        router._support_matrix.validate(**coordinate)
+    credential = router.add_cloud_credential(provider, secret)
+    assert router._support_matrix.validate(**coordinate).status == "developer"
+    router.set_cloud_credential_enabled(provider, credential["id"], False)
+    info = next(p for p in router.list_provider_info() if p["name"] == provider)
+    assert not info["api_key_configured"] and not info["configured"] and info["credential_count"] == 1
+    router.set_cloud_credential_enabled(provider, credential["id"], True)
+    assert not router.oauth_status(provider)["connected"]
+    def upstream(request):
+        payload = json.loads(request.content)
+        assert "authorization" not in request.headers
+        if provider == "anthropic":
+            assert str(request.url) == "https://api.anthropic.com/v1/messages"
+            assert request.headers["x-api-key"] == secret
+            assert payload["tools"][0]["name"] == "ipython"
+            events = [
+                {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "test-call", "name": "ipython", "input": {}}},
+                {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"code":"6 * 7"}'}},
+                {"type": "content_block_stop", "index": 0},
+                {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+                {"type": "message_stop"},
+            ]
+        else:
+            assert request.url.host == "generativelanguage.googleapis.com" and request.headers["x-goog-api-key"] == secret
+            assert "x-goog-user-project" not in request.headers and "key" not in request.url.params
+            assert payload["tools"][0]["functionDeclarations"][0]["name"] == "ipython"
+            events = [{"candidates": [{"content": {"parts": [{"functionCall": {"name": "ipython", "args": {"code": "6 * 7"}}}]}, "finishReason": "STOP"}]}]
+        return httpx.Response(200, text="".join("data: " + json.dumps(event) + "\n\n" for event in events))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *a, **kw: client(*a, transport=httpx.MockTransport(upstream), **kw))
+    sink = ToolCallAccumulator()
+    with router.bind_model_route(route):
+        _ = [token async for token in router.stream([{"role": "user", "content": "Multiply six by seven"}],
+            tools=[IPYTHON_PROVIDER_SPEC], tool_call_sink=sink)]
+    action, = sink.actions()
+    assert action["tool"] == "ipython" and action["args"]["code"] == "6 * 7"
+    router.replace_support_matrix([{**coordinate, "status": "revoked"}])
+    with pytest.raises(UnsupportedModelRoute, match="revoked"):
+        router._support_matrix.validate(**coordinate)
+    router.replace_support_matrix([])
+    router.remove_cloud_credential(provider, credential["id"])
+    with pytest.raises(UnsupportedModelRoute):
+        router._support_matrix.validate(**coordinate)
+    await router._manifest_bus.stop()

@@ -15,7 +15,6 @@ import {
   notifyChat,
   removeChatAttachment,
   setChatDraft,
-  setMutationWriteEnabled,
   useChatSelection,
   shallowChatSelection,
   getChatState,
@@ -55,8 +54,7 @@ import {
   reasoningEffortLabel,
   type ComposerModelSelection,
 } from "./ModelPicker";
-import {mutationToggleControlState} from "./mutationControl";
-import {MicGlyph, MutationSwitch} from "./ComposerMotion";
+import {MicGlyph} from "./ComposerMotion";
 import {PeerControl} from "../peers/PeerControl";
 import type {RuntimeApi} from "../types";
 
@@ -118,56 +116,6 @@ function ComposerChips({attachments, references, disabled}: {attachments: ChatAt
       </button>
     ))}
   </div>;
-}
-
-function ComposerCapabilities({
-  connected,
-  turnActive,
-  blockedReason,
-}: {
-  connected: boolean;
-  turnActive: boolean;
-  blockedReason?: string;
-}) {
-  const {
-    sessionId,
-    runtime,
-    mutationTogglePending,
-  } = useChatSelection(state=>({sessionId:state.sessionId,runtime:state.runtime,mutationTogglePending:state.mutationTogglePending}),shallowChatSelection);
-  const mutationControl = mutationToggleControlState({
-    runtime,
-    pending: mutationTogglePending,
-    connected,
-    turnActive,
-    sessionId,
-  });
-
-  if (!mutationControl.visible) return null;
-  return <details className="composer-session-tools">
-    <summary className={mutationControl.checked ? "is-authoring" : undefined}>
-      <Icon name="kernel"/><span>Session tools</span>
-      {mutationControl.checked ? <small>Authoring on</small> : runtime?.activeSlots ? <small>Active tools</small> : null}
-      <Icon name="down" className="composer-session-tools__chevron"/>
-    </summary>
-    <div className="composer-session-tools__content" role="group" aria-label="Session capabilities">
-    <MutationSwitch
-      sessionId={sessionId}
-      className="composer-mutation-control"
-      framed
-      checked={mutationControl.checked}
-      disabled={mutationControl.disabled || !!blockedReason}
-      label="Mutation"
-      caption={mutationControl.valueText}
-      title={blockedReason || mutationControl.title}
-      aria-label={`Tool mutation ${mutationControl.checked ? "on" : "off"}`}
-      onChange={next => {
-        if (sessionId) setMutationWriteEnabled(next,sessionId);
-      }}
-    />
-    <p>Advanced: allow this chat to author executable tools. Turning authoring off keeps already activated tools available.</p>
-    {runtime?.activeSlots ? <small>{runtime.activeSlots} active session tools</small> : null}
-    </div>
-  </details>;
 }
 
 const COMPOSER_COMMANDS = [
@@ -768,7 +716,6 @@ export function ChatComposer() {
               onChoose={chooseModel}
               onChooseReasoning={chooseReasoningEffort}
             />
-            <ComposerCapabilities connected={connected} turnActive={turnActive} blockedReason={navigating ? "Opening conversation…" : pendingSetting ? "Wait for the model change to finish" : undefined}/>
           </div>
         <div className="composer__send-group" role="group" aria-label="Message delivery">
           <ContextMeter

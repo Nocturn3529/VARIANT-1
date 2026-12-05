@@ -21,9 +21,6 @@
 .app-shell .history-item__select { min-height: 30px; }
 .app-shell .workbench-tool-error { color: var(--deck-text-primary); background: var(--deck-surface-panel); border-color: var(--deck-line-strong); }
 .app-shell .voice-button.recording { color: var(--deck-text-primary); }
-.app-shell .composer-mutation-control[aria-checked="true"] :is(.deck-switch__label, .deck-switch__caption) { color: var(--deck-mutation); }
-.app-shell .composer-mutation-control[aria-checked="true"] .deck-switch__track { border-color: var(--deck-mutation); }
-.app-shell .composer-mutation-control[aria-checked="true"] .deck-switch__track b { background: var(--deck-mutation); }
 .mutation-indicator.is-enabled { color: var(--deck-mutation); }
 
 .kernel-glyph { display: inline-flex; align-items: center; justify-content: center; position: relative; flex: none; vertical-align: middle; }

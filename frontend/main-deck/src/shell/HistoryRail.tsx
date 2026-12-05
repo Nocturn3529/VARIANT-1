@@ -1,4 +1,4 @@
-import {openChatView,registerChatView} from "../workbench/chatViewStore";
+import {openChatView,chatViewId} from "../workbench/chatViewStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
 import {Icon} from "../ui/Icon";
 import {KernelGlyph} from "../motion/KernelGlyph";
@@ -141,7 +141,6 @@ function SessionMenu({
         items[next]?.focus();
       }}
     >
-      <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"center"))}>Open as tab</button>
       <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"right"))}>Open beside</button>
       <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"bottom"))}>Open below</button>
       {window.variant1Deck?.openChatWindow ? <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>{void window.variant1Deck?.openChatWindow?.(session.id,session.title);})}>Detach chat</button>:null}
@@ -203,7 +202,7 @@ function SessionButton({
   return <div
     className={`history-item${active ? " active" : ""}${working ? " history-item--working" : ""}`}
     draggable
-    onDragStart={event=>{event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("application/x-variant1-pane",registerChatView(session.id,title));}}
+    onDragStart={event=>{event.dataTransfer.effectAllowed="move";event.dataTransfer.setData("application/x-variant1-pane",chatViewId(session.id));}}
     data-session-id={session.id}
     data-working={working ? "1" : undefined}
     data-needs-answer={hasQuestion ? "1" : undefined}
@@ -271,6 +270,7 @@ export function HistoryRail() {
   }
 
   return <>
+    <div className="history-panel__brand-slot"/>
     <div className="history-panel__header">
       <div>
         <span className="eyebrow">History</span>

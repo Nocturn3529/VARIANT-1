@@ -28,9 +28,12 @@ app.whenReady().then(async()=>{
   const url=new URL(request.url,'http://localhost'),role=url.searchParams.get('view_role'),pinned=url.searchParams.get('view_chat_id');
   sockets.push({socket,role,pinned});let sid=pinned||'main-a';
   const send=value=>socket.send(JSON.stringify(value));
-  const session=()=>({id:sid,title:sid==='main-a'?'Main chat':'Detached chat',messages:[],runtime:{busy:false,kernel:{state:'idle',generation:1}}});
+  const session=()=>({id:sid,title:sid==='main-a'?'Main chat':'Detached chat',messages:[],runtime:{busy:false,mutation_toggle_available:true,kernel:{state:'idle',generation:1}}});
   socket.on('message',raw=>{const m=JSON.parse(String(raw));frames.push({role,...m});
+   if(m.type==='kernel:inventory:get')send({type:'kernel:inventory:result',request_id:m.request_id,items:[{chat_id:sid,title:sid,state:'ready',generation:1,busy:true,current_cell:sid==='chat-b'?{label:'Working with data'}:null,queued_cells:sid==='chat-b'?2:0}]});
    if(m.type==='chat:sessions')send({type:'chat:sessions',active_id:'main-a',items:[{id:'main-a',title:'Main chat',project:{root:'C:/Example/Project',name:'Project'}},{id:'chat-b',title:'Detached chat'},{id:'chat-c',title:'Third chat'}]});
+   if(m.type==='chat:context')send({type:'chat:context',session_id:m.id,status:'ready',cached_input_tokens:m.id==='chat-b'?460:0,cached_input_tokens_reported:true});
+   if(m.type==='chat:runtime:mutation:set')send({type:'chat:runtime:mutation:set:done',id:m.id,request_id:m.request_id,enabled:m.enabled,effective_enabled:m.enabled,authority_revision:1});
    if(m.type==='chat:session:get')send({type:'chat:session',session:session()});
    if(m.type==='chat:session:switch'){sid=m.id;send({type:'chat:session',session:session(),navigation:{request_id:m.request_id,requested_id:sid,effective_id:sid,status:'switched'}});}
    if(m.type==='browser:host:register')send({type:'browser:host:registered'});
@@ -68,7 +71,7 @@ app.whenReady().then(async()=>{
  const shapes=[];
  await main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Edit layout').click()")});
  await wait(main,'!!document.querySelector(".workbench-editbar select")');
- const shape=()=>main.webContents.executeJavaScript('[...document.querySelectorAll(".workbench-split")].map(e=>e.className).join("|")');
+ const shape=()=>main.webContents.executeJavaScript('[...document.querySelectorAll(".workbench-split,.workbench-group")].map(e=>e.matches(".workbench-split")?e.className:JSON.stringify([e.querySelector("[data-pane-id]")?.dataset.paneId,...Array.from(e.querySelectorAll("[data-pane-tab]"),t=>t.dataset.paneTab)])).join("|")');
  const applyLayout=()=>main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('.workbench-editbar button')].find(b=>b.textContent==='Apply layout').click()")});
  for(const preset of ['focus','default','terminal-deck','quad']){
   const before=await shape();
@@ -77,6 +80,7 @@ app.whenReady().then(async()=>{
   assert.match(await main.webContents.executeJavaScript('document.querySelector(".layout-preview").innerText'),/Terminal/);
   await applyLayout();await pause(80);
   shapes.push(await shape());
+  assert.equal(await main.webContents.executeJavaScript('document.querySelector("[data-pane-id=history]").closest(".workbench-group").querySelector("[role=tab]") === null'),true);
  }
  assert.equal(new Set(shapes).size,4,'each built-in preset changes the scoped layout');
  await main.webContents.executeJavaScript('(()=>{const select=document.querySelector(".workbench-editbar select");select.value="default";select.dispatchEvent(new Event("change",{bubbles:true}));})()');await pause(100);
@@ -102,13 +106,15 @@ app.whenReady().then(async()=>{
 
  await wait(main,'document.querySelector(".window-count")?.textContent==="1"');
  await main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Panels and windows').click()")});await pause(80);
- assert.match(await main.webContents.executeJavaScript('document.querySelector(".command-palette").textContent'),/Focus Detached chat/);
+ await wait(main,'document.querySelector(".command-palette")?.textContent.includes("Focus Detached chat")');
  fs.writeFileSync(${JSON.stringify(path.join(out,'windows-inventory.png'))},(await main.webContents.capturePage()).toPNG());
  await main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Close action palette').click()")});
  const child=manager.list()[0];await wait(child,'!!document.querySelector(".compact-chat #composer-input") && !document.querySelector(".startup-cover")');
- assert.equal(await child.webContents.executeJavaScript('document.querySelectorAll(".history-panel,.workbench,.titlebar-workbench-tools,.section-footer").length'),0);
+ assert.equal(await child.webContents.executeJavaScript('document.querySelectorAll(".history-panel,.workbench,.titlebar-workbench-tools,.section-footer__nav").length'),0);
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  assert.ok(sockets.some(s=>s.role==='detached_chat'&&s.pinned==='chat-b'));
+ await wait(child,'!!document.querySelector(".section-footer .footer-mutation")');
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".window-actions")'), process.platform!=='darwin');
  const peer=sockets.find(s=>s.role==='detached_chat');peer.socket.send(JSON.stringify({type:'chat:session',session:{id:'foreign',title:'Wrong chat',messages:[]}}));await pause(100);
  assert.match(await child.webContents.executeJavaScript('document.querySelector(".titlebar__name").textContent'),/Detached chat/);
  turnFrame(peer.socket,'chat-b',{type:'start'});
@@ -143,7 +149,12 @@ app.whenReady().then(async()=>{
  assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".updates-overlay")'),false);
  await main.webContents.executeJavaScript('document.querySelector(".updates-overlay__close").click()');
  await child.webContents.executeJavaScript('document.querySelector(".settings-overlay__close").click()');
- console.log('Installed update handoff: production detached chat preload opened the available release in the Deck');
+ await child.webContents.executeJavaScript('document.querySelector("button.footer-version").click()');
+ await wait(main,'document.querySelector("dialog.updates-overlay[open]")?.textContent.includes("0.1.1-preview.5")');
+ assert.equal(handoffs,2);
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".updates-overlay")'),false);
+ await main.webContents.executeJavaScript('document.querySelector(".updates-overlay__close").click()');
+ console.log('About and the detached chat footer both open the installed build’s Updates dialog in the Deck');
  child.showInactive();child.webContents.invalidate();await pause(250);
  fs.writeFileSync(${JSON.stringify(path.join(out,'detached-chat.png'))},(await child.webContents.capturePage()).toPNG());
 
@@ -152,6 +163,7 @@ app.whenReady().then(async()=>{
  // Open two different chats through their real history menus.
  for(const [id,label] of [['chat-b','Open beside'],['chat-c','Open below']]) {
   await main.webContents.executeJavaScript('document.querySelector('+JSON.stringify('[data-session-id="'+id+'"] .history-item__menu')+').click()');await pause(30);
+  assert.equal(await main.webContents.executeJavaScript('[...document.querySelectorAll("[role=menuitem]")].some(b=>b.textContent==="Open as tab")'),false);
   await main.webContents.executeJavaScript('[...document.querySelectorAll("[role=menuitem]")].find(b=>b.textContent==='+JSON.stringify(label)+').click()');
  }
  await wait(main,'document.querySelectorAll("iframe.workbench-chat-frame").length===2');
@@ -160,14 +172,48 @@ app.whenReady().then(async()=>{
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  const frameIds=await main.webContents.executeJavaScript('[...document.querySelectorAll("iframe.workbench-chat-frame")].map(f=>new URL(f.src).searchParams.get("detached_chat"))');
  assert.deepEqual(frameIds.sort(),['chat-b','chat-c']);
+ for (const [id, cache] of [['chat-b','warm'],['chat-c','cold']]) {
+   await main.webContents.executeJavaScript('(()=>{const frame=[...document.querySelectorAll(".workbench-chat-frame")].find(f=>new URL(f.src).searchParams.get("detached_chat")==='+JSON.stringify(id)+');const w=frame.contentWindow;w.document.getElementById("composer-input").dispatchEvent(new w.PointerEvent("pointerdown",{bubbles:true}));})()');
+   await wait(main,'document.querySelector("[data-footer-chat]")?.dataset.footerChat==='+JSON.stringify(id)+' && document.querySelector(".footer-cache")?.dataset.cache==='+JSON.stringify(cache)+' && document.querySelectorAll(".footer-mutation:enabled").length===1');
+   await main.webContents.executeJavaScript('document.querySelector(".footer-cache").click()');
+   await wait(main,'document.querySelector(".session-runtime")?.textContent.includes('+JSON.stringify(id==='chat-b'?'Queued cells2':'Python kernelReady')+')');
+   await wait(main,'(()=>{const p=document.querySelector(".session-runtime");if(!p||Number(getComputedStyle(p).opacity)<.99)return false;const r=p.getBoundingClientRect();return p.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()');
+   const runtimeBounds=await main.webContents.executeJavaScript('(()=>{const popup=document.querySelector(".session-runtime"),r=popup.getBoundingClientRect(),b=document.querySelector(".footer-cache").getBoundingClientRect();return {text:popup.textContent,bottom:r.bottom,top:b.top,width:r.width};})()');
+   assert.ok(runtimeBounds.top-runtimeBounds.bottom>=0 && runtimeBounds.top-runtimeBounds.bottom<=12 && runtimeBounds.width<=320,JSON.stringify(runtimeBounds));
+   assert.ok(runtimeBounds.text.includes('Tokens reused on last request'+(id==='chat-b'?'460':'0')));
+   if(id==='chat-b')await main.webContents.executeJavaScript('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   if(id==='chat-b')fs.writeFileSync(${JSON.stringify(path.join(out,'chat-runtime-popover.png'))},(await main.webContents.capturePage()).toPNG());
+   await main.webContents.executeJavaScript('document.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Escape"}))');
+   await wait(main,'!document.querySelector(".session-runtime") && document.activeElement===document.querySelector(".footer-cache")');
+   await main.webContents.executeJavaScript('document.querySelector(".footer-mutation").click()');
+   await wait(main,'document.querySelector(".footer-mutation")?.getAttribute("aria-pressed")==="true"');
+ }
+ assert.deepEqual(frames.filter(f=>f.type==='chat:runtime:mutation:set').map(f=>[f.role,f.id]),[['detached_chat','chat-b'],['detached_chat','chat-c']]);
+ console.log('The shared footer follows the focused chat and sends Mutation to its owning connection.');
  main.webContents.invalidate();await pause(150);
  fs.writeFileSync(${JSON.stringify(path.join(out,'three-chat-panes.png'))},(await main.webContents.capturePage()).toPNG());
 
  await main.webContents.executeJavaScript('(()=>{const views=[...document.querySelectorAll("iframe.workbench-chat-frame")];window.__preservedChatFrame=views.find(f=>new URL(f.src).searchParams.get("detached_chat")==="chat-b").contentWindow;for(const frame of views){const win=frame.contentWindow,input=win.document.getElementById("composer-input");Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype,"value").set.call(input,"Draft for "+new URL(frame.src).searchParams.get("detached_chat"));input.dispatchEvent(new win.Event("input",{bubbles:true}));}})()');await pause(100);
  assert.equal(await main.webContents.executeJavaScript('document.getElementById("composer-input").value'),'','pane typing cannot change main draft');
- await main.webContents.executeJavaScript('(()=>{const transfer=new DataTransfer();transfer.setData("application/x-variant1-pane","chatview:chat-b");document.querySelector('+JSON.stringify('[data-pane-tab="chatview:chat-c"]')+').dispatchEvent(new DragEvent("drop",{bubbles:true,dataTransfer:transfer}));})()');await pause(100);
+ const moveChat = target => main.webContents.executeJavaScript('('+((pane) => {
+   const group = document.querySelector('[data-pane-id="'+pane+'"]').closest(".workbench-group");
+   const r = group.getBoundingClientRect();
+   const data = new DataTransfer();
+   data.setData("application/x-variant1-pane","chatview:chat-b");
+   group.dispatchEvent(new DragEvent("drop",{bubbles:true,dataTransfer:data,clientX:r.left+r.width/2,clientY:r.top+r.height/2}));
+ }).toString()+')('+JSON.stringify(target)+')');
+ const layoutKey = 'variant1.workbench.layout.v1';
+ const beforeDrop = await main.webContents.executeJavaScript('localStorage.getItem('+JSON.stringify(layoutKey)+')');
+ await moveChat('history');
+ assert.equal(await main.webContents.executeJavaScript('localStorage.getItem('+JSON.stringify(layoutKey)+')'),beforeDrop,'the Sessions rail rejects panel drops');
+ await moveChat('chatview:chat-c');
+ await wait(main,'document.querySelector("[data-footer-chat]")?.dataset.footerChat==="chat-b" && document.querySelector(".footer-cache")?.dataset.cache==="warm"');
+ assert.notEqual(await main.webContents.executeJavaScript('localStorage.getItem('+JSON.stringify(layoutKey)+')'),beforeDrop,'a center drop moves the tile beside the other chat');
+ assert.equal(await main.webContents.executeJavaScript('document.querySelectorAll(".workbench-chat-heading").length'),3);
+ assert.equal(await main.webContents.executeJavaScript('[...document.querySelectorAll(".workbench-chat-heading")].some(h=>h.parentElement.querySelector("[role=tab]"))'),false);
+ assert.equal(await main.webContents.executeJavaScript('[...document.querySelectorAll(".workbench-chat-frame")].every(f=>getComputedStyle(f).visibility==="visible")'),true);
  assert.equal(await main.webContents.executeJavaScript('window.__preservedChatFrame.document.getElementById("composer-input").value'),'Draft for chat-b');
- assert.equal(await main.webContents.executeJavaScript('window.__preservedChatFrame === [...document.querySelectorAll("iframe.workbench-chat-frame")].find(f=>new URL(f.src).searchParams.get("detached_chat")==="chat-b").contentWindow'),true,'tab move keeps browsing context alive');
+ assert.equal(await main.webContents.executeJavaScript('window.__preservedChatFrame === [...document.querySelectorAll("iframe.workbench-chat-frame")].find(f=>new URL(f.src).searchParams.get("detached_chat")==="chat-b").contentWindow'),true,'moving a chat tile keeps its browsing context alive');
  main.setSize(1680,1000);
  await main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Hide right panel')?.click();[...document.querySelectorAll('.workbench-editbar button')].find(b=>b.textContent==='Done')?.click()")});
  main.webContents.invalidate();await pause(200);
@@ -184,6 +230,28 @@ app.whenReady().then(async()=>{
  await main.webContents.executeJavaScript('window.variant1Deck.openChatWindow("chat-b","Detached chat")');assert.equal(manager.list().length,1);
  await child.webContents.executeJavaScript('window.variant1Deck.close()');await pause(150);assert.equal(manager.list().length,0);assert.equal(main.isDestroyed(),false);
  assert.equal(frames.filter(f=>['chat:session:new','chat:stop','cancel'].includes(f.type) && f!==cancellations[0]).length,0,'opening/closing a view cannot submit or cancel work');
+ const legacyGroup = (id,panes,active) => ({type:'group',id,panes,active,tabStrip:'always'});
+ const savedBoard = {type:'split',id:'old-vertical',orientation:'column',weights:[1,2],children:[
+   legacyGroup('old-history',['history','chatview:chat-b'],'chatview:chat-b'),
+   legacyGroup('old-tools',['workspace','owned:files:main-a','chatview:chat-c','owned:review:main-a'],'owned:review:main-a'),
+ ]};
+ await main.webContents.executeJavaScript('localStorage.setItem('+JSON.stringify(layoutKey)+','+JSON.stringify(JSON.stringify(savedBoard))+');localStorage.setItem("variant1.workbench.hidden.v1","{}")');
+ const reloaded=new Promise(resolve=>main.webContents.once('did-finish-load',resolve));
+ main.webContents.reload();await reloaded;
+ await wait(main,'!document.querySelector(".startup-cover") && document.querySelectorAll(".workbench-chat-heading").length===3 && document.querySelectorAll("[data-group-id=old-tools] [role=tab]").length===2');
+ const restoredBoard = await main.webContents.executeJavaScript('('+(() => {
+   const rail=document.querySelector('[data-pane-id=history]').closest('.workbench-group').getBoundingClientRect();
+   const board=document.querySelector('.workbench').getBoundingClientRect();
+   return {railIsFixed:Math.abs(rail.left-board.left)<2 && Math.abs(rail.height-board.height)<2,
+     chats:[...document.querySelectorAll('[data-chat-tile]')].map(e=>e.dataset.chatTile).sort(),
+     tabIds:[...document.querySelectorAll('[data-pane-tab]')].map(e=>e.dataset.paneTab),
+     selected:document.querySelector('[data-group-id=old-tools] [aria-selected=true]')?.closest('[data-pane-tab]')?.dataset.paneTab};
+ }).toString()+')()');
+ assert.equal(restoredBoard.railIsFixed,true);
+ assert.deepEqual(restoredBoard.chats,['chatview:chat-b','chatview:chat-c','workspace']);
+ assert.deepEqual(restoredBoard.tabIds,['owned:files:main-a','owned:review:main-a']);
+ assert.equal(restoredBoard.selected,'owned:review:main-a');
+ console.log('Saved tabbed layout reopened as three chat tiles, a fixed Sessions rail and the original active Review tab.');
  fs.writeFileSync(${JSON.stringify(path.join(out,'chat-window-frames.json'))},JSON.stringify(frames,null,2));
  console.log('Native chat windows: startup cover, compact pinned view, no host takeover, foreign snapshot rejection, reuse and view-only close passed');
 }).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{if(manager)manager.closeAll();for(const {socket} of sockets)socket.terminate();if(server)server.close();app.exit(process.exitCode||0);});

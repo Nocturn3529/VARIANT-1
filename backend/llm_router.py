@@ -49,7 +49,7 @@ from model_runtime.runtime_catalog import (
     selected_runtime_id as _selected_inference_runtime_id,
     set_selected_runtime as _set_selected_inference_runtime,
 )
-from model_providers import CredentialLease, CredentialPoolStore, default_registry
+from model_providers import CredentialLease, CredentialPoolStore, RETIRED_GOOGLE_OAUTH_PROVIDERS, default_registry
 from model_runtime.telemetry import LocalInferenceTelemetry
 from observability.cloud_usage import CloudUsageTelemetry
 from model_runtime.request_manifest import begin_model_call, end_model_call
@@ -129,7 +129,7 @@ class LLMRouter:
         )
         register_endpoints(self.provider_registry, endpoint_records(self.cfg))
         self.credential_pools = CredentialPoolStore(
-            self.cfg, self._kn, self.save_config)
+            self.cfg, self._kn, self._save_cloud_credentials)
         self._oauth_refresh_locks: dict[str, asyncio.Lock] = {}
         self._oauth_revisions: dict[str, int] = {}
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(cfg)
@@ -148,7 +148,7 @@ class LLMRouter:
                 ledger_failed = True
         self._manifest_bus = ModelRequestManifestBus(usage_ledger=usage_ledger)
         self._manifest_bus.ledger_failures += int(ledger_failed)
-        self._support_matrix = SupportMatrix.from_config(self.cfg)
+        self._support_matrix = self._read_support_matrix()
         self._model_secret_resolvers = []
         self._secret_egress_firewall = SecretEgressFirewall(
             known_secret_resolver=self._known_model_secrets,
@@ -274,9 +274,29 @@ class LLMRouter:
         """Receive privacy-safe, post-adapter request receipts."""
         self._manifest_bus.set_sink(sink)
 
+    @staticmethod
+    def _api_key_configured(profile, records):
+        saved = any(row.get("enabled", True) for row in records) if profile.name in {"anthropic", "gemini"} else bool(records)
+        return saved or any(os.environ.get(var) for var in profile.env_vars)
+
+    def _read_support_matrix(self):
+        native_keys = []
+        for name in ("anthropic", "gemini"):
+            profile = self.provider_registry.get(name)
+            if profile and self._api_key_configured(profile, self.credential_pools.records(name)):
+                native_keys.append(name)
+        return SupportMatrix.from_config(self.cfg, native_api_keys=native_keys)
+
+    def _save_cloud_credentials(self):
+        matrix = self._read_support_matrix()
+        saved = self.save_config()
+        if saved:
+            self._support_matrix = matrix
+        return saved
+
     def refresh_support_matrix(self) -> dict:
         """Reload operator qualification after an explicit config change."""
-        self._support_matrix = SupportMatrix.from_config(self.cfg)
+        self._support_matrix = self._read_support_matrix()
         return self._support_matrix.public_snapshot()
 
     def replace_support_matrix(self, rules: list[dict]) -> dict:
@@ -342,11 +362,10 @@ class LLMRouter:
                 token = self.get_oauth_access_token(provider)
                 if token:
                     rows.append(("oauth.opencode-go.access_token", token))
-            oauth = (
-                ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {})
-                .get(provider) or {}
-            )
-            for field in ("access_token", "refresh_token"):
+        for provider, oauth in (self.cfg.get("cloud", {}).get("oauth") or {}).items():
+            if not isinstance(oauth, dict):
+                continue
+            for field in ("access_token", "refresh_token", "client_secret"):
                 try:
                     value = secretstore.decrypt(str(oauth.get(field) or ""))
                 except Exception:
@@ -518,6 +537,8 @@ class LLMRouter:
 
         from llm_recovery import initial_effective_route
         primary = normalize_model_route(self, route)
+        if primary.get("provider") in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+            raise LocalEngineError("This Google sign-in was removed. Choose a model in the picker.")
         policy = _cfg_provider_recovery(self.cfg)
         scope = RouteScope(primary, policy, allow_recovery)
         scope_token = ROUTE_SCOPE.set(scope)
@@ -711,7 +732,8 @@ class LLMRouter:
         return self.save_config(strict=strict)
 
     def _kn(self, provider: str) -> str:
-        return self.provider_registry.canonical_name(provider)
+        name = self.provider_registry.canonical_name(provider)
+        return "google-antigravity" if name in {"google-ai", "antigravity"} else name
 
     def provider_profile(self, provider: str = None):
         """Resolved profile, including safe per-install declarative overrides."""
@@ -812,9 +834,7 @@ class LLMRouter:
         for profile in self.provider_registry.list():
             name = profile.name
             records = self.credential_pools.public_records(name)
-            api_key_configured = bool(records) or any(
-                os.environ.get(env_name) for env_name in profile.env_vars
-            )
+            api_key_configured = self._api_key_configured(profile, records)
             configured = self.has_cloud_key(name) or profile.auth_style == "optional"
             item = profile.public_dict(
                 configured=configured, credential_count=len(records),
@@ -1111,7 +1131,13 @@ class LLMRouter:
         self.save_config()
 
     def has_cloud_key(self, provider: str) -> bool:
-        if self.has_oauth(provider):
+        name = self._kn(provider)
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+            return False
+        if name in {"anthropic", "gemini"}:
+            profile = self.provider_profile(name)
+            return bool(profile and self._api_key_configured(profile, self.credential_pools.records(name)))
+        if self.has_oauth(name):
             return True
         if self.credential_pools.records(provider):
             return True
@@ -1129,7 +1155,10 @@ class LLMRouter:
         return False
 
     def _oauth_rec(self, provider: str) -> dict:
-        return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(self._kn(provider)) or {}
+        name = self._kn(provider)
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS or name in {"anthropic", "gemini"}:
+            return {}
+        return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(name) or {}
 
     def has_oauth(self, provider: str) -> bool:
         rec = self._oauth_rec(provider)
@@ -1318,12 +1347,15 @@ class LLMRouter:
         """Non-secret status for the UI/CLI: connected? which client? when it
         expires? Never returns token material."""
         import time
+        name = self._kn(provider)
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+            stored = bool((self.cfg.get("cloud", {}).get("oauth") or {}).get(name))
+            return {"provider": name, "stored": stored, "connected": False}
         if self._kn(provider) == "hermes":
             checked = getattr(self, "_provider_account_checks", {}).get("hermes", {})
             return {"provider": "hermes", "connected": checked.get("state") == "ready" and time.time() - checked.get("checked_at", 0) < 300,
                     "managed_external": True, "source": "hermes", "refresh_managed_by": "Hermes"}
         rec = self._oauth_rec(provider)
-        name = self._kn(provider)
         if name == "opencode-go" and rec.get("console_profile"):
             saved = self.has_oauth(name)
             token = self.opencode_console.cached(rec["console_profile"])
@@ -1578,6 +1610,8 @@ class LLMRouter:
         access under this provider identity.
         """
         name = self._kn(provider)
+        if name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+            return []
         policy = "try_both"
         if name == "xai":
             policy = str(
@@ -1598,7 +1632,7 @@ class LLMRouter:
                 else "oauth"
             )
             lease = CredentialLease(
-                name, "oauth", "Subscription", oauth, source=source
+                name, "oauth", "Subscription", oauth, source=source,
             )
             if self.credential_pools.available(lease):
                 leases.append(lease)

@@ -59,8 +59,9 @@ async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypat
             assert "x-goog-api-key" not in request.headers
             assert json.loads(request.content)["project"] == "fixture-project"
         else:
-            assert request.url.path.endswith("/models/fixture:streamGenerateContent")
+            assert request.url.path.endswith("/models/gemini-fixture:streamGenerateContent")
             assert request.headers["x-goog-api-key"] == _KEY
+            assert "authorization" not in request.headers and "x-goog-user-project" not in request.headers
         if kind == "http":
             return httpx.Response(400, json={"error": {"message": f"rejected {_KEY}"}})
         if kind == "transport":
@@ -76,7 +77,7 @@ async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypat
     install(mock_request)
     stream = call_gemini(
         router, [{"role": "user", "content": "fixture"}], {"max_tokens": 32},
-        _KEY, profile=profile, model="fixture",
+        _KEY, profile=profile, model="gemini-fixture",
     )
     if kind in {"ok", "saved_query", "plugin_query", "subscription"}:
         assert [part async for part in stream] == ["ok"]
@@ -124,7 +125,7 @@ async def test_gemini_thoughts_and_credentials_follow_the_selected_route(transpo
     frames = []
     sink = ReasoningBuffer(summary_sink=SimpleNamespace(summary_event=frames.append))
     stream = call_gemini(router, [], {"max_tokens": 32}, _KEY, profile=profile,
-                         model="fixture", reasoning_sink=sink)
+                         model="gemini-fixture", reasoning_sink=sink)
     assert [part async for part in stream] == ["Answer"]
     await sink.finish("done")
     assert [row["text"] for row in frames if row["status"] == "done"] == (["Check the payload."] if enabled else [])

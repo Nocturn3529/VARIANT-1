@@ -136,3 +136,19 @@ def test_local_picker_model_accepts_only_exact_scanned_identity():
     )
     with pytest.raises(ValueError, match="no longer"):
         _local_picker_model(host, r"C:\models\missing.gguf")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["anthropic", "gemini"])
+async def test_personal_grant_or_disabled_key_alone_does_not_offer_api_models(name):
+    router = _Router()
+    info = {"name": name, "display_name": name, "model": "remembered", "api_key_configured": False, "credential_count": 1}
+    router.list_provider_info = lambda: [info]
+    router.has_oauth = lambda _name: True
+    sessions = _Sessions()
+    sessions.get_model_route = lambda _sid: {"mode": "cloud", "provider": name, "model": "remembered"}
+    host = SimpleNamespace(router=router, require_runtime=lambda: SimpleNamespace(sessions=sessions, models=SimpleNamespace(scan_models=lambda: [])))
+    assert all(row["id"] != name for row in (await model_options(host, "chat-1"))["providers"])
+    assert router.discovery_calls == []
+    info["api_key_configured"] = True
+    assert any(row["id"] == name for row in (await model_options(host, "chat-1"))["providers"])

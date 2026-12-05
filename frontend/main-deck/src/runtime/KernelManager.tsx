@@ -69,10 +69,10 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
   const action = inventory.actions[row.chatId];
   const closing = !!inventory.closing[row.chatId];
   useEffect(() => { if (open) loadKernelHistory(row.chatId); }, [open, row.chatId, row.lastCell?.executionId, inventory.connected]);
-  const state = row.busy ? {label: "Running", tone: "live" as const} : STATE[row.state] || {label: row.state.replace(/_/g, " ")};
   const cell = row.currentCell;
+  const state = cell ? {label: "Running", tone: "live" as const} : STATE[row.state] || {label: row.state.replace(/_/g, " ")};
   const runtime = current ? chat.runtime : null;
-  return <li className={`python-kernel${open ? " is-open" : ""}${row.busy ? " is-busy" : ""}`} data-chat-id={row.chatId}>
+  return <li className={`python-kernel${open ? " is-open" : ""}${cell ? " is-busy" : ""}`} data-chat-id={row.chatId}>
     <div className="python-kernel__row">
       <button type="button" className="python-kernel__toggle" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} cells for ${row.title}`} onClick={onToggle}>
         <Icon name="chevron" className={open ? "is-expanded" : ""}/>
@@ -91,9 +91,9 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
       </div>
       <span className="python-kernel__metric" title="Interpreter CPU (one core = 100%)">{row.cpuPercent === null ? "—" : `${row.cpuPercent.toFixed(row.cpuPercent >= 10 ? 0 : 1)}%`}</span>
       <span className="python-kernel__metric" title="Owned process tree memory">{bytes(row.treeMemoryBytes ?? row.memoryBytes)}</span>
-      <span className="python-kernel__metric" title="Kernel age · idle">{span(row.ageSeconds)}<small>{row.busy ? "busy" : `idle ${span(row.idleSeconds)}`}</small></span>
+      <span className="python-kernel__metric" title="Kernel age · idle">{span(row.ageSeconds)}<small>{cell ? "running" : `idle ${span(row.idleSeconds)}`}</small></span>
       <div className="python-kernel__actions">
-        {row.busy ? <Button tone="quiet" disabled={!inventory.connected || !!action} onClick={() => kernelCommand(row.chatId, "interrupt")}>{action?.kind === "interrupt" ? "Interrupting…" : "Interrupt"}</Button> : null}
+        {cell ? <Button tone="quiet" disabled={!inventory.connected || !!action} onClick={() => kernelCommand(row.chatId, "interrupt")}>{action?.kind === "interrupt" ? "Interrupting…" : "Interrupt"}</Button> : null}
         <Button tone="quiet" disabled={!inventory.connected || !canReleaseKernel(row) || closing} onClick={() => setConfirm(true)}>{closing ? "Closing…" : "Release session"}</Button>
       </div>
     </div>
@@ -132,19 +132,24 @@ function KernelRow({row, now, current, agentName, open, onToggle}: {
   </li>;
 }
 
-export function PythonKernelsTab() {
+export function useLiveKernelInventory() {
   const inventory = useKernelInventory();
-  const chat = useChatState();
-  const [openId, setOpenId] = useState<string | null>(null);
   useEffect(() => {
     if (!inventory.connected) return;
     refreshKernelInventory();
     const timer = setInterval(() => { if (!document.hidden) refreshKernelInventory(); }, POLL_MS);
     return () => clearInterval(timer);
   }, [inventory.connected]);
-  const rows = [...inventory.items].sort((left, right) => Number(right.busy) - Number(left.busy) || (left.idleSeconds ?? 0) - (right.idleSeconds ?? 0));
-  const now = useNow(rows.some(row => row.busy));
-  const running = rows.filter(row => row.busy).length;
+  return inventory;
+}
+
+export function KernelManager() {
+  const inventory = useLiveKernelInventory();
+  const chat = useChatState();
+  const [openId, setOpenId] = useState<string | null>(null);
+  const rows = [...inventory.items].sort((left, right) => Number(!!right.currentCell) - Number(!!left.currentCell) || (left.idleSeconds ?? 0) - (right.idleSeconds ?? 0));
+  const running = rows.filter(row => row.currentCell).length;
+  const now = useNow(running > 0);
   const queued = rows.reduce((sum, row) => sum + row.queuedCells, 0);
   const cpu = rows.reduce((sum, row) => sum + (row.cpuPercent || 0), 0);
   const measured = rows.filter(row => (row.treeMemoryBytes ?? row.memoryBytes) !== null);

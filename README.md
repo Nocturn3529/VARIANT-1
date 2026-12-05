@@ -18,12 +18,14 @@ an Electron/React interface and a CPython backend; see
 
 ## Status
 
-VARIANT-1 is an early public **preview**, under active development. Unsigned
+VARIANT-1 is an early public **preview**, under active development.
 Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are available in
 [GitHub Releases](https://github.com/Nocturn3529/VARIANT-1/releases), with checksums
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
 
+Mac builds from this source use ad-hoc signatures that verify the app's integrity.
+Gatekeeper can require user approval for these downloads because they lack Apple notarization.
 Current source can contain fixes newer than the latest published installer.
 Use the release notes for the behavior and qualification of a downloaded build.
 
@@ -32,9 +34,9 @@ Use the release notes for the behavior and qualification of a downloaded build.
 - **Continue work within a live session.** Reuse Python variables, imports, and
   helper functions across calls instead of recreating that working state for
   each step. Live state is not a guarantee of recovery after a restart.
-  Overview > Python shows every live kernel with its current cell, CPU, memory, and
-  actions, including retained sessions and explicit release
-  controls; closing a generation ends its live objects and background Python work.
+  Click Cache in the footer to see the focused chat’s prompt reuse and Python kernel.
+  Open Manage kernels for live cells, CPU, memory, and release controls. Closing a
+  generation ends its live objects and background Python work.
 - **Combine code and tools.** Work with files, processes, browser/desktop
   operations, and connectors through Python, with inspectable results. The ASTB
   tool-discovery layer exposes capabilities as needed through shared backend services.
@@ -90,6 +92,8 @@ catalogs do not certify inference access; the retired anonymous Free connection
 is no longer offered.
 
 Model weights and native inference binaries are not stored in this repository.
+For native chat, add a Claude Console or Google AI Studio API key under
+**Settings → API keys**. Eligible subscribers can apply developer credits to API usage. [Account setup and billing](docs/SETUP.md#claude-and-google-accounts-in-native-chat)
 Google subscription OAuth also requires an authorized client configuration that
 this source preview does not bundle. See [Setup](docs/SETUP.md) for requirements
 and limitations before choosing a connection.
@@ -124,7 +128,7 @@ every model's inference availability. Reconnect Nous Portal in Settings through
 the installed Hermes account. The model picker shows the exact catalog IDs and
 each model's advertised reasoning controls. Signing out in Provider Settings
 also signs Hermes out.
-Mutation authoring is under the composer's Session tools.
+The Mutation button in the bottom-right footer turns tool authoring on or off for the active chat. Select the build version to open Updates.
 Start with sample files or recoverable copies while learning how a workflow behaves.
 
 ## Execution and data

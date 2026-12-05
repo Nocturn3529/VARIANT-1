@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {allPaneIds,findGroupOfPane,group,split,isLayoutNode,insertAtGroup} from "../frontend/main-deck/src/workbench/layoutModel";
+import {allPaneIds,findGroupOfPane,group,split,isLayoutNode,insertAtGroup,movePane,restoreWorkbenchLayout} from "../frontend/main-deck/src/workbench/layoutModel";
 import {allocateTracks, childTracks, COLLAPSED_TRACK, paneInGrid, paneSide, trackFor, type TrackContext} from "../frontend/main-deck/src/workbench/trackModel";
 import {
   __resetWorkbenchForTests, applyWorkbenchPreset, closePane, getWorkbenchState,
@@ -317,6 +317,42 @@ export async function run() {
   assert.ok(resetIds.includes(`preview:${browser}`) && resetIds.includes("chatview:view-C"),"reset preserves live browser and chat views");
   assert.deepEqual(getWorkbenchState().hidden,{files:true,review:true,terminal:true});
   assert.equal(isLayoutNode(split("row",[group(["duplicate"]),group(["duplicate"])])),false);
+  const mixed = split("column", [
+    group(["history", "chatview:one", "files", "terminal"], {id: "legacy-tools", active: "terminal"}),
+    group(["chatview:two", "workspace"], {id: "legacy-main", active: "workspace", minimized: true, tabStrip: "always"}),
+  ]);
+  const restored = restoreWorkbenchLayout(mixed);
+  assert.ok(isLayoutNode(restored));
+  assert.ok(restored.type === "split" && restored.orientation === "row");
+  const rail = findGroupOfPane(restored, "history")!;
+  assert.deepEqual(restored.children[0], rail);
+  assert.deepEqual(rail.panes, ["history"]);
+  const tools = findGroupOfPane(restored, "files")!;
+  assert.deepEqual(tools.panes, ["files", "terminal"]);
+  assert.equal(tools.active, "terminal");
+  assert.equal(tools.id, "legacy-tools");
+  const main = findGroupOfPane(restored, "workspace")!;
+  assert.equal(main.id, "legacy-main");
+  for (const id of ["workspace", "chatview:one", "chatview:two"]) {
+    const tile = findGroupOfPane(restored, id)!;
+    assert.deepEqual(tile.panes, [id]);
+    assert.ok(!tile.minimized && !tile.tabStrip);
+  }
+  assert.deepEqual(restoreWorkbenchLayout(restored), restored);
+  const sized = {...restored, sizes: {[rail.id]: 257}};
+  assert.deepEqual(restoreWorkbenchLayout(sized), sized);
+  for (const position of ["left", "right", "top", "bottom", "center"] as const) {
+    assert.equal(movePane(restored, "terminal", {groupId: rail.id, position}), restored);
+    assert.equal(movePane(restored, "history", {groupId: main.id, position}), restored);
+  }
+  for (const [id, groupId] of [["chatview:two", tools.id], ["terminal", main.id], ["chatview:two", main.id]]) {
+    const moved = movePane(restored, id, {groupId, position: "center"});
+    assert.deepEqual(findGroupOfPane(moved, id)?.panes, [id]);
+    assert.deepEqual(allPaneIds(moved).sort(), allPaneIds(restored).sort());
+  }
+  let combined = restored;
+  for (const tool of ["review", "preview:browser"]) combined = movePane(combined, tool, {groupId: tools.id, position: "center"});
+  assert.deepEqual(findGroupOfPane(combined, "files")?.panes, ["files", "terminal", "review", "preview:browser"]);
   const unique=split("row",[group(["one"],{id:"one"}),group(["two"],{id:"two"})]);
   assert.equal(allPaneIds(insertAtGroup(unique,"two","one","center")!).filter(id=>id==="one").length,1);
   const chatGroup=findGroupOfPane(getWorkbenchState().layout,"chatview:view-C")!;

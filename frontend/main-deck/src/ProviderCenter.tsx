@@ -62,6 +62,10 @@ const browserSignInNames = new Map([
   ["opencode-go", "OpenCode Console"],
 ]);
 
+const retiredGoogleAccounts = new Map([
+  ["gemini-oauth", "Gemini project"],
+]);
+
 function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
   const {oauthFlow} = usePlatformState();
   const [copied, setCopied] = useState(false);
@@ -169,6 +173,7 @@ function ProviderAccountRow({
 
 export function ProviderAccounts() {
   const {config} = usePlatformState();
+  const savedGoogleAccounts = [...retiredGoogleAccounts].filter(([id]) => config.oauth_by_provider?.[id]?.stored);
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
@@ -177,7 +182,7 @@ export function ProviderAccounts() {
   }, []);
   const providers = config.providers || [];
   const priority: Record<string, number> = {"openai-codex": 0, xai: 1, nous: 2, hermes: 3, ollama: 4, lmstudio: 5};
-  const accountProviders = providers.filter(provider => (
+  const accountProviders = providers.filter(provider => !retiredGoogleAccounts.has(provider.name) && (
     providerMethods(provider).includes("oauth") || providerMethods(provider).includes("external")
   )).sort((left, right) => (priority[left.name] ?? 50) - (priority[right.name] ?? 50) || left.display_name.localeCompare(right.display_name));
   function hasSavedAccount(provider: ProviderInfo) {
@@ -240,7 +245,16 @@ export function ProviderAccounts() {
       <div><span className="deck-instrument__eyebrow">ACCOUNTS</span><h3>Connect an account</h3></div>
       <button className="provider-inline-link" type="button" onClick={() => selectSettingsCategory("provider-keys")}>I have an API key</button>
     </header>
-    <p className="provider-section-intro">Choose a subscription account or an already authenticated desktop inference service.</p>
+    <p className="provider-section-intro">Choose an account or a desktop service for VARIANT-1 chat.</p>
+    {(providers.some(p => p.name === "anthropic" || p.name === "gemini") || savedGoogleAccounts.length > 0) &&
+      <details className="provider-account-guidance">
+        <summary>Using a Claude or Google plan in VARIANT-1 chat</summary>
+        <p>Claude chat uses an Anthropic API key from API keys. Max, Ultra and Team subscribers can claim monthly API credits for their Claude Console organization. Claude Code sign-in applies to Claude Code. <a href="https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers" target="_blank" rel="noreferrer">Claude API credit eligibility ↗</a></p>
+        <p>For Gemini, add a Gemini API key in Settings → API keys. Google AI Pro and Ultra subscribers can claim developer credits for eligible API usage. Antigravity subscription quota belongs to Google’s agent. <a href="https://developers.google.com/profile/help/benefits" target="_blank" rel="noreferrer">Google developer credit eligibility ↗</a></p>
+        {savedGoogleAccounts.map(([id, label]) => <button key={id} type="button" className="provider-inline-link" onClick={() => {
+          if (window.confirm(`Remove the saved ${label} connection from VARIANT-1?`) && !send({type: "cloud:oauth:disconnect", provider: id})) notifyToast("Could not remove the saved connection. Reconnect VARIANT-1 and try again.");
+        }}>Remove saved {label} connection</button>)}
+      </details>}
     <div className="provider-account-list">
       <button className="provider-account-row provider-account-row--local" type="button" onClick={() => selectSettingsCategory("local-models")}>
         <span className="provider-account-row__copy"><span className="provider-account-row__title"><strong>Local models</strong></span><small>Run a GGUF model supplied on this device.</small></span>

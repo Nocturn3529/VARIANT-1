@@ -21,7 +21,7 @@ import time
 import httpx
 
 from model_runtime.llama_server import LocalEngineError
-from model_providers import CredentialLease, ProviderRequestError
+from model_providers import CredentialLease, ProviderRequestError, RETIRED_GOOGLE_OAUTH_PROVIDERS
 from model_runtime.message_graph import (
     build_message_graph,
     render_anthropic_messages,
@@ -874,6 +874,8 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                      stream_diagnostics=None, internal_projection: bool = False,
                      prompt_cache_identity=None):
     """Walk provider routes with bounded, pre-output transient retries."""
+    if router.cloud_provider in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        raise LocalEngineError("This Google sign-in was removed. Choose a model in the picker.")
     providers = [router.cloud_provider]
     bound_route = (
         router.bound_model_route()

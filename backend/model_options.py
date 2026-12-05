@@ -87,6 +87,8 @@ def _configured_provider(host: Any, info: dict, current: dict) -> bool:
     name = _text(info.get("name"), 80).lower()
     if not name:
         return False
+    if name in {"anthropic", "gemini"}:
+        return bool(info.get("api_key_configured", info.get("credential_count")))
     if name == _text(current.get("provider"), 80).lower():
         return True
     if name.startswith("custom-") or name in _KEYLESS_REMOTE_PROVIDERS:

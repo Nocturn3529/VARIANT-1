@@ -3,7 +3,6 @@ import {closeCompactPane, hidePane, PANE, revealPane} from "../workbench/workben
 import {getDeckRuntime} from "../runtime/runtimeBridge";
 import {createExternalStore} from "./createModuleStore";
 import {focusNativeWindow, nativeUtilityKey} from "../workbench/nativeWindowStore";
-import {selectOverviewTab} from "../overview/overviewTabStore";
 
 export type PrimaryView =
   | "chat"
@@ -34,6 +33,7 @@ export type SettingsCategory =
 
 export type AppState = Readonly<{
   view: PrimaryView;
+  runtimeOpen: boolean;
   settingsReturnView: WorkspaceView;
   settingsCategory: SettingsCategory;
 }>;
@@ -47,16 +47,18 @@ export function isPrimaryView(value: string): value is PrimaryView {
 const requestedInitialView = validViews.has(initialView as PrimaryView)
   ? initialView as PrimaryView
   : "chat";
-if (requestedInitialView === "runtime") selectOverviewTab("python");
 const store = createExternalStore<AppState>({
-  view: requestedInitialView === "memory" ? "settings" : requestedInitialView === "runtime" ? "overview" : requestedInitialView,
+  view: requestedInitialView === "memory" ? "settings" : requestedInitialView === "runtime" ? "chat" : requestedInitialView,
+  runtimeOpen: requestedInitialView === "runtime",
   settingsReturnView: "chat",
   settingsCategory: requestedInitialView === "memory" ? "session-context" : "general",
 });
 
 export function navigateTo(view: PrimaryView): void {
-  if (view === "runtime") { selectOverviewTab("python"); view = "overview"; }
-  if (["runtime", "overview", "automations"].includes(view) && focusNativeWindow(nativeUtilityKey(view))) return;
+  const runtimeOpen = view === "runtime";
+  if (runtimeOpen) view = "chat";
+  if (store.getState().runtimeOpen !== runtimeOpen) store.setState({runtimeOpen});
+  if (["overview", "automations"].includes(view) && focusNativeWindow(nativeUtilityKey(view))) return;
   if (view === "memory") {
     selectSettingsCategory("session-context");
     navigateTo("settings");

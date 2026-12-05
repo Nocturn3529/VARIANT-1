@@ -330,6 +330,8 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                 router, event_hooks.request_ref, response_identity,
             )
             if telemetry:
+                if "cache_n" in final_timings:
+                    final_usage.setdefault("cached_tokens", final_timings["cache_n"])
                 router._record_usage(
                     "local",
                     telemetry.get("prompt_tokens", 0),

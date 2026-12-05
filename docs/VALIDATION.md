@@ -72,8 +72,9 @@ A successful source run does not replace these frozen-output checks.
 ## Packaged native-runtime checks
 
 `npm run test:native:packaged` checks the unpacked application's native payload.
-It verifies the pinned desktop driver, checks its signature on macOS, and
-checks that llama.cpp is absent. It can run on a machine without CUDA.
+It verifies the pinned desktop driver and checks that llama.cpp is absent. On
+macOS it verifies the app and its nested code, both frozen Python executables,
+and CuaDriver's vendor signature. It can run on a machine without CUDA.
 
 On a clean Windows machine, run `./scripts/test-nsis-lifecycle.ps1` for an
 install, Main Deck launch, same-version reinstall, second launch, and uninstall.

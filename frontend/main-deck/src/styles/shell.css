@@ -69,9 +69,14 @@ svg {
   align-items: center;
   padding: 0 16px;
   background: var(--deck-surface-panel);
+  box-shadow: 1px 0 var(--deck-line-soft);
   -webkit-app-region: drag;
 }
-.titlebar__brand {
+.history-panel__brand-slot:empty { display: none; }
+.history-panel__brand-slot:not(:empty) { display: flex; flex: none; padding: 2px 16px 5px; }
+.titlebar[data-native-controls]:not(:has(> .titlebar__rail:not([hidden]))) { padding-inline-start: 82px; }
+.app-shell .titlebar[data-native-controls] .titlebar-workbench-tools { top: 0; bottom: 0; margin-block: auto; }
+.sessions-wordmark {
   opacity: .9;
 }
 .app-shell:has(.titlebar__rail:not([hidden])) .workbench .workbench-group:not(.is-floating) .history-panel__header { display: none; }
@@ -161,6 +166,61 @@ svg {
   overflow: hidden;
 }
 
+.section-footer__status, .section-footer__session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.section-footer__status {
+  margin-inline-start: auto;
+  color: var(--deck-text-muted);
+  font-size: var(--deck-text-xs);
+  white-space: nowrap;
+}
+.footer-cache, .section-footer__status button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1;
+}
+.section-footer__status button {
+  height: var(--footer-height);
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--deck-radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.section-footer__status button:hover:enabled { background: var(--deck-surface-subtle); color: var(--deck-text-primary); }
+.app-shell .section-footer__status button:focus-visible { outline-offset: -2px; }
+.section-footer__status button:disabled { cursor: default; color: var(--deck-text-disabled); }
+.section-footer__status .deck-icon { width: 13px; height: 13px; flex: none; }
+.footer-cache[data-cache="warm"] .deck-icon { color: var(--deck-positive); }
+.footer-cache[data-cache="cold"] .deck-icon { color: var(--deck-warning); }
+.footer-mutation[aria-pressed="true"]:enabled { color: var(--deck-text-secondary); }
+.footer-mutation > span { font-weight: 550; }
+.footer-version { position: relative; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.section-footer__session:not(:empty) + .footer-version::before {
+  content: ""; position: absolute; inset-inline-start: -4px; height: 10px; border-inline-start: 1px solid var(--deck-line);
+}
+.footer-version .deck-icon { width: 9px; }
+.session-runtime > header, .session-runtime dl, .session-runtime__manage { padding: 10px 13px; }
+.session-runtime > header { border-bottom: 1px solid var(--deck-line-soft); }
+.session-runtime h2 { margin: 0; font-size: var(--deck-text-sm); color: var(--deck-text-primary); }
+.session-runtime header span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--deck-text-muted); }
+.session-runtime dl { display: grid; gap: 5px; margin: 0; }
+.session-runtime dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.session-runtime dt { display: inline-flex; align-items: center; gap: 6px; }
+.session-runtime dt svg { width: 13px; }
+.session-runtime dd { overflow-wrap: anywhere; margin: 0; text-align: right; font-variant-numeric: tabular-nums; color: var(--deck-text-primary); }
+.session-runtime__detail { padding-inline-start: 19px; font-size: var(--deck-text-xs); color: var(--deck-text-muted); }
+.session-runtime__manage { display: flex; width: 100%; align-items: center; justify-content: space-between; border: 0; border-top: 1px solid var(--deck-line-soft); background: transparent; color: inherit; }
+.session-runtime__manage:hover { background: var(--deck-surface-subtle); color: var(--deck-text-primary); }
+.deck-overlay.kernel-manager { width: min(900px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); }
+.kernel-manager .python-kernels { overflow: auto; min-height: 0; }
+.compact-chat > .section-footer { flex: 0 0 var(--footer-height); }
+
 .section-footer__button {
   position: relative;
   height: 100%;
@@ -224,6 +284,7 @@ kbd {
 }
 
 @media (max-width: 830px) {
+  .section-footer__status, .section-footer__session { gap: 5px; }
   .app-shell { min-width: 360px; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .app-shell .history-reveal { display: grid; }

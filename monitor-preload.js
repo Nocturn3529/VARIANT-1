@@ -4,6 +4,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('variant1Monitor', {
+  nativeWindowControls: process.platform === 'darwin',
   controlWindow: (action) => ipcRenderer.invoke('monitor:window', String(action)),
   getLogHistory: () => ipcRenderer.invoke('logs:getHistory'),
 
