@@ -36,6 +36,13 @@ from source should follow [Setup](SETUP.md).
 The renderer build collects license texts for the modules actually bundled by
 esbuild. The frozen backend build includes locked Python/CPython notices.
 
+Mac previews use ad-hoc signing without an Apple Developer account. Run
+`codesign --verify --deep --strict "/path/to/VARIANT-1.app"` on the app extracted
+from the ZIP or mounted DMG to verify its contents. The frozen backend keeps its
+PyInstaller signatures, and CuaDriver keeps its Developer ID. Gatekeeper can
+require user approval on a fresh download. Apple requires the publisher's
+Developer ID for notarization. [Apple's Developer ID guide](https://developer.apple.com/developer-id/)
+
 Offline speech engines and weights are excluded. The frozen backend smoke test
 checks unconfigured speech and WAV transport through a configured HTTP fixture;
 it does not require private speech model files or validate real synthesis quality.
@@ -51,7 +58,7 @@ The website links to GitHub Releases; it does not need to host the installer.
 Installed apps check this repository's published GitHub releases at start and
 every 24 hours, and the user can check from Settings > About. Drafts are not
 visible to them. Downloading and installing happen only when the user presses
-the update buttons. Without a code-signing identity, macOS shows the release page
+the update buttons. With ad-hoc signing, macOS shows the release page
 instead of installing in place.
 
 The Live2D cat and its overlay have been removed, including the model, vendor

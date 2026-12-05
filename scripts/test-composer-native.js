@@ -6,7 +6,7 @@ async function launch(){
   fs.mkdirSync(output,{recursive:true});
   await require('./native-browser-fixture')(temporary,'test-composer-native-entry.tsx');
   const electron = require('electron');
-  const executable = process.platform === 'darwin' ? require('./start-desktop').macDevelopmentExecutable(electron) : electron;
+  const executable = process.platform === 'darwin' ? await require('./start-desktop').macDevelopmentExecutable(electron) : electron;
   const child=spawn(executable,[__filename,...process.argv.slice(2)],{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,VARIANT1_COMPOSER_TEST_DIR:temporary, VARIANT1_FIXTURE_EVIDENCE:output}});
   let log='';for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{log+=chunk;process.stdout.write(chunk)});
   const timer=setTimeout(()=>child.kill(),60000);
@@ -53,6 +53,7 @@ async function native(){
       assert.equal(app.isPackaged, false);
       const {build} = require('../package.json');
       const contents = path.resolve(path.dirname(process.execPath), '..');
+      require('node:child_process').execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.dirname(contents)]);
       const readPlist = key => require('node:child_process').execFileSync('/usr/bin/plutil',
         ['-extract', key, 'raw', '-o', '-', path.join(contents, 'Info.plist')], {encoding: 'utf8'}).trim();
       assert.equal(readPlist('CFBundleIdentifier'), build.appId + '.dev');

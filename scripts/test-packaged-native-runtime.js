@@ -36,6 +36,15 @@ assert.deepStrictEqual(fs.readdirSync(driverDir).sort(), ['VERSION', name.split(
 if (process.platform === 'darwin') {
   // Packaging must not re-sign trycua's app: macOS grants belong to its identity.
   const contents = path.resolve(runtime, '../..');
+  const signedTargets = [
+    path.dirname(contents),
+    path.join(contents, 'Resources/backend/Variant1Backend'),
+    path.join(contents, 'Resources/backend/Variant1Kernel'),
+  ];
+  for (const target of signedTargets) {
+    const signature = spawnSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', target], {encoding: 'utf8'});
+    assert.equal(signature.status, 0, `Invalid signature on ${target}: ${signature.stderr}`);
+  }
   const minimum = spawnSync('/usr/libexec/PlistBuddy', ['-c', 'Print LSMinimumSystemVersion', path.join(contents, 'Info.plist')], {encoding:'utf8'});
   assert.equal(minimum.status, 0);
   const declared = minimum.stdout.trim();

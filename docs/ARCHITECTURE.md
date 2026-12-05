@@ -643,7 +643,9 @@ running against an inactive connection.
 
 ### Installer composition
 
-Published prereleases provide unsigned Windows, Linux, and macOS packages.
+Windows and Linux preview packages are unsigned. On macOS, the development launcher
+and packager ad-hoc sign Electron and its nested code. The packaged app seals the
+frozen Python runtime and preserves CuaDriver's vendor signature.
 CI builds and checks packaged startup and installation/removal on those platforms.
 Release notes record the exact build source and qualification limits; a current
 source checkout can be newer than a published binary.

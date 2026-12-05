@@ -228,7 +228,10 @@ const macSignIgnore = [].concat(packageJson.build.mac.signIgnore || []).map(patt
 assert.ok(macSignIgnore.some(re => re.test('/A.app/Contents/Resources/bin/cua-driver/CuaDriver.app/Contents/MacOS/cua-driver'))
   && macSignIgnore.some(re => re.test('/A.app/Contents/Resources/bin/cua-driver/CuaDriver.app'))
   && !macSignIgnore.some(re => re.test('/A.app/Contents/MacOS/VARIANT-1')),
-  'mac signing skips exactly the bundled CuaDriver.app');
+  'mac signing preserves the bundled CuaDriver.app');
+assert.ok(macSignIgnore.some(re => re.test('/A.app/Contents/Resources/backend/Variant1Kernel'))
+  && !macSignIgnore.some(re => re.test('/A.app/Contents/Frameworks/Electron Framework.framework')),
+  'Electron is signed separately from the frozen Python runtime');
 
 for (const platform of ['linux', 'mac']) {
   const unixNative = binResource(platform);

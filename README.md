@@ -18,12 +18,14 @@ an Electron/React interface and a CPython backend; see
 
 ## Status
 
-VARIANT-1 is an early public **preview**, under active development. Unsigned
+VARIANT-1 is an early public **preview**, under active development.
 Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are available in
 [GitHub Releases](https://github.com/Nocturn3529/VARIANT-1/releases), with checksums
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
 
+Mac builds from this source use ad-hoc signatures that verify the app's integrity.
+Gatekeeper can require user approval for these downloads because they lack Apple notarization.
 Current source can contain fixes newer than the latest published installer.
 Use the release notes for the behavior and qualification of a downloaded build.
 

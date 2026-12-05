@@ -6,11 +6,17 @@ const fs = require('fs');
 const {connectSmokeBrowser} = require('./native-smoke-cdp');
 const os = require('os');
 const path = require('path');
-const {spawn} = require('child_process');
+const {execFileSync, spawn} = require('child_process');
 
 const root = path.join(__dirname, '..');
 const executableOverride = String(process.env.VARIANT1_E2E_EXECUTABLE || '').trim();
 const electron = executableOverride || require('electron');
+if (process.platform === 'darwin' && executableOverride) {
+  const bundle = path.resolve(path.dirname(executableOverride), '../..');
+  if (path.extname(bundle) === '.app') {
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], {stdio: 'inherit'});
+  }
+}
 // The workbench deliberately persists its layout. Every smoke run therefore
 // needs an isolated profile even when it launches the development Electron
 // binary, otherwise a developer's previous pane state can invert toggle tests.

@@ -6,12 +6,14 @@ const {createHash} = require('node:crypto');
 const {execFileSync, spawn} = require('node:child_process');
 const {build} = require('../package.json');
 
-function macDevelopmentExecutable(electron) {
+async function macDevelopmentExecutable(electron) {
   const source = path.resolve(path.dirname(electron), '../..');
   const plist = 'Contents/Info.plist';
   const icon = path.resolve(__dirname, '..', build.mac.icon);
+  const entitlements = path.resolve(__dirname, '..', build.mac.entitlements);
   const key = createHash('sha256');
-  for (const file of [__filename, electron, path.join(source, plist), icon]) key.update(fs.readFileSync(file));
+  for (const file of [__filename, electron, path.join(source, plist), icon, entitlements]) key.update(fs.readFileSync(file));
+  key.update(require('@electron/osx-sign/package.json').version);
   key.update(build.appId + build.productName);
   const directory = path.resolve(__dirname, '../node_modules/.cache/variant1-desktop', key.digest('hex').slice(0, 20));
   const bundle = path.join(directory, build.productName + '.app');
@@ -31,7 +33,15 @@ function macDevelopmentExecutable(electron) {
       execFileSync('/usr/bin/plutil', ['-replace', field, '-string', value, path.join(candidate, plist)]);
     }
     fs.copyFileSync(icon, path.join(candidate, 'Contents/Resources/variant1.icns'));
-    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', candidate]);
+    await require('@electron/osx-sign').signAsync({
+      app: candidate,
+      platform: 'darwin',
+      identity: '-',
+      identityValidation: false,
+      preAutoEntitlements: false,
+      preEmbedProvisioningProfile: false,
+      optionsForFile: () => ({entitlements, timestamp: 'none'}),
+    });
     try {
       fs.renameSync(candidate, bundle);
     } catch (error) {
@@ -43,15 +53,22 @@ function macDevelopmentExecutable(electron) {
   return executable;
 }
 
-if (require.main === module) {
+async function start() {
   const electron = require('electron');
-  const executable = process.platform === 'darwin' ? macDevelopmentExecutable(electron) : electron;
+  const executable = process.platform === 'darwin' ? await macDevelopmentExecutable(electron) : electron;
   const child = spawn(executable, process.argv.slice(2), {stdio: 'inherit'});
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGUSR2']) {
     process.on(signal, () => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); });
   }
   child.on('error', error => { console.error(error.message); process.exitCode = 1; });
   child.on('close', code => { process.exitCode = code ?? 1; });
+}
+
+if (require.main === module) {
+  start().catch(error => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = {macDevelopmentExecutable};
