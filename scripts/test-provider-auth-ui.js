@@ -232,7 +232,7 @@ function checkGoogleAccounts() {
     {name: "gemini", display_name: "Google Gemini", auth_methods: ["api_key"]},
     {name: "anthropic", display_name: "Anthropic", auth_methods: ["api_key"]},
     {name: "gemini-oauth", display_name: "Gemini API (Google Cloud)", auth_methods: ["oauth"]},
-    {name: "google-antigravity", display_name: "Retired Google connection", auth_methods: ["oauth"]},
+    {name: "google-antigravity", display_name: "Google AI subscription", auth_methods: ["oauth"]},
   ];
   const configure = accounts => React.act(() => api.ingest({type: "config", providers, oauth_by_provider: accounts}));
   React.act(() => {
@@ -240,7 +240,11 @@ function checkGoogleAccounts() {
     mount.render(React.createElement(api.ProviderAccounts));
   });
   configure({});
-  assert.doesNotMatch(document.querySelector(".provider-account-list").textContent, /Gemini|Retired Google connection|Claude/);
+  const list = document.querySelector(".provider-account-list").textContent;
+  assert.match(list, /Google AI subscription/);
+  assert.ok(document.querySelector('[aria-label="Connect or reconnect Google AI subscription"]'));
+  assert.equal(document.querySelector('[aria-label="Remove Google AI subscription"]'), null);
+  assert.doesNotMatch(list, /Gemini|Retired Google connection|Claude/);
   assert.equal(findButton("Remove saved Gemini project connection"), undefined);
   configure({"google-antigravity": {stored: true}, "gemini-oauth": {stored: true}});
   const guidance = document.querySelector(".provider-account-guidance");
@@ -251,7 +255,11 @@ function checkGoogleAccounts() {
   React.act(() => findButton("Remove saved Gemini project connection").click());
   assert.equal(sent.length, before);
   dom.window.confirm = () => true;
-  for (const [provider, label] of [["google-antigravity", "Antigravity"], ["gemini-oauth", "Gemini project"]]) {
+  React.act(() => document.querySelector('[aria-label="Remove Google AI subscription"]').click());
+  assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider: "google-antigravity"});
+  React.act(() => api.ingest({type: "cloud:oauth:disconnected", provider: "google-antigravity", status: {stored: false, connected: false}}));
+  assert.equal(document.querySelector('[aria-label="Remove Google AI subscription"]'), null);
+  for (const [provider, label] of [["gemini-oauth", "Gemini project"]]) {
     const button = () => findButton(`Remove saved ${label} connection`);
     React.act(() => button().click());
     assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider});
@@ -267,7 +275,7 @@ function checkGoogleAccounts() {
 try {
   checkOpenCodeGo();
   checkGoogleAccounts();
-  console.log("Provider sign-in, retired Google accounts, API keys, cancellation, retries and credential pools passed.");
+  console.log("Provider sign-in, Antigravity and retired Google accounts, API keys, cancellation, retries and credential pools passed.");
 } finally {
   React.act(() => {api.setPlatformConnection("offline"); mount.unmount();});
   dom.window.close();
