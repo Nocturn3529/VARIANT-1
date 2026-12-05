@@ -41,7 +41,7 @@ async def check_account(router, provider: str) -> dict:
                 profile = router.provider_profile(provider)
                 if profile is None:
                     raise ValueError("Unknown provider")
-                if provider in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn"} and router.oauth_status(provider).get("connected"):
+                if provider in {"openai-codex", "xai", "google-antigravity", "minimax-oauth", "minimax-oauth-cn"} and router.oauth_status(provider).get("connected"):
                     if not await router.ensure_oauth_fresh(provider):
                         return save("unavailable", "Account could not be refreshed. Reconnect to authorize again.")
                 models = await router.list_cloud_models(provider, start_if_needed=False)

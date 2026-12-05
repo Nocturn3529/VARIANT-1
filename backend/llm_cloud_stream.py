@@ -750,7 +750,14 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
     base = base or (profile.base_url if profile else
                     "https://generativelanguage.googleapis.com/v1beta")
     url = f"{base}/models/{model}:streamGenerateContent?alt=sse"
-    api_key = key
+    api_key = headers.get("x-goog-api-key", "")
+    subscription = label == 'google-antigravity'
+    if subscription:
+        from model_runtime.google_ai import prepare_request
+        url, headers, payload = prepare_request(payload,
+            project_id=str(router._oauth_rec(label).get('project_id') or ''),
+            model=model, access_token=key, cache_identity=prompt_cache_identity)
+
     request_started = time.perf_counter()
     try:
         usage = {}
@@ -759,15 +766,15 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
             router,
             provider=label,
             api_style="gemini",
-            transport="generate_content",
-            adapter="gemini.generate_content",
+            transport="cloud_code_assist" if subscription else "generate_content",
+            adapter="google_ai.generate_content" if subscription else "gemini.generate_content",
             adapter_version="2",
             model=model,
             payload=payload,
             source_messages=messages,
             source_tools=tools,
             requested_images=image_b64,
-            endpoint_path="/models/:model:streamGenerateContent",
+            endpoint_path="/v1internal:streamGenerateContent" if subscription else "/models/:model:streamGenerateContent",
             prompt_cache=prompt_cache,
             context_limit_tokens=_context_limit_tokens(router, {
                 "mode": "cloud", "provider": label, "model": model,
@@ -793,6 +800,9 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
                         obj = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+                    if subscription:
+                        from model_runtime.google_ai import unwrap_response
+                        obj = unwrap_response(obj)
                     stream_error = _provider_stream_error(label, obj, api_key=api_key)
                     if stream_error is not None:
                         raise stream_error

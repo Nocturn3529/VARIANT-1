@@ -71,7 +71,19 @@ committed to this repository.
 
 **Gemini.** Add a Google AI Studio key under **Settings → API keys → Google Gemini**, then choose a Gemini model in the chat. Eligible Google AI Pro and Ultra subscribers can apply developer credits to eligible Gemini API usage. [Google AI Studio](https://aistudio.google.com/) · [Developer credit benefits](https://developers.google.com/profile/help/benefits)
 
-If a chat used an older Google sign-in, select a model for that chat. You can remove saved Google connections under **Settings → Providers → Using a Claude or Google plan in VARIANT-1 chat**.
+If a chat used an older Google sign-in, select a model for that chat. You can remove the saved Gemini project connection under **Settings → Providers → Using a Claude or Google plan in VARIANT-1 chat**.
+
+## Google subscription OAuth limitation
+
+This public source build does not bundle a third-party Google OAuth client
+identity. Google AI subscription (Antigravity) login and token refresh require an
+authorized client configured through `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and
+`VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET` before app startup.
+
+An arbitrary Google Cloud client is not guaranteed access to the subscription
+service. Without an authorized configuration, use another supported inference
+connection. Do not commit client credentials or copy another application's
+credentials into source.
 
 ## Optional speech
 

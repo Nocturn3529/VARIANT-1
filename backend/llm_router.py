@@ -82,6 +82,7 @@ _BOUND_MODEL_ROUTE: ContextVar[dict | None] = ContextVar(
 
 _NATIVE_OAUTH_PROVIDERS = frozenset({
     "openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn",
+    "google-antigravity",
 })
 _MINIMAX_OAUTH_PROVIDERS = frozenset({"minimax-oauth", "minimax-oauth-cn"})
 
@@ -804,6 +805,9 @@ class LLMRouter:
             )
 
             return validate_codex_base_url(CODEX_RESPONSES_BASE)
+        if name == 'google-antigravity':
+            from google_ai_oauth import BASE_URL
+            return BASE_URL
         profile = self.provider_profile(name)
         if name in _MINIMAX_OAUTH_PROVIDERS and lease is not None and lease.source == "oauth":
             return str(profile.base_url).rstrip("/")
@@ -856,7 +860,7 @@ class LLMRouter:
                 "origin": self.provider_registry.origin(name),
                 "credential_strategy": self.credential_pools.strategy(name),
                 "base_url_editable": name not in {
-                    "ollama", "hermes", "openai-codex", *_MINIMAX_OAUTH_PROVIDERS,
+                    "ollama", "hermes", "openai-codex", "google-antigravity", *_MINIMAX_OAUTH_PROVIDERS,
                 },
                 "custom": name.startswith("custom-"),
             })
@@ -1283,7 +1287,7 @@ class LLMRouter:
 
     def oauth_required_for_route(self, provider: str) -> bool:
         name = self._kn(provider)
-        if name in _MINIMAX_OAUTH_PROVIDERS:
+        if name in _MINIMAX_OAUTH_PROVIDERS or name == 'google-antigravity':
             return True
         if not self._oauth_rec(name):
             return False
@@ -1398,12 +1402,14 @@ class LLMRouter:
             "account_tier": str(rec.get('account_tier') or ''),
             "transport": (
                 "responses" if name in {"xai", "openai-codex"}
-                else "anthropic" if name in _MINIMAX_OAUTH_PROVIDERS else ""
+                else "anthropic" if name in _MINIMAX_OAUTH_PROVIDERS
+                else "gemini" if name == 'google-antigravity' else ""
             ),
             "adapter": (
                 "openai_codex.responses" if name == "openai-codex"
                 else "xai.responses" if name == "xai"
-                else "minimax_oauth.anthropic" if name in _MINIMAX_OAUTH_PROVIDERS else ""
+                else "minimax_oauth.anthropic" if name in _MINIMAX_OAUTH_PROVIDERS
+                else "google_ai.generate_content" if name == 'google-antigravity' else ""
             ),
             "source": "variant1",
         }
@@ -1489,6 +1495,9 @@ class LLMRouter:
                     client_id=rec.get("client_id", "")
                 )
                 tok = await xai_oauth.refresh(cfg, decrypt(refresh_enc))
+            elif name == 'google-antigravity':
+                import google_ai_oauth
+                tok = await google_ai_oauth.refresh(decrypt(refresh_enc))
             elif name in _MINIMAX_OAUTH_PROVIDERS:
                 import minimax_oauth
 
@@ -1611,7 +1620,7 @@ class LLMRouter:
             ).strip().lower() or "subscription_first"
         elif name == "openai-codex" or (name == "opencode-go" and self.oauth_required_for_route(name)):
             policy = "subscription_only"
-        elif name in _MINIMAX_OAUTH_PROVIDERS:
+        elif name in _MINIMAX_OAUTH_PROVIDERS or name == 'google-antigravity':
             policy = "subscription_only"
         leases = []
         oauth = self.get_oauth_access_token(name) if policy != "api_key_only" else ""
@@ -1747,6 +1756,14 @@ class LLMRouter:
                 raise LocalEngineError("Your OpenCode connection changed. Load the model list again.")
             self.set_opencode_connection(profile_id, rows)
             return sorted(row["id"] for row in rows)
+        if prov == 'google-antigravity':
+            import google_ai_oauth
+            if not await self.ensure_oauth_fresh(prov):
+                raise LocalEngineError('Google AI subscription is not connected; sign in from Accounts.')
+            leases = self._credential_leases(prov)
+            if not leases:
+                raise LocalEngineError('Google AI subscription has no usable token.')
+            return await google_ai_oauth.list_models(leases[0].secret)
         if prov == "openai-codex":
             import openai_codex_oauth
 

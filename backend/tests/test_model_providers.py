@@ -76,8 +76,10 @@ def test_cloud_capability_snapshot_uses_provider_profile_without_probe():
 
 def test_bundled_registry_has_hermes_aligned_profiles_and_aliases():
     registry = ProviderRegistry()
-    assert len(registry.list()) == 46
-    assert all(registry.get(name) is None for name in ("google-ai", "antigravity", "google-antigravity", "gemini-oauth"))
+    assert len(registry.list()) == 47
+    assert registry.get('google-ai').name == 'google-antigravity'
+    assert registry.get('google-antigravity').api_style == 'gemini'
+    assert all(registry.get(name) is None for name in ("gemini-oauth",))
     assert registry.get("google").auth_style == "x-goog-api-key"
     assert registry.canonical_name("claude") == "anthropic"
     assert registry.canonical_name("grok") == "xai"

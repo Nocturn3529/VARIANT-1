@@ -854,7 +854,7 @@ def register(on):
     async def _cloud_oauth_start(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or uuid.uuid4().hex).strip()[:128]
-        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "hermes", "opencode-go"}:
+        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go"}:
             await websocket.send_json({
                 "type": "cloud:oauth:error",
                 "provider": provider,
@@ -986,6 +986,23 @@ def register(on):
                         managed_external=False,
                         replace=True,
                     )
+                elif provider == 'google-antigravity':
+                    import google_ai_oauth
+
+                    async def authorize_google(url):
+                        if _oauth_owner(srv, provider, attempt_id):
+                            await websocket.send_json({'type': 'cloud:oauth:pending', 'provider': provider,
+                                'request_id': attempt_id, 'verification_url': url, 'user_code': '',
+                                'expires_in': google_ai_oauth.CALLBACK_TIMEOUT})
+
+                    tokens = await google_ai_oauth.login(open_browser=open_browser, on_authorize_url=authorize_google)
+                    if not _oauth_owner(srv, provider, attempt_id):
+                        return
+                    srv.router.set_oauth_tokens(provider, client_id=google_ai_oauth.CLIENT_ID,
+                        access_token=tokens.access_token, refresh_token=tokens.refresh_token,
+                        token_type=tokens.token_type, scope=tokens.scope, expires_at=tokens.expires_at,
+                        auth_flow='authorization_code_pkce', managed_external=False, replace=True,
+                        project_id=tokens.project_id, account_id=tokens.account_id, account_tier=tokens.tier)
                 else:
                     import minimax_oauth
 
@@ -1067,7 +1084,7 @@ def register(on):
     async def _cloud_oauth_disconnect(srv, websocket, session, msg):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "").strip()[:128]
-        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "hermes", "opencode-go", *RETIRED_GOOGLE_OAUTH_PROVIDERS}:
+        if provider not in {"openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn", "google-antigravity", "hermes", "opencode-go", *RETIRED_GOOGLE_OAUTH_PROVIDERS}:
             await websocket.send_json({
                 "type": "cloud:oauth:error",
                 "provider": provider,

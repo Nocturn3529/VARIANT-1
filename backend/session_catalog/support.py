@@ -143,6 +143,7 @@ class SupportMatrix:
                     rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",
                         "The signed-in Go workspace advertises this coding model. Its VARIANT-1 adapter has local tool-call coverage."))
         for provider, models, adapter in (
+            ('google-antigravity', 'gemini-*', 'gemini.*'),
             ('minimax-oauth', '*', 'anthropic.*'),
             ('minimax-oauth-cn', '*', 'anthropic.*'),
         ):

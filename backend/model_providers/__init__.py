@@ -5,7 +5,7 @@ from .credentials import CredentialLease, CredentialPoolStore
 from .errors import ProviderRequestError
 from .registry import ProviderRegistry, default_registry
 
-RETIRED_GOOGLE_OAUTH_PROVIDERS = ("google-antigravity", "gemini-oauth")
+RETIRED_GOOGLE_OAUTH_PROVIDERS = ("gemini-oauth",)
 
 __all__ = [
     "RETIRED_GOOGLE_OAUTH_PROVIDERS",

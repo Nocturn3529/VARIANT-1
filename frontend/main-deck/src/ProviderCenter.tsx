@@ -63,7 +63,6 @@ const browserSignInNames = new Map([
 ]);
 
 const retiredGoogleAccounts = new Map([
-  ["google-antigravity", "Antigravity"],
   ["gemini-oauth", "Gemini project"],
 ]);
 
