@@ -21,7 +21,6 @@ class CredentialLease:
     secret: str
     base_url: str = ""
     source: str = "pool"
-    quota_project: str = ""
 
 
 def _retry_after_seconds(detail: str, default: int) -> int:

@@ -34,11 +34,10 @@ async def transport(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["ok", "saved_query", "plugin_query", "http", "embedded", "transport", "oauth"])
+@pytest.mark.parametrize("kind", ["ok", "saved_query", "plugin_query", "http", "embedded", "transport"])
 async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypatch, kind):
     router, install = transport
-    oauth = kind == "oauth"
-    profile = router.provider_profile("gemini-oauth" if oauth else "gemini")
+    profile = router.provider_profile("gemini")
     if kind == "saved_query":
         profile = profile.with_overrides({"auth_style": "query"})
     if kind == "plugin_query":
@@ -51,14 +50,9 @@ async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypat
     def mock_request(request):
         assert request.url.params.get("alt") == "sse"
         assert "key" not in request.url.params and _KEY not in str(request.url)
-        if oauth:
-            assert request.url.path == "/v1beta/models/gemini-fixture:streamGenerateContent"
-            assert request.headers["Authorization"] == f"Bearer {_KEY}"
-            assert "x-goog-api-key" not in request.headers
-            assert request.headers["x-goog-user-project"] == "fixture-project"
-        else:
-            assert request.url.path.endswith("/models/gemini-fixture:streamGenerateContent")
-            assert request.headers["x-goog-api-key"] == _KEY
+        assert request.url.path.endswith("/models/gemini-fixture:streamGenerateContent")
+        assert request.headers["x-goog-api-key"] == _KEY
+        assert "authorization" not in request.headers and "x-goog-user-project" not in request.headers
         if kind == "http":
             return httpx.Response(400, json={"error": {"message": f"rejected {_KEY}"}})
         if kind == "transport":
@@ -72,9 +66,9 @@ async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypat
     install(mock_request)
     stream = call_gemini(
         router, [{"role": "user", "content": "fixture"}], {"max_tokens": 32},
-        _KEY, profile=profile, model="gemini-fixture", quota_project="fixture-project",
+        _KEY, profile=profile, model="gemini-fixture",
     )
-    if kind in {"ok", "saved_query", "plugin_query", "oauth"}:
+    if kind in {"ok", "saved_query", "plugin_query"}:
         assert [part async for part in stream] == ["ok"]
     else:
         with pytest.raises(ProviderRequestError) as caught:
@@ -84,12 +78,11 @@ async def test_gemini_chat_api_key_never_enters_request_url(transport, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("route", ["direct", "profile", "oauth"])
+@pytest.mark.parametrize("route", ["direct", "profile"])
 @pytest.mark.parametrize("enabled", [True, False])
 async def test_gemini_thoughts_and_credentials_follow_the_selected_route(transport, monkeypatch, route, enabled):
     router, install = transport
-    label = "gemini-oauth" if route == "oauth" else "gemini"
-    profile = None if route == "direct" else router.provider_profile(label)
+    profile = None if route == "direct" else router.provider_profile("gemini")
 
     def configure(payload, **_kwargs):
         payload["generationConfig"]["thinkingConfig"] = {"includeThoughts": enabled}
@@ -105,12 +98,7 @@ async def test_gemini_thoughts_and_credentials_follow_the_selected_route(transpo
             {"thought": True, "text": "Check the payload.", "thoughtSignature": "OPAQUE_FIXTURE"},
             {"text": "Answer"},
         ]}, "finishReason": "STOP"}]}
-        if route == "oauth":
-            assert request.headers["Authorization"] == f"Bearer {_KEY}"
-            assert "x-goog-api-key" not in request.headers
-            assert request.headers["x-goog-user-project"] == "fixture-project"
-        else:
-            assert request.headers["x-goog-api-key"] == _KEY
+        assert request.headers["x-goog-api-key"] == _KEY
         assert body["generationConfig"]["thinkingConfig"]["includeThoughts"] == enabled
         return httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
 
@@ -118,7 +106,7 @@ async def test_gemini_thoughts_and_credentials_follow_the_selected_route(transpo
     frames = []
     sink = ReasoningBuffer(summary_sink=SimpleNamespace(summary_event=frames.append))
     stream = call_gemini(router, [], {"max_tokens": 32}, _KEY, profile=profile,
-                         model="gemini-fixture", quota_project="fixture-project", reasoning_sink=sink)
+                         model="gemini-fixture", reasoning_sink=sink)
     assert [part async for part in stream] == ["Answer"]
     await sink.finish("done")
     assert [row["text"] for row in frames if row["status"] == "done"] == (["Check the payload."] if enabled else [])

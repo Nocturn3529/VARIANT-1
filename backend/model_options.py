@@ -87,8 +87,6 @@ def _configured_provider(host: Any, info: dict, current: dict) -> bool:
     name = _text(info.get("name"), 80).lower()
     if not name:
         return False
-    if name == "gemini-oauth":
-        return host.router.has_oauth(name)
     if name in {"anthropic", "gemini"}:
         return bool(info.get("api_key_configured", info.get("credential_count")))
     if name == _text(current.get("provider"), 80).lower():
@@ -145,9 +143,6 @@ async def _provider_row(
     cache = _cache(host)
     cached = cache.get(name) if isinstance(cache.get(name), dict) else None
     now = time.monotonic()
-    account_revision = getattr(host.router, "_oauth_revisions", {}).get(name) if name == "gemini-oauth" else None
-    if cached and cached.get("account_revision") != account_revision:
-        cached = None
     cached_fresh = bool(
         cached
         and now - float(cached.get("captured_at") or 0.0) < _CACHE_TTL_SECONDS
@@ -170,9 +165,8 @@ async def _provider_row(
                     timeout=_DISCOVERY_TIMEOUT_SECONDS,
                 )
             discovered = _unique_models(values, exact=name == "hermes")
-            if name == "gemini-oauth" or discovered:
+            if discovered:
                 cache[name] = {
-                    "account_revision": account_revision,
                     "captured_at": now,
                     "models": discovered,
                 }
@@ -185,7 +179,7 @@ async def _provider_row(
             else:
                 warning = "Live model discovery is unavailable."
 
-    models = discovered if name == "gemini-oauth" else _merge_models(seeds, discovered, exact=name == "hermes")
+    models = _merge_models(seeds, discovered, exact=name == "hermes")
     is_current = (
         _text(current.get("mode"), 20) == "cloud"
         and name == _text(current.get("provider"), 80)

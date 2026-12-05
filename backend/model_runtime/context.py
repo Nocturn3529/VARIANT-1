@@ -276,7 +276,7 @@ def model_route_support_coordinates(router: Any, route: dict | None = None) -> d
     adapter = f"{api_style}.*"
     if provider == "anthropic" and api_style == "anthropic":
         adapter = "anthropic.messages"
-    if provider in {"gemini", "gemini-oauth"} and api_style == "gemini":
+    if provider == "gemini" and api_style == "gemini":
         adapter = "gemini.generate_content"
     if provider == "hermes":
         adapter = "openai.chat_completions"

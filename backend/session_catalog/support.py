@@ -143,13 +143,10 @@ class SupportMatrix:
                     rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",
                         "The signed-in Go workspace advertises this coding model. Its VARIANT-1 adapter has local tool-call coverage."))
         for provider, models, adapter in (
-            ('gemini-oauth', 'gemini-*', 'gemini.*'),
             ('minimax-oauth', '*', 'anthropic.*'),
             ('minimax-oauth-cn', '*', 'anthropic.*'),
         ):
             record = oauth.get(provider) or {}
-            if provider == 'gemini-oauth' and not record.get('project_id'):
-                continue
             if record.get('access_token') or record.get('refresh_token'):
                 rules.append(SupportRule(ACTION_SURFACE, provider, models, adapter, 'developer',
                     'Connected native OAuth adapter; Python function-call, cancellation, refresh and wire fixtures verified. Model task quality is not benchmark-qualified.'))

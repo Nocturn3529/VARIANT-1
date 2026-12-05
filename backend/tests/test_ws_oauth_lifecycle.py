@@ -1,4 +1,5 @@
 import asyncio
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -157,3 +158,65 @@ async def test_oauth_cancel_waits_for_attempt_and_prevents_late_persist(monkeypa
     assert srv.router.saved == []
     assert getattr(srv, "_oauth_attempts", {}) == {}
     assert socket.sent[-1]["type"] == "cloud:oauth:cancelled"
+
+
+def test_oauth_save_failure_restores_the_previous_account(tmp_path, monkeypatch):
+    from tests.test_provider_parity_hunt import _router
+    router = _router(tmp_path)
+    router.set_oauth_tokens("minimax-oauth", access_token='old', refresh_token='old-refresh',
+                            expires_at=int(time.time()) + 900)
+    old = dict(router._oauth_rec("minimax-oauth"))
+    monkeypatch.setattr(router, 'save_config', lambda: False)
+    with pytest.raises(OSError, match='could not be saved'):
+        router.set_oauth_tokens("minimax-oauth", access_token='new', replace=True)
+    assert router._oauth_rec("minimax-oauth") == old
+    assert router.oauth_required_for_route("minimax-oauth")
+
+
+def test_connected_native_oauth_route_follows_saved_account_and_explicit_revocation(tmp_path, monkeypatch):
+    from tests.test_provider_parity_hunt import _router
+    from session_catalog.profiles import ACTION_SURFACE
+    from session_catalog.support import UnsupportedModelRoute
+    router = _router(tmp_path)
+    route = dict(profile=ACTION_SURFACE, provider="minimax-oauth",
+                 model='MiniMax-M2.7', adapter='anthropic.messages')
+    with pytest.raises(UnsupportedModelRoute):
+        router._support_matrix.validate(**route)
+    save = router.save_config
+    monkeypatch.setattr(router, 'save_config', lambda: False)
+    with pytest.raises(OSError):
+        router.set_oauth_tokens("minimax-oauth", access_token='fixture')
+    with pytest.raises(UnsupportedModelRoute):
+        router._support_matrix.validate(**route)
+    monkeypatch.setattr(router, 'save_config', save)
+    router.set_oauth_tokens("minimax-oauth", access_token='fixture')
+    assert router._support_matrix.validate(**route).status == 'developer'
+    monkeypatch.setattr(router, 'save_config', lambda: False)
+    with pytest.raises(OSError):
+        router.clear_oauth("minimax-oauth")
+    assert router._oauth_rec("minimax-oauth")['access_token']
+    assert router._support_matrix.validate(**route).status == 'developer'
+    monkeypatch.setattr(router, 'save_config', save)
+    router.replace_support_matrix([{**route, 'status': 'revoked'}])
+    with pytest.raises(UnsupportedModelRoute, match='revoked'):
+        router._support_matrix.validate(**route)
+    router.replace_support_matrix([])
+    router.clear_oauth("minimax-oauth")
+    with pytest.raises(UnsupportedModelRoute):
+        router._support_matrix.validate(**route)
+
+
+def test_oauth_encryption_failure_does_not_publish_partial_account(tmp_path, monkeypatch):
+    from tests.test_provider_parity_hunt import _router
+    import security.secretstore as secrets
+    router = _router(tmp_path)
+    router.set_oauth_tokens("minimax-oauth", access_token='old')
+    old = dict(router._oauth_rec("minimax-oauth"))
+    revision = dict(router._oauth_revisions)
+    def failed_encrypt(_):
+        raise OSError('encryption unavailable')
+    monkeypatch.setattr(secrets, 'encrypt', failed_encrypt)
+    with pytest.raises(OSError, match='encryption unavailable'):
+        router.set_oauth_tokens("minimax-oauth", access_token='new', replace=True)
+    assert router._oauth_rec("minimax-oauth") == old
+    assert router._oauth_revisions == revision

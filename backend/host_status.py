@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import host_voice
+from model_providers import RETIRED_GOOGLE_OAUTH_PROVIDERS
 from speech import local_tts as tts
 from speech import providers as speech_providers
 
@@ -239,8 +240,10 @@ def config_status_msg(h) -> dict:
         item["name"]: h.router.oauth_status(item["name"])
         for item in m["providers"] if "oauth" in item.get("auth_methods", [])
     }
-    if ((getattr(h.router, "cfg", {}).get("cloud") or {}).get("oauth") or {}).get("google-antigravity"):
-        m["oauth_by_provider"]["google-antigravity"] = h.router.oauth_status("google-antigravity")
+    saved_accounts = (getattr(h.router, "cfg", {}).get("cloud") or {}).get("oauth") or {}
+    for name in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        if saved_accounts.get(name):
+            m["oauth_by_provider"][name] = h.router.oauth_status(name)
     m["custom_endpoints"] = h.router.list_custom_endpoints()
     m["provider_plugin_errors"] = list(h.router.provider_registry.errors)
     m["provider_plugins"] = h.router.provider_registry.plugin_catalog()
