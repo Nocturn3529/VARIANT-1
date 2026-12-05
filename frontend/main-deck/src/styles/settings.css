@@ -819,6 +819,10 @@
 .provider-inline-link { padding: 4px; border: 0; color: var(--deck-text-secondary); background: transparent; font-size: var(--deck-text-xs); font-weight: 600; cursor: pointer; }
 .provider-inline-link:hover { color: var(--deck-text-primary); }
 .provider-section-intro { margin: -12px 0 0; color: var(--deck-text-faint); font-size: var(--deck-text-xs); }
+.provider-account-guidance { color: var(--deck-text-secondary); font-size: var(--deck-text-xs); line-height: 1.5; }
+.provider-account-guidance summary { cursor: pointer; font-weight: 600; }
+.provider-account-guidance p { margin: 8px 0; }
+.provider-account-guidance a { color: inherit; text-decoration: underline; }
 .provider-account-list { display: grid; gap: 2px; }
 .provider-group-label { margin: 10px 10px 2px; color: var(--deck-text-faint); font-size: var(--deck-text-xs); }
 .provider-account-row {

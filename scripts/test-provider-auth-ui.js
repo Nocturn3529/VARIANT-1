@@ -227,6 +227,85 @@ function checkOpenCodeGo() {
   assert.equal(sent.length, beforeCancel + 1, "a delivered cancellation is not sent again");
 }
 
+async function checkGeminiProjectSignIn() {
+  const provider = {name: "gemini-oauth", display_name: "Gemini API (Google Cloud)", auth_methods: ["oauth"]};
+  const legacy = {name: "google-antigravity", display_name: "Retired Google connection", auth_methods: ["oauth"]};
+  const providers = [provider, legacy,
+    {name: "gemini", display_name: "Google Gemini", auth_methods: ["api_key"]},
+    {name: "anthropic", display_name: "Anthropic", auth_methods: ["api_key"]}];
+  const configure = (status = {}) => api.ingest({type: "config", providers, oauth_by_provider: {
+    [provider.name]: status, [legacy.name]: {stored: true, connected: false},
+  }});
+  React.act(() => {
+    api.dismissOAuthFlow();
+    configure();
+    mount.render(React.createElement(api.ProviderAccounts));
+  });
+  const click = node => { assert.ok(node); React.act(() => node.click()); };
+  const signIn = () => document.querySelector('[aria-label="Connect or reconnect Gemini API (Google Cloud)"]');
+  assert.doesNotMatch(document.querySelector(".provider-account-list").textContent, /Retired Google connection|Claude/);
+  const guidance = document.querySelector(".provider-account-guidance");
+  assert.match(guidance.textContent, /Max, Ultra and Team/);
+  assert.match(guidance.textContent, /Google AI Pro and Ultra/);
+  dom.window.confirm = () => true;
+  click(findButton("Remove saved Antigravity connection"));
+  assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider: legacy.name});
+  const before = sent.length;
+  click(signIn());
+  assert.equal(sent.length, before);
+  click(findButton("Cancel"));
+  assert.equal(sent.length, before);
+  click(signIn());
+  let form = document.querySelector(".provider-oauth-dialog");
+  const project = form.querySelector("input:not([type=file])");
+  const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set;
+  React.act(() => {set.call(project, "sample-project"); project.dispatchEvent(new dom.window.Event("input", {bubbles: true}));});
+  const file = form.querySelector("input[type=file]");
+  const choose = content => Object.defineProperty(file, "files", {configurable: true, value: [{size: content.length, text: async () => content}]});
+  const submit = async () => React.act(async () => {form.dispatchEvent(new dom.window.Event("submit", {bubbles: true, cancelable: true}));});
+  choose(JSON.stringify({web: {client_id: "wrong-type"}}));
+  await submit();
+  assert.match(form.querySelector('[role="alert"]').textContent, /Desktop app/);
+  assert.equal(sent.length, before);
+  const client = {client_id: "fixture.apps.googleusercontent.com", client_secret: "synthetic-browser-client-secret"};
+  choose(JSON.stringify({installed: {...client, redirect_uris: ["http://localhost"]}}));
+  await submit();
+  const start = sent.at(-1);
+  assert.deepEqual(start, {type: "cloud:oauth:start", provider: provider.name, request_id: start.request_id,
+    project_id: "sample-project", desktop_client: client, open_browser: true});
+  assert.ok(start.request_id);
+  assert.equal(JSON.stringify(api.getPlatformState()).includes(client.client_secret), false);
+  React.act(() => api.ingest({type: "cloud:oauth:complete", provider: provider.name, request_id: start.request_id,
+    status: {connected: true, stored: true, project_id: "sample-project", desktop_client_configured: true}}));
+  click(findButton("Done"));
+  assert.match(signIn().textContent, /sample-project/);
+  click(signIn());
+  form = document.querySelector(".provider-oauth-dialog");
+  assert.equal(form.querySelector("input[type=file]"), null);
+  assert.equal(form.querySelector("input").value, "sample-project");
+  click(findButton("Continue to Google"));
+  const again = sent.at(-1);
+  assert.notEqual(again.request_id, start.request_id);
+  assert.equal(again.project_id, "sample-project");
+  assert.equal(again.desktop_client, undefined);
+  React.act(() => api.ingest({type: "cloud:oauth:pending", provider: provider.name, request_id: again.request_id,
+    verification_url: "https://accounts.google.com/o/oauth2/v2/auth"}));
+  click(findButton("Cancel"));
+  React.act(() => mount.render(React.createElement(api.ProviderKeys)));
+  assert.ok(document.querySelector('[aria-label="Anthropic API key"]'));
+  assert.ok(document.querySelector('[aria-label="Google Gemini API key"]'));
+  assert.equal(signIn(), null);
+  assert.equal(document.querySelector(".provider-account-guidance"), null);
+}
+
 checkOpenCodeGo();
-React.act(() => {api.setPlatformConnection("offline"); mount.unmount();}); dom.window.close();
-console.log("Provider OAuth UI passed for OpenCode Console sign-in and API keys, device-code cancellation, retries, provider errors, disconnection and credential pools.");
+checkGeminiProjectSignIn().then(() => {
+  React.act(() => {api.setPlatformConnection("offline"); mount.unmount();});
+  dom.window.close();
+  console.log("Provider sign-in, Cloud project consent, API keys, cancellation, retries and credential pools passed.");
+}).catch(error => {
+  console.error(error);
+  React.act(() => mount.unmount());
+  dom.window.close();
+  process.exitCode = 1;
+});

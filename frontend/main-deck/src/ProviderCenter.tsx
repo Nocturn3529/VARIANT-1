@@ -17,6 +17,7 @@ import type {
   ProviderInfo,
 } from "./types";
 import {ProviderKeyRow} from "./ProviderCredentialPool";
+import {GeminiProjectDialog} from "./GeminiProjectDialog";
 import {Button} from "./ui/Button";
 import {CopyButton} from "./ui/CopyButton";
 import {Icon} from "./ui/Icon";
@@ -60,6 +61,7 @@ function providerOAuthStatus(provider: ProviderInfo, config: ReturnType<typeof u
 const browserSignInNames = new Map([
   ["openai-codex", "ChatGPT or Codex Subscription"],
   ["opencode-go", "OpenCode Console"],
+  ["gemini-oauth", "Google Cloud"],
 ]);
 
 function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
@@ -131,6 +133,7 @@ function ProviderAccountRow({
   onRemove,
   onCheck,
   stateLabel,
+  projectId,
 }: {
   provider: ProviderInfo;
   connected: boolean;
@@ -139,6 +142,7 @@ function ProviderAccountRow({
   onRemove?: () => void;
   onCheck: () => void;
   stateLabel: string;
+  projectId?: string;
 }) {
   const consoleLogin = provider.name === "opencode-go";
   const removeLabel = consoleLogin ? "Sign out of OpenCode Console" : `Remove ${provider.display_name}`;
@@ -151,7 +155,7 @@ function ProviderAccountRow({
       aria-label={selectLabel}>
       <span className="provider-account-row__copy">
         <span className="provider-account-row__title"><strong>{provider.display_name}</strong><em className="deck-status" data-tone={connected ? "positive" : "neutral"}>{stateLabel}</em></span>
-        <small>{provider.connection?.state === "refresh_needed" && provider.connection.detail || description}</small>
+        <small>{provider.connection?.state === "refresh_needed" && provider.connection.detail || (projectId ? `Gemini API quota and billing use project ${projectId}.` : description)}</small>
       </span>
       <span className="provider-account-row__trail" aria-hidden="true">{external ? "↗" : "›"}</span>
     </button>
@@ -169,6 +173,8 @@ function ProviderAccountRow({
 
 export function ProviderAccounts() {
   const {config} = usePlatformState();
+  const [googleProjectDialog, setGoogleProjectDialog] = useState(false);
+  const google = config.oauth_by_provider?.["gemini-oauth"];
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
@@ -177,7 +183,7 @@ export function ProviderAccounts() {
   }, []);
   const providers = config.providers || [];
   const priority: Record<string, number> = {"openai-codex": 0, xai: 1, nous: 2, hermes: 3, ollama: 4, lmstudio: 5};
-  const accountProviders = providers.filter(provider => (
+  const accountProviders = providers.filter(provider => provider.name !== "google-antigravity" && (
     providerMethods(provider).includes("oauth") || providerMethods(provider).includes("external")
   )).sort((left, right) => (priority[left.name] ?? 50) - (priority[right.name] ?? 50) || left.display_name.localeCompare(right.display_name));
   function hasSavedAccount(provider: ProviderInfo) {
@@ -197,6 +203,10 @@ export function ProviderAccounts() {
   const collapsible = connected.length > 0 && others.length > 0;
 
   function select(provider: ProviderInfo) {
+    if (provider.name === "gemini-oauth") {
+      setGoogleProjectDialog(true);
+      return;
+    }
     if (providerMethods(provider).includes("oauth")) {
       beginOAuthFlow(provider.name);
       return;
@@ -240,7 +250,16 @@ export function ProviderAccounts() {
       <div><span className="deck-instrument__eyebrow">ACCOUNTS</span><h3>Connect an account</h3></div>
       <button className="provider-inline-link" type="button" onClick={() => selectSettingsCategory("provider-keys")}>I have an API key</button>
     </header>
-    <p className="provider-section-intro">Choose a subscription account or an already authenticated desktop inference service.</p>
+    <p className="provider-section-intro">Choose an account or a desktop service for VARIANT-1 chat.</p>
+    {(providers.some(p => p.name === "anthropic" || p.name === "gemini") || config.oauth_by_provider?.["google-antigravity"]?.stored) &&
+      <details className="provider-account-guidance">
+        <summary>Using a Claude or Google plan in VARIANT-1 chat</summary>
+        <p>Claude chat uses an Anthropic API key from API keys. Max, Ultra and Team subscribers can claim monthly API credits for their Claude Console organization. Claude Code sign-in applies to Claude Code. <a href="https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers" target="_blank" rel="noreferrer">Claude API credit eligibility ↗</a></p>
+        <p>For Gemini, connect a Google Cloud project or add a Gemini API key in API keys. Google AI Pro and Ultra subscribers can claim developer credits for eligible API usage. Antigravity subscription quota belongs to Google’s agent. <a href="https://developers.google.com/profile/help/benefits" target="_blank" rel="noreferrer">Google developer credit eligibility ↗</a></p>
+        {config.oauth_by_provider?.["google-antigravity"]?.stored && <button type="button" className="provider-inline-link" onClick={() => {
+          if (window.confirm("Remove the old Google Antigravity connection from VARIANT-1?") && !send({type: "cloud:oauth:disconnect", provider: "google-antigravity"})) notifyToast("Could not remove the saved connection. Reconnect VARIANT-1 and try again.");
+        }}>Remove saved Antigravity connection</button>}
+      </details>}
     <div className="provider-account-list">
       <button className="provider-account-row provider-account-row--local" type="button" onClick={() => selectSettingsCategory("local-models")}>
         <span className="provider-account-row__copy"><span className="provider-account-row__title"><strong>Local models</strong></span><small>Run a GGUF model supplied on this device.</small></span>
@@ -251,7 +270,7 @@ export function ProviderAccounts() {
         key={provider.name}
         provider={provider}
         connected
-        stateLabel={statusLabel(provider)}
+        projectId={provider.name === "gemini-oauth" ? google?.project_id : undefined} stateLabel={statusLabel(provider)}
         onCheck={() => check(provider)}
         external={providerMethods(provider).includes("external")}
         onSelect={() => select(provider)}
@@ -265,7 +284,7 @@ export function ProviderAccounts() {
           key={provider.name}
           provider={provider}
           connected={false}
-          stateLabel={statusLabel(provider)}
+          projectId={provider.name === "gemini-oauth" ? google?.project_id : undefined} stateLabel={statusLabel(provider)}
           onCheck={() => check(provider)}
           onRemove={providerMethods(provider).includes("oauth") && (provider.name === "hermes" || hasSavedAccount(provider))
             ? () => remove(provider) : undefined}
@@ -277,6 +296,11 @@ export function ProviderAccounts() {
         {showAll ? "Collapse" : "Connect another provider"} <span aria-hidden="true">⌄</span>
       </button> : null}
     </div>
+    {googleProjectDialog && <GeminiProjectDialog projectId={google?.project_id || ""} hasClient={!!google?.desktop_client_configured}
+      onClose={() => setGoogleProjectDialog(false)} onConnect={project => {
+        setGoogleProjectDialog(false);
+        beginOAuthFlow("gemini-oauth", project);
+      }}/>}
     <OAuthDialog providers={accountProviders}/>
   </section>;
 }

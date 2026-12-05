@@ -1,9 +1,3 @@
-"""Google AI subscription OAuth and Cloud Code Assist account discovery.
-
-Protocol reference: Oh My Pi's MIT-licensed google-antigravity provider.
-This module returns credentials to LLMRouter; it never invokes another agent
-or reads Antigravity's existing private credential files.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -12,22 +6,22 @@ from dataclasses import dataclass, field
 import hashlib
 import inspect
 import os
+import re
 import secrets
 import time
-from urllib.parse import parse_qs, urlencode, urlsplit, quote
+from urllib.parse import parse_qs, urlencode, urlsplit
 import webbrowser
 
 import httpx
 
 
-PROVIDER = 'google-antigravity'
-BASE_URL = 'https://daily-cloudcode-pa.googleapis.com'
+PROVIDER = 'gemini-oauth'
+BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
 AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
 CLIENT_ID = os.environ.get('VARIANT1_GOOGLE_OAUTH_CLIENT_ID', '').strip()
 CLIENT_SECRET = os.environ.get('VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET', '').strip()
-SCOPES = ' '.join('https://www.googleapis.com/auth/' + name for name in (
-    'cloud-platform', 'userinfo.email', 'userinfo.profile', 'cclog', 'experimentsandconfigs'))
+SCOPES = 'https://www.googleapis.com/auth/cloud-platform'
 CALLBACK_TIMEOUT = 600
 
 
@@ -35,13 +29,38 @@ class GoogleOAuthError(RuntimeError):
     pass
 
 
-def _require_client_configuration():
-    if not CLIENT_ID or not CLIENT_SECRET:
-        raise GoogleOAuthError(
-            'Google AI subscription OAuth is not configured in this source build. '
-            'Set VARIANT1_GOOGLE_OAUTH_CLIENT_ID and VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET '
-            'for an authorized client before starting the app, or use another inference connection.'
-        )
+def project_id(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', value):
+        raise GoogleOAuthError('Enter a Google Cloud project ID (6–30 lowercase letters, digits or hyphens).')
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class DesktopClient:
+    client_id: str
+    client_secret: str = field(repr=False)
+
+    @classmethod
+    def from_settings(cls, value=None):
+        if value is None:
+            value = {'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET}
+        if not isinstance(value, dict):
+            raise GoogleOAuthError('Choose a Google Desktop OAuth client file.')
+        identifier = value.get('client_id')
+        secret = value.get('client_secret')
+        if (not isinstance(identifier, str) or len(identifier) > 256
+                or not re.fullmatch(r'[A-Za-z0-9_-]+\.apps\.googleusercontent\.com', identifier)
+                or not isinstance(secret, str) or not 1 <= len(secret) <= 512
+                or not secret.isascii() or not secret.isprintable() or any(c.isspace() for c in secret)):
+            raise GoogleOAuthError('Choose the JSON file for a Google Desktop OAuth client.')
+        return cls(identifier, secret)
+
+    @classmethod
+    def from_saved(cls, record):
+        if record.get('client_id') and record.get('client_secret'):
+            from security.secretstore import decrypt
+            return cls.from_settings({'client_id': record['client_id'], 'client_secret': decrypt(record['client_secret'])})
+        return cls.from_settings()
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,87 +70,74 @@ class TokenSet:
     expires_at: int
     token_type: str = 'Bearer'
     scope: str = SCOPES
-    project_id: str = ''
-    account_id: str = ''
-    tier: str = ''
 
 
-def headers(access_token: str) -> dict:
-    return {'Authorization': 'Bearer ' + access_token, 'Content-Type': 'application/json',
-            'User-Agent': 'VARIANT-1/0.1 (Antigravity-compatible Google AI client)'}
+def headers(access_token, project):
+    return {'Authorization': 'Bearer ' + access_token, 'x-goog-user-project': project_id(project)}
 
 
 def _tokens(value: dict, *, previous_refresh='') -> TokenSet:
-    if not isinstance(value, dict) or not value.get('access_token'):
+    access = value.get('access_token') if isinstance(value, dict) else None
+    if not isinstance(access, str) or not access.strip():
         raise GoogleOAuthError('Google did not return an access token.')
+    refresh_token = value.get('refresh_token') or previous_refresh
+    token_type = value.get('token_type', 'Bearer')
+    if not isinstance(refresh_token, str) or not isinstance(token_type, str) or token_type.lower() != 'bearer':
+        raise GoogleOAuthError('Google returned an invalid OAuth grant.')
     try:
         expiry = int(value.get('expires_in', 0))
     except (TypeError, ValueError):
         expiry = 0
     if expiry <= 0:
         raise GoogleOAuthError('Google did not return a valid token lifetime.')
-    return TokenSet(str(value['access_token']), str(value.get('refresh_token') or previous_refresh),
-                    int(time.time()) + expiry, str(value.get('token_type') or 'Bearer'),
-                    str(value.get('scope') or SCOPES))
+    return TokenSet(access, refresh_token, int(time.time()) + expiry, 'Bearer', str(value.get('scope') or SCOPES))
 
 
 async def _request(client, method, url, **kwargs):
     response = await client.request(method, url, **kwargs)
     if response.status_code != 200:
-        detail = ''
-        try:
-            body = response.json()
-            error = body.get('error')
-            detail = str(error.get('message', '') if isinstance(error, dict)
-                         else body.get('error_description') or error or '')[:350]
-        except (ValueError, AttributeError):
-            pass
-        raise GoogleOAuthError(f'Google AI returned HTTP {response.status_code}' + (f': {detail}' if detail else '.'))
-    value = response.json()
+        message = 'Google OAuth token exchange' if url == TOKEN_URL else 'Gemini API model listing'
+        hint = ''
+        if url != TOKEN_URL and response.status_code == 403:
+            hint = ' Check that the Generative Language API is enabled and your account can use this project’s quota.'
+        raise GoogleOAuthError(f'{message} returned HTTP {response.status_code}.{hint}')
+    try:
+        value = response.json()
+    except ValueError:
+        raise GoogleOAuthError('Google returned an unreadable response.') from None
     if not isinstance(value, dict):
-        raise GoogleOAuthError('Google AI returned an invalid response.')
+        raise GoogleOAuthError('Google returned an invalid response.')
     return value
 
 
-async def account_project(access_token, *, client):
-    auth = headers(access_token)
-    async def load(project=''):
-        body = {'metadata': {'ideType': 'ANTIGRAVITY'}}
-        if project:
-            body['cloudaicompanionProject'] = project
-        result = await _request(client, 'POST', BASE_URL + '/v1internal:loadCodeAssist', headers=auth, json=body)
-        if not project and result.get('cloudaicompanionProject') and not result.get('paidTier'):
-            return await load(str(result['cloudaicompanionProject']))
-        return result
-    status = await load()
-    if not status.get('currentTier') and not status.get('paidTier'):
-        allowed = [row for row in status.get('allowedTiers', []) if isinstance(row, dict)]
-        free = next((row for row in allowed if row.get('id') == 'free-tier'), None)
-        if free is None:
-            reasons = [str(row.get('reasonMessage', '')) for row in status.get('ineligibleTiers', []) if isinstance(row, dict)]
-            raise GoogleOAuthError('Google AI account access is unavailable. ' + ' '.join(filter(None, reasons))[:350])
-        operation = await _request(client, 'POST', BASE_URL + '/v1internal:onboardUser', headers=auth,
-                                   json={'tierId': 'free-tier', 'metadata': {'ideType': 'ANTIGRAVITY'}})
-        deadline = time.monotonic() + 60
-        while operation.get('done') is not True:
-            name = str(operation.get('name') or '')
-            if not name or not name.startswith('operations/') or time.monotonic() >= deadline:
-                raise GoogleOAuthError('Google account setup did not finish; retry sign-in after checking the account.')
-            await asyncio.sleep(1)
-            operation = await _request(client, 'GET', BASE_URL + '/v1internal/' + quote(name, safe='/'), headers=auth)
-        if operation.get('error'):
-            raise GoogleOAuthError('Google account setup was rejected.')
-        status = await load()
-    project = status.get('cloudaicompanionProject')
-    if not isinstance(project, str) or not project:
-        raise GoogleOAuthError('Google did not return the subscription account project.')
-    tier = status.get('paidTier') or status.get('currentTier') or {}
-    return project, str(tier.get('id') or '')
+async def list_models(access_token, project, *, client):
+    auth = headers(access_token, project)
+    params = {'pageSize': 1000}
+    models = {}
+    seen = set()
+    while True:
+        page = await _request(client, 'GET', BASE_URL + '/models', headers=auth, params=params)
+        if not isinstance(page.get('models', []), list):
+            raise GoogleOAuthError('Google returned an invalid model catalog.')
+        for row in page.get('models', []):
+            if not isinstance(row, dict):
+                continue
+            name = row.get('name')
+            methods = row.get('supportedGenerationMethods') or []
+            if (isinstance(name, str) and re.fullmatch(r'models/gemini-[A-Za-z0-9._-]+', name)
+                    and isinstance(methods, list) and ('generateContent' in methods or 'streamGenerateContent' in methods)):
+                models[name] = row
+        token = page.get('nextPageToken')
+        if not token:
+            return list(models.values())
+        if not isinstance(token, str) or token in seen:
+            raise GoogleOAuthError('Google returned an invalid catalog page token.')
+        seen.add(token)
+        params = {**params, 'pageToken': token}
 
 
-async def login(*, on_authorize_url=None, open_browser=True, client=None, callback_port=51121):
-    """Bind before opening consent; state/PKCE belong to this one cancellable flow."""
-    _require_client_configuration()
+async def login(project, desktop_client, *, on_authorize_url=None, open_browser=True, client=None, callback_port=0):
+    project = project_id(project)
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
     state = secrets.token_urlsafe(32)
@@ -153,10 +159,11 @@ async def login(*, on_authorize_url=None, open_browser=True, client=None, callba
                      and secrets.compare_digest(received_state, state))
             if valid and not future.done():
                 if query.get('error'):
+                    status, text = '200 OK', 'Sign-in cancelled. You can return to VARIANT-1.'
                     future.set_exception(GoogleOAuthError('Google sign-in was declined.'))
                 elif len(query.get('code', [])) == 1:
                     future.set_result(query['code'][0])
-                    status, text = '200 OK', 'Signed in. You can close this tab and return to VARIANT-1.'
+                    status, text = '200 OK', 'Authorization received. Return to VARIANT-1 to see whether the project is connected.'
         except (OSError, ValueError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             pass
         finally:
@@ -173,14 +180,9 @@ async def login(*, on_authorize_url=None, open_browser=True, client=None, callba
                 pass
             handlers.discard(task)
 
-    try:
-        server = await asyncio.start_server(receive, '127.0.0.1', callback_port, limit=16384)
-    except OSError:
-        if callback_port == 0:
-            raise
-        server = await asyncio.start_server(receive, '127.0.0.1', 0, limit=16384)
+    server = await asyncio.start_server(receive, '127.0.0.1', callback_port, limit=16384)
     redirect = f'http://127.0.0.1:{server.sockets[0].getsockname()[1]}/oauth-callback'
-    url = AUTH_URL + '?' + urlencode({'client_id': CLIENT_ID, 'redirect_uri': redirect, 'response_type': 'code',
+    url = AUTH_URL + '?' + urlencode({'client_id': desktop_client.client_id, 'redirect_uri': redirect, 'response_type': 'code',
         'scope': SCOPES, 'state': state, 'access_type': 'offline', 'prompt': 'consent select_account',
         'code_challenge': challenge, 'code_challenge_method': 'S256'})
     own = client is None
@@ -194,19 +196,14 @@ async def login(*, on_authorize_url=None, open_browser=True, client=None, callba
             await asyncio.to_thread(webbrowser.open, url)
         code = await asyncio.wait_for(future, CALLBACK_TIMEOUT)
         raw = await _request(client, 'POST', TOKEN_URL, data={
-            'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET, 'code': code,
+            'client_id': desktop_client.client_id, 'client_secret': desktop_client.client_secret, 'code': code,
             'grant_type': 'authorization_code', 'redirect_uri': redirect, 'code_verifier': verifier})
         token = _tokens(raw)
-        project, tier = await account_project(token.access_token, client=client)
-        email = ''
-        try:
-            user = await _request(client, 'GET', 'https://www.googleapis.com/oauth2/v1/userinfo',
-                                  headers=headers(token.access_token), params={'alt': 'json'})
-            email = str(user.get('email') or '')
-        except GoogleOAuthError:
-            pass
-        return TokenSet(token.access_token, token.refresh_token, token.expires_at, token.token_type,
-                        token.scope, project, email, tier)
+        if not token.refresh_token:
+            raise GoogleOAuthError('Google did not grant offline access. Reconnect and approve access.')
+        if not await list_models(token.access_token, project, client=client):
+            raise GoogleOAuthError('This project returned no Gemini chat models. Check the Gemini API and project access.')
+        return token
     finally:
         server.close()
         await server.wait_closed()
@@ -220,29 +217,13 @@ async def login(*, on_authorize_url=None, open_browser=True, client=None, callba
             await client.aclose()
 
 
-async def refresh(refresh_token, *, client=None):
-    _require_client_configuration()
+async def refresh(refresh_token, desktop_client, *, client=None):
     own = client is None
     client = client or httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False)
     try:
         raw = await _request(client, 'POST', TOKEN_URL, data={'grant_type': 'refresh_token',
-            'refresh_token': refresh_token, 'client_id': CLIENT_ID, 'client_secret': CLIENT_SECRET})
+            'refresh_token': refresh_token, 'client_id': desktop_client.client_id, 'client_secret': desktop_client.client_secret})
         return _tokens(raw, previous_refresh=refresh_token)
-    finally:
-        if own:
-            await client.aclose()
-
-
-async def list_models(access_token, *, client=None):
-    own = client is None
-    client = client or httpx.AsyncClient(timeout=30, trust_env=False, follow_redirects=False)
-    try:
-        result = await _request(client, 'POST', BASE_URL + '/v1internal:fetchAvailableModels',
-                                headers=headers(access_token), json={})
-        if not isinstance(result.get('models'), dict):
-            raise GoogleOAuthError('Google did not return a model catalog.')
-        return sorted(str(name) for name, model in result['models'].items()
-                      if str(name).startswith('gemini-') and isinstance(model, dict) and not model.get('isInternal'))
     finally:
         if own:
             await client.aclose()

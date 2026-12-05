@@ -45,6 +45,8 @@ export type OAuthStatus = {
   expires_at?: number;
   expires_in?: number;
   account_id_present?: boolean;
+  project_id?: string;
+  desktop_client_configured?: boolean;
   refresh_managed_by?: string;
   error?: string;
 };

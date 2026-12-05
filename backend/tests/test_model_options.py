@@ -136,3 +136,48 @@ def test_local_picker_model_accepts_only_exact_scanned_identity():
     )
     with pytest.raises(ValueError, match="no longer"):
         _local_picker_model(host, r"C:\models\missing.gguf")
+
+
+@pytest.mark.asyncio
+async def test_google_project_picker_uses_current_grant_catalog_only():
+    provider = "gemini-oauth"
+    router = _Router()
+    info = {"name": provider, "display_name": "Gemini API", "model": "gemini-former-model"}
+    router.list_provider_info = lambda: [info]
+    sessions = _Sessions()
+    sessions.get_model_route = lambda _sid: {"mode": "cloud", "provider": provider, "model": "gemini-former-model"}
+    host = SimpleNamespace(router=router, require_runtime=lambda: SimpleNamespace(sessions=sessions, models=SimpleNamespace(scan_models=lambda: [])))
+    connected = False
+    router.has_oauth = lambda name: name == provider and connected
+    router._oauth_revisions = {provider: 0}
+    catalog = ["gemini-project-one"]
+    async def discover(_provider, **_kwargs):
+        return list(catalog)
+    router.list_cloud_models = discover
+    async def models():
+        choices = await model_options(host, "chat-1")
+        return [model["id"] for row in choices["providers"] if row["id"] == provider for model in row["models"]]
+    assert await models() == []
+    connected = True
+    assert await models() == ["gemini-project-one"]
+    router._oauth_revisions[provider] += 1
+    catalog[:] = ["gemini-project-two"]
+    assert await models() == ["gemini-project-two"]
+    connected = False
+    assert await models() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["anthropic", "gemini"])
+async def test_personal_grant_or_disabled_key_alone_does_not_offer_api_models(name):
+    router = _Router()
+    info = {"name": name, "display_name": name, "model": "remembered", "api_key_configured": False, "credential_count": 1}
+    router.list_provider_info = lambda: [info]
+    router.has_oauth = lambda _name: True
+    sessions = _Sessions()
+    sessions.get_model_route = lambda _sid: {"mode": "cloud", "provider": name, "model": "remembered"}
+    host = SimpleNamespace(router=router, require_runtime=lambda: SimpleNamespace(sessions=sessions, models=SimpleNamespace(scan_models=lambda: [])))
+    assert all(row["id"] != name for row in (await model_options(host, "chat-1"))["providers"])
+    assert router.discovery_calls == []
+    info["api_key_configured"] = True
+    assert any(row["id"] == name for row in (await model_options(host, "chat-1"))["providers"])

@@ -153,10 +153,15 @@ export function clearCustomEndpointFeedback() {
   store.setState({customEndpointReceipt: null});
 }
 
-export function beginOAuthFlow(provider: string) {
+export type GeminiProjectSignIn = {
+  project_id: string;
+  desktop_client?: {client_id: string; client_secret: string};
+};
+
+export function beginOAuthFlow(provider: string, project?: GeminiProjectSignIn) {
   const requestId = oauthRequestId(provider);
   store.setState({oauthFlow: {requestId, provider, phase: "starting", verificationUrl: "", userCode: "", error: ""}});
-  const accepted = send({type: "cloud:oauth:start", provider, request_id: requestId, open_browser: true});
+  const accepted = send({type: "cloud:oauth:start", provider, request_id: requestId, open_browser: true, ...project});
   if (!accepted) store.setState({oauthFlow: {...store.getState().oauthFlow, phase: "error", error: "VARIANT-1 is offline."}});
   return accepted;
 }

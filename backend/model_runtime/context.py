@@ -272,7 +272,12 @@ def model_route_support_coordinates(router: Any, route: dict | None = None) -> d
     resolve = getattr(profile,"for_model",None)
     if callable(resolve):
         profile = resolve(str(selected.get("model") or ""))
-    adapter = f"{getattr(profile, 'api_style', 'unknown')}.*"
+    api_style = getattr(profile, "api_style", "unknown")
+    adapter = f"{api_style}.*"
+    if provider == "anthropic" and api_style == "anthropic":
+        adapter = "anthropic.messages"
+    if provider in {"gemini", "gemini-oauth"} and api_style == "gemini":
+        adapter = "gemini.generate_content"
     if provider == "hermes":
         adapter = "openai.chat_completions"
     if provider == "openai-codex":

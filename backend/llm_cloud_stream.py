@@ -16,6 +16,7 @@ from email.utils import parsedate_to_datetime
 import json
 import math
 import random
+import re
 import time
 
 import httpx
@@ -707,11 +708,14 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
                       reasoning_sink=None, profile=None, model: str = None,
                       base: str = None, tools: list = None, tool_call_sink=None,
                       stream_diagnostics=None, prompt_cache_identity=None,
-                      reasoning_budget: int | None = None):
+                      reasoning_budget: int | None = None, quota_project: str = ""):
     """Google Gemini (via Generative Language API)."""
     profile = profile or router.provider_profile("gemini")
     label = profile.name if profile else "gemini"
-    model = model or router.get_cloud_model(label) or "gemini-2.0-flash"
+    model = model or router.get_cloud_model(label)
+    if label == "gemini-oauth" and not re.fullmatch(r"gemini-[A-Za-z0-9._-]+", model or ""):
+        raise LocalEngineError("Choose an available Gemini API model from the model picker.")
+    model = model or "gemini-2.0-flash"
     graph = build_message_graph(messages, image_b64)
     system_text, contents = render_gemini_generate_content(graph)
 
@@ -738,7 +742,12 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
     show_thought = getattr(reasoning_sink, "returned_thought", None)
     if not callable(show_thought) or not thoughts_enabled(router, profile, model, payload, provider=label):
         show_thought = None
-    headers = router._provider_headers(profile, key) if profile else {"x-goog-api-key": key}
+    if label == "gemini-oauth":
+        import google_ai_oauth
+        headers = google_ai_oauth.headers(key, quota_project)
+        base = google_ai_oauth.BASE_URL
+    else:
+        headers = router._provider_headers(profile, key) if profile else {"x-goog-api-key": key}
     headers["Content-Type"] = "application/json"
     prompt_cache = apply_prompt_cache_identity(
         prompt_cache_identity,
@@ -750,14 +759,7 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
     base = base or (profile.base_url if profile else
                     "https://generativelanguage.googleapis.com/v1beta")
     url = f"{base}/models/{model}:streamGenerateContent?alt=sse"
-    api_key = headers.get("x-goog-api-key", "")
-    subscription = label == 'google-antigravity'
-    if subscription:
-        from model_runtime.google_ai import prepare_request
-        url, headers, payload = prepare_request(payload,
-            project_id=str(router._oauth_rec(label).get('project_id') or ''),
-            model=model, access_token=key, cache_identity=prompt_cache_identity)
-
+    api_key = key
     request_started = time.perf_counter()
     try:
         usage = {}
@@ -766,15 +768,15 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
             router,
             provider=label,
             api_style="gemini",
-            transport="cloud_code_assist" if subscription else "generate_content",
-            adapter="google_ai.generate_content" if subscription else "gemini.generate_content",
+            transport="generate_content",
+            adapter="gemini.generate_content",
             adapter_version="2",
             model=model,
             payload=payload,
             source_messages=messages,
             source_tools=tools,
             requested_images=image_b64,
-            endpoint_path="/v1internal:streamGenerateContent" if subscription else "/models/:model:streamGenerateContent",
+            endpoint_path="/models/:model:streamGenerateContent",
             prompt_cache=prompt_cache,
             context_limit_tokens=_context_limit_tokens(router, {
                 "mode": "cloud", "provider": label, "model": model,
@@ -800,9 +802,6 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
                         obj = json.loads(data)
                     except json.JSONDecodeError:
                         continue
-                    if subscription:
-                        from model_runtime.google_ai import unwrap_response
-                        obj = unwrap_response(obj)
                     stream_error = _provider_stream_error(label, obj, api_key=api_key)
                     if stream_error is not None:
                         raise stream_error
@@ -874,6 +873,8 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                      stream_diagnostics=None, internal_projection: bool = False,
                      prompt_cache_identity=None):
     """Walk provider routes with bounded, pre-output transient retries."""
+    if router.cloud_provider == "google-antigravity":
+        raise LocalEngineError("Google Antigravity subscriptions cannot power this chat. Choose a model in the picker.")
     providers = [router.cloud_provider]
     bound_route = (
         router.bound_model_route()
@@ -1158,7 +1159,7 @@ async def call_cloud_once(router, profile, lease: CredentialLease, model: str,
             tools=tools, tool_call_sink=tool_call_sink,
             stream_diagnostics=stream_diagnostics,
             prompt_cache_identity=prompt_cache_identity,
-            reasoning_budget=reasoning_budget)
+            reasoning_budget=reasoning_budget, quota_project=lease.quota_project)
     elif profile.api_style == "openai":
         if profile.name == "openai-codex":
             from llm_openai_codex_responses import (

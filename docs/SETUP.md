@@ -65,17 +65,15 @@ Other supported local runtimes and custom endpoints have their own installation
 requirements. No model weights, CUDA redistributables, or native executables are
 committed to this repository.
 
-## Google subscription OAuth limitation
+## Claude and Google accounts in native chat
 
-This public source build does not bundle a third-party Google OAuth client
-identity. Google AI subscription login and token refresh require an authorized
-client configured through `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and
-`VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET` before app startup.
+**Claude.** In Settings → Providers → API keys, add a Claude Console API key. Max, Ultra and Team subscribers with the developer-credit benefit can claim their monthly credits in Claude, link the Console organization and use a key from that organization. Anthropic currently lists Free, Pro and Enterprise as ineligible for this benefit. Ordinary Console usage follows the organization’s billing settings. Claude Code subscription sign-in belongs to that agent. Claude Platform OAuth is a separate organization-linked billing product. [Anthropic subscriber credits](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) · [Claude authentication rules](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) · [Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview)
 
-An arbitrary Google Cloud client is not guaranteed access to the subscription
-service. Without an authorized configuration, use another supported inference
-connection. Do not commit client credentials or copy another application's
-credentials into source.
+**Gemini.** In Settings → Providers → Connect an account, choose **Gemini API (Google Cloud)**. Enter the Cloud project ID whose Gemini API quota and billing you intend to use. Enable the Generative Language API on the project and sign in as a user with the `serviceusage.services.use` permission on it. Eligible Google AI Pro and Ultra members can activate developer credits and link them to an eligible Cloud billing account. Antigravity usage belongs to Google’s agent. [Google’s Gemini API OAuth guide](https://ai.google.dev/gemini-api/docs/oauth) · [Quota project permissions](https://cloud.google.com/docs/quotas/set-quota-project) · [Developer credit benefits](https://developers.google.com/profile/help/benefits)
+
+For a source installation, create a Google Cloud **Desktop app** OAuth client, configure the consent screen and add your Google account as a test user if the client is in testing. Choose the downloaded client JSON in the connection dialog. A distributor can configure its own desktop client using `VARIANT1_GOOGLE_OAUTH_CLIENT_ID` and `VARIANT1_GOOGLE_OAUTH_CLIENT_SECRET` before startup and complete Google’s verification requirements for public distribution. Complete Google’s browser consent for the Cloud Platform scope. VARIANT-1 checks project access by listing Gemini models and stores the grant locally in its encrypted credential store. The Gemini API key option remains in **API keys**.
+
+If an earlier release saved an Antigravity connection, choose the Google Cloud project and authorize it separately. You can remove the old connection under **Using a Claude or Google plan in VARIANT-1 chat** in account settings. Select a Gemini API model for any chat that previously used Antigravity.
 
 ## Optional speech
 

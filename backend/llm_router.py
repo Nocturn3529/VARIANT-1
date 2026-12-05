@@ -82,7 +82,7 @@ _BOUND_MODEL_ROUTE: ContextVar[dict | None] = ContextVar(
 
 _NATIVE_OAUTH_PROVIDERS = frozenset({
     "openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn",
-    "google-antigravity",
+    "gemini-oauth",
 })
 _MINIMAX_OAUTH_PROVIDERS = frozenset({"minimax-oauth", "minimax-oauth-cn"})
 
@@ -129,7 +129,7 @@ class LLMRouter:
         )
         register_endpoints(self.provider_registry, endpoint_records(self.cfg))
         self.credential_pools = CredentialPoolStore(
-            self.cfg, self._kn, self.save_config)
+            self.cfg, self._kn, self._save_cloud_credentials)
         self._oauth_refresh_locks: dict[str, asyncio.Lock] = {}
         self._oauth_revisions: dict[str, int] = {}
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(cfg)
@@ -148,7 +148,7 @@ class LLMRouter:
                 ledger_failed = True
         self._manifest_bus = ModelRequestManifestBus(usage_ledger=usage_ledger)
         self._manifest_bus.ledger_failures += int(ledger_failed)
-        self._support_matrix = SupportMatrix.from_config(self.cfg)
+        self._support_matrix = self._read_support_matrix()
         self._model_secret_resolvers = []
         self._secret_egress_firewall = SecretEgressFirewall(
             known_secret_resolver=self._known_model_secrets,
@@ -274,9 +274,29 @@ class LLMRouter:
         """Receive privacy-safe, post-adapter request receipts."""
         self._manifest_bus.set_sink(sink)
 
+    @staticmethod
+    def _api_key_configured(profile, records):
+        saved = any(row.get("enabled", True) for row in records) if profile.name in {"anthropic", "gemini"} else bool(records)
+        return saved or any(os.environ.get(var) for var in profile.env_vars)
+
+    def _read_support_matrix(self):
+        native_keys = []
+        for name in ("anthropic", "gemini"):
+            profile = self.provider_registry.get(name)
+            if profile and self._api_key_configured(profile, self.credential_pools.records(name)):
+                native_keys.append(name)
+        return SupportMatrix.from_config(self.cfg, native_api_keys=native_keys)
+
+    def _save_cloud_credentials(self):
+        matrix = self._read_support_matrix()
+        saved = self.save_config()
+        if saved:
+            self._support_matrix = matrix
+        return saved
+
     def refresh_support_matrix(self) -> dict:
         """Reload operator qualification after an explicit config change."""
-        self._support_matrix = SupportMatrix.from_config(self.cfg)
+        self._support_matrix = self._read_support_matrix()
         return self._support_matrix.public_snapshot()
 
     def replace_support_matrix(self, rules: list[dict]) -> dict:
@@ -342,11 +362,10 @@ class LLMRouter:
                 token = self.get_oauth_access_token(provider)
                 if token:
                     rows.append(("oauth.opencode-go.access_token", token))
-            oauth = (
-                ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {})
-                .get(provider) or {}
-            )
-            for field in ("access_token", "refresh_token"):
+        for provider, oauth in (self.cfg.get("cloud", {}).get("oauth") or {}).items():
+            if not isinstance(oauth, dict):
+                continue
+            for field in ("access_token", "refresh_token", "client_secret"):
                 try:
                     value = secretstore.decrypt(str(oauth.get(field) or ""))
                 except Exception:
@@ -518,6 +537,8 @@ class LLMRouter:
 
         from llm_recovery import initial_effective_route
         primary = normalize_model_route(self, route)
+        if primary.get("provider") == "google-antigravity":
+            raise LocalEngineError("Google Antigravity subscriptions cannot power this chat. Choose a model in the picker.")
         policy = _cfg_provider_recovery(self.cfg)
         scope = RouteScope(primary, policy, allow_recovery)
         scope_token = ROUTE_SCOPE.set(scope)
@@ -711,14 +732,15 @@ class LLMRouter:
         return self.save_config(strict=strict)
 
     def _kn(self, provider: str) -> str:
-        return self.provider_registry.canonical_name(provider)
+        name = self.provider_registry.canonical_name(provider)
+        return "google-antigravity" if name in {"google-ai", "antigravity"} else name
 
     def provider_profile(self, provider: str = None):
         """Resolved profile, including safe per-install declarative overrides."""
         name = self._kn(provider or self.cloud_provider)
         profile = self.provider_registry.get(name)
-        if profile is None:
-            return None
+        if profile is None or name == "gemini-oauth":
+            return profile
         options = ((self.cfg.get("cloud", {}) or {}).get("provider_options", {}) or {}).get(name) or {}
         return profile.with_overrides(options.get("profile") if isinstance(options, dict) else None)
 
@@ -733,7 +755,7 @@ class LLMRouter:
             raise ValueError(f"unknown model provider: {name}")
         if not isinstance(updates, dict):
             raise ValueError("provider options must be an object")
-        if name in {"ollama", "hermes", "openai-codex"} and (
+        if name in {"ollama", "hermes", "openai-codex", "gemini-oauth"} and (
             "base_url" in updates
             or (
                 isinstance(updates.get("profile"), dict)
@@ -744,6 +766,7 @@ class LLMRouter:
                 "ollama": "Ollama Desktop Cloud",
                 "hermes": "Hermes Agent",
                 "openai-codex": "OpenAI Codex OAuth",
+                "gemini-oauth": "Gemini API (Google Cloud)",
             }[name]
             endpoint_kind = (
                 "fixed loopback credential-bound endpoint"
@@ -783,7 +806,7 @@ class LLMRouter:
             )
 
             return validate_codex_base_url(CODEX_RESPONSES_BASE)
-        if name == 'google-antigravity':
+        if name == 'gemini-oauth':
             from google_ai_oauth import BASE_URL
             return BASE_URL
         profile = self.provider_profile(name)
@@ -812,9 +835,7 @@ class LLMRouter:
         for profile in self.provider_registry.list():
             name = profile.name
             records = self.credential_pools.public_records(name)
-            api_key_configured = bool(records) or any(
-                os.environ.get(env_name) for env_name in profile.env_vars
-            )
+            api_key_configured = self._api_key_configured(profile, records)
             configured = self.has_cloud_key(name) or profile.auth_style == "optional"
             item = profile.public_dict(
                 configured=configured, credential_count=len(records),
@@ -840,7 +861,7 @@ class LLMRouter:
                 "origin": self.provider_registry.origin(name),
                 "credential_strategy": self.credential_pools.strategy(name),
                 "base_url_editable": name not in {
-                    "ollama", "hermes", "openai-codex", "google-antigravity", *_MINIMAX_OAUTH_PROVIDERS,
+                    "ollama", "hermes", "openai-codex", "gemini-oauth", *_MINIMAX_OAUTH_PROVIDERS,
                 },
                 "custom": name.startswith("custom-"),
             })
@@ -1111,7 +1132,15 @@ class LLMRouter:
         self.save_config()
 
     def has_cloud_key(self, provider: str) -> bool:
-        if self.has_oauth(provider):
+        name = self._kn(provider)
+        if name == "google-antigravity":
+            return False
+        if name == "gemini-oauth":
+            return self.has_oauth(name)
+        if name in {"anthropic", "gemini"}:
+            profile = self.provider_profile(name)
+            return bool(profile and self._api_key_configured(profile, self.credential_pools.records(name)))
+        if self.has_oauth(name):
             return True
         if self.credential_pools.records(provider):
             return True
@@ -1129,10 +1158,15 @@ class LLMRouter:
         return False
 
     def _oauth_rec(self, provider: str) -> dict:
-        return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(self._kn(provider)) or {}
+        name = self._kn(provider)
+        if name in {"google-antigravity", "anthropic", "gemini"}:
+            return {}
+        return ((self.cfg.get("cloud", {}) or {}).get("oauth", {}) or {}).get(name) or {}
 
     def has_oauth(self, provider: str) -> bool:
         rec = self._oauth_rec(provider)
+        if self._kn(provider) == "gemini-oauth" and not rec.get("project_id"):
+            return False
         if self._kn(provider) == "opencode-go" and rec.get("console_profile"):
             return self.opencode_console.directory(rec["console_profile"]).is_dir()
         if (
@@ -1181,7 +1215,7 @@ class LLMRouter:
             print(f"[router] oauth token decrypt failed for {provider}: {e}", flush=True)
             return ""
 
-    def set_oauth_tokens(self, provider: str, *, client_id: str = None,
+    def set_oauth_tokens(self, provider: str, *, client_id: str = None, client_secret: str = None,
                          access_token: str = None, refresh_token: str = None,
                          token_type: str = None, scope: str = None,
                          expires_at: int = None, auth_flow: str = None,
@@ -1201,6 +1235,8 @@ class LLMRouter:
         rec = {} if replace else copy.deepcopy(previous or {})
         if client_id is not None:
             rec["client_id"] = client_id
+        if client_secret is not None:
+            rec["client_secret"] = encrypt(client_secret) if client_secret else ""
         if access_token is not None:
             rec["access_token"] = encrypt(access_token) if access_token else ""
         if refresh_token is not None:
@@ -1258,7 +1294,7 @@ class LLMRouter:
 
     def oauth_required_for_route(self, provider: str) -> bool:
         name = self._kn(provider)
-        if name in _MINIMAX_OAUTH_PROVIDERS or name == 'google-antigravity':
+        if name in _MINIMAX_OAUTH_PROVIDERS or name == 'gemini-oauth':
             return True
         if not self._oauth_rec(name):
             return False
@@ -1318,6 +1354,9 @@ class LLMRouter:
         """Non-secret status for the UI/CLI: connected? which client? when it
         expires? Never returns token material."""
         import time
+        if self._kn(provider) == "google-antigravity":
+            stored = bool((self.cfg.get("cloud", {}).get("oauth") or {}).get("google-antigravity"))
+            return {"provider": "google-antigravity", "stored": stored, "connected": False}
         if self._kn(provider) == "hermes":
             checked = getattr(self, "_provider_account_checks", {}).get("hermes", {})
             return {"provider": "hermes", "connected": checked.get("state") == "ready" and time.time() - checked.get("checked_at", 0) < 300,
@@ -1351,10 +1390,21 @@ class LLMRouter:
         exp = int(rec.get("expires_at") or 0)
         has_access = bool(rec.get("access_token"))
         has_refresh = bool(rec.get("refresh_token"))
+        stored = has_access or has_refresh
         expired = bool(exp and exp <= now)
+        google = {}
+        if name == "gemini-oauth":
+            from google_ai_oauth import CLIENT_ID, CLIENT_SECRET
+            has_access = has_access and bool(rec.get("project_id"))
+            has_refresh = has_refresh and bool(rec.get("project_id"))
+            google = {
+                "desktop_client_configured": bool((rec.get("client_id") and rec.get("client_secret")) or (CLIENT_ID and CLIENT_SECRET)),
+                "project_id": rec.get("project_id") or "",
+            }
         return {
+            **google,
             "provider": name,
-            "stored": bool(has_access or has_refresh),
+            "stored": stored,
             "connected": bool(has_refresh or (has_access and not expired)),
             "usable": bool(has_access and not expired),
             "needs_refresh": bool(has_refresh and (not has_access or expired)),
@@ -1371,13 +1421,13 @@ class LLMRouter:
             "transport": (
                 "responses" if name in {"xai", "openai-codex"}
                 else "anthropic" if name in _MINIMAX_OAUTH_PROVIDERS
-                else "gemini" if name == 'google-antigravity' else ""
+                else "gemini" if name == 'gemini-oauth' else ""
             ),
             "adapter": (
                 "openai_codex.responses" if name == "openai-codex"
                 else "xai.responses" if name == "xai"
                 else "minimax_oauth.anthropic" if name in _MINIMAX_OAUTH_PROVIDERS
-                else "google_ai.generate_content" if name == 'google-antigravity' else ""
+                else "gemini.generate_content" if name == 'gemini-oauth' else ""
             ),
             "source": "variant1",
         }
@@ -1463,9 +1513,10 @@ class LLMRouter:
                     client_id=rec.get("client_id", "")
                 )
                 tok = await xai_oauth.refresh(cfg, decrypt(refresh_enc))
-            elif name == 'google-antigravity':
+            elif name == 'gemini-oauth':
                 import google_ai_oauth
-                tok = await google_ai_oauth.refresh(decrypt(refresh_enc))
+                client = google_ai_oauth.DesktopClient.from_saved(rec)
+                tok = await google_ai_oauth.refresh(decrypt(refresh_enc), client)
             elif name in _MINIMAX_OAUTH_PROVIDERS:
                 import minimax_oauth
 
@@ -1578,6 +1629,8 @@ class LLMRouter:
         access under this provider identity.
         """
         name = self._kn(provider)
+        if name == "google-antigravity" or (name == "gemini-oauth" and not self.has_oauth(name)):
+            return []
         policy = "try_both"
         if name == "xai":
             policy = str(
@@ -1586,7 +1639,7 @@ class LLMRouter:
             ).strip().lower() or "subscription_first"
         elif name == "openai-codex" or (name == "opencode-go" and self.oauth_required_for_route(name)):
             policy = "subscription_only"
-        elif name in _MINIMAX_OAUTH_PROVIDERS or name == 'google-antigravity':
+        elif name in _MINIMAX_OAUTH_PROVIDERS or name == 'gemini-oauth':
             policy = "subscription_only"
         leases = []
         oauth = self.get_oauth_access_token(name) if policy != "api_key_only" else ""
@@ -1598,7 +1651,8 @@ class LLMRouter:
                 else "oauth"
             )
             lease = CredentialLease(
-                name, "oauth", "Subscription", oauth, source=source
+                name, "oauth", "Google Cloud project" if name == "gemini-oauth" else "Subscription",
+                oauth, source=source, quota_project=rec.get("project_id", "") if name == "gemini-oauth" else "",
             )
             if self.credential_pools.available(lease):
                 leases.append(lease)
@@ -1722,14 +1776,18 @@ class LLMRouter:
                 raise LocalEngineError("Your OpenCode connection changed. Load the model list again.")
             self.set_opencode_connection(profile_id, rows)
             return sorted(row["id"] for row in rows)
-        if prov == 'google-antigravity':
+        if prov == "gemini-oauth":
             import google_ai_oauth
-            if not await self.ensure_oauth_fresh(prov):
-                raise LocalEngineError('Google AI subscription is not connected; sign in from Accounts.')
-            leases = self._credential_leases(prov)
-            if not leases:
-                raise LocalEngineError('Google AI subscription has no usable token.')
-            return await google_ai_oauth.list_models(leases[0].secret)
+            from model_runtime.context import catalog_context_windows
+            if not await self.ensure_oauth_fresh(prov) or not (leases := self._credential_leases(prov)):
+                raise LocalEngineError("Connect a Google Cloud project in Settings to list Gemini API models.")
+            revision = self._oauth_revisions.get(prov, 0)
+            async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
+                rows = await google_ai_oauth.list_models(leases[0].secret, leases[0].quota_project, client=client)
+            if self._oauth_revisions.get(prov, 0) != revision:
+                raise LocalEngineError("The connected Google account changed. Refresh the Gemini model list.")
+            self._model_context_windows[prov] = catalog_context_windows(rows)
+            return sorted(row["name"].removeprefix("models/") for row in rows)
         if prov == "openai-codex":
             import openai_codex_oauth
 

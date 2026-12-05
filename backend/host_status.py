@@ -239,6 +239,8 @@ def config_status_msg(h) -> dict:
         item["name"]: h.router.oauth_status(item["name"])
         for item in m["providers"] if "oauth" in item.get("auth_methods", [])
     }
+    if ((getattr(h.router, "cfg", {}).get("cloud") or {}).get("oauth") or {}).get("google-antigravity"):
+        m["oauth_by_provider"]["google-antigravity"] = h.router.oauth_status("google-antigravity")
     m["custom_endpoints"] = h.router.list_custom_endpoints()
     m["provider_plugin_errors"] = list(h.router.provider_registry.errors)
     m["provider_plugins"] = h.router.provider_registry.plugin_catalog()

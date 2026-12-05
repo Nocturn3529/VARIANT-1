@@ -87,9 +87,10 @@ async def test_nous_reconnect_keeps_credentials_in_hermes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_google_disconnect_is_available():
+@pytest.mark.parametrize("provider", ["google-antigravity", "gemini-oauth"])
+async def test_google_disconnect_is_available(provider):
     srv, socket = Server(), Socket()
-    await handlers()["cloud:oauth:disconnect"](srv, socket, None, {"provider": "google-antigravity"})
+    await handlers()["cloud:oauth:disconnect"](srv, socket, None, {"provider": provider})
     assert socket.sent[-1]["type"] == "cloud:oauth:disconnected"
 
 

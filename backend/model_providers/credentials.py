@@ -21,6 +21,7 @@ class CredentialLease:
     secret: str
     base_url: str = ""
     source: str = "pool"
+    quota_project: str = ""
 
 
 def _retry_after_seconds(detail: str, default: int) -> int:
@@ -128,10 +129,11 @@ class CredentialPoolStore:
     @_credential_read
     def records(self, provider: str, *, include_legacy: bool = True) -> list[dict]:
         provider = self.canonicalize(provider)
-        raw = self._pools().get(provider) or []
+        cloud = self.cfg.get("cloud") or {}
+        raw = (cloud.get("credential_pools") or {}).get(provider) or []
         rows = [dict(item) for item in raw if isinstance(item, dict) and item.get("secret")]
         if include_legacy:
-            legacy = (self._cloud().get("keys") or {}).get(provider)
+            legacy = (cloud.get("keys") or {}).get(provider)
             if legacy and not any(item.get("id") == "legacy-primary" for item in rows):
                 rows.append({
                     "id": "legacy-primary", "label": "Primary", "secret": legacy,
