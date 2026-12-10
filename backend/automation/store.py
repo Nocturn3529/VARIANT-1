@@ -198,7 +198,15 @@ def is_due(task: dict, now_ts: float) -> bool:
 
     if ttype == "interval":
         sec = _interval_seconds(tr)
-        return sec is not None and (now_ts - last) >= sec
+        if sec is None:
+            return False
+        if _misfire_policy(task) != "skip":
+            return now_ts - last >= sec
+        started = task.get("schedule_started_at")
+        anchor = last if started is None else float(started)
+        elapsed = now_ts - anchor
+        occurrence = anchor + (elapsed // sec) * sec
+        return occurrence > last and now_ts - occurrence <= SCHEDULE_GRACE_SECONDS
 
     if ttype == "cron":
         return _cron_due(tr.get("expr", ""), last, now_ts,
@@ -615,6 +623,8 @@ class AutomationStore:
                     + secrets.token_hex(8)
                 )
                 previous_last_run = float(task.get("last_run") or 0.0)
+                if (task.get("trigger") or {}).get("type") == "interval" and task.get("schedule_started_at") is None:
+                    task["schedule_started_at"] = previous_last_run
                 task["last_run"] = now_ts
                 task["scheduled_claim"] = {
                     "claim_id": claim_id,

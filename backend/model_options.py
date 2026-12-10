@@ -226,17 +226,14 @@ async def _provider_row(
 
 def _local_provider(host: Any, current: dict) -> dict | None:
     items = host.require_runtime().models.scan_models()
-    configured = _text(
-        (host.router.cfg.get("local", {}) or {}).get("model"),
-        2000,
-    )
+    configured = str((host.router.cfg.get("local", {}) or {}).get("model") or "").strip()
     rows = []
     seen: set[str] = set()
     scanned_paths: list[str] = []
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict):
             continue
-        path = _text(item.get("path"), 2000)
+        path = str(item.get("path") or "").strip()
         key = _portable_path_key(path) if path else ""
         if not path or key in seen:
             continue

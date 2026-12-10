@@ -66,7 +66,15 @@ export async function run() {
     assert.equal(getPreviewState().tabs.at(-1)?.target.line,4);
     await act(async()=>button('Actions for sample.ts').click());
     await act(async()=>button('Copy patch').click());
-    assert.equal(clipboard,patch,'copy retains the bounded patch outside visible rows');
+    assert.equal(clipboard,patch,'copy retains the patch outside visible rows');
+    const originalDiff=window.variant1Deck!.getWorkbenchReviewDiff!;
+    window.variant1Deck!.getWorkbenchReviewDiff=async(...args)=>args[2].copyPatch
+      ? {ok:true,truncated:true,diff:'incomplete'} : originalDiff(...args);
+    await act(async()=>button('Actions for sample.ts').click());
+    await act(async()=>button('Copy patch').click());
+    assert.equal(clipboard,patch,'an incomplete patch leaves the clipboard unchanged');
+    assert.match(host.textContent || '',/complete patch could not be copied/);
+    window.variant1Deck!.getWorkbenchReviewDiff=originalDiff;
     let revertCalls=0;
     let finishDiscard!: (value:{ok:boolean;error?:string}) => void;
     window.variant1Deck!.runWorkbenchGit=()=>{revertCalls+=1;return new Promise(resolve=>{finishDiscard=resolve;});};

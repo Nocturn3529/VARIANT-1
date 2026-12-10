@@ -674,6 +674,17 @@ def test_run_command_has_small_mode_contract_without_git_or_method_ops(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["once", "process", "terminal"])
+async def test_run_command_rejects_start_during_chat_deletion(workspace, execution_runtime, mode):
+    from execution_hosts import ExecutionUnavailable
+
+    with execution_runtime.fence_chat_starts(["chat-shell"]):
+        with pytest.raises(ExecutionUnavailable, match="deleting"):
+            await shell_tool.run_command({"mode": mode, "argv": [sys.executable, "-c", "pass"]})
+    assert execution_runtime.repository.live_ids_for_chat("chat-shell") == ((), ())
+
+
+@pytest.mark.asyncio
 async def test_run_command_rejects_deleted_op_dispatcher(execution_runtime):
     registry = tools.ToolRegistry()
     shell_tool.register(registry, _RUNTIME_DEPS[id(execution_runtime)])

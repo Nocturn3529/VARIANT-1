@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -66,6 +67,15 @@ def test_session_state_is_sql_owned_and_runtime_creation_is_explicit(tmp_path):
 
     assert created == [(session_id, True)]
     assert reopened.get_model_route(session_id)["model"] == "gpt-test"
+
+
+def test_local_model_route_preserves_full_weights_path(tmp_path):
+    service = build_chat_sessions(path=str(tmp_path / "conversations.sqlite3"))
+    sid = service.create_session()
+    model = str(tmp_path.joinpath(*(["model-library"] * 30), "weights.gguf"))
+    assert len(model) > 300
+    assert service.set_model_route(sid, {"mode": "local", "model": model})
+    assert service.get_model_route(sid)["model"] == model
 
 
 def test_route_and_receipt_reads_skip_transcript_projection(tmp_path, monkeypatch):
@@ -139,7 +149,8 @@ def test_metadata_reads_handle_unusable_legacy_state(tmp_path, corrupt_json):
         conn.execute("UPDATE conversation_session_state SET state_json=? WHERE runtime_chat_id=?",
                      ("{unfinished" if corrupt_json else state, session_id))
 
-    assert service.get_model_route(session_id) == {}
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        service.get_model_route(session_id)
     assert service.get_last_run_receipt(session_id) == {}
     assert service.get_session_metadata(session_id)["project"] is None
     if corrupt_json:
@@ -147,6 +158,39 @@ def test_metadata_reads_handle_unusable_legacy_state(tmp_path, corrupt_json):
     else:
         with pytest.raises(ProjectBindingError, match="stored project binding is invalid"):
             service.get_project(session_id)
+
+
+@pytest.mark.parametrize("route", [None, {"mode": "remote"}, {"mode": "local", "model": []},
+                                    {"mode": "cloud", "provider": False}])
+def test_present_but_invalid_route_does_not_inherit_a_default(tmp_path, route):
+    service = build_chat_sessions(path=str(tmp_path / "conversations.sqlite3"))
+    sid = service.create_session()
+    assert service.set_model_route(sid, {"mode": "local", "model": "chosen"})
+    with service.repository._write() as conn:
+        conn.execute("UPDATE conversation_session_state SET state_json=? WHERE runtime_chat_id=?",
+                     (json.dumps({"model_route": route}), sid))
+    with pytest.raises(ValueError, match="Invalid stored model route"):
+        service.get_model_route(sid)
+
+
+@pytest.mark.parametrize("document", ["[", "[]", "null"])
+def test_unreadable_route_survives_later_session_updates(tmp_path, document):
+    service = build_chat_sessions(path=str(tmp_path / "conversations.sqlite3"))
+    sid = service.create_session()
+    assert service.get_model_route(sid) == {}
+    assert service.set_model_route(sid, {"mode": "local", "model": "chosen"})
+    with service.repository._write() as conn:
+        conn.execute("UPDATE conversation_session_state SET state_json=? WHERE runtime_chat_id=?",
+                     (document, sid))
+
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        service.get_model_route(sid)
+    with pytest.raises(ValueError):
+        service.set_last_run_receipt(sid, {"run_id": "attempt", "status": "error"})
+    with service.repository._read() as conn:
+        row = conn.execute("SELECT state_json FROM conversation_session_state WHERE runtime_chat_id=?",
+                           (sid,)).fetchone()
+    assert row["state_json"] == document
 
 
 def test_chat_project_binding_rejects_noncanonical_roots(tmp_path):

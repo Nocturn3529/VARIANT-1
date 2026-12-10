@@ -371,8 +371,8 @@ export function HistoryRail() {
       : null}
     {deleting ? <ConfirmDialog
       title="Delete conversation"
-      message={`Delete "${deleting.title || "New chat"}" permanently?`}
-      detail="Messages and traces in this conversation cannot be recovered."
+      message={`Remove "${deleting.title || "New chat"}" from chat history?`}
+      detail="Deleting the original chat also removes its branches from history. Running work in the removed chats stops. Stored messages and some execution records stay on this device."
       confirmLabel="Delete"
       doneLabel="Deleted"
       danger

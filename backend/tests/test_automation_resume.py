@@ -128,6 +128,57 @@ def _mock_router():
     return router
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_checkpoint", [True, False])
+async def test_retry_owns_its_checkpoint_across_distinct_events(server, tmp_path, monkeypatch, has_checkpoint):
+    path = str(tmp_path / "snapshots.sqlite3")
+    monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", path)
+    snapshots = SQLiteRunSnapshotStore(path)
+    task = _task(trigger={"type": "webhook"})
+    _commit_snapshot(snapshots, "automation:auto-1", {
+        "source": "automation", "status": "running", "run_id": "unattributed", "goal": task["prompt"],
+        "messages": [{"role": "user", "content": "legacy event"}],
+    })
+    calls = []
+
+    async def worker(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            if has_checkpoint:
+                _commit_snapshot(snapshots, kwargs["thread_id"], {
+                    "source": "automation", "status": "running", "run_id": "first-attempt",
+                    "messages": kwargs["messages"], "step": 2, "goal": kwargs["goal"],
+                })
+            raise RuntimeError("Simulated interrupted worker")
+        return {"status": "completed", "output": {"reply": "", "completion_status": "ok"}}
+
+    with (
+        patch.object(server.APP, "router", _mock_router()),
+        patch.object(server.APP, "emit_activity", new=AsyncMock()),
+        patch.object(server.APP.automations, "get", return_value={**task, "enabled": True}),
+        patch("agent_engine.executor.execute_headless_worker", side_effect=worker),
+    ):
+        runtime = server.APP.require_runtime()
+        with patch.object(runtime.work.scheduler, "_retry_delay", return_value=600):
+            first = await runtime.workflows.run_automation(task, payload="Event A")
+            queued = await runtime.work.jobs.wait(first, timeout_s=10, terminal_states={"queued"})
+            second = await runtime.workflows.run_automation(task, payload="Event B")
+            assert (await runtime.work.jobs.wait(second, timeout_s=10)).status == "succeeded"
+        retry_lease = runtime.work.repository.lease_next_job("restarted-worker", now=queued.available_at)
+        assert retry_lease.job_id == first
+        await runtime.work.scheduler._execute(retry_lease)
+        assert (await runtime.work.jobs.wait(first, timeout_s=10)).status == "succeeded"
+
+    a, b, retry = calls
+    assert a["thread_id"] == retry["thread_id"] != b["thread_id"]
+    assert a["resume_snap"] is None and b["resume_snap"] is None
+    assert b["messages"][-1]["content"].endswith("Event B")
+    assert retry["is_resume"] is has_checkpoint
+    retry_messages = retry["resume_snap"]["messages"] if has_checkpoint else retry["messages"]
+    assert retry_messages[-1]["content"].endswith("Event A")
+    assert snapshots.load_head_sync("automation:auto-1").state["run_id"] == "unattributed"
+
+
 async def _run_automation_with_mocks(server, task, *, prior_run, run_result=None, run_side_effect=None):
     captured_calls: list = []
 

@@ -7,7 +7,7 @@ import {VirtualList} from "../ui/VirtualList";
 import {useSurfaceDocument} from "../ui/SurfaceDocument";
 import {createRefreshQueue} from "../workbench/refreshQueue";
 import {watchPath} from "../workbench/watchPath";
-import {openFilePreview} from "../workbench/previewStore";
+import {openDirectoryPreview,openFilePreview} from "../workbench/previewStore";
 import {reviewPath,reviewDeleted} from "../workbench/diffModel";
 import {ReviewFile,ReviewCounts,reviewFileIcon} from "./ReviewFile";
 import {ReviewSidebar} from "./ReviewSidebar";
@@ -138,9 +138,16 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
   }
   async function copy(file:WorkbenchGitFile,patch=false){
     setMenu(null);const token=epoch.current;
-    try{const value=patch?await api?.getWorkbenchReviewDiff?.(root,file.path,{...options,context:3}):null;
-      if(token!==epoch.current)return;if(patch && !value?.ok)throw new Error(value?.error || "Could not read patch.");
-      await ownerWindow.navigator.clipboard.writeText(patch?value?.sections?.length?value.sections.map(section=>`Commit ${section.oid}\n${section.diff}`).join("\n"):value?.diff || "":file.path);if(token===epoch.current)setNotice(patch?"Patch copied.":"Path copied.");
+    try {
+      let text=file.path;
+      if (patch) {
+        const value=await api?.getWorkbenchReviewDiff?.(root,file.path,{...options,context:3,copyPatch:true});
+        if(token!==epoch.current)return;
+        if(!value?.ok || !value.diff || value.truncated || value.fullContents) throw new Error(value?.error || "A complete patch could not be copied.");
+        text=value.diff;
+      }
+      await ownerWindow.navigator.clipboard.writeText(text);
+      if(token===epoch.current)setNotice(patch?"Patch copied.":"Path copied.");
     }catch(error){if(token===epoch.current)setError(String(error));}
   }
   const scopeLabel=options.scope==="commit"?options.commits?.length?`${options.commits.length} commit${options.commits.length===1?"":"s"}`:"Select commits":labels[options.scope];
@@ -184,9 +191,9 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
         <label className="workbench-review__menu-label">Comparison base<select aria-label="Comparison base" value={baseRef} onChange={event=>{const value=event.target.value;setBaseRef(value);if(options.scope==="branch")setOptions({scope:"branch",ref:branch,baseRef:value || undefined});}}><option value="">{defaultBase?`Default · ${branches.find(row=>row.ref===defaultBase)?.name || defaultBase}`:"Choose a base branch"}</option>{branches.map(row=><option key={row.ref} value={row.ref}>{row.name}</option>)}</select></label><p className="workbench-review__menu-hint">All commits compares a branch with its merge base. Browsing leaves your working branch unchanged.</p></>:null}
       {menu.kind==="options"?<><button role="menuitem" onClick={()=>{setClosed(new Set());setMenu(null);}}>Expand all files</button><button role="menuitem" onClick={()=>{setClosed(new Set(files.map(file=>file.path)));setMenu(null);}}>Collapse all files</button><hr/><button role="menuitem" onClick={()=>{setMenu(null);void refresh();void loadHistory();void loadBranches();void loadBranchAggregate();}}>Refresh changes</button></>:null}
       {menu.kind==="file" && menu.file?<>
-        {!["commit","branch"].includes(options.scope)?<button role="menuitem" disabled={reviewDeleted(menu.file)} onClick={()=>{openFilePreview(reviewPath(root,menu.file!.path),undefined,chatId);setMenu(null);}}>Open preview</button>:null}
-        <button role="menuitem" onClick={()=>void copy(menu.file!)}>Copy path</button><button role="menuitem" onClick={()=>void copy(menu.file!,true)}>Copy patch</button>
-        {!["commit","branch"].includes(options.scope)?<><hr/><button role="menuitem" onClick={()=>void mutate("stage",menu.file!)}>Stage file</button><button role="menuitem" disabled={!menu.file.staged} onClick={()=>void mutate("unstage",menu.file!)}>Unstage file</button><button role="menuitem" disabled={menu.file.status[1]===" "} onClick={()=>void mutate("revert",menu.file!)}>Discard unstaged changes…</button></>:null}
+        {!["commit","branch"].includes(options.scope)?<button role="menuitem" disabled={reviewDeleted(menu.file)} onClick={()=>{const path=reviewPath(root,menu.file!.path);if(menu.file!.untrackedDirectory)openDirectoryPreview(path,chatId);else openFilePreview(path,undefined,chatId);setMenu(null);}}>Open preview</button>:null}
+        <button role="menuitem" onClick={()=>void copy(menu.file!)}>Copy path</button><button role="menuitem" disabled={menu.file.untrackedDirectory} onClick={()=>void copy(menu.file!,true)}>Copy patch</button>
+        {!menu.file.untrackedDirectory && !["commit","branch"].includes(options.scope)?<><hr/><button role="menuitem" onClick={()=>void mutate("stage",menu.file!)}>Stage file</button><button role="menuitem" disabled={!menu.file.staged} onClick={()=>void mutate("unstage",menu.file!)}>Unstage file</button><button role="menuitem" disabled={menu.file.status[1]===" "} onClick={()=>void mutate("revert",menu.file!)}>Discard unstaged changes…</button></>:null}
       </>:null}
     </PopupMenu>:null}
     {confirmRevert ? <ConfirmDialog

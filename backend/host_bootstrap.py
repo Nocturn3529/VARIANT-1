@@ -85,8 +85,17 @@ def bootstrap_app_host(
     async def _publish_model_request_manifest(manifest):
         await h.hub.broadcast(manifest)
         try:
-            from session_context import session_context_from_manifest
-            snapshot = session_context_from_manifest(manifest)
+            from session_context import latest_session_context, session_context_from_manifest
+            sid = str((manifest.get("run") or {}).get("session_id") or "")
+            if sid and (manifest.get("route") or {}).get("local_model_pin"):
+                import asyncio
+                from model_runtime.context import session_model_route
+                selected = await asyncio.to_thread(session_model_route, h.require_runtime().sessions, sid, router)
+                snapshot = latest_session_context({"items": [manifest]}, sid, route=selected)
+                if not snapshot.get("manifest_id"):
+                    return
+            else:
+                snapshot = session_context_from_manifest(manifest)
             if snapshot is not None:
                 await h.hub.broadcast(snapshot)
         except Exception:

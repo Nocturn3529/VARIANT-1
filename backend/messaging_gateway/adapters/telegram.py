@@ -10,6 +10,8 @@ import httpx
 from ..base import ChunkConfirmation, GatewayAdapter, MessageEnvelope
 from ..media import MAX_REMOTE_ATTACHMENTS, download_and_stage
 
+_FILE_MEDIA = ("document", "voice", "audio", "video", "animation")
+
 
 def _telegram_error(operation: str, exc: Exception) -> str:
     """Keep diagnostics independent of credential-bearing URLs and bodies."""
@@ -85,16 +87,12 @@ class TelegramAdapter(GatewayAdapter):
         next_offset = max(self.offset, update_id + 1)
         message = update.get("message") or {}
         text = str(message.get("text") or message.get("caption") or "").strip()
-        attachments, notices = await self._message_attachments(message)
-        if notices:
-            text = (text + "\n\n" if text else "") + "\n".join(notices)
-        if not text and not attachments:
-            self.offset = self.gateway.ingress.set_adapter_cursor(
-                self.name, next_offset
-            )
-            return
         chat = message.get("chat") or {}
         user = message.get("from") or {}
+        metadata = {"chat_type": chat.get("type") or "", "attachment_count": 0}
+        topic = message.get("message_thread_id")
+        if message.get("is_topic_message") and type(topic) is int and topic > 0:
+            metadata["message_thread_id"] = topic
         envelope = MessageEnvelope(
             adapter=self.name,
             message_id=str(message.get("message_id") or update_id),
@@ -103,13 +101,13 @@ class TelegramAdapter(GatewayAdapter):
             text=text,
             user_name=str(user.get("username") or user.get("first_name") or ""),
             conversation_name=str(chat.get("title") or chat.get("username") or ""),
-            metadata={
-                "chat_type": chat.get("type") or "",
-                "attachment_count": len(attachments),
-            },
-            attachments=tuple(attachments),
+            metadata=metadata,
         )
-        delivered = await asyncio.shield(self.gateway.submit(envelope))
+        has_media = message.get("photo") or any(message.get(kind) for kind in _FILE_MEDIA)
+        delivered = await self.gateway.ingest_message(
+            envelope, lambda ready: asyncio.shield(self.gateway.submit(ready)),
+            load_attachments=(lambda: self._message_attachments(message)) if has_media else None,
+        )
         if delivered is False:
             raise RuntimeError(
                 f"Telegram update {update_id} was not accepted by the gateway"
@@ -124,7 +122,7 @@ class TelegramAdapter(GatewayAdapter):
         if isinstance(photos, list) and photos:
             largest = photos[-1] if isinstance(photos[-1], dict) else {}
             candidates.append(("photo", largest))
-        for kind in ("document", "voice", "audio", "video", "animation"):
+        for kind in _FILE_MEDIA:
             value = message.get(kind)
             if isinstance(value, dict):
                 candidates.append((kind, value))
@@ -222,6 +220,13 @@ class TelegramAdapter(GatewayAdapter):
     async def send_text(self, envelope: MessageEnvelope, text: str) -> None:
         await self.send_text_with_progress(envelope, text)
 
+    @staticmethod
+    def _destination(envelope: MessageEnvelope) -> dict:
+        target = {"chat_id": envelope.conversation_id}
+        if topic := envelope.metadata.get("message_thread_id"):
+            target["message_thread_id"] = topic
+        return target
+
     async def send_text_with_progress(
         self, envelope: MessageEnvelope, text: str, *,
         offset: int = 0, confirm: ChunkConfirmation | None = None,
@@ -235,7 +240,7 @@ class TelegramAdapter(GatewayAdapter):
                     end = min(start + 4000, len(text))
                     response = await client.post(
                         f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": envelope.conversation_id, "text": text[start:end],
+                        json={**self._destination(envelope), "text": text[start:end],
                               "reply_to_message_id": envelope.message_id})
                     response.raise_for_status()
                     if confirm is not None:
@@ -250,6 +255,6 @@ class TelegramAdapter(GatewayAdapter):
         try:
             async with self._delivery_client(10) as client:
                 await client.post(f"https://api.telegram.org/bot{token}/sendChatAction",
-                                  json={"chat_id": envelope.conversation_id, "action": "typing"})
+                                  json={**self._destination(envelope), "action": "typing"})
         except Exception as exc:
             raise RuntimeError(_telegram_error("typing notification", exc)) from None

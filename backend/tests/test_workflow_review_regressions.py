@@ -532,7 +532,7 @@ async def test_discord_resume_cursor_waits_for_durable_admission(tmp_path, monke
         async def events(self):
             yield json.dumps({"op": 0, "s": 11, "t": "MESSAGE_CREATE", "d": {
                 "id": "message", "channel_id": "c", "author": {"id": "u"},
-                "content": "hello",
+                "content": "hello", "attachments": [{"filename": "fixture.txt"}],
             }})
             finished.set()
             await asyncio.Event().wait()

@@ -246,7 +246,11 @@ export function currentCatalogModel(context: SessionContextState): ComposerModel
   const provider = context.modelProviders.find(row => row.mode === context.route &&
     row.id === (context.route === "local" ? "local" : context.provider));
   if (context.route !== "local") return provider?.models.find(model => model.id === context.model);
-  const pathKey = (value: string) => value.trim().replace(/\\/g, "/").toLowerCase();
+  const pathKey = (value: string) => {
+    const path = value.trim();
+    if (/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)) return path.replace(/\\/g, "/").toLowerCase();
+    return path;
+  };
   return provider?.models.find(model => pathKey(model.id) === pathKey(context.model));
 }
 

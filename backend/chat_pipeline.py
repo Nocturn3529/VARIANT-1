@@ -25,7 +25,8 @@ from typing import Any, Awaitable, Callable, Optional
 
 from chat_turn_plan import resolve_session_id
 from llm_router import observe_usage
-from model_runtime.context import session_model_route
+from model_runtime.context import session_model_route, validate_local_model_route
+from chat_commands import is_direct_command
 from run_context import bind_run_context, current_run_context
 from observability.run_receipts import (
     build_run_receipt,
@@ -542,15 +543,11 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
 
         try:
             model_route = (
-                session_model_route(ports.io.sessions, bound_sid, turn_router)
+                session_model_route(ports.io.sessions, bound_sid, turn_router, pin_default=True)
                 if turn_router is not None else {}
             )
-            if turn_router is not None:
-                try:
-                    if not ports.io.sessions.get_model_route(bound_sid):
-                        ports.io.sessions.set_model_route(bound_sid, model_route)
-                except Exception:
-                    _LOG.exception("session model route could not be persisted")
+            if not is_direct_command(str(text or "")):
+                validate_local_model_route(turn_router, model_route)
             push_route = getattr(turn_router, "push_model_route", None)
             if callable(push_route):
                 route_token = push_route(model_route)

@@ -62,8 +62,11 @@ def session_settings_command(operation):
                 payload = {"type":"session:settings:ack", "operation":operation,
                            "request_id":request_id, "session_id":sid, "status":status}
                 if status == "applied":
-                    from model_runtime.context import session_model_route
-                    payload["route"] = session_model_route(runtime.sessions, sid, srv.router)
+                    from model_runtime.context import SessionModelRouteUnavailable, session_model_route
+                    try:
+                        payload["route"] = session_model_route(runtime.sessions, sid, srv.router)
+                    except SessionModelRouteUnavailable:
+                        payload["error"] = "The change was saved. Refresh to read the chat's model."
                 else:
                     payload.update(code=reply.error.get("code", "settings_update_failed"),
                                    error=reply.error.get("error", "Settings change did not complete"))

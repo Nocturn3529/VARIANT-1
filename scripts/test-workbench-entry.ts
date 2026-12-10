@@ -17,7 +17,7 @@ import {
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import {createEditorWriter, readFileSnapshot} from "../electron-workbench-files";
+import {createEditorWriter, readFileSnapshot, workbenchFileOperations} from "../electron-workbench-files";
 import {reviewPath} from "../frontend/main-deck/src/workbench/diffModel";
 import {renamePreviewPath, closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
 import {noteDisplayedSession,ingestSessions,setSessionContext,deleteSession} from "../frontend/main-deck/src/state/sessionStore";
@@ -172,7 +172,7 @@ async function testDraftLifetimeAndWrites() {
       const target = getPreviewState().tabs.find(item => item.id === tab)!.target.path!;
       const snapshot = await readFileSnapshot(target);
       assert.equal(snapshot.bytes.toString(), "literal");
-      assert.equal((await createEditorWriter()(target, "edited", snapshot.stat.mtimeMs, snapshot.revision)).ok, true);
+      assert.equal((await createEditorWriter(undefined, workbenchFileOperations(path.resolve(__dirname, "..")))(target, "edited", snapshot.stat.mtimeMs, snapshot.revision)).ok, true);
       assert.equal(await fs.readFile(path.join(root, name), "utf8"), "edited");
       assert.equal(await fs.readFile(nested, "utf8"), "nested");
       closePreview(tab);

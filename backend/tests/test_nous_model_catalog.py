@@ -155,10 +155,10 @@ async def test_session_switch_validates_exact_model_before_saving_and_echoes_fal
     sessions = open_sessions(tmp_path / "chats")
     sid = sessions.create_session()
     sessions.set_model_route(sid, {"mode": "cloud", "provider": "hermes", "model": RETIRED})
-    runtime = SimpleNamespace(sessions=sessions, session_runtimes=SimpleNamespace(
+    runtime = SimpleNamespace(sessions=sessions, chat=SimpleNamespace(compress_messages=None), session_runtimes=SimpleNamespace(
         is_busy=lambda _: False, ensure_runtime=lambda _: SimpleNamespace(
             identity=SimpleNamespace(action_surface=ACTION_SURFACE), mutation_write_enabled=False)))
-    host = SimpleNamespace(router=router, require_runtime=lambda: runtime, _compress_messages=None)
+    host = SimpleNamespace(router=router, require_runtime=lambda: runtime)
     session = SimpleNamespace(busy=False, viewed_session_id=sid)
     socket = _Socket()
 

@@ -62,11 +62,12 @@ async def test_configured_local_recovery_refuses_different_hardware_weights(tmp_
             await consume(result, recovery_profile="internal_prose" if auxiliary else "")
     assert attempted == ([] if auxiliary else [PRIMARY])
     with result.bind_model_route(pinned):
-        assert result.bound_model_route()["model"] == "new.gguf"  # Ordinary chats follow Hardware.
+        assert result.bound_model_route()["model"] == "original.gguf"
 
 
 @pytest.mark.asyncio
-async def test_local_recovery_checks_the_weight_pin_after_acquiring_the_engine_gate(tmp_path, monkeypatch):
+@pytest.mark.parametrize("auxiliary", [False, True])
+async def test_local_route_checks_the_weight_pin_after_acquiring_the_engine_gate(tmp_path, monkeypatch, auxiliary):
     pinned = {"mode": "local", "provider": "local", "model": "original.gguf"}
     result = router(tmp_path, monkeypatch, auxiliary_routes={"internal_prose": [pinned]})
     loaded = "original.gguf"
@@ -81,9 +82,9 @@ async def test_local_recovery_checks_the_weight_pin_after_acquiring_the_engine_g
         pytest.fail("no inference may run with the wrong weights")
         yield
     monkeypatch.setattr(result, "_stream_selected", unexpected)
-    with result.bind_model_route(PRIMARY):
+    with result.bind_model_route(PRIMARY if auxiliary else pinned):
         with pytest.raises(ValueError, match="original.gguf.*changed-while-waiting.gguf"):
-            await consume(result, recovery_profile="internal_prose")
+            await consume(result, recovery_profile="internal_prose" if auxiliary else "")
     assert loaded == "changed-while-waiting.gguf"
 
 

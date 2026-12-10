@@ -185,6 +185,28 @@ function createUpdateService(deps) {
   }
 
   function launchInstaller(up) {
+    if (platform === 'linux' && env.APPIMAGE) {
+      // AppImageUpdater moves the image and can change its versioned filename.
+      // Electron's relaunch waits for this process to release its instance lock.
+      let execPath = env.APPIMAGE;
+      const renamed = destination => { execPath = destination; };
+      let installError = '';
+      const onError = error => { installError = errorText(error); };
+      up.on('appimage-filename-updated', renamed);
+      up.on('error', onError);
+      try {
+        if (!up.install(true, false)) {
+          return {ok: false, error: installError || "The installer couldn't be started"};
+        }
+        app.relaunch({execPath});
+        return {ok: true};
+      } catch (error) {
+        return {ok: false, error: errorText(error)};
+      } finally {
+        up.removeListener('error', onError);
+        up.removeListener('appimage-filename-updated', renamed);
+      }
+    }
     return new Promise(resolve => {
       let settled = false;
       let cancelGrace = null;

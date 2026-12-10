@@ -6,6 +6,7 @@ const path = require('node:path');
 const {createHash, randomUUID} = require('node:crypto');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
+const {resolveBackendLaunch} = require('./electron-backend');
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const runFile = promisify(execFile);
@@ -78,7 +79,19 @@ function editorBytes(draft, original) {
   }).join(''));
 }
 
-function createEditorWriter(io = fs.promises) {
+function workbenchFileOperations(appRoot, packagedResources) {
+  return async (operation, source, target) => {
+    const launch = resolveBackendLaunch(appRoot, packagedResources, ['--workbench-file', operation, source, target]);
+    try {
+      await runFile(launch.command, launch.args, {windowsHide: true});
+    } catch (error) {
+      const reason = String(error.stderr || error.message).trim();
+      throw new Error(operation === 'metadata' ? 'Could not preserve file metadata: ' + reason : reason);
+    }
+  };
+}
+
+function createEditorWriter(io = fs.promises, nativeFile = workbenchFileOperations(__dirname)) {
   const pending = new Map();
   async function save(target, physical, text, mtime, revision) {
     const before = await readFileSnapshot(physical, io);
@@ -105,7 +118,8 @@ function createEditorWriter(io = fs.promises) {
           await file.truncate(0);
         }
         await file.writeFile(bytes);
-        if (process.platform !== 'darwin') await file.chmod(before.stat.mode & 0o777);
+        if (process.platform === 'linux') await nativeFile('metadata', physical, temp);
+        if (process.platform === 'win32') await file.chmod(before.stat.mode & 0o777);
         if (process.platform === 'darwin' && (await file.stat()).mode !== before.stat.mode) {
           throw new Error('macOS could not preserve the file’s mode.');
         }
@@ -162,4 +176,4 @@ function createEditorWriter(io = fs.promises) {
   };
 }
 
-module.exports = {isEditableText, readFileSnapshot, createEditorWriter};
+module.exports = {isEditableText, readFileSnapshot, createEditorWriter, workbenchFileOperations};

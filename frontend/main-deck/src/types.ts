@@ -499,7 +499,7 @@ export type RuntimeApi = {
   getWorkbenchGitBranches?: (path:string, options?:{limit?:number}) => Promise<{ok?:boolean;error?:string;branches?:WorkbenchGitBranch[];truncated?:boolean;defaultBaseRef?:string;defaultBaseSource?:string;baseError?:string}>;
   getWorkbenchGitHistory?: (path:string, options:{ref?:string;baseRef?:string;allBranches?:boolean;historyOids?:string[];excludeOid?:string;limit?:number;offset?:number}) => Promise<{ok?:boolean;error?:string;resolvedOid?:string;historyOids?:string[];excludeOid?:string;commits?:WorkbenchGitCommit[];nextOffset?:number|null;truncated?:boolean}>;
   getWorkbenchReviewFiles?: (path:string, options:WorkbenchReviewOptions) => Promise<WorkbenchGitStatus & {truncated?:boolean;baseOid?:string;headOid?:string;comparison?:{baseRef:string;baseSource:string;baseOid:string;headOid:string};countBasis?:string;aggregate?:WorkbenchReviewAggregate}>;
-  getWorkbenchReviewDiff?: (path:string,file:string,options:WorkbenchReviewOptions & {context?:number}) => Promise<WorkbenchReviewDiff>;
+  getWorkbenchReviewDiff?: (path:string,file:string,options:WorkbenchReviewOptions & {context?:number;copyPatch?:boolean}) => Promise<WorkbenchReviewDiff>;
   runWorkbenchGit?: (action: string, path: string, options?: Record<string, unknown>) => Promise<Record<string, unknown>>;
   captureWorkbenchPreview?: (webContentsId: number) => Promise<{ok?: boolean; image?: string; image_width?: number; image_height?: number; image_css_width?:number; image_css_height?:number; device_scale_factor?:number; error?: string}>;
     bindWorkbenchBrowser?: (tabId: string, guestId: number, operationId?: string) => Promise<{ok?: boolean}>;
@@ -580,7 +580,7 @@ export type WorkbenchGitFile = {
   staged?: boolean;
   added?: number|null;
   removed?: number|null;
-  binary?:boolean;untracked?:boolean;
+  binary?:boolean;untracked?:boolean;untrackedDirectory?:boolean;
 };
 
 export type WorkbenchReviewOptions = {scope:"uncommitted"|"staged"|"unstaged"|"commit"|"branch";commits?:string[];ref?:string;baseRef?:string};

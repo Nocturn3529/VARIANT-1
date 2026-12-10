@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 import threading
@@ -89,6 +89,7 @@ class SessionRuntimeRegistry:
         self._drained_submission_origins: deque[str] = deque(maxlen=256)
         self._reservations: dict[str, _RunAdmission] = {}
         self._chat_cleanup: list[Callable[[str], Any]] = []
+        self._chat_deletion_fence = nullcontext
         self._chat_tombstone_cleanup: list[Callable[[str], Any]] = []
         self._snapshot_store = snapshot_store
         self._idle_listeners: list[Callable[[str], Any]] = []
@@ -167,6 +168,9 @@ class SessionRuntimeRegistry:
         with self._guard:
             if callback not in self._chat_cleanup:
                 self._chat_cleanup.append(callback)
+
+    def bind_chat_deletion_fence(self, fence) -> None:
+        self._chat_deletion_fence = fence
 
     def register_chat_tombstone_cleanup(
         self, callback: Callable[[str], Any]
@@ -1561,63 +1565,59 @@ class SessionRuntimeRegistry:
         """
 
         clean = self._chat_id(chat_id)
-        record = self.repository.get_runtime(clean)
+        owners = sessions.deletion_chat_ids(clean)
+        with self._chat_deletion_fence(owners):
+            return await self._tombstone_chat_owners(clean, owners, sessions)
+
+    async def _tombstone_chat_owners(self, clean: str, owners: tuple[str, ...], sessions: Any) -> str:
         tasks: list[asyncio.Task] = []
         with self._guard:
-            live = self._live.setdefault(clean, _LiveRuntime(clean))
-            admission = live.admission
-            if admission and admission.task and not admission.task.done():
-                admission.task.cancel()
-                tasks.append(admission.task)
+            for owner in owners:
+                live = self._live.get(owner)
+                admission = live.admission if live else None
+                if admission and admission.task and not admission.task.done():
+                    admission.task.cancel()
+                    tasks.append(admission.task)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        stop_failures: list[BaseException] = []
-        for cleanup in tuple(self._chat_tombstone_cleanup):
-            try:
-                result = cleanup(clean)
-                if asyncio.iscoroutine(result):
-                    await result
-            except BaseException as exc:
-                stop_failures.append(exc)
+        stop_failures: list[Exception] = []
+        for owner in owners:
+            for cleanup in tuple(self._chat_tombstone_cleanup):
+                try:
+                    result = cleanup(owner)
+                    if asyncio.iscoroutine(result):
+                        await result
+                except Exception as exc:
+                    stop_failures.append(exc)
         if stop_failures:
             raise RuntimeError(
                 f"chat tombstone left {len(stop_failures)} active owner(s) retryable"
             ) from stop_failures[0]
         fallback = sessions.delete(clean)
         self.ensure_runtime(fallback, is_new=True)
-        if record is not None and record.lifecycle_state == "active":
-            async with self.writer_lock(clean):
-                for ticket in self.repository.list_tickets(clean):
-                    if ticket.state not in TICKET_TERMINAL_STATES:
-                        self.repository.transition_ticket(
-                            ticket.ticket_id,
-                            "cancelled",
-                            expected=(ticket.state,),
-                            error="conversation_owner_tombstoned",
-                        )
-                self.repository.update_continuation(
-                    clean, "owner_tombstoned"
-                )
-        with self._guard:
-            live = self._live.get(clean)
-            attachment_ids = list(live.attachment_ids) if live else []
-        for attachment_id in attachment_ids:
+        for owner in owners:
+            record = self.repository.get_runtime(owner)
+            if record is not None and record.lifecycle_state == "active":
+                async with self.writer_lock(owner):
+                    for ticket in self.repository.list_tickets(owner):
+                        if ticket.state not in TICKET_TERMINAL_STATES:
+                            self.repository.transition_ticket(
+                                ticket.ticket_id, "cancelled", expected=(ticket.state,),
+                                error="conversation_owner_tombstoned",
+                            )
+                    self.repository.update_continuation(owner, "owner_tombstoned")
             with self._guard:
-                attachment = self._attachments.get(attachment_id)
-            if attachment is not None:
-                self.attach(
-                    fallback,
-                    attachment_id,
-                    attachment.session,
-                    attachment.transport,
-                )
-        self._emit(
-            "runtime:chat_owner_tombstoned",
-            status="ok",
-            chat_id=clean,
-            fallback_chat_id=fallback,
-            runtime_preserved=True,
-        )
+                live = self._live.get(owner)
+                attachment_ids = list(live.attachment_ids) if live else []
+            for attachment_id in attachment_ids:
+                with self._guard:
+                    attachment = self._attachments.get(attachment_id)
+                if attachment is not None:
+                    self.attach(fallback, attachment_id, attachment.session, attachment.transport)
+            self._emit(
+                "runtime:chat_owner_tombstoned", status="ok", chat_id=owner,
+                fallback_chat_id=fallback, runtime_preserved=True,
+            )
         return fallback
 
     async def delete_worker_runtime(self, runtime_id: str, *, source: str) -> bool:

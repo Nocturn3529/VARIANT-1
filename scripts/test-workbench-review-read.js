@@ -101,8 +101,47 @@ const {projectGitDiff,COMMAND_BYTES}=require('../electron-workbench-diff');
     assert.equal(deleted.status,'D ');assert.equal(deleted.staged,true);assert.equal(deleted.unstaged,false);
     assert.ok(!(await reader.files(root,{scope:'unstaged'})).files.some(row=>row.path==='other.txt'));
     await git('restore','--staged','--worktree','--','other.txt');
+    const innerRepo = path.join(root,'nested');
+    await fs.mkdir(innerRepo);
+    await command(['init','-q','-b','main'], {cwd:innerRepo});
+    await fs.writeFile(path.join(innerRepo,'inside.txt'),'Inner repository');
+    clock+=1001;
+    for (const scope of ['unstaged','uncommitted']) {
+      const live = await reader.files(root,{scope});
+      assert.equal(live.ok,true,live.error);
+      assert.ok(live.files.some(file=>file.path==='fresh.txt'));
+      assert.ok(live.files.some(file=>file.path==='nested' && file.untrackedDirectory));
+      assert.ok(!live.files.some(file=>file.path.startsWith('nested/')));
+    }
+    const copy=(file,options={})=>reader.diff(root,file,{scope:'uncommitted',...options,copyPatch:true});
+    const committed=await copy('new file.txt',{scope:'commit',commits:[first]});
+    assert.ok(committed.ok && committed.diff.startsWith(`Commit ${first}\ndiff --git `));
+    assert.match((await copy('nested')).error,/nested repository/);
+    const recipient = path.join(temporary,'patch-recipient');
+    await fs.mkdir(recipient);
+    await command(['init','-q','-b','main'],{cwd:recipient});
+    for (const [name,contents] of [['patch note.txt',Buffer.from('ordinary note without a final newline')],['empty-note',Buffer.alloc(0)],['pixels.bin',Buffer.from([1,0,255,17])]]) {
+      await fs.writeFile(path.join(root,name),contents);clock+=1001;
+      const copied=await copy(name);
+      assert.equal(copied.ok,true,copied.error);
+      const patchFile=path.join(temporary,'clipboard.patch');
+      await fs.writeFile(patchFile,copied.diff);
+      await command(['apply',patchFile],{cwd:recipient});
+      assert.deepEqual(await fs.readFile(path.join(recipient,name)), contents);
+    }
+    const longer='working line\n'.repeat(30000);
+    await put('other.txt',longer);
+    const visible=await reader.diff(root,'other.txt'),copied=await copy('other.txt');
+    assert.ok(visible.truncated && copied.ok && !copied.truncated);
+    const original=await git('show','HEAD:other.txt');
+    await fs.writeFile(path.join(recipient,'other.txt'),original+'\n');
+    const patchFile=path.join(temporary,'clipboard.patch');
+    await fs.writeFile(patchFile,copied.diff);
+    await command(['apply',patchFile],{cwd:recipient});
+    assert.equal(await fs.readFile(path.join(recipient,'other.txt'),'utf8'),longer);
     await put('large.txt','large line\n'.repeat(300000));const large=await reader.diff(root,'large.txt',{scope:'uncommitted'});assert.equal(large.ok,true);assert.equal(large.truncated,true);assert.equal(large.originalBytesExact,false);assert.ok(large.diff.length<=256*1024);
     await put('other.txt','patch line\n'.repeat(300000));const largeTracked=await reader.diff(root,'other.txt',{scope:'unstaged'});assert.equal(largeTracked.ok,true);assert.equal(largeTracked.truncated,true);assert.equal(largeTracked.originalBytesExact,false);
+    assert.match((await copy('other.txt')).error,/clipboard limit/);
     await git('add','--','other.txt');const largeTree=await git('write-tree'),largeCommit=await git('commit-tree',largeTree,'-p',merge,'-m','Large patch');
     await put('other.txt','next patch\n'.repeat(300000));await git('add','--','other.txt');const nextTree=await git('write-tree'),nextCommit=await git('commit-tree',nextTree,'-p',largeCommit,'-m','Next large patch');
     const clipped=await reader.diff(root,'other.txt',{scope:'commit',commits:[largeCommit,nextCommit]});assert.equal(clipped.ok,true);assert.equal(clipped.truncated,true);assert.ok(clipped.sections.reduce((sum,row)=>sum+row.diff.length,0)<=256*1024);assert.ok(clipped.omittedSections>0);

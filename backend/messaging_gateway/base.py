@@ -27,7 +27,10 @@ class MessageEnvelope:
 
     @property
     def route_key(self) -> str:
-        return f"{self.adapter}:{self.conversation_id}"
+        key = f"{self.adapter}:{self.conversation_id}"
+        if self.adapter == "telegram" and self.metadata.get("message_thread_id"):
+            return f"{key}:topic:{self.metadata['message_thread_id']}"
+        return key
 
     @property
     def ticket_id(self) -> str:

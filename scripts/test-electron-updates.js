@@ -227,6 +227,38 @@ async function run(resourcesPath) {
     d.updater.calls.length = 0;
     return d;
   };
+  // The pinned Linux installer synchronously replaces the image. Its install-only
+  // invocation must exit without starting Electron while the old app owns the lock.
+  if (process.platform === 'linux') {
+    const {AppImageUpdater} = require('electron-updater');
+    for (const oldName of ['VARIANT-1-0.1.0.AppImage', 'MyWorkspace.AppImage']) {
+      const oldImage = path.join(resourcesPath, oldName);
+      const cacheDir = fs.mkdtempSync(path.join(resourcesPath, 'download-'));
+      const cachedImage = path.join(cacheDir, 'VARIANT-1-0.1.1.AppImage');
+      const nextImage = oldName === 'MyWorkspace.AppImage' ? oldImage : path.join(resourcesPath, path.basename(cachedImage));
+      fs.writeFileSync(oldImage, 'old');
+      fs.writeFileSync(cachedImage, '#!/bin/sh\ntest "$APPIMAGE_EXIT_AFTER_INSTALL" = true\n', {mode: 0o755});
+      const order = [];
+      const fixture = await downloaded({
+        platform: 'linux', env: {APPIMAGE: oldImage},
+        app: {...app(true, order), relaunch: options => order.push(['relaunch', options.execPath])},
+      });
+      fixture.updater.installerPath = cachedImage;
+      fixture.updater.install = (isSilent, isForceRunAfter) =>
+        AppImageUpdater.prototype.doInstall.call(fixture.updater, {isSilent, isForceRunAfter});
+      fixture.updater.spawnLog = () => { throw new Error('Image launched before releasing the instance lock'); };
+      const previous = process.env.APPIMAGE;
+      try {
+        process.env.APPIMAGE = oldImage;
+        assert.deepStrictEqual(await fixture.svc.install(), {ok: true});
+      } finally {
+        if (previous === undefined) delete process.env.APPIMAGE;
+        else process.env.APPIMAGE = previous;
+      }
+      assert.deepStrictEqual(order, [['relaunch', nextImage], ['quit']]);
+      assert.ok(fs.existsSync(nextImage));
+    }
+  }
   t = await downloaded({prepareInstall: async () => false});
   assert.deepStrictEqual(await t.svc.install(), {ok: false, reason: 'cancelled'});
   assert.deepStrictEqual(t.updater.calls, []);

@@ -562,6 +562,103 @@ async def test_discord_mention_only_bypasses_dms_and_accepts_bot_replies(tmp_pat
     assert all(row[1] is True for row in captured)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", ["discord", "telegram"])
+@pytest.mark.parametrize("blocked_by", ["sender", "conversation", "prefix", "disabled"])
+async def test_filtered_media_is_acknowledged_without_loading_files(tmp_path, adapter, blocked_by):
+    gateway = MessagingGateway(str(tmp_path / "messaging.json"))
+    gateway.update(enabled=True, adapter=adapter, values={
+        "enabled": blocked_by != "disabled",
+        "allowed_users": ["other" if blocked_by == "sender" else "7"],
+        "allowed_conversations": ["other" if blocked_by == "conversation" else "9"],
+        "prefix": "!" if blocked_by == "prefix" else "",
+    })
+    transport = gateway.adapters[adapter]
+
+    async def unexpected_download(message):
+        pytest.fail("filtered messages must not request attachments")
+
+    transport._message_attachments = unexpected_download
+    if adapter == "discord":
+        await transport._message({"id": "1", "channel_id": "9", "author": {"id": "7"},
+                                  "content": "note", "attachments": [{"filename": "note.txt"}]})
+    else:
+        await transport._accept_update({"update_id": 11, "message": {
+            "message_id": 1, "chat": {"id": 9}, "from": {"id": 7},
+            "caption": "note", "document": {"file_id": "note"},
+        }})
+        assert transport.offset == 12
+    assert gateway.public_state()["stats"]["rejected"] == 1
+    assert gateway.ingress.pending_ingress() == []
+
+
+@pytest.mark.asyncio
+async def test_discord_skips_unmentioned_media_before_download(tmp_path):
+    gateway = MessagingGateway(str(tmp_path / "messaging.json"))
+    gateway.update(enabled=True, adapter="discord", values={
+        "enabled": True, "allowed_users": ["7"], "mention_only": True,
+    })
+    discord = gateway.adapters["discord"]
+    discord.bot_user_id = "bot"
+    await discord._message({"id": "1", "channel_id": "9", "guild_id": "group",
+                            "author": {"id": "7"}, "attachments": [{"filename": "note.txt"}]})
+    assert not gateway.ingress.pending_ingress()
+    assert gateway.public_state()["stats"]["received"] == 0
+
+
+@pytest.mark.asyncio
+async def test_telegram_forum_topics_keep_separate_routes_and_reply_targets_after_restart(tmp_path):
+    path = str(tmp_path / "messaging.json")
+    gateway = MessagingGateway(path, token_getter=lambda _: "fixture-token")
+    gateway.update(enabled=True, adapter="telegram", values={"enabled": True, "allowed_users": ["7"]})
+    telegram = gateway.adapters["telegram"]
+    keys = []
+    sent = []
+
+    async def route(envelope, text):
+        keys.append(envelope.route_key)
+        return text
+
+    def unavailable(request):
+        return httpx.Response(429)
+
+    def success(request):
+        sent.append((request.url.path.split("/")[-1], json.loads(request.content)))
+        return httpx.Response(200)
+
+    gateway.set_router(route)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as client:
+        telegram.client = client
+        for message_id, thread_fields in enumerate([
+            {"is_topic_message": True, "message_thread_id": 12},
+            {"is_topic_message": True, "message_thread_id": 34},
+            {"is_topic_message": True, "message_thread_id": 12},
+            {"message_thread_id": 3},  # an ordinary, non-forum reply thread
+            {},
+        ], start=1):
+            await telegram._accept_update({"update_id": message_id, "message": {
+                "message_id": message_id, "chat": {"id": -9}, "from": {"id": 7},
+                "text": "hello", **thread_fields,
+            }})
+    assert keys == ["telegram:-9:topic:12", "telegram:-9:topic:34", "telegram:-9:topic:12",
+                    "telegram:-9", "telegram:-9"]
+    reopened = MessagingGateway(path, token_getter=lambda _: "fixture-token")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(success)) as client:
+        reopened.adapters["telegram"].client = client
+        pending = reopened.ingress.pending_outbound()
+        assert len(pending) == 5
+        for envelope, _ in pending:
+            assert envelope.route_key == keys[int(envelope.message_id) - 1]
+            await reopened.adapters["telegram"].send_typing(envelope)
+            assert await reopened._deliver_outbound(envelope)
+    assert len(sent) == 10
+    for (typing, typing_target), (reply, reply_target) in zip(sent[::2], sent[1::2]):
+        assert (typing, reply) == ("sendChatAction", "sendMessage")
+        assert typing_target["chat_id"] == reply_target["chat_id"] == "-9"
+        topic = {"1": 12, "2": 34, "3": 12}.get(reply_target["reply_to_message_id"])
+        assert typing_target.get("message_thread_id") == reply_target.get("message_thread_id") == topic
+
+
 def test_catalog_fields_normalize_into_live_gateway_configuration(tmp_path):
     gateway = MessagingGateway(str(tmp_path / "messaging.json"))
     gateway.update(adapter="discord", values={"fields": {

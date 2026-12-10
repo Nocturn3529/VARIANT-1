@@ -11,11 +11,11 @@ project directory does not create a filesystem security boundary.
 
 ## Prerequisites
 
-- Windows x64. Other operating systems are not qualified for this desktop release.
+- Windows x64 for this source walkthrough. The release workflow also builds and
+  checks packages for Linux x86_64 and Apple Silicon macOS.
 - CPython **3.13 x64** on PATH. The kernel enforces the 3.13 family; other Python
   minor versions are not compatible with this runtime.
-- Node.js with npm. The repository's CI uses Node 20. Release validation records
-  the exact local Node version when available.
+- Node.js **22.12.0 or later** with npm. CI runs on the Node 22 release line.
 - Git for source checkout and the Git workbench features.
 
 You will also need a supported inference connection: your own cloud provider

@@ -19,6 +19,7 @@ from automation.store import (
     is_due,
 )
 from host_workflow_service import WorkflowService
+from work_fabric.jobs import UnknownJobEffect
 from tests.support.model_routes import RouteAwareRouter
 from work_fabric.service import WorkService
 import ws_automations
@@ -92,6 +93,24 @@ import server_http
 )
 def test_is_due_interval_and_webhook(task, now_ts, expected):
     assert is_due(task, now_ts) is expected
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_interval_skip_retains_its_phase_after_downtime_and_reload(tmp_path, legacy):
+    path = str(tmp_path / "automations.json")
+    store = AutomationStore(path)
+    task = store.add("Hourly", "Check", {"type": "interval", "seconds": 3600}, misfire_policy="skip")
+    anchor = task["schedule_started_at"]
+    if legacy:
+        del store.tasks[0]["schedule_started_at"]
+        store.tasks[0]["last_run"] = anchor
+        store.save()
+    assert not store.claim_due_tasks(anchor + 12 * 3600 + 1200)
+    first = store.claim_due_tasks(anchor + 13 * 3600 + 20)[0]
+    assert store.complete_scheduled_claim(task["id"], first["claim_id"], status="completed")
+    reopened = AutomationStore(path)
+    assert not reopened.claim_due_tasks(anchor + 13 * 3600 + 40)
+    assert reopened.claim_due_tasks(anchor + 14 * 3600)
 
 
 def test_is_due_daily_after_scheduled_time():
@@ -337,7 +356,7 @@ async def test_automation_work_jobs_serialize_the_same_owner(tmp_path, monkeypat
     seen = []
 
     async def fake_once(
-        _ports, _task, payload="", *, cancellation_requested=None,
+        _ports, _task, payload="", *, job_id, cancellation_requested=None,
     ):
         del cancellation_requested
         seen.append(payload)
@@ -375,9 +394,9 @@ async def test_workflow_service_admits_one_work_owned_execution(tmp_path, monkey
     seen = []
 
     async def fake_run(
-        _ports, task, payload="", *, cancellation_requested=None,
+        _ports, task, payload="", *, job_id, cancellation_requested=None,
     ):
-        seen.append((task["id"], payload, bool(cancellation_requested)))
+        seen.append((task["id"], job_id, payload, bool(cancellation_requested)))
         return {"status": "completed", "reply": "done", "mood": "neutral"}
 
     monkeypatch.setattr(automation_runner, "execute_automation", fake_run)
@@ -394,7 +413,7 @@ async def test_workflow_service_admits_one_work_owned_execution(tmp_path, monkey
     assert completed.status == "succeeded"
     assert completed.owner_kind == "automation"
     assert completed.owner_id == task["id"]
-    assert seen == [(task["id"], "due", True)]
+    assert seen == [(task["id"], job_id, "due", True)]
 
 
 @pytest.mark.asyncio
@@ -413,7 +432,8 @@ async def test_automation_work_handler_rejects_every_non_success_status(
     )
     workflows = WorkflowService(host)
     execution = SimpleNamespace(
-        job=SimpleNamespace(input_manifest={"task": task}, owner_id=task["id"]),
+        job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
+                            owner_id=task["id"], job_id="fixture-job"),
         cancellation_requested=lambda: False,
     )
 
@@ -440,7 +460,8 @@ async def test_automation_work_handler_propagates_durable_cancellation(monkeypat
     workflows = WorkflowService(host)
     cancellation_checks = iter((False, True))
     execution = SimpleNamespace(
-        job=SimpleNamespace(input_manifest={"task": task}, owner_id=task["id"]),
+        job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
+                            owner_id=task["id"], job_id="fixture-job"),
         cancellation_requested=lambda: next(cancellation_checks),
     )
 
@@ -489,6 +510,28 @@ async def test_truncated_automation_is_unknown_effect_and_is_not_replayed(
     assert terminal.status == "unknown_effect"
     assert "partial native output retained" in terminal.error
     assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_jobs_require_proof_of_occurrence_isolation_before_retry(tmp_path, monkeypatch):
+    store = AutomationStore(str(tmp_path / "automations.json"))
+    task = store.add("Hook", "Check", {"type": "webhook"},
+                     model_route={"mode": "cloud", "provider": "fixture", "model": "m"})
+    workflow = WorkflowService(SimpleNamespace(automations=store, automation_ports=lambda: object()))
+    job = SimpleNamespace(job_id="old-job", input_manifest={"task": task}, owner_id=task["id"],
+                          progress={}, attempt=2)
+    execution = SimpleNamespace(job=job, cancellation_requested=lambda: False, progress=job.progress.update)
+    worker = AsyncMock(return_value={"status": "completed"})
+    monkeypatch.setattr(automation_runner, "execute_automation", worker)
+    with pytest.raises(UnknownJobEffect, match="shared automation checkpoint"):
+        await workflow._automation_job(execution)
+    worker.assert_not_awaited()
+    job.attempt = 1
+    await workflow._automation_job(execution)
+    job.attempt = 2
+    await workflow._automation_job(execution)
+    assert job.progress["checkpoint_scope"] == "job"
+    assert [call.kwargs["job_id"] for call in worker.await_args_list] == ["old-job", "old-job"]
 
 
 @pytest.mark.asyncio
@@ -916,6 +959,12 @@ async def test_websocket_disable_and_remove_cancel_owned_work(tmp_path):
     delete_worker.assert_awaited_once_with(
         source="automation", key=removed["id"],
     )
+    await handlers["automation:update"](
+        srv, websocket, None, {"id": removed["id"], "name": "Draft edit", "request_id": "edit"},
+    )
+    assert websocket.send_json.await_args.args[0] == {
+        "type": "automation:error", "action": "update", "request_id": "edit", "error": "automation_not_found",
+    }
 
 
 @pytest.mark.parametrize("kind", ["daily", "weekdays", "weekly"])

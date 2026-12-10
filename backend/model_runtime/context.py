@@ -13,6 +13,7 @@ budget instead of pretending the model has a particular public limit.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 
@@ -181,7 +182,7 @@ def normalize_model_route(
     if selected_mode not in {"local", "cloud"}:
         selected_mode = "local"
     if selected_mode == "local":
-        local_model = str(model or getattr(router, "model_name", "") or raw.get("model") or "")
+        local_model = str(model or raw.get("model") or _loaded_local_model(router))
         return {
             "mode": "local",
             "provider": "local",
@@ -220,7 +221,9 @@ def model_route_configured(router: Any, route: dict) -> bool | None:
     """Read configuration for this route without probing or changing a connection."""
     if route.get("mode") == "local":
         ready = getattr(router, "engine_ready", None)
-        return ready if isinstance(ready, bool) else None
+        if not isinstance(ready, bool):
+            return None
+        return ready and local_model_matches(router, route.get("model"))
     configured = getattr(router, "has_cloud_key", None)
     if not callable(configured):
         return None
@@ -230,26 +233,77 @@ def model_route_configured(router: Any, route: dict) -> bool | None:
         return None
 
 
-def session_model_route(sessions: Any, session_id: str, router: Any) -> dict:
-    stored = {}
+class SessionModelRouteUnavailable(RuntimeError):
+    user_message = "Could not read this chat's saved model. Retry once the chat store is available."
+
+
+def session_model_route(sessions: Any, session_id: str, router: Any, *, pin_default: bool = False) -> dict:
     getter = getattr(sessions, "get_model_route", None)
-    if callable(getter):
-        try:
-            stored = getter(session_id) or {}
-        except Exception:
-            stored = {}
-    return normalize_model_route(router, stored)
+    try:
+        stored = getter(session_id) if callable(getter) else None
+    except Exception as exc:
+        raise SessionModelRouteUnavailable(SessionModelRouteUnavailable.user_message) from exc
+    selected = normalize_model_route(router, stored)
+    if pin_default and not stored and callable(getter):
+        setter = getattr(sessions, "set_model_route", None)
+        if callable(setter) and not setter(session_id, selected):
+            raise RuntimeError("Could not save the chat's initial model route")
+    return selected
 
 
-def validate_worker_model_route(router: Any, route: dict) -> None:
-    """A saved local worker may wait for its model, but must not use different weights."""
-    if route.get("mode") != "local":
+def _loaded_local_model(router: Any) -> str:
+    if getattr(router, "inference_runtime_id", "") == "llamacpp":
+        path = getattr(getattr(router, "engine", None), "model", "")
+        if isinstance(path, str) and path:
+            return path
+    return str(getattr(router, "model_name", "") or "")
+
+
+class LocalModelMismatch(ValueError):
+    @property
+    def user_message(self) -> str:
+        return str(self)
+
+
+def local_model_matches(router: Any, model: str | None) -> bool:
+    wanted = str(model or "")
+    loaded = _loaded_local_model(router)
+    if not wanted or wanted == loaded:
+        return True
+    if getattr(router, "inference_runtime_id", "") == "llamacpp":
+        # Older chat records stored only the GGUF filename.
+        if os.path.basename(wanted) == wanted:
+            filename = os.path.normcase(wanted)
+            if filename != os.path.normcase(os.path.basename(loaded)):
+                return False
+            from model_runtime.engine_manager import scan_models
+
+            return all(
+                os.path.normcase(row["path"]) == os.path.normcase(loaded)
+                for row in scan_models(router.data_dir)
+                if os.path.normcase(os.path.basename(row["path"])) == filename
+            )
+        from model_runtime.llama_server import resolve_user_model_path
+
+        selected = resolve_user_model_path(router.data_dir, wanted)
+        return os.path.normcase(selected) == os.path.normcase(os.path.normpath(loaded))
+    return False
+
+
+def validate_local_model_route(router: Any, route: dict) -> None:
+    """Use the selected weights for local chats, workers, and recovery requests."""
+    wanted = route.get("model")
+    if route.get("mode") != "local" or local_model_matches(router, wanted):
         return
-    wanted = str(route.get("model") or "")
-    loaded = str(getattr(router, "model_name", "") or "")
-    if wanted and wanted != loaded:
-        raise ValueError(f"Worker requires local model {wanted!r}; loaded model is {loaded!r}")
+    loaded = _loaded_local_model(router)
+    raise LocalModelMismatch(
+        f"This request requires local model {wanted!r}. The local engine has {loaded or '(none)'!r}. "
+        "Select the required model in the model picker to load it, then retry."
+    )
 
+
+# Kept for existing automation and child-worker callers.
+validate_worker_model_route = validate_local_model_route
 
 def model_route_support_coordinates(router: Any, route: dict | None = None) -> dict:
     """Translate a selected route into support-matrix coordinates."""
@@ -261,9 +315,12 @@ def model_route_support_coordinates(router: Any, route: dict | None = None) -> d
             getattr(engine, "request_adapter", "")
             or f"{getattr(router, 'inference_runtime_id', 'local')}.openai_chat_completions"
         )
+        model = str(selected.get("model") or "")
+        if getattr(router, "inference_runtime_id", "") == "llamacpp":
+            model = os.path.basename(model)
         return {
             "provider": "local",
-            "model": str(selected.get("model") or ""),
+            "model": model,
             "adapter": adapter,
         }
     provider = str(selected.get("provider") or "")

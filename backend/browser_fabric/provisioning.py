@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from functools import lru_cache
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable
@@ -23,27 +26,53 @@ def runtime_root(value: str | None = None) -> Path:
     return Path(raw).expanduser().resolve()
 
 
+@lru_cache(maxsize=1)
+def _chromium_executables() -> tuple[Path, ...]:
+    """Ask the installed driver's registry for this platform's revision and layout."""
+    script = """
+        const {registry, registryDirectory} = require(process.argv[1]).registry;
+        const {relative} = require('node:path');
+        const paths = ['chromium', 'chromium-headless-shell'].map(name =>
+            relative(registryDirectory, registry.findExecutable(name).executablePath()));
+        console.log(JSON.stringify(paths));
+    """
+    try:
+        from playwright._impl._driver import compute_driver_executable
+
+        driver, cli = compute_driver_executable()
+        bundle = Path(cli).parent / "lib" / "coreBundle.js"
+        result = subprocess.run(
+            [driver, "-e", script, str(bundle)], capture_output=True, text=True,
+            timeout=15, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return tuple(Path(name) for name in json.loads(result.stdout))
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise BrowserProvisionError("Could not resolve the installed Playwright browser paths") from exc
+
+
+def _browser_status(root: Path) -> tuple[bool, bool]:
+    complete = True
+    repair = False
+    for executable in _chromium_executables():
+        marked = (root / executable.parts[0] / "INSTALLATION_COMPLETE").is_file()
+        path = root / executable
+        usable = path.is_file() and os.access(path, os.X_OK)
+        complete = complete and marked and usable
+        repair = repair or (marked and not usable)
+    return complete, repair
+
+
 def chromium_installed(value: str | None = None) -> bool:
-    root = runtime_root(value)
-    if not root.is_dir():
-        return False
-    chromium = any(
-        path.is_file()
-        for path in root.glob("chromium-*/INSTALLATION_COMPLETE")
-    )
-    headless = any(
-        path.is_file()
-        for path in root.glob("chromium_headless_shell-*/INSTALLATION_COMPLETE")
-    )
-    return chromium and headless
+    return _browser_status(runtime_root(value))[0]
 
 
 def runtime_status(value: str | None = None) -> dict[str, Any]:
     root = runtime_root(value)
+    installed = chromium_installed(str(root))
     return {
-        "installed": chromium_installed(str(root)),
+        "installed": installed,
         "path": str(root),
-        "provisioning": not chromium_installed(str(root)),
+        "provisioning": not installed,
     }
 
 
@@ -53,13 +82,15 @@ async def _install(
     timeout_s: float,
     process_factory: Callable[..., Any] | None,
 ) -> Path:
+    installed, repair = await asyncio.to_thread(_browser_status, root)
+    if installed:
+        return root
     try:
         from playwright._impl._driver import compute_driver_executable, get_driver_env
     except ImportError as exc:
         raise BrowserProvisionError("Playwright driver is not installed") from exc
 
     root.mkdir(parents=True, exist_ok=True)
-    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
     driver, cli = compute_driver_executable()
     env = get_driver_env()
     env["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
@@ -70,6 +101,7 @@ async def _install(
             driver,
             cli,
             "install",
+            *(["--force"] if repair else []),
             "chromium",
             env=env,
             stdout=asyncio.subprocess.PIPE,
@@ -99,7 +131,7 @@ async def _install(
     return root
 
 
-_install_tasks: dict[int, asyncio.Task] = {}
+_install_tasks: dict[tuple[asyncio.AbstractEventLoop, Path], asyncio.Task] = {}
 
 
 async def ensure_chromium_runtime(
@@ -109,12 +141,8 @@ async def ensure_chromium_runtime(
     process_factory: Callable[..., Any] | None = None,
 ) -> Path:
     root = runtime_root(value)
-    if chromium_installed(str(root)):
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(root)
-        return root
-
     loop = asyncio.get_running_loop()
-    key = id(loop)
+    key = (loop, root)
     task = _install_tasks.get(key)
     if task is None or task.done():
         task = loop.create_task(
@@ -131,7 +159,9 @@ async def ensure_chromium_runtime(
                 pass
 
         task.add_done_callback(cleanup)
-    return await asyncio.shield(task)
+    directory = await asyncio.shield(task)
+    os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(directory)
+    return directory
 
 
 __all__ = [

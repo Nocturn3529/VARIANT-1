@@ -175,7 +175,11 @@ async def test_admitted_chat_survives_navigation_before_setup(
 
     monkeypatch.setattr(chat_pipeline, "trace_durability_barrier", trace_boundary)
     route = {"mode": "local"}
-    monkeypatch.setattr(chat_pipeline, "session_model_route", lambda *_args: route)
+    def pinned_model_route(_sessions, session_id, _router, *, pin_default):
+        assert session_id == first and pin_default
+        return route
+
+    monkeypatch.setattr(chat_pipeline, "session_model_route", pinned_model_route)
 
     async def warmup(_router):
         entered.set()

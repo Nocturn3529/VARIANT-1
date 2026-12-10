@@ -126,10 +126,19 @@ class WorkflowService:
                     reason=reason,
                 )
                 raise asyncio.CancelledError
+            if manifest.get("checkpoint_scope") != "job" and execution.job.progress.get("checkpoint_scope") != "job":
+                if execution.job.attempt > 1:
+                    raise UnknownJobEffect(
+                        "An earlier attempt used a shared automation checkpoint. "
+                        "Its effects cannot be attributed to this occurrence."
+                    )
+                # A queued pre-upgrade job can start safely and keep its own checkpoint on retry.
+                execution.progress({"checkpoint_scope": "job"})
             raw_result = await automation_runner.execute_automation(
                 self.host.automation_ports(),
                 task,
                 payload=str(manifest.get("payload") or ""),
+                job_id=execution.job.job_id,
                 cancellation_requested=execution.cancellation_requested,
             )
         result = dict(raw_result or {})
@@ -235,6 +244,7 @@ class WorkflowService:
                 "claim_id": claim_id,
                 "claim_kind": claim_kind,
                 "cancellation_epoch": accepted_cancellation_epoch,
+                "checkpoint_scope": "job",
             },
             max_attempts=3,
             retry_policy={

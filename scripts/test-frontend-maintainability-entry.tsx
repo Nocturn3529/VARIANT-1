@@ -91,7 +91,8 @@ async function testEditorOwnership() {
     {id:"saved",...retried,enabled:true}]}));
   assert.equal(field(host,"Instruction").value,"More recent edit");
   assert.equal(button(host,"Save changes").disabled,false);
-  assert.equal(automation.getAutomationState().editing?.id,"saved");
+  const savedItem = automation.getAutomationState().editing!;
+  assert.equal(savedItem.id,"saved");
   const runs=Array.from({length:200},(_,i)=>({automation_id:"saved",status:i<100?"ok":"failed",finished_at:Date.now()/1000-30-i}));
   await act(async()=>automation.ingestAutomations({type:"automations:history",count:runs.length,items:runs.slice(0,100)}));
   assert.match(host.textContent!,/100 in the past 7 days · latest 100 of 200 runs/);
@@ -102,6 +103,17 @@ async function testEditorOwnership() {
   const absent=sent.filter(row=>row.type==="automation:list").at(-1)!;
   await act(async()=>automation.ingestAutomations({type:"automations",items:[],request_id:absent.request_id}));
   await act(async()=>button(host,"Create automation").click());assert.deepEqual(sent.at(-1)?.trigger,trigger);
+  await act(async () => automation.openAutomationBuilder(savedItem));
+  await change(field(host, "Instruction"), "Recover this edit");
+  await act(async () => button(host, "Save changes").click());
+  const staleEdit = sent.at(-1)!;
+  await act(async () => automation.ingestAutomations({type: "automation:error",
+    request_id: staleEdit.request_id, error: "automation_not_found"}));
+  assert.equal(field(host, "Instruction").value, "Recover this edit");
+  assert.match(host.querySelector('[role="alert"]')!.textContent!, /deleted/);
+  await act(async () => button(host, "Create automation").click());
+  assert.equal(sent.at(-1)?.type, "automation:add");
+  assert.equal(sent.at(-1)?.prompt, "Recover this edit");
   await act(async () => root.unmount());
   automation.closeAutomationBuilder();
   console.log("M08/M46: delayed saves, duplicate submit, and persistent feedback in a detached form passed");

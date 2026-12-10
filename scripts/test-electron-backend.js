@@ -36,6 +36,7 @@ function assertIdentityContracts() {
   };
 
   assert.strictEqual(validPortRecord(record, VERSION), true);
+  for (const port of [0, -1, 0.5, 65536]) assert.equal(validPortRecord({...record, port}), false);
   assert.strictEqual(validPortRecord({...record, version: ''}, VERSION), false);
   assert.strictEqual(validPortRecord({...record, instance_id: ''}, VERSION), false);
   assert.strictEqual(validPortRecord(record, '0.2.0'), false);
@@ -348,6 +349,78 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
       assert.equal((await fixture.manager.getInfo()).pid, child.pid, 'stale identity retires and a fresh launch is usable');
       assert.equal(checks, kind === 'legacy' ? 0 : 1);
       assert.deepEqual(fixture.killed, kind === 'owned' ? [process.pid] : [], 'an unrelated PID receives zero signals');
+    } finally {
+      await fixture.manager.stopBackend();
+      await closeServer(server);
+    }
+  }
+}
+
+async function testPriorVersionHandoff(tempDir) {
+  for (const mode of ['graceful', 'owned', 'unverified', 'reused', 'replaced']) {
+    const portFile = path.join(tempDir, 'prior-version-' + mode + '.json');
+    const previous = {pid: 46001, instance_id: 'prior', version: '0.0.9', token: 'old-token'};
+    const current = {pid: 46002, instance_id: 'current', version: VERSION, token: 'new-token'};
+    let serving = mode === 'reused' ? {...previous, instance_id: 'unrelated'} : previous;
+    let acceptShutdown = mode === 'graceful' || mode === 'replaced';
+    let previousAlive = true;
+    let launched = 0;
+    const signals = [], shutdowns = [];
+    const server = http.createServer((req, res) => {
+      if (req.url === '/shutdown') {
+        shutdowns.push(req.headers.authorization);
+        if (acceptShutdown) {
+          previousAlive = false;
+          serving = null;
+          if (mode === 'replaced' && req.headers.authorization === 'Bearer old-token') {
+            serving = current;
+            writeRecord(portFile, {...current, port});
+          }
+        }
+        res.writeHead(acceptShutdown ? 202 : 503).end();
+      } else {
+        res.end(JSON.stringify(serving && {status: 'ok', version: serving.version, instance_id: serving.instance_id}));
+      }
+    });
+    const port = await listen(server);
+    writeRecord(portFile, {...previous, port});
+    const fixture = managerFor(portFile, {timings: {probeTimeoutMs: 1500, healthTimeoutMs: 2000, shutdownRequestTimeoutMs: 1500}, deps: {
+      createInstanceId: () => current.instance_id,
+      requestGracefulShutdown: requestBackendShutdown,
+      isProcessAlive: pid => pid === previous.pid && previousAlive,
+      runFile: async (_command, args) => {
+        assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(previous.pid), '1234.5', previous.instance_id, portFile]);
+        if (mode !== 'owned') throw new Error('OS ownership unavailable');
+      },
+      killProcessTree: (pid, signal) => {
+        signals.push([pid, signal]);
+        if (pid === previous.pid && signal === 'SIGKILL') { previousAlive = false; serving = null; }
+      },
+      spawnProcess: () => {
+        assert.ok(!previousAlive || mode === 'reused', 'a verified prior backend must exit before the replacement launches');
+        launched++;
+        serving = current;
+        writeRecord(portFile, {...current, port});
+        const child = new EventEmitter();
+        child.pid = current.pid;
+        return child;
+      },
+    }});
+    try {
+      assert.equal(await fixture.manager.getInfo(), null, 'renderer IPC never adopts a prior-version record');
+      await fixture.manager.startBackend();
+      if (mode === 'unverified') {
+        assert.equal(launched, 0, 'a matching live endpoint with unverifiable PID blocks the replacement');
+        assert.equal(JSON.parse(fs.readFileSync(portFile)).instance_id, previous.instance_id);
+        assert.equal(await fixture.manager.getInfo(), null);
+        assert.deepEqual(signals, []);
+        acceptShutdown = true;
+        await fixture.manager.startBackend();
+      }
+      assert.equal(launched, mode === 'replaced' ? 0 : 1);
+      assert.equal((await fixture.manager.getInfo()).token, current.token);
+      assert.deepEqual(shutdowns, mode === 'reused' ? [] : Array(mode === 'unverified' ? 2 : 1).fill('Bearer old-token'));
+      assert.deepEqual(signals, mode === 'owned' ? [[previous.pid, 'SIGTERM'], [previous.pid, 'SIGKILL']] : []);
     } finally {
       await fixture.manager.stopBackend();
       await closeServer(server);
@@ -845,7 +918,7 @@ async function testReplacementWaitsForAChildIgnoringTerm(tempDir) {
     response.end(JSON.stringify({status: healthy ? 'ok' : 'starting', instance_id: 'child-' + children.length, version: VERSION}));
   });
   const port = await listen(server);
-  const {manager} = managerFor(file, {timings: {unhealthyGraceMs: 5, forceKillTimeoutMs: 40,
+  const {manager} = managerFor(file, {timings: {unhealthyGraceMs: 5, forceKillTimeoutMs: 300,
     portFilePollMs: 5, restartBaseMs: 10, restartMaxMs: 10}, deps: {
     killProcessTree: undefined,
     createInstanceId: () => 'child-' + (children.length + 1),
@@ -886,6 +959,9 @@ async function testReplacementWaitsForAChildIgnoringTerm(tempDir) {
     assert.equal(previousAliveAtSpawn, false);
     assert.equal(children[1].signalCode, 'SIGKILL');
     assert.equal((await manager.getInfo()).pid, children[2].pid);
+    assert.equal(await manager.stopBackend(), true);
+    assert.equal(children[2].signalCode, 'SIGKILL', 'ordinary quit waits for the TERM-resistant backend to exit');
+    assert.equal(fs.existsSync(file), false);
   } finally {
     for (const child of children) if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
     await manager.stopBackend();
@@ -1051,7 +1127,7 @@ async function testShutdownHttpContract() {
   });
   const port = await listen(server);
   try {
-    assert.strictEqual(await requestBackendShutdown({port, token: 'shutdown-token'}, 250), true);
+    assert.strictEqual(await requestBackendShutdown({port, token: 'shutdown-token'}), true);
     assert.deepStrictEqual(seen, {
       method: 'POST',
       url: '/shutdown',
@@ -1327,6 +1403,36 @@ async function testBeforeQuitWaitsExactlyOnce() {
   assert.strictEqual(quitCalls, 1);
 }
 
+async function testBeforeQuitCanRetryAfterShutdownFailure() {
+  for (const failure of ['survived', 'error']) {
+    let attempts = 0, quits = 0, shortcutsRemoved = 0;
+    const states = [], failures = [];
+    const handler = createBeforeQuitHandler({
+      reportShutdownFailure: reason => failures.push(reason),
+      setQuitting: value => states.push(value),
+      stopBackend: async () => {
+        attempts++;
+        if (failure === 'error' && attempts === 1) throw new Error('failed to check backend');
+        return attempts > 1;
+      },
+      unregisterShortcuts: () => { shortcutsRemoved++; },
+      quit: () => { quits++; }, log: () => {},
+    });
+    const event = {preventDefault() {}};
+    handler(event);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(states, [true, false]);
+    assert.equal(failures.length, 1);
+    assert.equal(quits, 0);
+    assert.equal(shortcutsRemoved, 0);
+    handler(event);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(attempts, 2);
+    assert.equal(shortcutsRemoved, 1);
+    assert.equal(quits, 1);
+  }
+}
+
 async function main() {
   assertIdentityContracts();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-electron-backend-'));
@@ -1340,6 +1446,7 @@ async function main() {
     await testAdoptedBackendLivenessAndQuitOwnership(tempDir);
     await testLiveBackendGetsHealthMissGraceBeforeTermination(tempDir);
     await testStaleRecordNeedsIndependentOwnership(tempDir);
+    await testPriorVersionHandoff(tempDir);
     await testHealthAttemptsSettleOnce(tempDir);
     await testAdoptedPidRecheckedOnEvictionAndQuit(tempDir);
     await testQuitCancelsAnInFlightStartupProbe(tempDir);
@@ -1364,6 +1471,7 @@ async function main() {
     await testQuitDuringReadinessUsesVerifiedPortRecord(tempDir);
     await testRestartBudgetNeedsSustainedHealth(tempDir);
     await testBeforeQuitWaitsExactlyOnce();
+    await testBeforeQuitCanRetryAfterShutdownFailure();
   } finally {
     fs.rmSync(tempDir, {recursive: true, force: true});
   }

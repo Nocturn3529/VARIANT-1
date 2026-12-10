@@ -16,7 +16,7 @@ export function LocalModelLibrary() {
   const primaryGroup = useId();
   const state = useLocalModels(), doc = useSurfaceDocument();
   const [query, setQuery] = useState("");
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [chosen, setChosen] = useState({model: "", projector: ""});
   const [pendingDelete, setPendingDelete] = useState<{id: string; name: string} | null>(null);
   const snapshot = state.snapshot, files = state.files;
   const jobs = snapshot?.jobs || [];
@@ -24,14 +24,14 @@ export function LocalModelLibrary() {
   const busy = modelMutationPending(state);
   const supports = (operation: string) => state.connected && !!snapshot?.supported_actions.includes(operation);
   useEffect(() => {if (state.connected) refreshLocalModels();}, [state.connected]);
-  useEffect(() => {setChosen([]);}, [files?.repo, files?.revision]);
+  useEffect(() => {setChosen({model: "", projector: ""});}, [files?.repo, files?.revision]);
   useEffect(() => {
     if (!state.connected || !working) return;
     const timer = setInterval(() => {if (doc.visibilityState !== "hidden") refreshLocalModels();}, 5000);
     return () => clearInterval(timer);
   }, [state.connected, working, doc]);
   const variants = files?.variants || [];
-  const selected = variants.filter(item => chosen.includes(item.label));
+  const selected = variants.filter(item => chosen[item.projector ? "projector" : "model"] === item.paths[0]);
   const selectedPaths = [...new Set(selected.flatMap(item => item.paths))];
   const total = selected.reduce((bytes, item) => bytes + item.bytes, 0);
   const canDownload = selected.every(item => item.complete) && selected.filter(item => !item.projector).length === 1 && selected.filter(item => item.projector).length <= 1;
@@ -67,10 +67,18 @@ export function LocalModelLibrary() {
         control={<Button disabled={!supports("files") || !!state.pending.files} onClick={() => requestLocalModels("files", {repo: repo.repo})}>Choose files</Button>}/>) }
       {state.pending.files ? <p role="status">Loading available files…</p> : null}
       {files ? <fieldset className="local-model-variants"><legend>{files.repo}</legend>
-        {variants.map(variant => <label key={variant.label}><input type={variant.projector ? "checkbox" : "radio"} name={variant.projector ? undefined : primaryGroup} checked={chosen.includes(variant.label)} disabled={!variant.complete || busy}
-          onChange={event => setChosen(values => event.target.checked ? [...values.filter(value => variants.find(item => item.label === value)?.projector !== variant.projector), variant.label] : values.filter(value => value !== variant.label))}/>
-          <span>{variant.label}<small>{modelBytes(variant.bytes)}{variant.paths.length > 1 ? ` · ${variant.paths.length} parts included` : ""}{variant.projector ? " · Vision projector" : ""}{!variant.complete ? " · Missing parts" : ""}</small></span>
-        </label>)}
+        {variants.map(variant => {
+          const field = variant.projector ? "projector" : "model";
+          const path = variant.paths[0];
+          return <label key={path}><input type={variant.projector ? "checkbox" : "radio"} name={variant.projector ? undefined : primaryGroup}
+            checked={chosen[field] === path} disabled={!variant.complete || busy}
+            onChange={event => {
+              const selection = event.target.checked ? path : "";
+              setChosen(values => ({...values, [field]: selection}));
+            }}/>
+            <span>{variant.label}<small>{modelBytes(variant.bytes)}{variant.paths.length > 1 ? ` · ${variant.paths.length} parts included` : ""}{variant.projector ? " · Vision projector" : ""}{!variant.complete ? " · Missing parts" : ""}</small></span>
+          </label>;
+        })}
         {!variants.length ? <p>No downloadable GGUF files found.</p> : null}
         <Button tone="primary" disabled={!supports("download") || busy || !canDownload} onClick={() => requestLocalModels("download", {repo: files.repo, revision: files.revision, paths: selectedPaths})}>
           {state.pending.download ? "Starting download…" : selected.length ? `Download ${modelBytes(total)}` : "Choose a model to download"}
