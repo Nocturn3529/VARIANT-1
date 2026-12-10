@@ -2,47 +2,12 @@
 
 /** Real Electron smoke for the one-socket Deck and Hermes-style workbench. */
 const assert = require('assert');
-const fs = require('fs');
 const {connectSmokeBrowser} = require('./native-smoke-cdp');
-const os = require('os');
-const path = require('path');
-const {execFileSync, spawn} = require('child_process');
-
-const root = path.join(__dirname, '..');
-const executableOverride = String(process.env.VARIANT1_E2E_EXECUTABLE || '').trim();
-const electron = executableOverride || require('electron');
-if (process.platform === 'darwin' && executableOverride) {
-  const bundle = path.resolve(path.dirname(executableOverride), '../..');
-  if (path.extname(bundle) === '.app') {
-    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], {stdio: 'inherit'});
-  }
-}
-// The workbench deliberately persists its layout. Every smoke run therefore
-// needs an isolated profile even when it launches the development Electron
-// binary, otherwise a developer's previous pane state can invert toggle tests.
-const isolatedAppData = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-e2e-'));
-const profile = path.join(isolatedAppData, 'Chromium');
-let output = '';
-
-const args = [
-  // Native window tests intentionally cover each other during transfer. Keep
-  // compositor frames available to capture checks in that test environment.
-  '--disable-backgrounding-occluded-windows',
-  '--remote-debugging-port=0',
-  '--remote-debugging-address=127.0.0.1',
-  '--user-data-dir=' + profile,
-];
-if (!executableOverride) args.push(root);
-const env = {...process.env, VARIANT1_E2E_SMOKE: '1'};
-delete env.ELECTRON_RUN_AS_NODE;
-env.APPDATA = path.join(isolatedAppData, 'Roaming');
-env.LOCALAPPDATA = path.join(isolatedAppData, 'Local');
-fs.mkdirSync(env.APPDATA, {recursive: true});
-fs.mkdirSync(env.LOCALAPPDATA, {recursive: true});
-env.VARIANT1_E2E_DATA_DIR = path.join(isolatedAppData, 'VariantData');
-const child = spawn(electron, args, {cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
-child.stdout.on('data', chunk => { output += chunk.toString(); });
-child.stderr.on('data', chunk => { output += chunk.toString(); });
+const {createSmokeProfile, launchDeck} = require('./deck-smoke-launch');
+const root = require('node:path').resolve(__dirname, '..');
+const isolated = createSmokeProfile();
+const {profile} = isolated;
+const {child, waitForExit, output} = launchDeck(isolated, process.env.VARIANT1_E2E_EXECUTABLE?.trim());
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -63,7 +28,7 @@ async function waitFor(client, expression, label, timeoutMs = 15000) {
     displayedChat:!!document.querySelector('.history-item__select[aria-current="true"]'),
     frames:[...document.querySelectorAll('iframe')].slice(0,10).map(frame=>({src:frame.getAttribute('src'),visible:!!frame.getClientRects().length})),
   }))()`);}catch(error){state={diagnosticError:error.message};}
-  throw new Error(`Timed out waiting for ${label}\nReadiness state: ${JSON.stringify(state)}\n${output.slice(-3000)}`);
+  throw new Error(`Timed out waiting for ${label}\nReadiness state: ${JSON.stringify(state)}\n${output().slice(-3000)}`);
 }
 
 async function clickWhen(client, selector, label, timeoutMs = 15000) {
@@ -78,37 +43,6 @@ async function clickWhen(client, selector, label, timeoutMs = 15000) {
     };
     poll();
   })`);
-}
-
-const exited = new Promise(resolve => {
-  child.once('exit', (code, signal) => resolve({code, signal}));
-  child.once('error', error => resolve({error}));
-});
-async function waitForExit(ms) {
-  let timer;
-  try {
-    return await Promise.race([exited, new Promise(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
-  } finally { clearTimeout(timer); }
-}
-
-async function removeIsolatedProfile() {
-  const target = path.resolve(isolatedAppData);
-  const tempRoot = `${path.resolve(os.tmpdir())}${path.sep}`;
-  if (!target.startsWith(tempRoot) || !path.basename(target).startsWith('variant1-e2e-')) {
-    throw new Error(`Refusing to remove unexpected smoke profile: ${target}`);
-  }
-  for (let attempt = 0; attempt < 12; attempt += 1) {
-    try {
-      fs.rmSync(target, {recursive: true, force: true, maxRetries: 4, retryDelay: 100});
-      return;
-    } catch (error) {
-      if (attempt === 11) {
-        console.warn(`Smoke profile cleanup deferred: ${error.message}`);
-        return;
-      }
-      await delay(250);
-    }
-  }
 }
 
 (async () => {
@@ -369,7 +303,7 @@ async function removeIsolatedProfile() {
     }
     clearTimeout(watchdog);
     if (!result) throw new Error('Test Electron did not exit after cleanup');
-    await removeIsolatedProfile();
+    await isolated.remove();
     if (timedOut) throw new Error('Deck native smoke exceeded its five-minute deadline');
     if (completed && (result.error || result.code !== 0)) throw result.error || new Error('Test Electron exited with ' + (result.signal || result.code));
   }
