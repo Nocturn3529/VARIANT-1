@@ -24,9 +24,12 @@ from .adapter import (
     AdapterObservation,
 )
 from .cua_client import (
+    CuaDriverClient,
     CuaDriverError,
     CuaToolError,
     cua_driver_env,
+    linux_window_backend,
+    refusal_message,
     resolve_cua_driver_command,
 )
 from .driver_host import CuaDriverHost, CuaRunEnded
@@ -163,17 +166,20 @@ class CuaDesktopAdapter:
         client: Any = None,
         command: list[str] | None = None,
         platform: str | None = None,
+        driver_env: Mapping[str, str] | None = None,
         started_at: Callable[[int], float] | None = None,
         locked: Callable[[], bool] | None = None,
         run_id: Callable[[], str] | None = None,
         attempt_id: Callable[[], str] | None = None,
     ) -> None:
         self.platform = platform or sys.platform
+        env = dict(driver_env) if driver_env is not None else cua_driver_env(platform=self.platform)
+        self.window_backend = linux_window_backend(env) if self.platform.startswith("linux") else None
         if host is None:
             if client is not None:
                 host = CuaDriverHost.from_client(client)
             elif command:
-                host = CuaDriverHost(list(command))
+                host = CuaDriverHost(list(command), client_factory=lambda argv: CuaDriverClient(argv, env=env))
             else:
                 raise CuaDriverError("cua-driver command is empty")
         self.host = host
@@ -231,7 +237,7 @@ class CuaDesktopAdapter:
                 "pid": int(window.pid),
                 "pid_started_at": window.pid_started_at,
             }
-            if self.platform == "darwin":
+            if self.platform == "darwin" or self.window_backend == "wayland":
                 state["bounds"] = _bounds(row)
             foreground_hwnd = _windows_foreground_hwnd() if self.platform.startswith("win") else 0
             if foreground_hwnd:
@@ -262,6 +268,7 @@ class CuaDesktopAdapter:
             **({"max_image_dimension": 0} if include_image else {}),
         }
         state = await self._atool("get_window_state", arguments, read_only=True)
+        self._check_window_identity(window, state)
         first_reason = str(state.get("degraded_reason") or "").partition(":")[0]
         retry = (
             self.platform == "darwin" and state.get("degraded") is True
@@ -275,8 +282,13 @@ class CuaDesktopAdapter:
             if identity.get("bounds"):
                 window = replace(window, bounds=identity["bounds"])
             state = await self._atool("get_window_state", arguments, read_only=True)
-        elements = [_element(row) for row in _element_rows(state, "elements")]
-        elements.extend(_element(row, display_only=True) for row in _element_rows(state, "observations"))
+        # An application-scoped AT-SPI tree may describe a sibling window.
+        unbound_tree = self.window_backend == "wayland" and first_reason == "accessibility_window_identity_unproven"
+        elements = []
+        if not unbound_tree:
+            elements.extend(_element(row, linux_atspi=self.platform.startswith("linux"))
+                            for row in _element_rows(state, "elements"))
+            elements.extend(_element(row, display_only=True) for row in _element_rows(state, "observations"))
         metadata: dict[str, Any] = {
             "adapter": "cua-driver",
             "snapshot_id": str(state.get("snapshot_id") or ""),
@@ -294,7 +306,7 @@ class CuaDesktopAdapter:
         if state.get("degraded") and state.get("degraded_reason"):
             metadata["degraded_reason"] = str(state["degraded_reason"])
         for key in _STATE_CONTEXT_FIELDS:
-            if state.get(key) not in (None, ""):
+            if not unbound_tree and state.get(key) not in (None, ""):
                 metadata[key] = state.get(key)
         image, image_error = None, ""
         if include_image:
@@ -322,27 +334,37 @@ class CuaDesktopAdapter:
         }, read_only=True)
         return self._capture_result(window, state)
 
-    @staticmethod
-    def _capture_result(window: WindowRecord, state: Mapping[str, Any]) -> AdapterCapture:
+    def _check_window_identity(self, window: WindowRecord, state: Mapping[str, Any]) -> None:
+        if self.window_backend == "wayland" and (
+            state.get("pid") != window.pid or state.get("window_id") != window.hwnd
+        ):
+            raise DesktopStaleReference("cua-driver did not identify the requested Wayland window and PID")
+
+    def _capture_result(self, window: WindowRecord, state: Mapping[str, Any]) -> AdapterCapture:
+        self._check_window_identity(window, state)
         error = state.get("screenshot_error") or {}
         code = str(error.get("code") or "") if isinstance(error, dict) else ""
         if code == _UNPROVEN_CAPTURE or state.get("screenshot_frame_valid") is False:
             raise DesktopUnavailable(
-                "cua-driver could not prove this screenshot belongs to the window"
+                f"{code or _UNPROVEN_CAPTURE}: cua-driver could not prove this screenshot belongs to the window"
             )
+        capture_rect = _rect(state.get("window_bounds")) if state.get("screenshot_frame_valid") is True else None
+        if self.window_backend == "wayland" and (
+            error or capture_rect is None or state.get("coordinate_frame") != "window"
+        ):
+            raise DesktopUnavailable(f"{code or _UNPROVEN_CAPTURE}: cua-driver returned no verified window frame")
         png = _png_bytes(state)
         if not png:
             raise DesktopUnavailable("cua-driver returned no window screenshot")
         width = int(state.get("screenshot_width") or state.get("width") or 0)
         height = int(state.get("screenshot_height") or state.get("height") or 0)
-        capture_rect = _rect(state.get("window_bounds")) if state.get("screenshot_frame_valid") is True else None
         left, top, right, bottom = capture_rect or window.bounds or (0, 0, width, height)
         return AdapterCapture(
             png=png,
             width=width or max(0, right - left),
             height=height or max(0, bottom - top),
             provenance="cua-driver-window",
-            occlusion_independent=True,
+            occlusion_independent=self.window_backend != "wayland",
             coordinate_transform={
                 "window_rect": [left, top, right, bottom],
                 "screen_origin": [left, top],
@@ -354,7 +376,7 @@ class CuaDesktopAdapter:
         )
 
     async def pointer_scale(self, window: WindowRecord, observation: DesktopObservation) -> float:
-        if self.platform != "darwin":
+        if self.platform != "darwin" and self.window_backend != "wayland":
             return 1
         transform = observation.capture.get("coordinate_transform") or {}
         rect = _rect(transform.get("window_rect"))
@@ -362,6 +384,8 @@ class CuaDesktopAdapter:
             raise DesktopStaleReference("window geometry changed; observe again before using coordinates")
         if observation.image_ref:
             return 1
+        if self.window_backend == "wayland":
+            raise DesktopUnavailable("Wayland coordinate input needs a verified window screenshot; observe with include_screenshot=True")
         capture = await self.capture(window)
         if _rect(capture.coordinate_transform["window_rect"]) != rect:
             raise DesktopStaleReference("window geometry changed; observe again before using coordinates")
@@ -392,16 +416,26 @@ class CuaDesktopAdapter:
         try:
             result = await self._atool(tool, payload)
         except DesktopUnavailable as exc:
-            if (not isinstance(exc.__cause__, CuaToolError)
-                    or delivery == "semantic" or payload.get("delivery_mode") != "background"
-                    or _FOREGROUND_RETRY not in str(exc).casefold()):
+            error = exc.__cause__
+            if not isinstance(error, CuaToolError):
                 raise
-            payload["delivery_mode"] = "foreground"
-            result = await self._atool(tool, payload)
+            if (self.window_backend not in {"wayland", "xwayland"} and delivery != "semantic"
+                    and payload.get("delivery_mode") == "background"
+                    and _FOREGROUND_RETRY in str(error).casefold()):
+                payload["delivery_mode"] = "foreground"
+                result = await self._atool(tool, payload)
+            elif error.refused:
+                return AdapterDispatch(delivered=False, method=f"cua-driver:{tool}",
+                                       metadata={"effect": "refused", "refusal": str(error),
+                                                 "delivery_mode": payload.get("delivery_mode")})
+            else:
+                raise
         effect = str(result.get("effect") or "").casefold()
-        delivered = effect != "refused" and result.get("ok") is not False
+        delivered = effect not in {"refused", "none"} and result.get("ok") is not False
         path = str(result.get("path") or result.get("route") or "").casefold()
-        observed_mode = result.get("delivery_mode")
+        reported_delivery = result.get("delivery")
+        observed_mode = reported_delivery.get("mode") if isinstance(reported_delivery, Mapping) else None
+        observed_mode = observed_mode or result.get("delivery_mode")
         if not observed_mode and self.platform.startswith("win"):
             observed_mode = payload.get("delivery_mode")
         metadata = {
@@ -409,6 +443,13 @@ class CuaDesktopAdapter:
             "route": result.get("route"),
             "delivery_mode": observed_mode or payload.get("delivery_mode"),
         }
+        if not delivered:
+            metadata["refusal"] = refusal_message(result)
+        if tool == "set_value" and effect == "confirmed" and any(
+            isinstance(item, Mapping) and item.get("kind") == "value_readback"
+            for item in result.get("evidence") or ()
+        ):
+            metadata["value_readback_confirmed"] = True
         if tool == "set_value" or path in {"ax", "uia", "accessibility"} or path.startswith("uia_"):
             metadata["selected_delivery"] = "semantic"
         elif observed_mode == "foreground":
@@ -428,7 +469,8 @@ class CuaDesktopAdapter:
     async def focus(self, window: WindowRecord) -> AdapterFocus:
         observation = await self.observe(window, mode="uia")
         return AdapterFocus(
-            result={"focused": True, "window_id": window.window_id},
+            result={"bound" if self.platform.startswith("linux") else "focused": True,
+                    "window_id": window.window_id},
             hwnd=int(window.hwnd),
             observation=observation,
         )
@@ -451,18 +493,22 @@ class CuaDesktopAdapter:
             )
         native_id = int(matches[0]["window_id"])
         return AdapterFocus(
-            result={"focused": True, "title": matches[0].get("title") or ""},
+            result={"bound" if self.platform.startswith("linux") else "focused": True,
+                    "title": matches[0].get("title") or ""},
             hwnd=native_id,
             observation=AdapterObservation(completeness="accessibility"),
         )
 
     def capability_report(self) -> Mapping[str, Any]:
+        available = self.window_backend != "unavailable"
+        per_window = self.window_backend == "wayland"
         return {
             "adapter": "cua-driver",
             "platform": self.platform,
             "supported": True,
             "reason": "",
-            "windows_available": True,
+            "windows_available": available,
+            **({"window_backend": self.window_backend} if self.window_backend else {}),
             "driver": dict(self.host.status()),
             "driver_state": {
                 "explicitly_bound_per_window": True,
@@ -470,12 +516,13 @@ class CuaDesktopAdapter:
                 "process_default": False,
                 "run_registry": True,
             },
-            "perception": {"uia": True, "screenshot": True, "ocr": False},
-            "capture": {"cua_window_screenshot": True, "occlusion_independent": True},
+            "perception": {"uia": available, "screenshot": available, "ocr": False},
+            "capture": {"cua_window_screenshot": available, "occlusion_independent": available and not per_window},
             "actions": {
                 "host_selected_semantic_or_physical": True,
-                "physical_input": True,
-                "background_input": True,
+                "physical_input": available and not per_window,
+                "background_input": available and not per_window,
+                **({"availability": "per_window", "reason": "Wayland input and capture depend on the compositor and the target application's accessibility support."} if per_window else {}),
                 "semantic_supported": [
                     "invoke", "set_value", "set_range_value", "focus", "toggle",
                     "select", "expand", "collapse", "scroll_into_view",
@@ -511,13 +558,14 @@ class CuaDesktopAdapter:
             executable=_app_name(row),
             title=title,
             bounds=_bounds(row),
-            visible=not bool(row.get("minimized")),
+            visible=bool(row.get("is_on_screen", not row.get("minimized"))),
             minimized=bool(row.get("minimized")),
             foreground=bool(row.get("focused") or row.get("foreground")),
             backend_instance_id=backend_instance_id,
         )
 
     def _tool(self, name: str, arguments: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
+        self._require_display()
         try:
             return self.host.call(name, arguments, run_id=self._run_id(),
                                   attempt_id=self._attempt_id(), read_only=read_only)
@@ -527,6 +575,7 @@ class CuaDesktopAdapter:
             raise DesktopUnavailable(str(exc)) from exc
 
     async def _atool(self, name: str, arguments: Mapping[str, Any], *, read_only: bool = False) -> dict[str, Any]:
+        self._require_display()
         run_id = self._run_id()
         attempt_id = self._attempt_id()
 
@@ -538,6 +587,10 @@ class CuaDesktopAdapter:
                 raise DesktopUnavailable(str(exc)) from exc
 
         return await asyncio.to_thread(call)
+
+    def _require_display(self) -> None:
+        if self.window_backend == "unavailable":
+            raise DesktopUnavailable("No configured Linux window backend is available for this desktop session.")
 
 
 def select_cua_adapter(platform: str | None = None) -> Any:
@@ -570,7 +623,7 @@ def select_cua_adapter(platform: str | None = None) -> Any:
         )
         host.permissions = permissions
         return CuaDesktopAdapter(host=host, platform=system)
-    return CuaDesktopAdapter(host=CuaDriverHost(command), platform=system)
+    return CuaDesktopAdapter(command=command, platform=system)
 
 
 def _app_name(row: Mapping[str, Any]) -> str:
@@ -620,7 +673,7 @@ def _bounds(row: Mapping[str, Any]) -> tuple[int, int, int, int] | None:
     return _rect(row.get("bounds")) or _rect(row)
 
 
-def _element(row: Mapping[str, Any], *, display_only: bool = False) -> dict[str, Any]:
+def _element(row: Mapping[str, Any], *, display_only: bool = False, linux_atspi: bool = False) -> dict[str, Any]:
     token = row.get("element_token") or row.get("id")
     display_only = display_only or token is None or token == ""
     patterns = []
@@ -643,6 +696,16 @@ def _element(row: Mapping[str, Any], *, display_only: bool = False) -> dict[str,
         elif "scroll" in label:
             patterns.append("scroll_item")
     enabled = not display_only and bool(row.get("enabled", True))
+    states = {"display_only": True} if display_only else {}
+    if linux_atspi and enabled and row.get("element_token"):
+        # GTK entries expose Activate via AT-SPI Action, and advertise a
+        # different interface (EditableText) for writes. Only the driver can
+        # prove this particular token is writable when set_value is tried.
+        role = str(row.get("role") or "").casefold()
+        if row.get("read_only") is True or row.get("readonly") is True:
+            states["read_only"] = True
+        elif role in {"text", "entry", "password text"} and "activate" in actions:
+            states["atspi_value_candidate"] = True
     if enabled and "invoke" not in patterns:
         patterns.append("invoke")
     rect = _rect(row.get("frame") or row.get("bounds"))
@@ -654,7 +717,7 @@ def _element(row: Mapping[str, Any], *, display_only: bool = False) -> dict[str,
         "backend_key": "" if display_only else str(token),
         "automation_id": str(row.get("automation_id") or ""),
         "patterns": [] if display_only else patterns,
-        **({"states": {"display_only": True}} if display_only else {}),
+        **({"states": states} if states else {}),
         "actionable": enabled,
         "bounds": list(rect) if rect else None,
         **({"screenshot_bounds": list(screenshot_rect)} if screenshot_rect else {}),

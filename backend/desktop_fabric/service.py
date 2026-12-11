@@ -410,6 +410,8 @@ class DesktopFabric:
             raise DesktopValidationError("desktop action is required")
         if element is not None and element.states.get("display_only"):
             raise DesktopUnavailable("this accessibility row is display-only and has no input target")
+        if action.casefold() == "set_value" and element is not None and element.states.get("read_only"):
+            raise DesktopUnavailable("this accessibility control is read-only")
         if delivery != "semantic":
             return
         normalized = action.casefold()
@@ -431,6 +433,8 @@ class DesktopFabric:
             raise DesktopUnavailable(f"unsupported semantic action: {action}")
         if element is None:
             raise DesktopUnavailable(f"semantic {action} requires an element target")
+        if normalized == "set_value" and element.backend_key and element.states.get("atspi_value_candidate"):
+            return
         if not patterns.intersection(element.patterns):
             raise DesktopUnavailable(
                 f"target does not expose a semantic pattern for {action}")
@@ -578,6 +582,7 @@ class DesktopFabric:
                     dispatch=dispatch_receipt,
                     evidence={"delivery_possible": False, "method": dispatch.method,
                               "automatic_retry": False},
+                    error=str(dispatch.metadata.get("refusal") or "")[:1000],
                 )
             try:
                 after_record, focus_state = await self._post_action_window(record)
@@ -665,6 +670,12 @@ class DesktopFabric:
                     action=str(action), before=before, after=after, target=element,
                     expectation=expectation_value, readback=dispatch.readback,
                 )
+                if not expectation_value and dispatch.metadata.get("value_readback_confirmed"):
+                    # The pinned driver verified the write and intentionally
+                    # omits a repeated value. Do not manufacture its contents.
+                    verification = VerificationResult("verified", {
+                        **verification.evidence, "verification": "driver_confirmed_value_readback",
+                    })
             return self.repository.transition_operation(
                 operation.operation_id, expected="observed", state=verification.state,
                 evidence=verification.evidence,

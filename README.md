@@ -1,6 +1,6 @@
 # VARIANT-1
 
-**Work with local files, Python, and AI in one Windows workspace.**
+**Work with local files, Python, and AI in one desktop workspace.**
 
 VARIANT-1 brings a live Python environment, connected tools, and supported local
 or cloud models into a desktop workspace for coding, research, and desktop work.
@@ -8,10 +8,9 @@ Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
 The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. Windows is the primary source-development path;
-preview packages are also available for Linux and Apple Silicon macOS. It uses
-an Electron/React interface and a CPython backend; see
-[Architecture](docs/ARCHITECTURE.md) for the technical design.
+and adapt multi-step workflows. The source setup guide covers Windows and Linux.
+Preview packages are also available for Apple Silicon macOS. The app uses an
+Electron/React interface and a CPython backend.
 
 [Website](https://variant-1-silk.vercel.app/) · [Setup](docs/SETUP.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Issues](https://github.com/Nocturn3529/VARIANT-1/issues)
@@ -23,6 +22,15 @@ Windows x64, Linux x86_64, and Apple Silicon macOS 14 or later packages are avai
 [GitHub Releases](https://github.com/Nocturn3529/VARIANT-1/releases), with checksums
 and release-specific installation instructions. Packaged launch checks do not
 certify every provider, model, hardware combination, or desktop workflow.
+
+**Linux AppImage.** Keep the download in a directory you can write to for
+in-app updates. In your file manager, allow the file to run as a program, then
+open it. From a terminal, use `chmod +x ./VARIANT-1-*.AppImage` and
+`./VARIANT-1-*.AppImage` in a directory containing just that one AppImage.
+Builds from this source support FUSE 3. If an older release reports a missing
+`libfuse.so.2`, or your system blocks FUSE mounts, run
+`APPIMAGE_EXTRACT_AND_RUN=1 ./VARIANT-1-*.AppImage`. This mode temporarily
+extracts the application and needs space in your temporary directory.
 
 Mac builds from this source use ad-hoc signatures that verify the app's integrity.
 Gatekeeper can require user approval for these downloads because they lack Apple notarization.
@@ -100,10 +108,11 @@ and limitations before choosing a connection.
 
 ## Run from source
 
-Use Windows x64, Python **3.13**, Node.js, and Git. Read
-[the setup guide](docs/SETUP.md) for runtime prerequisites and optional components.
+On Windows x64 or Linux x86_64, install CPython **3.13**, Node.js **22.12 or
+later**, and Git. For Linux interpreter discovery and optional components, see
+[the setup guide](docs/SETUP.md).
 
-```powershell
+```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
 npm ci

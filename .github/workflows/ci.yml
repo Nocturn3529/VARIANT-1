@@ -241,27 +241,22 @@ jobs:
           ls -lh dist
           find dist -name '*.AppImage' | grep -q .
           find dist -name '*.deb' | grep -q .
-      - name: AppImage carries a runnable payload
+      - name: Check the static AppImage runtime and packaged entry points
         run: |
           set -eu
-          # This job installs no display libraries, so the image cannot be
-          # launched here. An earlier version tried anyway and died with exit
-          # 127 on a missing shared library. Assert what is provable without a
-          # GUI instead: the AppImage is executable, it extracts, and the
-          # extracted image contains a launcher and a desktop entry. The real
-          # launch is a separate step in linux-qualify, which installs the
-          # display libraries and xvfb.
-          appimage="$(find dist -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          test -x "$appimage"
-          abs="$(cd "$(dirname "$appimage")" && pwd)/$(basename "$appimage")"
+          image="$(realpath dist/*.AppImage)"
+          test -x "$image"
+          headers="$(readelf -lW "$image")"
+          if grep -q INTERP <<< "$headers"; then
+            echo "::error::Expected the static AppImage runtime"
+            exit 1
+          fi
           work="$(mktemp -d)"
-          ( cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 "$abs" --appimage-extract >/dev/null )
-          root="$work/squashfs-root"
-          test -d "$root"
-          test -n "$(find "$root" -maxdepth 1 -type f -perm -u+x -print -quit)"
-          test -n "$(find "$root" -maxdepth 1 -name '*.desktop' -print -quit)"
-          echo "AppImage extracts to a launcher and a desktop entry"
+          trap 'rm -rf "$work"' EXIT
+          (cd "$work" && "$image" --appimage-extract >/dev/null)
+          test -x "$work/squashfs-root/AppRun"
+          test -x "$work/squashfs-root/variant1"
+          test -f "$work/squashfs-root/variant1.desktop"
       - name: Package size report
         if: ${{ always() && !cancelled() }}
         run: node scripts/package-size-report.js
@@ -325,45 +320,25 @@ jobs:
           # "E: Package 'libasound2' has no installation candidate" before any
           # display assertion runs. libasound2t64 has provided it since 24.04.
           sudo apt-get install -y --no-install-recommends \
-            xvfb x11-utils libgtk-3-0 libnotify4 libnss3 libxss1 \
+            fuse3 xvfb x11-utils libgtk-3-0 libnotify4 libnss3 libxss1 \
             libxtst6 libxrandr2 libasound2t64 libatspi2.0-0 libsecret-1-0
       - name: Packaged Main Deck smoke (installed binary, Xvfb)
         env:
           VARIANT1_E2E_EXECUTABLE: /opt/VARIANT-1/variant1
         run: xvfb-run -a node scripts/test-deck-electron-smoke.js
-      # The AppImage cannot be driven by test-deck-electron-smoke.js, which
-      # spawns an executable path, whereas an AppImage has to be launched
-      # through its own runtime. Launch it here instead and assert it comes up
-      # and serves a debugging endpoint. This is the step that needs the
-      # display libraries installed above, which is why the packaging job
-      # cannot do it.
-      - name: AppImage starts and serves CDP (Xvfb)
+      - name: Restore downloaded AppImage permissions
         run: |
-          set -eu
-          appimage="$(find dist -name '*.AppImage' -print -quit)"
-          test -n "$appimage"
-          # upload-artifact zips the payload, so the exec bit electron-builder
-          # set is gone by the time download-artifact lays it down here:
-          # "Permission denied" from xvfb-run. linux-package checks test -x
-          # before uploading, where the bit is still set, so it cannot catch
-          # this. Restore it and assert it so a regression fails loudly.
-          chmod +x "$appimage"
-          test -x "$appimage"
-          abs="$(cd "$(dirname "$appimage")" && pwd)/$(basename "$appimage")"
-          APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a "$abs" --remote-debugging-port=9343 >/tmp/appimage.log 2>&1 &
-          pid=$!
-          trap 'kill "$pid" 2>/dev/null || true' EXIT
-          ready=""
-          for _ in $(seq 1 90); do
-            if curl -sf http://127.0.0.1:9343/json/version >/dev/null 2>&1; then ready=1; break; fi
-            sleep 1
-          done
-          if [ -z "$ready" ]; then
-            echo "::error::AppImage did not publish a CDP endpoint"
-            tail -40 /tmp/appimage.log || true
-            exit 1
-          fi
-          echo "AppImage launched and published a CDP endpoint"
+          # The artifact ZIP does not carry Unix executable permissions.
+          chmod +x dist/*.AppImage
+          echo "VARIANT1_E2E_EXECUTABLE=$(realpath dist/*.AppImage)" >> "$GITHUB_ENV"
+      - name: Mounted AppImage starts and reopens saved chats (Xvfb)
+        run: |
+          test -c /dev/fuse || sudo modprobe fuse
+          env -u APPIMAGE_EXTRACT_AND_RUN xvfb-run -a node scripts/test-packaged-chat-restart.js
+      - name: AppImage extraction fallback starts (Xvfb)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: xvfb-run -a node scripts/test-deck-electron-smoke.js
       - name: Uninstall removes the payload
         if: ${{ always() }}
         run: |

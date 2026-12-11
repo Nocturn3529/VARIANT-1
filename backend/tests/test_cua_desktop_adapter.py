@@ -25,6 +25,7 @@ from desktop_fabric.cua_client import (
     CuaDriverError,
     CuaToolError,
     cua_driver_env,
+    linux_window_backend,
     unwrap_tool_result,
 )
 from desktop_fabric.driver_host import CuaDriverHost, session_label
@@ -64,11 +65,12 @@ class _ScriptedClient:
         return result
 
 
-def _adapter(responses, started=100.0, *, run_id="", locked=False, platform="linux"):
+def _adapter(responses, started=100.0, *, run_id="", locked=False, platform="linux", driver_env=None):
     client = _ScriptedClient(responses)
     adapter = CuaDesktopAdapter(
         client=client, platform=platform, started_at=lambda _pid: started,
         locked=lambda: locked, run_id=lambda: run_id,
+        driver_env={"DISPLAY": ":fixture"} if driver_env is None else driver_env,
     )
     return adapter, client
 
@@ -573,6 +575,174 @@ def test_driver_environment_has_no_secrets_and_telemetry_is_off():
     opted_in = cua_driver_env({"PATH": "/bin", "VARIANT1_CUA_TELEMETRY": "1"})
     assert "DO_NOT_TRACK" not in opted_in
     assert "CUA_DRIVER_RS_TELEMETRY_ENABLED" not in opted_in
+
+
+_HYPRLAND = {"WAYLAND_DISPLAY": "wayland-fixture", "DISPLAY": ":fixture",
+             "HYPRLAND_INSTANCE_SIGNATURE": "fixture", "XDG_RUNTIME_DIR": "/fixture/run"}
+
+
+@pytest.mark.parametrize(("base", "backend"), [
+    ({}, "unavailable"),
+    ({"DISPLAY": ":fixture"}, "x11"),
+    ({"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":fixture"}, "xwayland"),
+    ({"WAYLAND_DISPLAY": "", "DISPLAY": ":fixture"}, "x11"),
+    (_HYPRLAND, "wayland"),
+    ({**_HYPRLAND, "CUA_DRIVER_RS_ENABLE_WAYLAND": " false "}, "xwayland"),
+    ({"WAYLAND_DISPLAY": "wayland-fixture", "DISPLAY": ":fixture"}, "xwayland"),
+    ({"WAYLAND_DISPLAY": "wayland-fixture", "DISPLAY": ":fixture", "CUA_DRIVER_RS_ENABLE_WAYLAND": "1"}, "wayland"),
+    ({"WAYLAND_DISPLAY": "wayland-fixture"}, "wayland"),
+    ({"WAYLAND_DISPLAY": "wayland-fixture", "CUA_DRIVER_RS_ENABLE_WAYLAND": "0"}, "unavailable"),
+])
+def test_linux_driver_route_matches_its_child_environment(base, backend):
+    env = cua_driver_env({**base, "CUA_DRIVER_EXPERIMENTAL_HYPRLAND_INPUT": "1"}, platform="linux")
+    assert linux_window_backend(env) == backend
+    assert "CUA_DRIVER_EXPERIMENTAL_HYPRLAND_INPUT" not in env
+    if "HYPRLAND_INSTANCE_SIGNATURE" in base:
+        assert env["HYPRLAND_INSTANCE_SIGNATURE"] == "fixture"
+    adapter, _client = _adapter([], driver_env=env)
+    report = adapter.capability_report()
+    assert report["window_backend"] == backend
+    assert report["windows_available"] == (backend != "unavailable")
+    if backend == "wayland":
+        assert report["actions"]["availability"] == "per_window"
+    elif backend == "unavailable":
+        with pytest.raises(DesktopUnavailable, match="No configured Linux window backend"):
+            adapter.catalog(backend_instance_id="fixture")
+        assert not _client.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [{}, {"pid": 50, "window_id": 8}, {"pid": 51, "window_id": 7}])
+async def test_native_wayland_focus_refuses_an_unproven_binding(identity):
+    adapter, client = _adapter([identity], driver_env=cua_driver_env(_HYPRLAND, platform="linux"))
+    with pytest.raises(DesktopStaleReference, match="window and PID"):
+        await adapter.focus(_window())
+    assert [name for name, _ in client.calls] == ["get_window_state"]
+
+
+@pytest.mark.asyncio
+async def test_native_wayland_window_capture_and_tree_keep_separate_proof():
+    identity = {"pid": 50, "window_id": 7}
+    image = {"screenshot_width": 400, "screenshot_height": 500, "screenshot_base64": "aGk=", "coordinate_frame": "window",
+             "window_bounds": {"x": 100, "y": 200, "width": 400, "height": 500}, **identity}
+    reason = "accessibility_window_identity_unproven: application-scoped"
+    adapter, client = _adapter([
+        {**image, "screenshot_frame_valid": True, "degraded": True, "degraded_reason": reason,
+         "elements": [{"label": "Sibling window"}], "document_text": "Sibling text"},
+        {**image, "screenshot_error": {"code": "surface_identity_unproven"}, "elements": [{"role": "button"}]},
+        {**image}, {**image, "coordinate_frame": "desktop", "screenshot_frame_valid": True}, identity,
+    ], driver_env=cua_driver_env(_HYPRLAND, platform="linux"))
+    window = _window()
+    first = await adapter.observe_with_capture(window, mode="uia")
+    assert first.image and first.uia == () and "document_text" not in first.metadata
+    assert first.metadata["degraded_reason"] == reason
+    second = await adapter.observe_with_capture(window, mode="uia")
+    assert second.uia and second.image is None and "surface_identity_unproven" in second.image_error
+    with pytest.raises(DesktopUnavailable, match="verified window frame"):
+        await adapter.capture(window)
+    with pytest.raises(DesktopUnavailable, match="verified window frame"):
+        await adapter.capture(window)
+    focused = await adapter.focus(window)
+    assert focused.result == {"bound": True, "window_id": window.window_id}
+    assert {name for name, _ in client.calls} == {"get_window_state"}
+
+
+@pytest.mark.asyncio
+async def test_pinned_wayland_refusal_and_delivery_reach_the_durable_receipt(tmp_path):
+    identity = {"pid": 50, "window_id": 0x62A123456789}
+    bounds = {"x": 100, "y": 200, "width": 400, "height": 500}
+    calls = []
+
+    def respond(method, params):
+        assert method == "tools/call"
+        name, args = params["name"], params["arguments"]
+        calls.append(name)
+        if name == "list_windows":
+            return {"structuredContent": {"windows": [{**identity, "title": "Fixture", "bounds": bounds,
+                                                       "is_on_screen": False}]}}
+        assert (args["pid"], args["window_id"]) == tuple(identity.values())
+        if name == "get_window_state":
+            return {"structuredContent": {**identity, "window_bounds": bounds,
+                                          "elements": [{"role": "button", "element_token": "s1:4", "label": "Save",
+                                                        "actions": ["press"]},
+                                                       {"role": "text", "element_token": "s1:5", "label": "Entry",
+                                                        "actions": ["activate"]},
+                                                       {"role": "text", "element_token": "s1:6", "label": "Read only",
+                                                        "read_only": True, "actions": ["activate"]},
+                                                       {"role": "text", "element_token": "s1:7", "label": "Unwritable",
+                                                        "actions": ["activate"]}]}}
+        if name == "set_value":
+            assert args["element_token"] in {"s1:5", "s1:7"}
+            assert args.get("delivery_mode", "background") == "background"
+            if args["element_token"] == "s1:7":
+                return {"isError": True, "structuredContent": {"effect": "none", "code": "set_value_unavailable",
+                                                               "detail": "No accessibility write route"}}
+            return {"structuredContent": {"effect": "confirmed", "route": "accessibility",
+                                          "delivery": {"mode": "background"}, "evidence": [{"kind": "value_readback"}]}}
+        assert args["delivery_mode"] == "background"
+        if name == "click":
+            assert args["element_token"] == "s1:4"
+            return {"structuredContent": {"effect": "confirmed", "route": "accessibility", "delivery": {"mode": "background"}}}
+        assert name == "press_key"
+        return {"isError": True, "structuredContent": {
+            "effect": "refused", "error": {"code": "background_unavailable",
+                                           "hint": 'Retry this action with delivery_mode:"foreground"'}}}
+
+    client = CuaDriverClient(["fixture"], env={})
+    client._request = respond
+    client.open = lambda: None
+    client.alive = lambda: True
+    adapter = CuaDesktopAdapter(client=client, platform="linux", started_at=lambda _pid: 100,
+                                driver_env=cua_driver_env(_HYPRLAND, platform="linux"))
+    fabric = create_desktop_fabric(path=str(tmp_path / "desktop.db"), adapter=adapter,
+                                   artifact_store=ContentAddressedArtifactStore(str(tmp_path / "artifacts")))
+    try:
+        _, windows = fabric.refresh_catalog()
+        window, = windows
+        assert not window.visible and window.hwnd == identity["window_id"]
+        view = await fabric.observe(window, include_image=False)
+        clicked = await fabric.act(window, "click", target=view.elements[0], source_observation=view,
+                                   include_image_evidence=False)
+        assert clicked.dispatch["selected_delivery"] == "semantic" and clicked.dispatch["input_sent"]
+        refused = await fabric.act(window, "send_keys", arguments={"keys": "enter"}, include_image_evidence=False)
+        assert refused.state == "no_effect" and refused.dispatch["input_sent"] is False
+        assert "background_unavailable" in refused.error
+        assert calls.count("press_key") == 1
+        with pytest.raises(DesktopUnavailable, match="verified window screenshot"):
+            await fabric.act(window, "click", arguments={"x": 100, "y": 200}, source_observation=view)
+        assert calls.count("click") == 1
+        entries = {element.name: element for element in view.elements}
+        assert "value" not in entries["Entry"].patterns
+        async def set_value(name, expect=None):
+            return await fabric.act(window, "set_value", target=entries[name], source_observation=view,
+                                    delivery="semantic", arguments={"value": "new text"}, include_image_evidence=False,
+                                    expect=expect)
+        written = await set_value("Entry")
+        assert written.state == "verified" and written.dispatch["input_sent"]
+        assert written.evidence["verification"] == "driver_confirmed_value_readback"
+        assert written.evidence["readback"] is None
+        other = await set_value("Entry", expect={"readback_equals": "another value"})
+        assert other.state != "verified"
+        assert other.evidence["checks"] == [{"kind": "readback_equals", "expected": "another value",
+                                            "actual": None, "passed": False}]
+        with pytest.raises(DesktopUnavailable, match="read-only"):
+            await set_value("Read only")
+        refused_value = await set_value("Unwritable")
+        assert refused_value.state == "no_effect" and "No accessibility write route" in refused_value.error
+        assert calls.count("set_value") == 3
+        assert "type_text" not in calls
+    finally:
+        fabric.close()
+
+
+@pytest.mark.asyncio
+async def test_xwayland_refusal_never_escalates_an_automatic_request_to_foreground():
+    error = CuaToolError('background_unavailable: retry this action with delivery_mode:"foreground"', refused=True)
+    adapter, client = _adapter([error], driver_env=cua_driver_env({**_HYPRLAND, "CUA_DRIVER_RS_ENABLE_WAYLAND": "0"}, platform="linux"))
+    result = await adapter.dispatch(_window(), action="type_text", delivery="auto",
+                                    element=None, arguments={"text": "fixture"})
+    assert not result.delivered and "background_unavailable" in result.metadata["refusal"]
+    assert [args["delivery_mode"] for _, args in client.calls] == ["background"]
 
 
 def test_stdio_client_speaks_newline_delimited_mcp():

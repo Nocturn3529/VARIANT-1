@@ -3,6 +3,8 @@ import {createModuleStore} from "./state/createModuleStore";
 import {asRecord, createRequestIdFactory} from "./state/storePrimitives";
 
 export type DesktopDriverState = "running" | "stopped" | "error" | "unavailable" | "waiting_permissions";
+const WINDOW_BACKENDS = ["wayland", "xwayland", "x11", "unavailable"] as const;
+export type LinuxWindowBackend = typeof WINDOW_BACKENDS[number];
 
 export type DesktopStatus = Readonly<{
   platform: string;
@@ -10,6 +12,7 @@ export type DesktopStatus = Readonly<{
   canRequestPermissions: boolean;
   permissions: Readonly<{accessibility: boolean | null; screenRecording: boolean | null}> | null;
   sessionType: "wayland" | "x11" | null;
+  windowBackend: LinuxWindowBackend | null;
   desktop: string | null;
 }>;
 
@@ -21,7 +24,10 @@ type State = Readonly<{
   error: string;
 }>;
 
-const store = createModuleStore<State>({initialState: {connected: false, status: null, pending: "", requesting: false, error: ""}});
+const store = createModuleStore<State>({
+  initialState: {connected: false, status: null, pending: "", requesting: false, error: ""},
+  applyConnection: (state, connected) => ({...state, connected, status: connected ? state.status : null}),
+});
 const nextId = createRequestIdFactory("desktop-ui");
 const STATES: readonly DesktopDriverState[] = ["running", "stopped", "error", "unavailable", "waiting_permissions"];
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -66,7 +72,7 @@ function request(type: "desktop:status" | "desktop:permissions:request", onboard
 }
 
 export const refreshDesktopStatus = () => request("desktop:status");
-export const requestDesktopPermissions = () => request("desktop:permissions:request");
+export const requestDesktopPermissions = () => !!store.getState().status?.canRequestPermissions && request("desktop:permissions:request");
 
 function flag(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
@@ -79,9 +85,10 @@ export function parseDesktopStatus(message: Record<string, unknown>): DesktopSta
   return {
     platform: String(message.platform || ""),
     driver: {available: driver.available === true, version: String(driver.version || ""), state, error: String(driver.error || "")},
-    canRequestPermissions: message.can_request_permissions === true,
+    canRequestPermissions: message.platform === "darwin" && driver.available === true && message.can_request_permissions === true,
     permissions: permissions ? {accessibility: flag(permissions.accessibility), screenRecording: flag(permissions.screen_recording)} : null,
     sessionType: message.session_type === "wayland" || message.session_type === "x11" ? message.session_type : null,
+    windowBackend: WINDOW_BACKENDS.find(backend => backend === message.window_backend) ?? null,
     desktop: typeof message.desktop === "string" && message.desktop ? message.desktop : null,
   };
 }
