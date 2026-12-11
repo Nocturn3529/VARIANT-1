@@ -75,7 +75,11 @@ const astbTests = [
   'tests/test_mutation.py::test_atomic_create_activates_one_vacancy_with_optional_examples',
   'tests/test_mutation.py::test_off_hides_authoring_keeps_overlay_live_and_pauses_probation',
 ];
-const tests = process.argv.includes('--astb') ? astbTests : packagingTests;
+const tests = [
+  ...(process.argv.includes('--astb') ? astbTests : packagingTests),
+  'tests/test_mutation.py::test_callable_mutation_accepts_one_assertion_without_list_wrapper',
+  'tests/test_mutation.py::test_callable_synthesis_can_enter_probation_without_declared_examples',
+];
 
 try {
   execFileSync(
