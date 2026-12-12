@@ -221,3 +221,31 @@ async def test_shutdown_stops_grok_adapter_before_peers_and_execution():
 
     assert result["ok"] is True
     assert order.index("grok") < order.index("peers") < order.index("execution")
+
+
+@pytest.mark.asyncio
+async def test_optional_startup_retries_only_failed_service_after_other_steps():
+    spawned = []
+    def spawn(coro, *, name, reporter):
+        spawned.append(name)
+        coro.close()
+
+    runtime = SimpleNamespace(
+        peers=SimpleNamespace(start=AsyncMock(side_effect=[OSError("temporary read failure"), None])),
+        goals=SimpleNamespace(start=AsyncMock()),
+        kernel=SimpleNamespace(),
+        lifecycle=SimpleNamespace(
+            check_orphaned_task=AsyncMock(side_effect=RuntimeError("orphan error")),
+            detect_hardware=lambda: {"tier": "test"},
+        ),
+    )
+    host = SimpleNamespace(
+        require_runtime=lambda: runtime, startup_ready=True,
+        background_tasks=SimpleNamespace(spawn=spawn),
+    )
+    await server_lifespan.start_optional_services(host)
+    assert host.startup_ready and host.hardware["tier"] == "test"
+    assert [row["worker"] for row in host.startup_failures] == ["peers", "orphan-recovery"]
+    assert runtime.peers.start.await_count == 2
+    runtime.goals.start.assert_awaited_once()
+    assert spawned == ["kernel-reaper"]

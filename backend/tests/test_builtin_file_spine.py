@@ -1120,3 +1120,47 @@ async def test_mac_patch_preserves_selected_name_metadata_and_literal_project(tm
     assert selected.read_text() == "updated" and sibling.read_text() == "sibling"
     result = subprocess.check_output(["/usr/bin/xattr", "-px", attribute, str(selected)], text=True)
     assert bytes.fromhex(result) == bytes.fromhex(tag)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX named pipes")
+async def test_grep_skips_idle_fifo_and_rechecks_replaced_file(file_scope, monkeypatch):
+    os.mkfifo(file_scope / "a-pipe")
+    swap = file_scope / "b-swap"
+    swap.write_text("old")
+    (file_scope / "c.txt").write_text("needle")
+    real_open = os.open
+
+    def replace_before_open(path, flags, *args, **kwargs):
+        if str(path).endswith("b-swap"):
+            assert flags & os.O_NONBLOCK
+            swap.unlink()
+            os.mkfifo(swap)
+        assert not str(path).endswith("a-pipe")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace_before_open)
+    result = await builtin_tools.grep_files({"path": str(file_scope), "pattern": "needle"})
+    assert "c.txt:1:" in result and swap.is_fifo()
+
+
+def test_artifact_ingest_closes_staging_descriptor_on_missing_source(file_scope, monkeypatch):
+    import tempfile
+
+    store = ContentAddressedArtifactStore(str(file_scope / "objects"))
+    opened = []
+    original = tempfile.mkstemp
+
+    def capture(*args, **kwargs):
+        fd, name = original(*args, **kwargs)
+        opened.append((fd, Path(name)))
+        return fd, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", capture)
+    for _ in range(6):
+        with pytest.raises(FileNotFoundError):
+            store.put_file(file_scope / "missing")
+        fd, name = opened[-1]
+        with pytest.raises(OSError):
+            os.fstat(fd)
+        assert not name.exists()

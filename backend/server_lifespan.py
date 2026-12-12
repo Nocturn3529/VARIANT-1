@@ -94,6 +94,18 @@ async def start_optional_services(h: Any) -> None:
     runtime = h.require_runtime()
     router = _router(h)
     hub = _hub(h)
+    async def optional(name, start):
+        try:
+            await start()
+            return True
+        except Exception as exc:
+            _record_worker_failure(h, name, exc, degrade=False)
+            return False
+
+    async def broadcast_status():
+        if hub is not None:
+            await hub.broadcast(h.engine_status_message())
+
     try:
         extension_runtime = getattr(runtime, "extensions", None)
         if extension_runtime is not None:
@@ -105,24 +117,22 @@ async def start_optional_services(h: Any) -> None:
                 flush=True,
             )
     except Exception as e:
-        print(f"[variant1-backend] extension runtime v2 degraded: {e}", flush=True)
-    if router is not None and router.wants_local_engine():
-        try:
+        _record_worker_failure(h, "extensions", e, degrade=False)
+    try:
+        if router is not None and router.wants_local_engine():
             await runtime.models.reconcile_local_engine()
             print("[variant1-backend] local engine ready", flush=True)
-        except Exception as e:
-            print(f"[variant1-backend] local engine unavailable: {e}", flush=True)
-    else:
-        print("[variant1-backend] local engine cold (cloud route; prewarm disabled)", flush=True)
-    if hub is not None:
-        await hub.broadcast(h.engine_status_message())
+    except Exception as exc:
+        _record_worker_failure(h, "local-engine", exc, degrade=False)
+    await optional("engine-status", broadcast_status)
 
-    peers = getattr(runtime, "peers", None)
-    if peers is not None:
-        await peers.start()
-    goals = getattr(runtime, "goals", None)
-    if goals is not None:
-        await goals.start()
+    # The listener registrations are idempotent. Retry just the failed service
+    # after the other startup work, without launching a second supervisor.
+    retry = []
+    for name in ("peers", "goals"):
+        service = getattr(runtime, name, None)
+        if service is not None and not await optional(name, service.start):
+            retry.append((name, service.start))
 
     try:
         loop0 = asyncio.get_event_loop()
@@ -135,9 +145,8 @@ async def start_optional_services(h: Any) -> None:
             flush=True,
         )
     except Exception as e:
-        print(f"[variant1-backend] hardware detection failed: {e}", flush=True)
-    if hub is not None:
-        await hub.broadcast(h.engine_status_message())
+        _record_worker_failure(h, "hardware", e, degrade=False)
+    await optional("engine-status", broadcast_status)
 
     try:
         recipes = getattr(h, "runtime_recipes", None)
@@ -149,9 +158,9 @@ async def start_optional_services(h: Any) -> None:
             recipes.start_launch(str(autostart["id"]))
             print(f"[variant1-backend] inference recipe autostart queued: {autostart['name']}", flush=True)
     except Exception as e:
-        print(f"[variant1-backend] inference recipe autostart failed: {e}", flush=True)
+        _record_worker_failure(h, "recipe-autostart", e, degrade=False)
 
-    await runtime.lifecycle.check_orphaned_task()
+    await optional("orphan-recovery", runtime.lifecycle.check_orphaned_task)
     try:
         ws = getattr(h, "tools_cfg", None)
         mgr = getattr(h, "searxng", None)
@@ -170,7 +179,7 @@ async def start_optional_services(h: Any) -> None:
                     flush=True,
                 )
     except Exception as e:
-        print(f"[variant1-backend] searxng init failed: {e}", flush=True)
+        _record_worker_failure(h, "searxng", e, degrade=False)
     bg = getattr(h, "background_tasks", None)
     if bg is not None:
         kernel_runtime = runtime.kernel
@@ -186,6 +195,9 @@ async def start_optional_services(h: Any) -> None:
                 h, name, exc, degrade=True
             ),
         )
+
+    for name, start in retry:
+        await optional(name, start)
 
 
 async def start_workers(h: Any) -> list:

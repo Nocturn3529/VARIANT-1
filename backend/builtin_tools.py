@@ -467,12 +467,20 @@ async def grep_files(args):
             name = os.path.relpath(full, rp) if full != rp else os.path.basename(rp)
             examples[reason].append(repr(name[:160]))
 
+    def _open_search_input(path, flags):
+        # A path can become a pipe between the walk and the open.
+        return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+
     def _search_file(full: str, out: list[str]) -> bool:
         capped = False
         initial_hits = len(out)
         try:
-            with open(full, "rb") as file:
+            if not stat.S_ISREG(os.stat(full, follow_symlinks=False).st_mode):
+                return False
+            with open(full, "rb", opener=_open_search_input) as file:
                 before = os.fstat(file.fileno())
+                if not stat.S_ISREG(before.st_mode):
+                    return False
                 if b"\0" in file.read(min(4096, max_file_bytes)):
                     return False
                 if before.st_size > max_file_bytes:
