@@ -7,7 +7,7 @@ const { execFile } = require('child_process');
 const { BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
 const { isAllowedExternalUrl } = require('./electron-security');
 const {createWorkbenchWatchers, createReadCache, limitReadConcurrency, sharePendingRead} = require('./electron-workbench-watchers');
-const { isEditableText, readFileSnapshot, createEditorWriter } = require('./electron-workbench-files');
+const { isEditableText, readFileSnapshot, createEditorWriter, workbenchFileOperations } = require('./electron-workbench-files');
 const {projectGitDiff, COMMAND_BYTES} = require('./electron-workbench-diff');
 const {createGitReviewReader, repositoryFile} = require('./electron-workbench-review');
 
@@ -64,7 +64,7 @@ function runFile(executable, args, options = {}) {
       windowsHide: true,
       timeout: options.timeout || 30000,
       maxBuffer: options.maxBuffer || 16 * 1024 * 1024,
-      encoding: 'utf8',
+      encoding: options.encoding || 'utf8',
       env: options.env,
     }, (error, stdout, stderr) => {
       if (error) {
@@ -73,7 +73,7 @@ function runFile(executable, args, options = {}) {
         reject(error);
         return;
       }
-      resolve({ stdout: String(stdout || ''), stderr: String(stderr || '') });
+      resolve({ stdout, stderr });
     });
   });
 }
@@ -426,7 +426,8 @@ function registerDeckIpc(deps) {
     }
   });
 
-  const writeEditorFile = createEditorWriter(fs.promises);
+  const nativeFile = workbenchFileOperations(appRoot, app.isPackaged ? process.resourcesPath : null);
+  const writeEditorFile = createEditorWriter(fs.promises, nativeFile);
   ipcMain.handle('workbench:terminal:paste', async event => {
     const deck = deckWin();
     if (!isTrustedIpcSender(event, deck)) return false;
@@ -495,19 +496,8 @@ function registerDeckIpc(deps) {
     }
     const destination = path.join(path.dirname(source), name);
     try {
-      const from = await fs.promises.lstat(source);
-      if (source === destination) return {ok: true, path: destination};
-      const to = await fs.promises.lstat(destination).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      if (to) {
-        const names = await fs.promises.readdir(path.dirname(source));
-        if (from.dev !== to.dev || from.ino !== to.ino || names.includes(name) || !names.includes(path.basename(source))) {
-          return {ok: false, error: 'destination_exists'};
-        }
-      }
-      await fs.promises.rename(source, destination);
+      if (source === destination) await fs.promises.lstat(source);
+      else await nativeFile('rename', source, destination);
       return { ok: true, path: destination };
     } catch (error) {
       return { ok: false, error: String(error && error.message || error) };
@@ -561,7 +551,7 @@ function registerDeckIpc(deps) {
       if (!target) return {ok:false,error:'invalid_path'};
       const input=method==='diff'?rawOptions:fileOrOptions;
       const options=input && typeof input==='object' && !Array.isArray(input) ? {
-        scope:input.scope,commits:input.commits,ref:input.ref,baseRef:input.baseRef,allBranches:input.allBranches,historyOids:input.historyOids,excludeOid:input.excludeOid,limit:input.limit,offset:input.offset,context:input.context,
+        scope:input.scope,commits:input.commits,ref:input.ref,baseRef:input.baseRef,allBranches:input.allBranches,historyOids:input.historyOids,excludeOid:input.excludeOid,limit:input.limit,offset:input.offset,context:input.context,copyPatch:input.copyPatch === true,
       } : {};
       try {return await reviewRead(JSON.stringify([method,target,method==='diff'?fileOrOptions:null,options]));}
       catch(error){return {ok:false,error:String(error?.message || error)};}

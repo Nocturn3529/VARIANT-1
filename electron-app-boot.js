@@ -3,7 +3,7 @@
 
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, globalShortcut, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, globalShortcut, session, shell } = require('electron');
 const {
   isAllowedExternalUrl,
   isAllowedGuestUrl,
@@ -346,6 +346,7 @@ function createBeforeQuitHandler({
   stopBackend,
   unregisterShortcuts,
   quit,
+  reportShutdownFailure,
   log,
 }) {
   let cleanupStarted = false;
@@ -364,8 +365,17 @@ function createBeforeQuitHandler({
         return;
       }
       setQuitting(true);
+      try {
+        if (await stopBackend() === false) throw new Error('the backend is still running');
+      } catch (error) {
+        cleanupStarted = false;
+        setQuitting(false);
+        const reason = String(error?.message || error);
+        log('backend shutdown failed; quit can be retried: ' + reason);
+        reportShutdownFailure?.(reason);
+        return;
+      }
       try { unregisterShortcuts(); } catch (_) {}
-      try { await stopBackend(); } catch (error) { log('backend shutdown failed: ' + String(error?.message || error)); }
       cleanupComplete = true;
       try { quit(); } catch (error) { log('final app quit failed: ' + String(error?.message || error)); }
     };
@@ -480,6 +490,8 @@ function registerAppLifecycle(deps) {
     setQuitting,
     stopBackend,
     unregisterShortcuts: () => globalShortcut.unregisterAll(),
+    reportShutdownFailure: reason => dialog.showErrorBox('VARIANT-1 could not quit',
+      'Backend shutdown failed: ' + reason + '. You can retry Quit from the tray menu.'),
     quit: () => app.quit(),
     log,
   }));

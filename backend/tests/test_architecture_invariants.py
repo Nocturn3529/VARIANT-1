@@ -143,6 +143,7 @@ def test_websocket_and_bridge_transports_do_not_import_repositories():
 def test_subprocess_launches_remain_in_explicit_drivers():
     allowed = {
         "builtin_tools.py",                    # visible user-open operations
+        "browser_fabric/provisioning.py",       # pinned Playwright driver registry and browser installer
         "execution_hosts/local.py",           # shared command/PTY driver
         "execution_hosts/windows_conpty.py",  # shared ConPTY driver
         "extensions/worker_host.py",           # shared-owner plugin worker

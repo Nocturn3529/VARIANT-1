@@ -17,6 +17,7 @@
     "test:backend:frozen": "node scripts/test-frozen-backend-smoke.js",
     "test:kernel:frozen": "node scripts/test-frozen-kernel-smoke.js",
     "test:astb:frozen": "node scripts/test-frozen-kernel-smoke.js --astb",
+    "test:packaged:restart": "node scripts/test-packaged-chat-restart.js",
     "test:native:packaged": "node scripts/test-packaged-native-runtime.js",
     "test:frozen": "npm run test:backend:frozen && npm run test:kernel:frozen",
     "test:frontend": "node scripts/test-frontend.js",
@@ -55,6 +56,9 @@
   "build": {
     "appId": "app.variant1.desktop",
     "productName": "VARIANT-1",
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "electronLanguages": [
       "en-US"
     ],

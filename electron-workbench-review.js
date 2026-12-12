@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {isUtf8} = require('node:buffer');
 const {projectGitDiff: defaultProjection, COMMAND_BYTES} = require('./electron-workbench-diff');
 const MAX_FILES = 2000;
 const MAX_CONTEXT = 1000;
@@ -51,7 +52,7 @@ function repositoryFile(root, raw) {
 
 function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitStatus, projectGitDiff = defaultProjection, now = Date.now}) {
   const observations = new Map();
-  const run = (root, args) => readGit(['--no-pager', '--literal-pathspecs', ...args], {cwd:root,timeout:30000,maxBuffer:COMMAND_BYTES});
+  const run = (root, args, options = {}) => readGit(['--no-pager', '--literal-pathspecs', ...args], {cwd:root,timeout:30000,maxBuffer:COMMAND_BYTES,...options});
   const safePath = (root, value) => repositoryFile(root, value).relative;
   async function resolve(root, ref) {
     const {stdout} = await run(root, ['rev-parse','--verify','--end-of-options',`${reference(ref)}^{commit}`]);
@@ -189,7 +190,7 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
         if (value.unborn) {
           try {await fs.lstat(repositoryFile(root,name).absolute);} catch(error) {if(error.code==='ENOENT')continue;throw error;}
         }
-        if (!entries.has(name)) entries.set(name,{path:name,originalPath:'',status:value.unborn?'A':'??',added:null,removed:0,binary:false,untracked:true});
+        if (!entries.has(name)) entries.set(name,{path:name,originalPath:'',status:value.unborn?'A':'??',added:null,removed:0,binary:false,untracked:true,untrackedDirectory:raw.endsWith('/')});
       }
     }
     if(['uncommitted','staged','unstaged'].includes(value.scope)) {
@@ -215,8 +216,12 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
       for(const row of status.files) {
         const name=safePath(root,row.path),xy=row.status;
         if(typeof xy!=='string' || !/^[ MARCUDT?!]{2}$/.test(xy))throw new Error('invalid_git_status');
-        if(xy==='??' && /[\\/]$/.test(row.path)) {
-          for(const [file,entry] of entries)if(entry.untracked && file.startsWith(name+'/'))live.set(file,{path:file,originalPath:'',status:'??',staged:false,unstaged:true,untracked:true});
+        if(xy==='??' && row.path.endsWith('/')) {
+          for(const [file,entry] of entries) {
+            if(entry.untracked && (file.startsWith(name+'/') || (file===name && entry.untrackedDirectory))) {
+              live.set(file,{path:file,originalPath:'',status:'??',staged:false,unstaged:true,untracked:true});
+            }
+          }
           continue;
         }
         const staged=xy[0]!==' ' && xy[0]!=='?',unstaged=xy==='??' || xy[1]!==' ';
@@ -252,15 +257,19 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
     entry.promise=(async()=>{const value=await plan(root,snapshot),listed=value.scope==='commit'?await selectionList(root,value):await list(root,value);entry.expires=now()+1000;return {value,listed};})().catch(error=>{if(observations.get(key)===entry)observations.delete(key);throw error;});
     observations.set(key,entry);return entry.promise;
   }
-  async function untracked(root, file) {
+  async function untrackedTarget(root, file) {
     const target=repositoryFile(root,file).absolute;
     const realRoot=await fs.realpath(root);
     const parent=await fs.realpath(path.dirname(target));
     const relative=path.relative(realRoot,parent);
     if (relative==='..' || relative.startsWith('..'+path.sep) || path.isAbsolute(relative)) throw new Error('repository_file_escapes_root');
     const info=await fs.lstat(target);
+    if (!info.isFile() && !info.isSymbolicLink()) throw new Error('unsupported_repository_file');
+    return {target, info};
+  }
+  async function untracked(root, file) {
+    const {target, info} = await untrackedTarget(root, file);
     if (info.isSymbolicLink()) {const text=await fs.readlink(target);return {text,bytes:Buffer.byteLength(text),overflow:false,binary:false};}
-    if (!info.isFile()) throw new Error('unsupported_repository_file');
     const handle=await fs.open(target,'r');
     try {
       const opened=await handle.stat();
@@ -329,11 +338,50 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
     try {const root=await gitRoot(target),{value,listed}=await observation(root,options);const {commitFiles,...visible}=listed;return {ok:true,root,...identity(value),...visible,aggregate:{...listed.aggregate},files:listed.files.map(row=>({...row,...(row.commitOids?{commitOids:[...row.commitOids]}:{})}))};}
     catch(error) {return errorResult(error);}
   }
+  async function clipboardPatch(root, value, listed, row, context) {
+    const flags = ['--patch','--binary','--full-index','--src-prefix=a/','--dst-prefix=b/',`--unified=${context}`];
+    const commands = [];
+    if (row.untracked) {
+      await untrackedTarget(root, row.path);
+      commands.push({args:['diff','--no-index','--no-ext-diff','--no-textconv','--no-color',...flags,'--','/dev/null',row.path]});
+    } else {
+      const segments = value.segments ? [...value.segments].reverse() : [value];
+      for (const segment of segments) {
+        const meta = value.segments ? listed.commitFiles.get(segment.headOid).get(row.path) : row;
+        if (meta) commands.push({args:diffArgs(segment, flags, meta.originalPath ? [meta.originalPath,row.path] : [row.path]),
+          oid:value.segments ? segment.headOid : ''});
+      }
+    }
+    const parts = [];
+    let remaining = COMMAND_BYTES;
+    for (const {args, oid} of commands) {
+      const header = oid ? `Commit ${oid}\n` : '';
+      remaining -= Buffer.byteLength(header);
+      let output;
+      try {
+        if (remaining <= 0) throw new Error('Patch exceeds the 2 MiB clipboard limit.');
+        output = (await run(root, args, {encoding:'buffer', maxBuffer:remaining})).stdout;
+      } catch (error) {
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Patch exceeds the 2 MiB clipboard limit.');
+        if (!row.untracked || error.code !== 1 || !error.stdout?.length) throw error;
+        output = error.stdout; // git diff --no-index exits 1 when the files differ.
+      }
+      const bytes = Buffer.from(output);
+      if (!isUtf8(bytes)) throw new Error('This patch contains non-UTF-8 text. Export it with Git to preserve the bytes.');
+      const patch = bytes.toString('utf8');
+      if (!patch.startsWith('diff --git ')) throw new Error('Git could not produce an applicable patch for this change.');
+      parts.push(header,patch);
+      remaining -= bytes.length;
+    }
+    return {ok:true,diff:parts.join(''),fullContents:false,truncated:false};
+  }
   async function diff(target,file,options={}) {
     try {
       const root=await gitRoot(target),selected=safePath(root,file),context=bound(options.context,3,MAX_CONTEXT),{value,listed}=await observation(root,options);
       const row=listed.files.find(row=>row.path===selected);
       if(!row)throw new Error(listed.truncated?'review_file_list_truncated':'file_not_in_review_scope');
+      if (row.untrackedDirectory) throw new Error('Open the nested repository to review its changes.');
+      if (options.copyPatch === true) return await clipboardPatch(root, value, listed, row, context);
       if(value.scope==='commit') {
         const candidates=value.segments.filter(segment=>listed.commitFiles.get(segment.headOid).has(selected));
         const sections=[];let characters=0,omittedSections=0;

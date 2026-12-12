@@ -211,6 +211,10 @@ class ConversationRepository:
                     CREATE INDEX IF NOT EXISTS idx_conversation_edge_to
                         ON conversation_edge(conversation_id, to_node_id, created_at);
 
+                    CREATE INDEX IF NOT EXISTS idx_assistant_node_run
+                        ON conversation_node(conversation_id, json_extract(metadata_json, '$.run_id'))
+                        WHERE role='assistant';
+
                     CREATE TABLE IF NOT EXISTS conversation_turn (
                         turn_id TEXT PRIMARY KEY,
                         conversation_id TEXT NOT NULL,
@@ -692,6 +696,31 @@ class ConversationRepository:
             ordered = history_order(conn, branch.conversation_id, head, display_only=display_only)
             ids = ordered[-min(20000, max(1, limit)):]
             return [self._node(row) for row in rows_for_ids(conn, branch.conversation_id, ids, full=True)]
+
+    def last_assistant_node_id(self, branch: BranchRecord, run_id: str) -> str:
+        head = branch.head_node_id
+        if not head:
+            return ""
+        cid = branch.conversation_id
+        match = "conversation_id=? AND role='assistant'"
+        args = [cid]
+        if run_id:
+            match += " AND json_extract(metadata_json, '$.run_id')=?"
+            args.append(run_id)
+        with self._read() as conn:
+            if conn.execute(f"SELECT 1 FROM conversation_node WHERE node_id=? AND {match}",
+                            (head, *args)).fetchone():
+                return head
+            candidates = {row[0] for row in conn.execute(
+                f"SELECT node_id FROM conversation_node WHERE {match}", args)}
+            if len(candidates) == 1:
+                node_id = candidates.pop()
+                return node_id if self._is_reachable_tx(conn, cid, head, node_id) else ""
+            if candidates:
+                # Forks can inherit nodes and clocks can move backwards. Select by graph order.
+                ordered = history_order(conn, cid, head, display_only=True)
+                return next((node for node in reversed(ordered) if node in candidates), "")
+        return ""
 
     @staticmethod
     def _fts_expression(tokens):

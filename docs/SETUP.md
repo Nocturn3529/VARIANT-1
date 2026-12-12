@@ -1,29 +1,25 @@
-# Windows source setup
+# Windows and Linux source setup
 
-This guide is for running the source preview on Windows. Start with the
-[README](../README.md) for the product overview and current release status.
-Building a distributable installer is a separate workflow; see
-[Release process](RELEASING.md).
-
-Python and desktop tools run with your Windows permissions, not in a sandbox.
-Use sample files or recoverable copies for your first workflows. Choosing a
-project directory does not create a filesystem security boundary.
+You can run the source preview on Windows x64 or a Linux x86_64 desktop.
+Python and desktop tools run with your user account's permissions and can
+access files outside the chosen project. Use sample files or recoverable copies
+for your first workflows. See the [README](../README.md) for release downloads
+and the [release process](RELEASING.md) for packaging.
 
 ## Prerequisites
 
-- Windows x64. Other operating systems are not qualified for this desktop release.
-- CPython **3.13 x64** on PATH. The kernel enforces the 3.13 family; other Python
-  minor versions are not compatible with this runtime.
-- Node.js with npm. The repository's CI uses Node 20. Release validation records
-  the exact local Node version when available.
+- CPython **3.13 x64** with the `venv` module and pip support. If your Linux
+  distribution packages `venv` separately, install the package for Python 3.13.
+- Node.js **22.12.0 or later** with npm. CI runs on the Node 22 release line.
 - Git for source checkout and the Git workbench features.
+- On Linux, a graphical desktop session to launch Electron.
 
-You will also need a supported inference connection: your own cloud provider
-credentials/account, or a separately configured local runtime and model.
+To send a chat message, connect your cloud provider account or configure a
+local inference runtime and model after launch.
 
 ## Run from source
 
-```powershell
+```sh
 git clone https://github.com/Nocturn3529/VARIANT-1.git
 cd VARIANT-1
 npm ci
@@ -31,13 +27,39 @@ npm run setup:backend
 npm start
 ```
 
-Backend setup creates `backend/.venv`, installs the locked Windows/Python-3.13
-dependencies, and attempts to provision Chromium for development. If the browser
-download fails, retry setup before using the managed browser. This installation
-requires network access; it is not an offline bundle.
+Run these commands from your normal desktop account. Backend setup creates
+`backend/.venv`, installs the dependency lock for your platform, downloads
+Playwright Chromium into `backend/.playwright-browsers`, and installs the pinned
+desktop driver. The first installation needs network access. If the Chromium
+download fails, rerun `npm run setup:backend` before using browser automation.
 
-The default configuration contains no personal credentials or local model path.
-After launch, choose and configure an inference connection in the app.
+### Python discovery on Linux
+
+Setup checks `VARIANT1_PYTHON`, then `python3.13`, `python3`, interpreters
+under `runtimes/python`, and finally an already-installed uv-managed CPython
+3.13. You can keep a different system Python active. If you use uv and need to
+install 3.13, run `uv python install 3.13` before backend setup.
+[Managing Python with uv](https://docs.astral.sh/uv/concepts/python-versions/)
+
+For an interpreter installed elsewhere, pass its executable path in your shell.
+
+```sh
+VARIANT1_PYTHON=/absolute/path/to/python3.13 npm run setup:backend
+```
+
+If setup reports an incompatible existing environment, move `backend/.venv`
+aside before rerunning it. These commands verify the installed Linux dependencies.
+
+```sh
+backend/.venv/bin/python -m pip check
+backend/.venv/bin/python scripts/validate_backend_lock.py --lock backend/requirements-linux-x86_64.lock
+```
+
+To launch Electron using native Wayland on a Wayland desktop, run
+`npm start -- --ozone-platform=wayland`. To see which window system the
+desktop driver uses to discover and control other apps, open **Settings →
+Desktop control**. For development tests, see the
+[validation guide](VALIDATION.md).
 
 ## Choose inference
 
@@ -127,8 +149,10 @@ The Live2D cat, vendor libraries, and floating overlay have been removed.
 
 ## Personal state
 
-Packaged Windows installations normally store state under `%APPDATA%\VARIANT-1`.
-Development also uses local configuration/runtime roots. Do not commit populated
+Source builds write app settings, session data, and logs to `config/`, `data/`,
+and `logs/` in the checkout. Packaged Windows installations normally store state
+under `%APPDATA%\VARIANT-1`. On Linux, packaged builds use
+`$XDG_CONFIG_HOME/VARIANT-1` (normally `~/.config/VARIANT-1`). Do not commit populated
 configuration, databases, tokens, browser profiles, conversations, or attachments.
 Back up personal data before trying builds with migration changes.
 

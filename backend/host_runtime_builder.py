@@ -118,11 +118,19 @@ def install_host_runtime(
             variant1_version=str(host.version or "0.1.0"),
             plugin_sources=(os.path.join(host.config_dir, "plugins"),),
         )
+    def execution_chat_retired(chat_id: str) -> bool:
+        if sessions.is_tombstoned(chat_id):
+            return True
+        runtime_owner = astb.session_runtimes.runtime(chat_id)
+        return runtime_owner is not None and runtime_owner.deleted
+
     execution = create_execution_runtime(
         data_dir=data_root,
         artifact_store=astb.session_artifacts,
         backend_instance_id=host.instance_id,
+        chat_is_retired=execution_chat_retired,
     )
+    astb.session_runtimes.bind_chat_deletion_fence(execution.fence_chat_starts)
     astb.session_runtimes.register_chat_cleanup(execution.delete_chat)
 
     def worktree_process_owned(worktree_id: str) -> bool:

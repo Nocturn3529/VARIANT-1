@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -663,6 +664,56 @@ async def test_chat_deletion_settles_all_live_execution_owners(tmp_path):
         assert runtime.terminals.get(terminal.terminal_id).live is False
         assert runtime.processes.get(kept.process_id).live is True
     finally:
+        runtime.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["terminal", "process"])
+async def test_chat_deletion_drains_start_already_entering_os_spawn(tmp_path, monkeypatch, kind):
+    runtime = _runtime(tmp_path)
+    entered, release, draining = threading.Event(), threading.Event(), threading.Event()
+    children = []
+    own = _owner()
+    service, method = ((execution_service, "spawn_terminal") if kind == "terminal"
+                       else (runtime.processes, "_spawn_runtime"))
+    original = getattr(service, method)
+
+    def paused_spawn(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        child = original(*args, **kwargs)
+        children.append(child)
+        return child
+
+    snapshot = type(runtime)._live_after_starts
+
+    def observe_drain(self, chat_id):
+        draining.set()
+        return snapshot(self, chat_id)
+
+    monkeypatch.setattr(service, method, paused_spawn)
+    monkeypatch.setattr(type(runtime), "_live_after_starts", observe_drain)
+    argv = [sys.executable, "-c", "import time; time.sleep(20)"]
+    launch = (runtime.open_terminal(owner=own, cwd=str(tmp_path), argv=argv, force_pipe_fallback=True)
+              if kind == "terminal" else runtime.start_process(argv, owner=own, cwd=str(tmp_path)))
+    starting = asyncio.create_task(launch)
+    deletion = None
+    try:
+        assert await asyncio.to_thread(entered.wait, 5)
+        deletion = asyncio.create_task(runtime.delete_chat(own.scope.chat_id))
+        assert await asyncio.to_thread(draining.wait, 5)
+        with pytest.raises(ExecutionUnavailable, match="delet"):
+            await runtime.start_process(argv, owner=own, cwd=str(tmp_path))
+        assert not deletion.done()
+        release.set()
+        result, closed = await asyncio.gather(starting, deletion, return_exceptions=True)
+        assert not isinstance(result, BaseException) or isinstance(result, ExecutionUnavailable)
+        assert closed == 1
+        assert len(children) == 1 and children[0].wait(timeout=0) is not None
+        assert runtime.repository.live_ids_for_chat(own.scope.chat_id) == ((), ())
+    finally:
+        release.set()
+        await asyncio.gather(starting, *([deletion] if deletion else []), return_exceptions=True)
         runtime.shutdown()
 
 

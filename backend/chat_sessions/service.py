@@ -491,7 +491,10 @@ class ChatSessionService:
                 "SELECT state_json, version FROM conversation_session_state "
                 "WHERE runtime_chat_id=?", (clean,)
             ).fetchone()
-            state = _load_state(row["state_json"] if row is not None else None)
+            # A receipt or settings update must not replace an unreadable route with defaults.
+            state = json.loads(row["state_json"]) if row is not None else {}
+            if not isinstance(state, dict):
+                raise ValueError("Stored session state must be an object")
             changed = bool(change(state))
             if changed:
                 if row is None:
@@ -679,16 +682,31 @@ class ChatSessionService:
             return self.ensure_active()
 
     def get_model_route(self, sid: str) -> dict[str, Any]:
-        raw = self._read_state_field(sid, "model_route")
-        if not isinstance(raw, Mapping):
+        # Only a missing route may inherit the default. SQLite raises on malformed JSON.
+        with self.repository._read() as conn:
+            row = conn.execute(
+                "SELECT json_type(s.state_json) AS state_type, "
+                "s.state_json -> '$.model_route' AS route "
+                + _SESSION_STATE_SOURCE + " AND b.runtime_chat_id=?",
+                (str(sid or "").strip(),),
+            ).fetchone()
+        if row is None or row["state_type"] is None:
             return {}
-        mode = str(raw.get("mode") or "").strip().lower()
-        if mode not in {"local", "cloud"}:
+        if row["state_type"] != "object":
+            raise ValueError("Stored session state must be an object")
+        if row["route"] is None:
             return {}
+        raw = json.loads(row["route"])
+        mode = str(raw.get("mode") or "").strip().lower() if isinstance(raw, Mapping) else ""
+        if mode not in {"local", "cloud"} or any(
+            key in raw and not isinstance(raw[key], str) for key in ("provider", "model")
+        ):
+            raise ValueError("Invalid stored model route")
+        model = str(raw.get("model") or "").strip()
         route = {
             "mode": mode,
             "provider": str(raw.get("provider") or "").strip()[:80],
-            "model": str(raw.get("model") or "").strip()[:300],
+            "model": model if mode == "local" else model[:300],
         }
         effort = str(raw.get("reasoning_effort") or "").strip().lower()[:24]
         if effort:
@@ -704,10 +722,11 @@ class ChatSessionService:
             return False
 
         def change(state: dict[str, Any]) -> bool:
+            model = str(raw.get("model") or "").strip()
             state["model_route"] = {
                 "mode": mode,
                 "provider": str(raw.get("provider") or "").strip()[:80],
-                "model": str(raw.get("model") or "").strip()[:300],
+                "model": model if mode == "local" else model[:300],
                 "reasoning_effort": str(
                     raw.get("reasoning_effort") or ""
                 ).strip().lower()[:24],
@@ -1327,18 +1346,19 @@ class ChatSessionService:
         self, sid: str, *, steps: list = None, receipt: dict = None,
         run_id: str = "",
     ) -> dict[str, Any] | None:
+        changed = self.save_last_assistant_annotation(sid, steps=steps, receipt=receipt, run_id=run_id)
+        return self.get_session(sid) if changed else None
+
+    def save_last_assistant_annotation(
+        self, sid: str, *, steps: list = None, receipt: dict = None, run_id: str = "",
+    ) -> bool:
         resolved = self._resolve(sid)
         if resolved is None:
-            return None
+            return False
         _, branch = resolved
-        assistant_nodes = [
-            node for node in self.repository.history_nodes(branch.branch_id, limit=20_000)
-            if node.role == "assistant"
-            and (not run_id or str(node.metadata.get("run_id") or "") == run_id)
-        ]
-        if not assistant_nodes:
-            return None
-        node_id = assistant_nodes[-1].node_id
+        node_id = self.repository.last_assistant_node_id(branch, run_id)
+        if not node_id:
+            return False
 
         def change(state: dict[str, Any]) -> bool:
             raw = state.get("message_annotations")
@@ -1367,8 +1387,7 @@ class ChatSessionService:
             )
             return True
 
-        changed, _ = self._change_state(sid, change)
-        return self.get_session(sid) if changed else None
+        return self._change_state(sid, change)[0]
 
     def set_flag(
         self, sid: str, *, pinned: bool | None = None,
@@ -1398,6 +1417,22 @@ class ChatSessionService:
             title=clean,
         )
         return True
+
+    def is_tombstoned(self, sid: str) -> bool:
+        with self.repository._read() as conn:
+            return conn.execute(
+                "SELECT 1 " + _SESSION_OWNER_JOIN
+                + " WHERE b.runtime_chat_id=? AND NOT (" + _LIVE_SESSION_OWNER + ")",
+                (sid,),
+            ).fetchone() is not None
+
+    def deletion_chat_ids(self, sid: str) -> tuple[str, ...]:
+        """The default branch owns the conversation; deleting it hides every branch."""
+        owner = self._resolve(sid)
+        if owner is None or owner[0].default_branch_id != owner[1].branch_id:
+            return (sid,)
+        branches = self.repository.list_branches(owner[0].conversation_id)
+        return tuple(branch.runtime_chat_id for branch in branches)
 
     def delete(self, sid: str) -> str:
         """Tombstone the SQL owner; runtime purge remains a separate decision."""

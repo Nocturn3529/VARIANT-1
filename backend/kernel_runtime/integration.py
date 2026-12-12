@@ -20,7 +20,7 @@ from session_catalog.profiles import (
     IPYTHON_SCHEMA_REVISION,
     is_action_surface,
 )
-from session_catalog.service import IPYTHON_PROVIDER_SPEC
+from session_catalog.service import DIRECT_MUTATION_GUIDANCE, IPYTHON_PROVIDER_SPEC
 
 from .contracts import KernelAutoRestoreError, KernelExecutionError
 
@@ -101,7 +101,8 @@ def _mount_selection_observation(
         "Mutation: on. When a mounted callable blocks progress, use "
         "toolbelt.mutate(toolbelt.last_failure(), using=helper, invoke={...}); "
         "preserve a reusable helper with "
-        "toolbelt.synthesize(helper, invoke={...})."
+        "toolbelt.synthesize(helper, invoke={...}). "
+        f"{DIRECT_MUTATION_GUIDANCE}"
         if mutation_enabled
         else "Mutation: off."
     )

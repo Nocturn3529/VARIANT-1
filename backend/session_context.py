@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from core_invariants import canonical_digest
 from model_runtime.context import context_limit_tokens as _context_limit_tokens
 from transcript_economy import approx_tokens
 
@@ -363,10 +364,17 @@ def latest_session_context(
                 continue
             if str(expected.get("provider") or "") and str(actual.get("provider") or "") != str(expected.get("provider") or ""):
                 continue
-            if str(expected.get("model") or "") and str(actual.get("model") or "") != str(expected.get("model") or ""):
-                continue
+            model = str(expected.get("model") or "")
+            if model:
+                if expected.get("mode") == "local" and actual.get("local_model_pin"):
+                    if actual["local_model_pin"] != canonical_digest(model):
+                        continue
+                elif actual.get("model") != model:
+                    continue
         context = session_context_from_manifest(manifest)
         if context is not None:
+            if expected.get("model"):
+                context["model"] = expected["model"]
             context["reasoning_effort"] = str(
                 expected.get("reasoning_effort") or ""
             )

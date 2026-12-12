@@ -73,7 +73,7 @@ def test_execution_reconciliation_is_correlated_and_scoped_to_requested_calls(se
         assert receive_until(ws,'chat:execution')['calls'] == []
 
 
-def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run(server):
+def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run(server, monkeypatch):
     sessions = server.APP.require_runtime().sessions
     sid = sessions.create_session()
     sessions.append_messages(sid, [
@@ -84,11 +84,15 @@ def test_trace_annotation_ack_is_correlated_and_cannot_target_a_later_run(server
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         command = {"type": "chat:session:annotate", "id": sid, "run_id": "trace-first",
                    "request_id": "trace-request", "steps": [{"label": "Stopped", "status": "cancelled"}]}
-        for _ in range(2):
-            ws.send_json(command)
-            ack = receive_until(ws, "chat:session:annotated")
-            assert ack == {"type": "chat:session:annotated", "ok": True, "id": sid,
-                           "run_id": "trace-first", "request_id": "trace-request"}
+        with monkeypatch.context() as guard:
+            def forbid_hydration(*args, **kwargs):
+                raise AssertionError("An annotation acknowledgment hydrated conversation history")
+            guard.setattr(sessions.repository, "history_nodes", forbid_hydration)
+            for _ in range(2):
+                ws.send_json(command)
+                ack = receive_until(ws, "chat:session:annotated")
+                assert ack == {"type": "chat:session:annotated", "ok": True, "id": sid,
+                               "run_id": "trace-first", "request_id": "trace-request"}
         messages = sessions.get_session(sid)["messages"]
         assert messages[0]["steps"][0]["status"] == "cancelled"
         assert not messages[1].get("steps")

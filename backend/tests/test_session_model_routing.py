@@ -41,7 +41,7 @@ def _router(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("settlement", ["normal", "lost_ack", "post_apply_error"])
+@pytest.mark.parametrize("settlement", ["normal", "lost_ack", "post_apply_error", "readback_error"])
 async def test_scoped_settings_apply_fences_admission_and_has_authoritative_recovery(tmp_path, monkeypatch, settlement):
     import asyncio
     from unittest.mock import AsyncMock
@@ -65,9 +65,9 @@ async def test_scoped_settings_apply_fences_admission_and_has_authoritative_reco
     original = {"mode":"local", "provider":"local", "model":""}
     sessions.set_model_route(sid, original)
     runtime = SimpleNamespace(sessions=sessions, session_runtimes=registry,
-        chat=SimpleNamespace(viewed_session_id=lambda session:session.viewed_session_id))
+        chat=SimpleNamespace(viewed_session_id=lambda session:session.viewed_session_id, compress_messages=None))
     srv = SimpleNamespace(router=router, require_runtime=lambda:runtime,
-        _compress_messages=None, hub=SimpleNamespace(broadcast=AsyncMock()))
+        hub=SimpleNamespace(broadcast=AsyncMock()))
     session = ConnectionSession(viewed_session_id=sid)
     entered, release = asyncio.Event(), asyncio.Event()
     async def prepare(*args, **kwargs):
@@ -75,8 +75,15 @@ async def test_scoped_settings_apply_fences_admission_and_has_authoritative_reco
         await release.wait()
         return []
     monkeypatch.setattr(session_projection, "project_session_conversation", prepare)
+    read_saved_route = sessions.get_model_route
+
+    def unreadable_route(_sid):
+        raise OSError("chat database unavailable")
+
     class Socket(_Socket):
         async def send_json(self, message):
+            if settlement == "readback_error" and message.get("type") == "chat:context":
+                monkeypatch.setattr(sessions, "get_model_route", unreadable_route)
             if lose_ack and message.get("type") == "session:settings:ack":
                 raise ConnectionError("acknowledgement lost")
             await super().send_json(message)
@@ -116,6 +123,16 @@ async def test_scoped_settings_apply_fences_admission_and_has_authoritative_reco
             assert socket.messages[-1]["status"] == "applied"
             assert socket.messages[-1]["request_id"] == "model-change"
             assert socket.messages[-1]["session_id"] == sid
+        if settlement == "readback_error":
+            ack = socket.messages[-1]
+            assert ack.get("route") is None and "saved" in ack["error"]
+            await ws_dispatch.HANDLERS["session:settings:get"](srv, snapshot, session,
+                {"session_id": sid, "request_id": "read-failed"})
+            failed_read = snapshot.messages[-1]
+            assert failed_read["request_id"] == "read-failed" and failed_read["session_id"] == sid
+            assert failed_read["pending"] is False and failed_read["route"] is None
+            assert "saved model" in failed_read["error"]
+            monkeypatch.setattr(sessions, "get_model_route", read_saved_route)
         await ws_dispatch.HANDLERS["session:settings:get"](srv, snapshot, session,
             {"session_id":sid, "request_id":"recover"})
         actual = snapshot.messages[-1]
@@ -296,6 +313,106 @@ class _Socket:
 
 
 @pytest.mark.asyncio
+async def test_model_picker_compacts_long_chat_through_runtime_chat_service(server, monkeypatch):
+    from chat_session import ConnectionSession
+    import llm_router
+    from transcript_economy import COMPACT_SUMMARY_SECTIONS, COMPACT_SUMMARY_SENTINEL
+
+    host = server.APP
+    router = host.router
+    store = host.require_runtime().sessions
+    sid = store.create_session()
+    current = {"mode": "cloud", "provider": "openai", "model": "gpt-4o"}
+    target = {"mode": "cloud", "provider": "anthropic", "model": "claude-sonnet-4-6"}
+    assert store.set_model_route(sid, current)
+    monkeypatch.setitem(router.cfg["cloud"], "context_windows", {target["model"]: 8192})
+    monkeypatch.setattr(router, "_support_matrix", SupportMatrix((
+        SupportRule(ACTION_SURFACE, target["provider"], target["model"], "*", "developer"),
+    )))
+    for index in range(14):
+        _append_exchange(store, sid, f"question {index}", "long answer " * 300 if index < 6 else "short")
+    canonical = store.recent_convo(sid, None)
+    calls = []
+
+    async def complete(bound_router, prompt, **kwargs):
+        calls.append((bound_router.mode, bound_router.cloud_provider, bound_router.active_model_name()))
+        return "\n".join([f"## {section}\nVerified." for section in COMPACT_SUMMARY_SECTIONS]
+                         + [COMPACT_SUMMARY_SENTINEL])
+
+    monkeypatch.setattr(llm_router, "complete", complete)
+    socket = _Socket()
+    await ws_dispatch.HANDLERS["mode:set"](
+        host, socket, ConnectionSession(viewed_session_id=sid),
+        {"scope": "session", "id": sid, "request_id": "smaller-model", **target},
+    )
+    assert socket.messages[-1]["status"] == "applied"
+    assert calls == [("cloud", "openai", "gpt-4o")]
+    assert store.get_model_route(sid)["model"] == target["model"]
+    assert len(store.get_context_projection(sid)["messages"]) < len(canonical)
+    assert store.recent_convo(sid, None) == canonical
+
+
+@pytest.mark.asyncio
+async def test_two_chat_model_picker_restores_the_exact_gguf(server, tmp_path, monkeypatch):
+    from chat_session import ConnectionSession
+    from model_options import model_options
+    from model_runtime.context import local_model_matches
+
+    host = server.APP
+    runtime = host.require_runtime()
+    model_root = tmp_path / ("a" * 160) / ("b" * 160)
+    paths = [str(model_root / folder / "model.gguf") for folder in ("one", "two")]
+    ids = [runtime.sessions.create_session() for _ in paths]
+    host.router.engine.model = paths[0]
+    host.router.engine.ready = True
+    host.router._support_matrix = SupportMatrix((
+        SupportRule(ACTION_SURFACE, "local", "model.gguf", "*", "developer"),
+    ))
+    monkeypatch.setattr(runtime.models, "scan_models", lambda: [{"path": path} for path in paths])
+    monkeypatch.setattr(host.router, "list_provider_info", lambda: [])
+    loads = []
+
+    async def load(path, projector):
+        loads.append(path)
+        host.router.engine.model = path
+        return "switched"
+    monkeypatch.setattr(runtime.models, "restart_engine", load)
+    for index in (0, 1, 0):
+        socket = _Socket()
+        await ws_dispatch.HANDLERS["mode:set"](
+            host, socket, ConnectionSession(viewed_session_id=ids[index]),
+            {"type": "mode:set", "scope": "session", "id": ids[index],
+             "mode": "local", "model": paths[index], "request_id": f"select-{index}"},
+        )
+        assert socket.messages[-1]["status"] == "applied"
+        assert socket.messages[-1]["route"]["model"] == paths[index]
+        if index == 1:
+            route = session_model_route(runtime.sessions, ids[0], host.router)
+            assert route["model"] == paths[0]
+            assert not local_model_matches(host.router, route["model"])
+            choices = await model_options(host, ids[0])
+            assert choices["current"]["model"] == paths[0]
+            assert any(row["id"] == paths[0] and row["selectable"]
+                       for row in choices["providers"][0]["models"])
+    assert loads == [paths[1], paths[0]]
+    assert local_model_matches(host.router, "model.gguf")  # Older basename-only pin.
+    from model_runtime import engine_manager
+    monkeypatch.setattr(engine_manager, "scan_models", lambda _data_dir: runtime.models.scan_models())
+    assert not local_model_matches(host.router, "model.gguf")  # Ambiguous legacy pin.
+    with host.router.bind_model_route({"mode": "local", "model": paths[0]}):
+        await host.router._record_model_request_manifest({
+            "manifest_id": "local-request", "run": {"session_id": ids[0]},
+            "route": {"provider": "local", "selected_mode": "local", "model": "model.gguf"},
+        })
+    receipts = host.router.model_request_manifest_snapshot()
+    assert paths[0] not in str(receipts)
+    context = latest_session_context(receipts, ids[0], route={"mode": "local", "model": paths[0]})
+    assert context["manifest_id"] == "local-request"
+    assert context["model"] == paths[0]
+    assert not latest_session_context(receipts, ids[0], route={"mode": "local", "model": paths[1]}).get("manifest_id")
+
+
+@pytest.mark.asyncio
 async def test_session_model_switch_is_rejected_while_turn_is_active(tmp_path):
     socket = _Socket()
     session = SimpleNamespace(busy=True, viewed_session_id="s1")
@@ -331,6 +448,7 @@ async def test_session_model_switch_persists_without_changing_global_default(tmp
     )
     runtime = SimpleNamespace(
         sessions=store,
+        chat=SimpleNamespace(compress_messages=None),
         session_runtimes=SimpleNamespace(
             is_busy=lambda chat_id: chat_id == "other-running-chat",
             ensure_runtime=lambda _sid: record,
@@ -340,7 +458,6 @@ async def test_session_model_switch_persists_without_changing_global_default(tmp
         router=router,
         require_runtime=lambda: runtime,
         viewed_chat_sid=lambda _session: sid,
-        _compress_messages=None,
     )
     await ws_dispatch.HANDLERS["mode:set"](
         srv, socket, session,
@@ -377,12 +494,12 @@ async def test_session_model_switch_uses_effective_mutation_qualification(tmp_pa
         router=router,
         require_runtime=lambda: SimpleNamespace(
             sessions=store,
+            chat=SimpleNamespace(compress_messages=None),
             session_runtimes=SimpleNamespace(
                 is_busy=lambda _sid: False,
                 ensure_runtime=lambda _sid: record,
             ),
         ),
-        _compress_messages=None,
     )
 
     await ws_dispatch.HANDLERS["mode:set"](

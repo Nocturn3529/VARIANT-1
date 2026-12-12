@@ -271,3 +271,66 @@ async def test_signal_reply_preserves_acceptance_and_effect_receipt(runtime, tmp
     assert response["result"]["id"] == "owned"
     assert response["result"]["signal_receipt"] == receipt
     assert calls == [("owned", "interrupt")]
+
+
+@pytest.mark.asyncio
+async def test_owner_fence_spans_cleanup_failure_retry_and_reopen(server, tmp_path):
+    from execution_hosts import ExecutionUnavailable
+    from tests.test_chat_history_scope import _fork
+    from unittest.mock import AsyncMock
+
+    installed = server.APP.require_runtime()
+    sessions, registry, execution = installed.sessions, installed.session_runtimes, installed.execution
+    chat = sessions.create_session()
+    sibling = _fork(sessions, chat, "", "workbench-fence-sibling")
+    other = sessions.create_session()
+    argv = [sys.executable, "-c", "pass"]
+    waiting, release = asyncio.Event(), asyncio.Event()
+    fail = True
+
+    async def delayed_cleanup(chat_id):
+        if chat_id == chat and fail:
+            waiting.set()
+            await release.wait()
+            raise OSError("fixture cleanup failure")
+
+    registry.register_chat_tombstone_cleanup(delayed_cleanup)
+    sibling_process = await execution.start_process(
+        [sys.executable, "-c", "import time; time.sleep(20)"], owner=owner(sibling), cwd=str(tmp_path))
+    try:
+        deletion = asyncio.create_task(registry.tombstone_chat_owner(chat, sessions))
+        await asyncio.wait_for(waiting.wait(), 5)
+        # The ordinary Deck's membership check still succeeds before the durable commit.
+        for identity in (chat, sibling):
+            assert sessions.has_session(identity)
+            ws = SimpleNamespace(send_json=AsyncMock())
+            await handlers()["terminal:open"](server.APP, ws, SimpleNamespace(), {
+                "chat_id": identity, "type":"terminal:open", "request_id":"fence-open",
+                "argv": argv, "cwd":str(tmp_path),
+            })
+            reply = ws.send_json.await_args.args[0]
+            assert reply["type"] == "terminal:rejected" and "delet" in reply["error"]
+            with pytest.raises(ExecutionUnavailable, match="delet"):
+                await execution.run_bounded_process(argv, owner=owner(identity), cwd=str(tmp_path))
+        assert (await execution.run_bounded_process(argv, owner=owner(other), cwd=str(tmp_path))).process.exit_code == 0
+    finally:
+        release.set()
+        with pytest.raises(RuntimeError, match="retryable"):
+            await deletion
+    assert not execution.processes.get(sibling_process.process_id).live
+    assert (await execution.run_bounded_process(argv, owner=owner(chat), cwd=str(tmp_path))).process.exit_code == 0
+    fail = False
+    await registry.tombstone_chat_owner(chat, sessions)
+    assert not sessions.has_session(chat) and not sessions.has_session(sibling)
+    with pytest.raises(ExecutionUnavailable, match="deleted"):
+        await execution.run_bounded_process(argv, owner=owner(sibling), cwd=str(tmp_path))
+
+    # A fresh execution runtime must consult the existing conversation tombstone.
+    from chat_sessions import build_chat_sessions
+    reopened_sessions = build_chat_sessions(path=sessions.repository.path)
+    fresh = create_execution_runtime(data_dir=str(tmp_path), chat_is_retired=reopened_sessions.is_tombstoned)
+    try:
+        with pytest.raises(ExecutionUnavailable, match="deleted"):
+            await fresh.start_process(argv, owner=owner(chat), cwd=str(tmp_path))
+    finally:
+        fresh.shutdown()

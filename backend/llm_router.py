@@ -459,6 +459,11 @@ class LLMRouter:
         """Durably record the request before I/O and enqueue its display receipt."""
         route = manifest.get("route") or {}
         bound = self.bound_model_route()
+        if (route.get("provider") == "local" and isinstance(bound, dict)
+                and bound.get("mode") == "local" and bound.get("model")):
+            from core_invariants import canonical_digest
+            # Keep GGUF file paths out of exported inference receipts.
+            manifest = {**manifest, "route": {**route, "local_model_pin": canonical_digest(bound["model"])}}
         if (route.get("provider") == "hermes" and isinstance(bound, dict)
                 and bound.get("provider") == "hermes" and route.get("model") == bound.get("model")):
             from model_runtime.context import normalize_model_route

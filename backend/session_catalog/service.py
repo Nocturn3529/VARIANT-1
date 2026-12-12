@@ -67,6 +67,14 @@ BROWSER_SELECTION_GUIDANCE = (
 )
 
 
+DIRECT_MUTATION_GUIDANCE = (
+    "If a mounted tool returns the wrong answer or its rule has changed, pass the "
+    "tool itself to `toolbelt.mutate`. For example, "
+    "`toolbelt.mutate(tools.restocking_fee, using=revised_fee)` revises the "
+    "existing tool in this chat."
+)
+
+
 IPYTHON_PROVIDER_SPEC = {
     "name": "ipython",
     "description": (
@@ -2128,6 +2136,7 @@ class CatalogService:
                 "`toolbelt.mutate(toolbelt.last_failure(), using=helper, "
                 "invoke={...})` to replace the failed callable, or "
                 "`toolbelt.synthesize(helper, invoke={...})` to retain a new helper. "
+                f"{DIRECT_MUTATION_GUIDANCE} "
                 "The optional `invoke` arguments activate and run the adaptation in the "
                 "same call; omit them when first use should happen later. Correct an "
                 "ordinary argument mistake directly. VARIANT-1 infers the slot, schema, "

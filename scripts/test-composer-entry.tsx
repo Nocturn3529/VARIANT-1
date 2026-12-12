@@ -156,8 +156,19 @@ export async function run() {
       {id:"C:/models/A/shared.gguf",label:"First model",reasoning_efforts:["low","high"]},
       {id:"C:/models/B/shared.gguf",label:"Second model",reasoning_efforts:["low","high"]},
       {id:"unavailable",label:"Unavailable",selectable:false,reasoning_efforts:["low"]},
+      {id:"/models/chat.gguf",label:"Lowercase model"},
+      {id:"/models/Chat.gguf",label:"Uppercase model"},
     ]}]});await pause();});
     assert.equal(document.querySelectorAll('[data-model-option][aria-pressed="true"]').length,1,"same basename cannot select two distinct local models");
+    const setPickerPath = async (model: string) => act(async () => {
+      ingestSessionContext({type:"chat:context",session_id:"A",route:"local",provider:"local",model,status:"ready"});
+    });
+    await setPickerPath("/models/Chat.gguf");
+    const currentOption = () => document.querySelector<HTMLButtonElement>('[data-model-option][aria-pressed="true"]')!;
+    assert.equal(currentOption().dataset.modelOption, "/models/Chat.gguf");
+    assert.equal(currentOption().disabled, false, "a selected GGUF can be reloaded");
+    await setPickerPath("c:\\MODELS\\a\\shared.gguf");
+    assert.equal(currentOption().dataset.modelOption, "C:/models/A/shared.gguf");
     await act(async()=>document.querySelector<HTMLButtonElement>('.model-picker__provider')!.click());
     assert.equal(document.querySelectorAll('[data-model-option]').length,0,"provider headers actually collapse their models");
     await act(async()=>document.querySelector<HTMLButtonElement>('.model-picker__provider')!.click());

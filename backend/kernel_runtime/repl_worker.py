@@ -530,16 +530,25 @@ def _compile_cell(source: str, filename: str, future_flags: int = 0) -> tuple[An
 
 
 def _retain_cell_source(code: types.CodeType, source: str) -> None:
-    """Keep one source entry as long as any compiled frame or nested function uses it."""
+    """Keep the cell's source available while its code or any nested code lives."""
     filename = code.co_filename
-    linecache.cache[filename] = (len(source), None, source.splitlines(keepends=True), filename)
+    entry = (len(source), None, source.splitlines(keepends=True), filename)
+    linecache.cache[filename] = entry
+    # Tracebacks use co_filename, but frozen inspect resolves it under the bundle.
+    lookup_names = {filename}
+    inspect_name = inspect.getsourcefile(code)
+    if inspect_name and inspect_name != filename:
+        linecache.cache[inspect_name] = entry
+        lookup_names.add(inspect_name)
     remaining = 0
 
     def released():
         nonlocal remaining
         remaining -= 1
         if remaining == 0:
-            linecache.cache.pop(filename, None)
+            for name in lookup_names:
+                if linecache.cache.get(name) is entry:
+                    del linecache.cache[name]
 
     pending = [code]
     while pending:

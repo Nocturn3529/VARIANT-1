@@ -330,6 +330,31 @@ async def test_unified_first_prompt_does_not_render_task_contract(server, fake_w
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["route_read", "weight_mismatch"])
+async def test_chat_model_pin_failure_is_actionable_before_any_inference(
+    server, fake_ws, session, monkeypatch, tmp_path, failure,
+):
+    runtime = server.APP.require_runtime()
+    sid = runtime.sessions.create_session()
+    session.viewed_session_id = sid
+    if failure == "route_read":
+        def unreadable(_sid):
+            raise OSError("synthetic private storage detail")
+        monkeypatch.setattr(runtime.sessions, "get_model_route", unreadable)
+        expected = "Could not read this chat's saved model"
+    else:
+        runtime.sessions.set_model_route(sid, {"mode": "local", "model": str(tmp_path / "saved.gguf")})
+        server.APP.router.engine.model = str(tmp_path / "other.gguf")
+        expected = "Select the required model"
+    handle = AsyncMock()
+    with _patch_runtime(server, chat={"handle_chat": handle}):
+        await _chat_task(server, fake_ws, "hello", session, turn_seq=session.reserve_turn())
+    handle.assert_not_awaited()
+    assert any(event.get("type") == "done" and expected in event["text"] for event in fake_ws.messages)
+    assert not runtime.session_runtimes.is_busy(sid)
+
+
+@pytest.mark.asyncio
 async def test_chat_task_cleans_busy_after_unexpected_error(server, fake_ws, session):
     seq = session.reserve_turn()
 

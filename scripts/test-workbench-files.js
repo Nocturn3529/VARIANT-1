@@ -85,6 +85,21 @@ loaded.exports.registerDeckIpc({app: {}, appRoot: root, getDeckWindow: () => dec
       assert.equal((await write({}, target, 'forced save')).ok, true);
       assert.equal(await fs.promises.readFile(stream, 'utf8'), 'retained metadata');
     }
+    if (process.platform === 'linux') {
+      const {execFileSync} = require('node:child_process');
+      const python = (code) => execFileSync('python3', ['-c', code, target], {encoding:'utf8'});
+      python("import os, sys; os.setxattr(sys.argv[1], 'user.variant-test', b'editor metadata')");
+      // Set a named-user POSIX ACL using Linux's stable little-endian xattr ABI.
+      python("import os, struct, sys; entries = [(1,6,-1),(2,4,12345),(4,4,-1),(16,4,-1),(32,0,-1)]; os.setxattr(sys.argv[1], 'system.posix_acl_access', struct.pack('<I',2) + b''.join(struct.pack('<HHi',*e) for e in entries))");
+      const attributes = () => python("import os, sys; print([(n, os.getxattr(sys.argv[1], n).hex()) for n in sorted(os.listxattr(sys.argv[1]))])");
+      const before = attributes();
+      assert.equal((await write({}, target, 'metadata retained')).ok, true);
+      assert.equal(attributes(), before);
+      await fs.promises.chmod(target, 0o4640);
+      assert.match((await write({}, target, 'must not replace')).error, /preserve file metadata/);
+      assert.equal(await fs.promises.readFile(target, 'utf8'), 'metadata retained');
+      await fs.promises.chmod(target, 0o640);
+    }
     if (process.platform === 'darwin') {
       const {execFileSync} = require('node:child_process');
       const attribute = 'com.apple.metadata:_kMDItemUserTags';
@@ -104,6 +119,18 @@ loaded.exports.registerDeckIpc({app: {}, appRoot: root, getDeckWindow: () => dec
     await fs.promises.writeFile(design, 'design');
     assert.equal((await rename({}, design, 'design.md')).ok, true);
     assert.ok((await fs.promises.readdir(dir)).includes('design.md'));
+    const left = path.join(dir,'left.txt'), right = path.join(dir,'right.txt');
+    await Promise.all([fs.promises.writeFile(left,'left'),fs.promises.writeFile(right,'right')]);
+    const renames = await Promise.all([rename({},left,'winner.txt'),rename({},right,'winner.txt')]);
+    assert.equal(renames.filter(result => result.ok).length, 1);
+    assert.equal(renames.find(result => !result.ok).error, 'destination_exists');
+    const winner = await fs.promises.readFile(path.join(dir,'winner.txt'),'utf8');
+    const other = winner === 'left' ? 'right' : 'left';
+    assert.equal(await fs.promises.readFile(path.join(dir,other+'.txt'),'utf8'), other);
+    await fs.promises.mkdir(path.join(dir,'before'));
+    await fs.promises.mkdir(path.join(dir,'occupied'));
+    assert.equal((await rename({},path.join(dir,'before'),'occupied')).ok,false);
+    assert.equal((await rename({},path.join(dir,'before'),'after')).ok,true);
     const alias = path.join(documents, 'hard-linked.txt');
     await fs.promises.link(target, alias);
     assert.equal((await rename({}, target, path.basename(alias))).error, 'destination_exists');

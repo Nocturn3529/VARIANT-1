@@ -282,6 +282,10 @@ export async function run() {
 
     allowSend = false;
     await openDeleteDialogFor("Idle chat");
+    const deletionNotice = document.querySelector("dialog.deck-confirm-dialog")?.textContent || "";
+    assert.match(deletionNotice, /Remove "Idle chat" from chat history/);
+    assert.match(deletionNotice, /Deleting the original chat also removes its branches from history/);
+    assert.match(deletionNotice, /Stored messages and some execution records stay on this device/);
     await act(async () => { confirmDeleteBtn().click(); await pause(10); });
     assert.match(document.querySelector("dialog.deck-confirm-dialog")?.textContent || "", /Could not send|Backend offline/, "offline chat deletion reports error inline");
     assert.doesNotMatch(document.querySelector("dialog.deck-confirm-dialog")?.textContent || "", /Deleted/, "offline chat deletion never shows Deleted");

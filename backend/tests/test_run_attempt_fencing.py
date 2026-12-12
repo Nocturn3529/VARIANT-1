@@ -93,7 +93,7 @@ def test_the_adapter_reads_the_attempt_from_the_resumed_graph_context(tmp_path):
     client = _Client()
     host = CuaDriverHost.from_client(client)
     host.attempt_active = registry.admission_live
-    adapter = CuaDesktopAdapter(host=host, platform="linux", started_at=lambda _pid: 1.0,
+    adapter = CuaDesktopAdapter(host=host, platform="linux", driver_env={"DISPLAY": ":fixture"}, started_at=lambda _pid: 1.0,
                                 locked=lambda: False)
     window = WindowRecord(window_id="cua:5:7", app_id="cua-app:5", hwnd=7, pid=5,
                           pid_started_at=1.0, bounds=(0, 0, 100, 100))

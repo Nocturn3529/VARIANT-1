@@ -1,10 +1,9 @@
 # Architecture
 
 VARIANT-1 is an AI workspace with an Electron interface, a Python backend,
-and separate persistent CPython workers for live chat runtimes. Windows is the
-primary source-development path; preview packages also target Linux x86_64 and
-macOS arm64. This guide explains how execution, state, and service ownership fit
-together. For Windows source installation, see [Setup](SETUP.md).
+and separate persistent CPython workers for live chat runtimes. Preview packages
+target Windows x64, Linux x86_64, and Apple Silicon macOS. For instructions on
+running from source on Windows or Linux, see [Setup](SETUP.md).
 
 ## One model-facing execution path
 
@@ -55,6 +54,15 @@ the driver returned the full accessibility tree and its static labels.
 Action receipts record the selected delivery. Background and semantic actions
 use fresh evidence from the target window. Physical input also checks current
 foreground ownership before recording a verified effect.
+
+On Linux, Settings → Desktop control shows the window backend selected for
+CuaDriver. On Hyprland, the backend passes the session's compositor identity
+to the driver so it can discover native windows. This selection is independent
+of Electron's `--ozone-platform` flag. A window must have a verifiable process
+and window ID. Accessibility, input and window capture depend on the compositor
+and the target application. On a Wayland desktop with XWayland available,
+starting VARIANT-1 with `CUA_DRIVER_RS_ENABLE_WAYLAND=0` selects the X11
+route for XWayland applications. [Pinned Linux driver documentation](https://github.com/trycua/cua/blob/37a981c7119f05a2ada3f3b41c1dd3a9f6779e2a/libs/cua-driver/rust/Skills/cua-driver/LINUX.md#wayland)
 
 On macOS the driver ships as trycua's signed `CuaDriver.app`, because macOS gives
 Accessibility and Screen Recording to the responsible app and VARIANT-1 has no

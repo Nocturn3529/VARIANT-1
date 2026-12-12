@@ -1,9 +1,9 @@
 'use strict';
 
-
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const {findPython, supportedPython} = require('./setup-python');
 
 const isWin = process.platform === 'win32';
 const root = path.join(__dirname, '..');
@@ -22,37 +22,12 @@ function run(file, args, options = {}) {
   });
 }
 
-function supportedPython(command, args = []) {
-  const check = [
-    'import platform, sys',
-    'arch = {"amd64":"x64","x86_64":"x64","aarch64":"arm64"}.get(platform.machine().lower(), platform.machine().lower())',
-    'sys.exit(0 if sys.version_info[:2] == (3, 13) and arch == sys.argv[1] else 1)',
-  ].join('\n');
-  return spawnSync(command, [...args, '-c', check, process.arch], {stdio: 'ignore'}).status === 0;
-}
-
-function findPython() {
-  const choices = [];
-  if (process.env.VARIANT1_PYTHON) choices.push([process.env.VARIANT1_PYTHON]);
-  if (isWin) choices.push(['py', '-3.13']);
-  choices.push(['python3.13'], [isWin ? 'python' : 'python3']);
-  const bundled = path.join(root, 'runtimes', 'python');
-  if (fs.existsSync(bundled)) {
-    for (const dir of fs.readdirSync(bundled).sort().reverse()) {
-      choices.push([path.join(bundled, dir, isWin ? 'python.exe' : 'bin/python3.13')]);
-    }
-  }
-  const choice = choices.find(([command, ...args]) => supportedPython(command, args));
-  if (!choice) throw new Error('Set VARIANT1_PYTHON to a CPython 3.13 executable for ' + process.arch + '.');
-  return choice;
-}
-
 const playwrightBrowsersDir = path.join(root, 'backend', '.playwright-browsers');
 let setupPhase = 'Python environment';
 
 try {
   if (!fs.existsSync(venvDir)) {
-    const [command, ...args] = findPython();
+    const [command, ...args] = findPython(root);
     run(command, [...args, '-m', 'venv', venvRel]);
   }
   if (!supportedPython(venvPy)) {

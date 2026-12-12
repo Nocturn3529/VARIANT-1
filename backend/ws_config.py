@@ -164,8 +164,11 @@ async def _reconcile_local_engine_policy(srv, reason: str) -> None:
 
 
 def _model_identity_key(value: object) -> str:
-    """Normalize either slash dialect for case-insensitive local identity."""
-    return ntpath.normcase(ntpath.normpath(str(value or "").replace("/", "\\")))
+    """Keep native POSIX case and accept both separators for Windows paths."""
+    path = str(value or "")
+    if os.name != "nt" and path.startswith("/"):
+        return os.path.normpath(path).replace("/", "\\")
+    return ntpath.normcase(ntpath.normpath(path))
 
 
 def _canonical_local_model(current: str, items: list[dict]) -> str:
@@ -203,6 +206,39 @@ def _local_picker_model(srv, requested: str) -> tuple[str, str]:
     if len(matches) != 1:
         raise ValueError("The selected local model is no longer in models\\user.")
     return matches[0]
+
+
+async def _activate_picker_model(srv, websocket, target, requested: str) -> bool:
+    from model_runtime.context import local_model_matches
+
+    if target["mode"] != "local" or not requested:
+        return True
+    try:
+        local_model, local_mmproj = _local_picker_model(srv, requested)
+    except ValueError as exc:
+        await websocket.send_json({
+            "type": "error",
+            "code": "local_model_unavailable",
+            "error": str(exc),
+        })
+        return False
+    target["model"] = local_model
+    if (
+        srv.router.inference_runtime_id == "llamacpp"
+        and not local_model_matches(srv.router, local_model)
+    ):
+        outcome = await srv.require_runtime().models.restart_engine(
+            local_model,
+            local_mmproj,
+        )
+        if outcome != "switched":
+            await websocket.send_json({
+                "type": "error",
+                "code": "local_model_switch_failed",
+                "error": "The local model could not be loaded.",
+            })
+            return False
+    return True
 
 
 def _local_models_msg(srv, *, current: str | None = None,
@@ -412,10 +448,15 @@ def register(on):
                     "error": str(exc),
                 })
                 return
+            from model_runtime.context import local_model_matches
+            requested_model = str(msg.get("model") or "").strip()
+            # Compaction cannot use a prior local model that another chat unloaded.
+            current_unloaded = current["mode"] == "local" and not local_model_matches(srv.router, current["model"])
+            if current_unloaded and not await _activate_picker_model(srv, websocket, target, requested_model):
+                return
             budget = projection_budget_tokens(srv.router, target)
-            compressor = getattr(srv, "_compress_messages", None)
             try:
-                with srv.router.bind_model_route(current):
+                with srv.router.bind_model_route(target if current_unloaded else current):
                     from session_projection import projection_model_route
 
                     projected = await project_session_conversation(
@@ -423,7 +464,7 @@ def register(on):
                         sid,
                         mode=target["mode"],
                         context_limit_tokens=budget,
-                        compress_messages=compressor,
+                        compress_messages=srv.require_runtime().chat.compress_messages,
                         model_route=projection_model_route(srv.router, _sessions(srv), sid, selected=target),
                         snapshot_store=getattr(getattr(srv.require_runtime(), "session_runtimes", None), "snapshot_store", None),
                     )
@@ -443,39 +484,8 @@ def register(on):
                     "error": "This session could not be compacted enough for the selected model.",
                 })
                 return
-            if target["mode"] == "local" and str(msg.get("model") or "").strip():
-                try:
-                    local_model, local_mmproj = _local_picker_model(
-                        srv,
-                        str(msg.get("model") or ""),
-                    )
-                except ValueError as exc:
-                    await websocket.send_json({
-                        "type": "error",
-                        "code": "local_model_unavailable",
-                        "error": str(exc),
-                    })
-                    return
-                target["model"] = local_model
-                configured = str(
-                    (srv.router.cfg.get("local", {}) or {}).get("model") or ""
-                )
-                if (
-                    srv.router.inference_runtime_id == "llamacpp"
-                    and _model_identity_key(local_model)
-                    != _model_identity_key(configured)
-                ):
-                    outcome = await srv.require_runtime().models.restart_engine(
-                        local_model,
-                        local_mmproj,
-                    )
-                    if outcome != "switched":
-                        await websocket.send_json({
-                            "type": "error",
-                            "code": "local_model_switch_failed",
-                            "error": "The local model could not be loaded.",
-                        })
-                        return
+            if not current_unloaded and not await _activate_picker_model(srv, websocket, target, requested_model):
+                return
             if not _sessions(srv).set_model_route(sid, target):
                 await websocket.send_json({
                     "type": "error",

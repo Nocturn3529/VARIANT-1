@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from desktop_fabric import cua_adapter
-from desktop_fabric.cua_client import CuaDriverError, CuaPermissionsRequired
+from desktop_fabric.cua_client import CuaDriverError, CuaPermissionsRequired, cua_driver_env
 from desktop_fabric.status import desktop_status, request_desktop_permissions
 from desktop_fabric.unsupported import UnsupportedDesktopAdapter
 
@@ -56,12 +56,33 @@ def test_windows_reports_the_pinned_driver_and_its_last_start_error(monkeypatch)
         request_desktop_permissions(_fabric(adapter))
 
 
-def test_linux_reports_its_session_type_and_desktop(monkeypatch):
-    monkeypatch.setattr(cua_adapter, "resolve_cua_driver_command", lambda: ["cua-driver", "mcp"])
-    adapter = cua_adapter.select_cua_adapter("linux")
-    status = desktop_status(_fabric(adapter), environ={"XDG_SESSION_TYPE": "Wayland",
-                                                       "XDG_CURRENT_DESKTOP": "GNOME"})
-    assert status["session_type"] == "wayland" and status["desktop"] == "GNOME"
+@pytest.mark.parametrize(("env", "session", "backend"), [
+    ({"XDG_SESSION_TYPE": "Wayland", "XDG_CURRENT_DESKTOP": "GNOME"}, "wayland", "unavailable"),
+    ({"DISPLAY": ":1"}, "x11", "x11"),
+    ({"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":1",
+      "HYPRLAND_INSTANCE_SIGNATURE": "fixture"}, "wayland", "wayland"),
+    ({"XDG_SESSION_TYPE": "wayland", "DISPLAY": ":1"}, "wayland", "xwayland"),
+    ({"WAYLAND_DISPLAY": "wayland-1", "DISPLAY": ":1",
+      "HYPRLAND_INSTANCE_SIGNATURE": "fixture", "XDG_CURRENT_DESKTOP": "Hyprland",
+      "CUA_DRIVER_RS_ENABLE_WAYLAND": "0"}, "wayland", "xwayland"),
+    ({}, None, "unavailable"),
+])
+def test_linux_reports_the_session_and_configured_window_backend(env, session, backend):
+    adapter = cua_adapter.CuaDesktopAdapter(command=["cua-driver", "mcp"], platform="linux",
+                                            driver_env=cua_driver_env(env, platform="linux"))
+    status = desktop_status(_fabric(adapter), environ=env)
+    assert status["session_type"] == session and status["desktop"] == env.get("XDG_CURRENT_DESKTOP")
+    assert status["window_backend"] == backend
+    assert status["driver"]["available"] is True
+    assert status["driver"]["state"] == "stopped"
+
+
+def test_linux_with_missing_driver_does_not_claim_a_window_backend():
+    fabric = _fabric(UnsupportedDesktopAdapter(platform="linux", reason="the bundled driver is missing"))
+    status = desktop_status(fabric, environ={"DISPLAY": ":5"})
+    assert status["session_type"] == "x11"
+    assert status["window_backend"] == "unavailable"
+    assert status["driver"]["available"] is False
 
 
 def test_macos_reports_grants_and_can_ask_for_them(tmp_path, monkeypatch):

@@ -171,7 +171,7 @@ class LocalModelLibrary:
             complete = (not match or ([int(_SPLIT.search(part['path']).group(1)) for part in parts]
                                        == list(range(1, int(match.group(2)) + 1))
                                        and all(_SPLIT.search(part['path']).group(2) == match.group(2) for part in parts)))
-            variants.append({'label': PurePosixPath(name).name, 'paths': [p['path'] for p in parts],
+            variants.append({'label': name, 'paths': [p['path'] for p in parts],
                              'bytes': sum(p['bytes'] for p in parts), 'complete': complete,
                              'projector': all(p['projector'] for p in parts)})
         return {'repo': repo, 'revision': data['sha'], 'files': files, 'variants': variants}

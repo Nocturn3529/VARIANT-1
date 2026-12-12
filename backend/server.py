@@ -7,6 +7,11 @@ backend packages; this module retains only composition and live boundary calls.
 
 import sys
 
+if __name__ == "__main__" and sys.argv[1:2] == ["--workbench-file"]:
+    from workbench_files import main as _workbench_file
+
+    raise SystemExit(_workbench_file(sys.argv[2:]))
+
 if __name__ == "__main__" and sys.argv[1:2] == ["--pty-exec"]:
     from execution_hosts.pty_exec import main as _pty_exec
 

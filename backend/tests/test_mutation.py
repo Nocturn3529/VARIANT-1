@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sqlite3
 
@@ -557,6 +558,7 @@ async def test_mutation_replaces_grown_run_command_seed_directly(
     assert "adapt it as a normal recovery path" in prompt
     assert "toolbelt.mutate(toolbelt.last_failure(), using=helper" in prompt
     assert "toolbelt.synthesize(helper, invoke={...})" in prompt
+    assert "toolbelt.mutate(tools.restocking_fee, using=revised_fee)" in prompt
     assert "Correct an ordinary argument mistake directly" in prompt
     proposal = service.mutation.propose(
         chat_id,
@@ -2102,6 +2104,103 @@ async def test_last_failure_can_be_mutated_and_invoked_in_one_call(mutable_stack
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["not_requested", "ok", "error", "unsuccessful"])
+async def test_revision_reports_examples_and_first_call_in_the_kernel(mutable_stack, mode):
+    runtimes, _broker, service, manager = mutable_stack
+    chat_id = "fee-revision"
+    _enable_mutation(runtimes, chat_id)
+    service.select(chat_id, "build")
+    await service.mutation.synthesize(
+        chat_id, slot="build/8", alias="fee", purpose="Calculate a warehouse fee.",
+        schema={"type": "object", "required": ["weight"],
+                "properties": {"weight": {"type": "integer"}}},
+        source="def run(arguments): return 90",
+    )
+    weights = {"ok": 0, "error": -1, "unsuccessful": -2}
+    options = {"invoke": {"weight": weights[mode]}} if mode in weights else {}
+    code = f"options = {options!r}\n" + """
+import json
+
+def new_fee(weight: int):
+    if weight == -1:
+        raise ValueError("invalid weight")
+    if weight == -2:
+        return {"ok": False, "message": "weight unavailable"}
+    return 0 if weight == 0 else 115
+
+cases = [
+    {"arguments": {"weight": 5}, "expected": 115},
+    {"arguments": {"weight": 8}, "expected": 999},
+]
+caught = None
+try:
+    report = toolbelt.mutate(tools.fee, using=new_fee, tests=cases, **options)
+except Exception as error:
+    caught = [type(error).__name__, error.code, str(error)]
+    report = error.receipt["result_metadata"]["mutation_activation"]
+print(json.dumps([report, caught, tools.fee(weight=5)]))
+"""
+    try:
+        result = await manager.execute(
+            chat_id=chat_id, code=code, run_id="fee-revision", outer_tool_call_id="revise-fee",
+        )
+        assert result.ok, result.to_dict()
+        report, caught, current_fee = json.loads(result.output.text())
+        assert current_fee == 115
+        assert service.mutation.status(chat_id)["active"][0]["version"] == 2
+        assert report["activated"] is True and report["slot_version"] == 2
+        assert report["previous_slot_version"] == 1
+        examples = report["examples"]
+        assert examples["results"] == [{"index": 0, "ok": True}, {"index": 1, "ok": False}]
+        assert examples["passed"] == 1 and "case 1" in examples["failures"][0]
+        assert report["first_call"]["status"] == mode
+        if mode == "error":
+            assert caught[:2] == ["Variant1CapabilityError", report["first_call"]["error"]["code"]]
+            assert "tools.fee v2 activated" in caught[2] and "1/2 examples passed" in caught[2]
+            assert "invalid weight" in caught[2] and report["ok"] is False
+        else:
+            assert caught is None
+        if mode == "ok":
+            assert report["result"] == 0
+        if mode == "unsuccessful":
+            assert report["result"] == {"ok": False, "message": "weight unavailable"}
+            assert report["first_call"]["error"]["message"] == "weight unavailable"
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_rejected_registration_skips_first_call(mutable_stack):
+    runtimes, _broker, service, manager = mutable_stack
+    chat_id = "rejected-registration"
+    _enable_mutation(runtimes, chat_id)
+    service.select(chat_id, "build")
+    try:
+        result = await manager.execute(
+            chat_id=chat_id, run_id="rejected", outer_tool_call_id="reject-fee",
+            code="""
+import json
+def original_fee(value: int):
+    return 90
+toolbelt.synthesize(original_fee, slot=8)
+try:
+    toolbelt.mutate(slot="build/8", source="def run(:", invoke={"value": 2})
+except Exception as error:
+    report = error.receipt["result_metadata"]["mutation_activation"]
+    print(json.dumps([str(error), report, tools.original_fee(value=2)]))
+""",
+        )
+        assert result.ok, result.to_dict()
+        message, outcome, fee = json.loads(result.output.text())
+        assert "Activation rejected" in message and "No first call ran" in message
+        assert outcome["activated"] is False and outcome["first_call"]["status"] == "not_run"
+        assert outcome["examples"] is None
+        assert fee == 90 and service.mutation.status(chat_id)["active"][0]["version"] == 1
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_atomic_create_activates_one_vacancy_with_optional_examples(mutable_stack):
     runtimes, _broker, service, manager = mutable_stack
     chat_id = "atomic-create"
@@ -2116,7 +2215,7 @@ async def test_atomic_create_activates_one_vacancy_with_optional_examples(mutabl
         chat_id, slot="build/8", alias="uppercase", purpose="Uppercase text.",
         schema=schema, source=source,
     )
-    assert activated["examples"] == {"cases": 0, "passed": 0, "failures": []}
+    assert activated["examples"] == {"cases": 0, "passed": 0, "failures": [], "results": []}
     result = await manager.execute(
         chat_id=chat_id, code="print(tools.uppercase(value='ready'))",
         run_id="atomic-create-run", outer_tool_call_id="atomic-create-outer",

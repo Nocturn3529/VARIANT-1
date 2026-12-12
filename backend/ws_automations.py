@@ -88,12 +88,16 @@ def register(on):
 
     @on("automation:add")
     async def _automation_add(srv, websocket, session, msg):
-        from model_runtime.context import session_model_route
+        from model_runtime.context import SessionModelRouteUnavailable, session_model_route
         from ws_protocol import session_chat_id
         kwargs = {}
-        kwargs["model_route"] = session_model_route(
-            srv.require_runtime().sessions, session_chat_id(session), srv.router,
-        )
+        try:
+            kwargs["model_route"] = session_model_route(
+                srv.require_runtime().sessions, session_chat_id(session), srv.router,
+            )
+        except SessionModelRouteUnavailable as exc:
+            await persistence_error(websocket, msg, "add", code=exc.user_message)
+            return
         if "misfire_policy" in msg:
             kwargs["misfire_policy"] = msg.get("misfire_policy")
         create_request_id = msg.get("create_request_id", "")
@@ -149,7 +153,10 @@ def register(on):
         except AutomationPersistenceError:
             await persistence_error(websocket, msg, "update")
             return
-        if updated and "enabled" in msg and not bool(msg.get("enabled")):
+        if not updated:
+            await persistence_error(websocket, msg, "update", code="automation_not_found")
+            return
+        if "enabled" in msg and not bool(msg.get("enabled")):
             srv.require_runtime().workflows.cancel_automation(
                 str(msg.get("id") or ""), reason="automation_disabled",
             )

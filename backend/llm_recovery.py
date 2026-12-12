@@ -5,7 +5,7 @@ from contextlib import aclosing, nullcontext
 import json
 
 from model_providers import ProviderRequestError
-from model_runtime.context import normalize_model_route, context_limit_tokens, validate_worker_model_route
+from model_runtime.context import LocalModelMismatch, normalize_model_route, context_limit_tokens, validate_local_model_route
 from model_runtime.engine_manager import _local_lifecycle_slot
 from model_runtime.provider_recovery import PROFILES, REQUEST_BUDGET, RequestBudget, classify_provider_error
 
@@ -58,7 +58,7 @@ def _note(event, **fields):
 
 
 def _admit_context(router, route, messages, options):
-    validate_worker_model_route(router, route)
+    validate_local_model_route(router, route)
     from model_runtime.context import model_route_support_coordinates
     if route["mode"] == "cloud" and router.provider_profile(route["provider"]) is None:
         raise ValueError("unknown configured recovery provider")
@@ -170,7 +170,7 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
             before_tools = int(getattr(diagnostics, "tool_deltas", 0) or 0)
             try:
                 admit = changed or bool(explicit_auxiliary)
-                gate = _local_lifecycle_slot(router) if admit and candidate["mode"] == "local" else nullcontext()
+                gate = _local_lifecycle_slot(router) if candidate["mode"] == "local" else nullcontext()
                 async with gate:
                     if admit:
                         try:
@@ -180,6 +180,8 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                             _note("candidate_rejected", provider=candidate["provider"], model=candidate["model"],
                                   reason="context_or_local_identity")
                             continue
+                    else:
+                        validate_local_model_route(router, candidate)
                     with router.temporary_model_route(candidate):
                         if candidate["mode"] == "local":
                             if enabled and not router.engine_ready:
@@ -194,6 +196,8 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                     router.promote_effective_route(candidate)
                     _note("fallback_accepted", provider=candidate["provider"], model=candidate["model"], attempts=budget.attempts)
                 return
+            except LocalModelMismatch:
+                raise
             except Exception as error:
                 last_error = error
                 emitted_tools = int(getattr(diagnostics, "tool_deltas", 0) or 0) > before_tools

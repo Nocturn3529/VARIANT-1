@@ -212,6 +212,12 @@ export function ingestAutomations(message: Record<string, unknown>) {
     if (pendingSave && requestId === pendingSave.requestId && pendingSave.generation === editorGeneration) {
       clearTimeout(saveTimer);
       const detail = typeof message.error === "string" ? message.error : typeof message.message === "string" ? message.message : "Automation was not saved";
+      if (detail === "automation_not_found" && pendingSave.target) {
+        patch({editing: null, pendingSave: null, unconfirmedSave: null,
+          saveError: "This automation was deleted. You can create a new definition from your draft."});
+        refreshAutomationDefinitions();
+        return;
+      }
       if(detail==="automation_create_conflict" && pendingSave.createId) {
         interruptSave();refreshAutomationDefinitions();return;
       }

@@ -25,6 +25,7 @@ import weakref
 from typing import Any
 
 from core_invariants import canonical_json as _canonical_json
+from tool_core import unsuccessful_result_error
 from .bridge_protocol import (
     BRIDGE_HANDSHAKE,
     BRIDGE_SCHEMA,
@@ -1785,31 +1786,14 @@ class KernelBridgeClient:
         *,
         receipt: dict[str, Any] | None = None,
     ) -> None:
-        if not isinstance(result, Mapping):
+        error = unsuccessful_result_error(result)
+        if error is None:
             return
-        action_status = str(result.get("action_status") or "").casefold()
-        code = ""
-        if action_status in {"no_effect", "unknown_effect", "failed", "error"}:
-            code = action_status
-        elif result.get("ok") is False:
-            code = str(result.get("code") or "unsuccessful_result")
-        elif result.get("success") is False:
-            code = str(result.get("code") or "unsuccessful_result")
-        elif bool(result.get("is_error")):
-            code = str(result.get("code") or "tool_result_error")
-        if not code:
-            return
-        message = str(
-            result.get("action_error")
-            or result.get("error")
-            or result.get("message")
-            or f"Capability returned {code}."
-        )
         self._remember_failure(
             descriptor,
             arguments,
-            code=code,
-            message=message,
+            code=error["code"],
+            message=error["message"],
             receipt=receipt,
             result=result,
         )
@@ -3168,11 +3152,13 @@ class ToolbeltNamespace:
             payload = {
                 "slot": slot,
                 "source": source,
-                "tests": _normalized_promotion_tests(
-                    tests, allow_local_assertions=False
-                ),
                 "purpose": str(purpose or ""),
             }
+            normalized_tests = _normalized_promotion_tests(
+                tests, allow_local_assertions=False
+            )
+            if normalized_tests:
+                payload["tests"] = normalized_tests
             if invoke is not None:
                 payload["invoke"] = dict(invoke)
             return self._control("mutate")(
@@ -3251,10 +3237,12 @@ class ToolbeltNamespace:
                 "purpose": purpose,
                 "schema": schema,
                 "source": source,
-                "tests": _normalized_promotion_tests(
-                    tests, allow_local_assertions=False
-                ),
             }
+            normalized_tests = _normalized_promotion_tests(
+                tests, allow_local_assertions=False
+            )
+            if normalized_tests:
+                payload["tests"] = normalized_tests
             if invoke is not None:
                 payload["invoke"] = dict(invoke)
             return self._control("synthesize")(**payload)

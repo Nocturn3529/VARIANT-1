@@ -167,11 +167,6 @@ class DiscordAdapter(GatewayAdapter):
         if author.get("bot") or str(author.get("id") or "") == self.bot_user_id:
             return
         text = str(message.get("content") or "").strip()
-        attachments, notices = await self._message_attachments(message)
-        if notices:
-            text = (text + "\n\n" if text else "") + "\n".join(notices)
-        if not text and not attachments:
-            return
         cfg = self.gateway.adapter_config(self.name)
         mentions = {str(item.get("id") or "") for item in (message.get("mentions") or [])}
         guild_id = str(message.get("guild_id") or "")
@@ -194,10 +189,13 @@ class DiscordAdapter(GatewayAdapter):
             user_id=str(author.get("id") or ""), text=text,
             user_name=str(author.get("global_name") or author.get("username") or ""),
             reply_to=str((message.get("message_reference") or {}).get("message_id") or ""),
-            metadata={"guild_id": guild_id, "attachment_count": len(attachments)},
-            attachments=tuple(attachments),
+            metadata={"guild_id": guild_id, "attachment_count": 0},
         )
-        if not await self.gateway.admit(envelope):
+        accepted = await self.gateway.ingest_message(
+            envelope, self.gateway.admit,
+            load_attachments=(lambda: self._message_attachments(message)) if message.get("attachments") else None,
+        )
+        if not accepted:
             raise RuntimeError("Discord message was not durably admitted")
 
     async def _message_attachments(self, message: dict) -> tuple[list[dict], list[str]]:

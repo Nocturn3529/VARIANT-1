@@ -44,7 +44,7 @@ React.act(() => reply(last("files"), {repo: "owner/model", revision: "immutable-
   {label: "split", paths: ["model-00001-of-00002.gguf", "model-00002-of-00002.gguf"], bytes: 2048, complete: true, projector: false},
   {label: "broken", paths: ["missing-part.gguf"], bytes: 1024, complete: false, projector: false},
   {label: "vision", paths: ["mmproj.gguf"], bytes: 1024, complete: true, projector: true},
-  {label: "other-size", paths: ["other.gguf"], bytes: 2048, complete: true, projector: false},
+  {label: "split", paths: ["other.gguf"], bytes: 2048, complete: true, projector: false},
   {label: "other-vision", paths: ["mmproj-other.gguf"], bytes: 1024, complete: true, projector: true}
 ]}));
 const checks = document.querySelectorAll('.local-model-variants input');
@@ -53,7 +53,7 @@ React.act(() => checks[2].click());
 assert.equal([...document.querySelectorAll("button")].find(item => item.textContent.startsWith("Download ")).disabled, true, "projector alone is not a conversation model");
 React.act(() => checks[0].click());
 React.act(() => {checks[3].click(); checks[4].click();});
-assert.equal(checks[0].checked,false,"one primary variant at a time");
+assert.equal(checks[0].checked,false,"variants with the same display label can be selected independently");
 assert.equal(checks[2].checked,false,"at most one optional projector");
 assert.equal(checks[3].checked,true); assert.equal(checks[4].checked,true);
 React.act(() => {checks[0].click(); checks[2].click();});

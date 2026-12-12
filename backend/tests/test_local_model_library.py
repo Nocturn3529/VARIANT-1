@@ -74,6 +74,16 @@ async def test_catalog_download_activation_and_delete_use_one_library(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_catalog_distinguishes_same_named_variants_in_subfolders(tmp_path):
+    paths = ['Q4/model.gguf', 'Q8/model.gguf']
+    library, _, _ = stack(tmp_path, files=dict.fromkeys(paths, PAYLOAD))
+    catalog = await library.files('owner/model')
+    assert [(variant['label'], variant['paths']) for variant in catalog['variants']] == [
+        (path, [path]) for path in paths
+    ]
+
+
+@pytest.mark.asyncio
 async def test_selected_projector_survives_publication_and_activation(tmp_path):
     library, _, models = stack(tmp_path, files={
         'tiny.gguf': PAYLOAD, 'other.gguf': PAYLOAD,

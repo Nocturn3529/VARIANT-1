@@ -36,6 +36,23 @@ from source should follow [Setup](SETUP.md).
 The renderer build collects license texts for the modules actually bundled by
 esbuild. The frozen backend build includes locked Python/CPython notices.
 
+Linux AppImages use electron-builder's pinned static runtime. On an x86_64
+desktop with `fusermount3` and no `libfuse.so.2`, test both launch paths
+with the executable from the candidate build.
+
+```sh
+export VARIANT1_E2E_EXECUTABLE="$(realpath dist/*.AppImage)"
+env -u APPIMAGE_EXTRACT_AND_RUN npm run test:packaged:restart
+APPIMAGE_EXTRACT_AND_RUN=1 node scripts/test-deck-electron-smoke.js
+```
+
+The first check exercises the ordinary FUSE mount, backend shutdown and
+saved chats across a restart. The second exercises temporary extraction on
+systems that restrict mounts. To check saved profiles across versions, pass
+`-- --upgrade-from /path/to/previous/variant1` to the first command, using
+the executable extracted from the previous release. Check the final
+AppImage against its size and SHA-512 in the generated Linux update metadata.
+
 Mac previews use ad-hoc signing without an Apple Developer account. Run
 `codesign --verify --deep --strict "/path/to/VARIANT-1.app"` on the app extracted
 from the ZIP or mounted DMG to verify its contents. The frozen backend keeps its

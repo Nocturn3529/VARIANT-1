@@ -69,6 +69,7 @@ async def execute_automation(
     task: dict,
     payload: str = "",
     *,
+    job_id: str = "",
     cancellation_requested=None,
     work_scope=None,
     deliver_result: bool = True,
@@ -79,14 +80,14 @@ async def execute_automation(
     with ports.router.bind_model_route(route):
         return await _execute_automation(
             ports, {**task, "model_route": route}, payload,
-            cancellation_requested=cancellation_requested, work_scope=work_scope,
+            job_id=job_id, cancellation_requested=cancellation_requested, work_scope=work_scope,
             deliver_result=deliver_result, record_history=record_history,
         )
 
 
 async def _execute_automation(
     ports: AutomationPorts, task: dict, payload: str = "", *,
-    cancellation_requested=None, work_scope=None,
+    job_id: str = "", cancellation_requested=None, work_scope=None,
     deliver_result: bool = True, record_history: bool = True,
 ) -> dict[str, Any]:
     """Run one automation-family task through the canonical headless worker."""
@@ -109,6 +110,7 @@ async def _execute_automation(
                 ports,
                 task,
                 payload=payload,
+                job_id=job_id,
                 cancellation_requested=cancellation_requested,
                 work_scope=work_scope,
                 deliver_result=deliver_result,
@@ -171,11 +173,7 @@ async def _execute_automation(
         automations.durable_checkpoints_enabled(task)
         if worker_source == "automation" else False
     )
-    thread_id = (
-        f"{worker_source}:{task.get('id')}"
-        if task.get("id")
-        else f"{worker_source}:{ctx.run_id}"
-    )
+    thread_id = f"automation-job:{job_id}" if job_id else f"automation-run:{ctx.run_id}"
     interrupted_note = ""
     prior_run = ports.prior_incomplete_run(thread_id) if durable_automation else None
     if prior_run:

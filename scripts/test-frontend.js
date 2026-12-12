@@ -113,6 +113,7 @@ const tests = [
   "test-about-updates.js",
   "test-desktop-settings.js",
   "test-isolation-cleanup.test.js",
+  "setup-python.test.js",
   "install-cua-driver.test.js",
 ];
 

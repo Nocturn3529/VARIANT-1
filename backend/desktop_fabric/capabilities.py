@@ -255,6 +255,8 @@ def _view_result(
     if include_text and isinstance(adapter, Mapping) and adapter.get("degraded"):
         result["observation_status"] = "degraded"
         result["controls_hint"] = adapter.get("degraded_reason") or "The window's accessibility data is incomplete."
+    if observation.capture.get("error"):
+        result["screenshot_error"] = observation.capture["error"]
     if action:
         result["action"] = dict(action)
         result["action_status"] = action.get("status")

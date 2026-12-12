@@ -24,6 +24,18 @@ class CuaDriverError(RuntimeError):
 class CuaToolError(CuaDriverError):
     """The driver explicitly rejected this JSON-RPC request."""
 
+    def __init__(self, message: str, *, refused: bool = False) -> None:
+        super().__init__(message)
+        self.refused = refused
+
+
+def refusal_message(result: Mapping[str, Any]) -> str:
+    error = result.get("error")
+    error = error if isinstance(error, Mapping) else {}
+    code = str(error.get("code") or result.get("code") or "input_refused")
+    reason = error.get("hint") or result.get("detail") or result.get("hint") or result.get("summary") or result.get("suggestion")
+    return f"{code}: {reason}"[:1000] if reason else code
+
 
 class CuaPermissionsRequired(CuaDriverError):
     pass
@@ -38,12 +50,25 @@ _DRIVER_ENV_KEYS = frozenset({
     "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
     "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
     "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-    "CUA_DRIVER_RS_ENABLE_WAYLAND",
+    "CUA_DRIVER_RS_ENABLE_WAYLAND", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET",
+    "SWAYSOCK", "AT_SPI_BUS_ADDRESS",
 })
 _DRIVER_ENV_PREFIXES = ("LC_",)
 
 
-def cua_driver_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
+def linux_window_backend(child_env: Mapping[str, str]) -> str:
+    """Configured window route of the Linux driver. Reachability is per target."""
+    wayland = bool(child_env.get("WAYLAND_DISPLAY"))
+    opt_in = child_env.get("CUA_DRIVER_RS_ENABLE_WAYLAND", "").strip().lower()
+    if wayland and opt_in not in {"", "0", "false"}:
+        return "wayland"
+    if child_env.get("DISPLAY"):
+        session = child_env.get("XDG_SESSION_TYPE", "").strip().lower()
+        return "xwayland" if wayland or session == "wayland" else "x11"
+    return "unavailable"
+
+
+def cua_driver_env(base: Mapping[str, str] | None = None, *, platform: str | None = None) -> dict[str, str]:
     """Allowlisted child environment with upstream telemetry turned off.
 
     cua-driver sends content-free usage telemetry by default. VARIANT-1 turns
@@ -56,6 +81,13 @@ def cua_driver_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
         if key.upper() in _DRIVER_ENV_KEYS
         or key.upper().startswith(_DRIVER_ENV_PREFIXES)
     }
+    if (platform or sys.platform).startswith("linux"):
+        # The pinned driver chooses native Wayland by opt-in, even on a mixed
+        # display. Its Hyprland IPC verifies the peer on the Wayland socket.
+        if not env.get("WAYLAND_DISPLAY"):
+            env.pop("WAYLAND_DISPLAY", None)
+        elif env.get("HYPRLAND_INSTANCE_SIGNATURE") or not env.get("DISPLAY"):
+            env.setdefault("CUA_DRIVER_RS_ENABLE_WAYLAND", "1")
     if str(source.get("VARIANT1_CUA_TELEMETRY") or "").strip() != "1":
         env["DO_NOT_TRACK"] = "1"
         env["CUA_DRIVER_RS_TELEMETRY_ENABLED"] = "0"
@@ -211,9 +243,16 @@ class CuaDriverClient:
         })
         if not isinstance(result, dict):
             raise CuaDriverError(f"cua-driver tool {name} returned {type(result).__name__}")
+        payload = unwrap_tool_result(result)
         if result.get("isError"):
+            if payload.get("effect") in ("refused", "none"):
+                message = refusal_message(payload)
+                detail = _error_text(result)
+                if detail and detail not in message:
+                    message = f"{message}. {detail}"
+                raise CuaToolError(message, refused=True)
             raise CuaToolError(_error_text(result) or f"cua-driver tool {name} failed")
-        return unwrap_tool_result(result)
+        return payload
 
     def _request(self, method: str, params: Mapping[str, Any]) -> Any:
         with self._request_lock:
@@ -362,6 +401,7 @@ __all__ = [
     "CuaPermissionsRequired",
     "CuaToolError",
     "cua_driver_env",
+    "linux_window_backend",
     "pinned_cua_driver_version",
     "resolve_cua_driver_command",
     "unwrap_tool_result",

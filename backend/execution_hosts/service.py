@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import os
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 import httpx
 import uuid
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from core_invariants import cancellation_is_requested
 from .local import StructuredChildProcess, inherited_environment, spawn_terminal
@@ -96,8 +97,38 @@ class _StartCancelled(ExecutionUnavailable):
 
 @dataclass
 class _PendingSpawn:
+    chat_id: str = ""
     cancelled: threading.Event = field(default_factory=threading.Event)
     done: threading.Event = field(default_factory=threading.Event)
+
+
+class _ChatStartGate:
+    def __init__(self, chat_is_retired: Callable[[str], bool] | None):
+        self._retired = chat_is_retired
+        self._blocked: Counter[str] = Counter()
+        self._lock = threading.Lock()
+
+    def check(self, chat_id: str) -> None:
+        if not chat_id:
+            return
+        with self._lock:
+            blocked = chat_id in self._blocked
+        if blocked or (self._retired and self._retired(chat_id)):
+            raise ExecutionUnavailable("Execution cannot start for a deleting or deleted chat")
+
+    @contextmanager
+    def block(self, chat_ids: Iterable[str]) -> Iterator[None]:
+        owners = set(chat_ids)
+        with self._lock:
+            self._blocked.update(owners)
+        try:
+            yield
+        finally:
+            with self._lock:
+                for owner in owners:
+                    self._blocked[owner] -= 1
+                    if not self._blocked[owner]:
+                        del self._blocked[owner]
 
 
 def _check_start_cancelled(cancellation_requested=None, pending=None):
@@ -167,10 +198,12 @@ class TerminalService:
         *,
         backend_instance_id: str,
         profiles: ExecutionProfileRegistry | None = None,
+        chat_is_retired: Callable[[str], bool] | None = None,
     ) -> None:
         self.repository = repository
         self.backend_instance_id = str(backend_instance_id)
         self.profiles = profiles or ExecutionProfileRegistry()
+        self.chat_starts = _ChatStartGate(chat_is_retired)
         self._live: dict[str, Any] = {}
         self._watchers: dict[str, threading.Thread] = {}
         self._lock = threading.RLock()
@@ -204,7 +237,7 @@ class TerminalService:
         env = inherited_environment(environment_delta)
         identity = str(terminal_id or new_execution_id("term"))
         registered = threading.Event()
-        pending = _PendingSpawn()
+        pending = _PendingSpawn(binding.scope.chat_id)
 
         def on_output(stream: str, payload: bytes) -> None:
             if not registered.wait(timeout=5):
@@ -221,6 +254,7 @@ class TerminalService:
                     pass
 
         with _admission_lock(self._lock, cancellation_requested):
+            self.chat_starts.check(binding.scope.chat_id)
             if self._closing:
                 raise ExecutionUnavailable("terminal service is shutting down")
             try:
@@ -566,6 +600,7 @@ class ProcessService:
         identity = str(process_id or new_execution_id("proc"))
         pending = _PendingSpawn()
         with _admission_lock(self._lock, cancellation_requested):
+            self.terminals.chat_starts.check(binding.scope.chat_id)
             if self._closing:
                 raise ExecutionUnavailable("process service is shutting down")
             try:
@@ -1338,19 +1373,40 @@ class ExecutionRuntime:
     def worktree_has_live_owner(self, worktree_id: str) -> bool:
         return self.repository.has_live_worktree_owner(worktree_id)
 
+    def fence_chat_starts(self, chat_ids: Iterable[str]):
+        return self.terminals.chat_starts.block(chat_ids)
+
+    def _live_after_starts(self, chat_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        # A terminal has no durable row until its OS spawn completes. Take each
+        # service's admission lock so a start that passed the fence is visible.
+        with self.terminals._lock:
+            pending = [start for start in self.terminals._pending.values() if start.chat_id == chat_id]
+        deadline = time.monotonic() + 5.0
+        for start in pending:
+            if not start.done.wait(max(0.0, deadline - time.monotonic())):
+                raise ExecutionUnavailable("Execution startup is still pending; retry chat deletion")
+        # Structured processes reserve their durable identity before spawning.
+        # stop_process can already cancel that reservation or a scheduled restart.
+        with self.processes._lock:
+            return self.repository.live_ids_for_chat(chat_id)
+
     async def delete_chat(self, chat_id: str) -> int:
-        terminal_ids, process_ids = self.repository.live_ids_for_chat(chat_id)
-        outcomes = await asyncio.gather(
-            *(self.close_terminal(identity, force=True) for identity in terminal_ids),
-            *(self.stop_process(identity, force=True) for identity in process_ids),
-            return_exceptions=True,
-        )
-        failures = [item for item in outcomes if isinstance(item, BaseException)]
-        if failures:
-            raise ExecutionUnavailable(
-                f"execution chat cleanup left {len(failures)} owner(s) retryable"
-            ) from failures[0]
-        return len(terminal_ids) + len(process_ids)
+        chat_id = str(chat_id or "").strip()
+        if not chat_id:
+            return 0
+        with self.fence_chat_starts([chat_id]):
+            terminal_ids, process_ids = await asyncio.to_thread(self._live_after_starts, chat_id)
+            outcomes = await asyncio.gather(
+                *(self.close_terminal(identity, force=True) for identity in terminal_ids),
+                *(self.stop_process(identity, force=True) for identity in process_ids),
+                return_exceptions=True,
+            )
+            failures = [item for item in outcomes if isinstance(item, BaseException)]
+            if failures:
+                raise ExecutionUnavailable(
+                    f"execution chat cleanup left {len(failures)} owner(s) retryable"
+                ) from failures[0]
+            return len(terminal_ids) + len(process_ids)
 
     def shutdown(self) -> None:
         self.processes.shutdown(terminate_live=True)
@@ -1366,6 +1422,7 @@ def create_execution_runtime(
     profiles: ExecutionProfileRegistry | None = None,
     backend_instance_id: str = "",
     reconcile: bool = True,
+    chat_is_retired: Callable[[str], bool] | None = None,
 ) -> ExecutionRuntime:
     """Build the backend-owned execution runtime without host side effects.
 
@@ -1396,7 +1453,9 @@ def create_execution_runtime(
         if reconcile else {"terminals": [], "processes": []}
     )
     terminals = TerminalService(
-        repository, backend_instance_id=instance_id, profiles=profiles)
+        repository, backend_instance_id=instance_id, profiles=profiles,
+        chat_is_retired=chat_is_retired,
+    )
     processes = ProcessService(
         repository, backend_instance_id=instance_id, terminals=terminals)
     return ExecutionRuntime(

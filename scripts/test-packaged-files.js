@@ -153,8 +153,9 @@ assert.match(backendSetup, /PLAYWRIGHT_BROWSERS_PATH:\s*playwrightBrowsersDir/,
   'development setup must retain its deterministic browser cache');
 assert.doesNotMatch(backendBuild, /containsPlaywrightBrowser|playwrightBrowsersDir/,
   'backend freezing must not require a browser payload');
-assert.match(browserProvisioning, /"install",\s*\n\s*"chromium"/,
-  'managed Browser Fabric must provision Chromium on first use');
+// test_browser_provisioning.py exercises fresh, cached and repair invocations.
+assert.ok(backendSpec.includes('collect_submodules("browser_fabric")'),
+  'the packaged backend must include managed browser provisioning');
 assert.match(browserProvisioning, /VARIANT1_DATA_DIR[\s\S]*"runtimes",\s*"playwright"/,
   'first-use Chromium must remain in user data');
 assert.doesNotMatch(backendSetup, /kokoro-v1\.0\.onnx|voices-v1\.0\.bin|thewh1teagle/,

@@ -54,8 +54,16 @@ def desktop_status(fabric: Any, *, environ: Mapping[str, str] | None = None) -> 
         )
     if platform.startswith("linux"):
         env = os.environ if environ is None else environ
-        status["session_type"] = str(env.get("XDG_SESSION_TYPE") or "").lower() or None
+        session = str(env.get("XDG_SESSION_TYPE") or "").strip().lower()
+        if session not in {"wayland", "x11"}:
+            session = ""
+            if env.get("WAYLAND_DISPLAY"):
+                session = "wayland"
+            elif env.get("DISPLAY"):
+                session = "x11"
+        status["session_type"] = session or None
         status["desktop"] = str(env.get("XDG_CURRENT_DESKTOP") or "") or None
+        status["window_backend"] = report.get("window_backend") if available else "unavailable"
     return status
 
 

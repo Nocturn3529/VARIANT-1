@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from weakref import WeakValueDictionary
 import json
@@ -383,23 +384,10 @@ class MessagingGateway:
             self._receiving.pop(task, None)
 
     async def _receive_owned(self, envelope: MessageEnvelope) -> bool:
+        decision = await self._filter_incoming(envelope)
+        if decision is not None:
+            return decision
         self._stats["received"] += 1
-        if not self._accepting:
-            return False
-        if (
-            not bool(self.config.get("enabled"))
-            or not bool(self.adapter_config(envelope.adapter).get("enabled"))
-        ):
-            self._stats["rejected"] += 1
-            return True
-        allowed, reason = self.authorized(envelope)
-        if not allowed:
-            self._stats["rejected"] += 1
-            await asyncio.to_thread(self.ingress.reject_admitted, envelope, reason)
-            self._record_pairing_request(envelope)
-            await self._publish_state()
-            print(f"[gateway] rejected {envelope.route_key}: {reason}", flush=True)
-            return True
         if not self.router:
             self._stats["errors"] += 1
             return False
@@ -472,16 +460,49 @@ class MessagingGateway:
             await self._deliver_outbound(envelope)
             return True
 
-    async def admit(self, envelope: MessageEnvelope) -> bool:
-        """Acknowledge durable inbox admission without awaiting a model reply."""
+    async def _filter_incoming(self, envelope: MessageEnvelope) -> bool | None:
+        """Return an acknowledgement for filtered messages, or None to continue."""
         if not self._accepting:
             return False
-        if (not self.config.get("enabled")
-                or not self.adapter_config(envelope.adapter).get("enabled")):
+        reason = ""
+        if self.config.get("enabled") and self.adapter_config(envelope.adapter).get("enabled"):
+            allowed, reason = self.authorized(envelope)
+            if allowed:
+                return None
+        self._stats["received"] += 1
+        self._stats["rejected"] += 1
+        if reason:
+            await asyncio.to_thread(self.ingress.reject_admitted, envelope, reason)
+            self._record_pairing_request(envelope)
+            await self._publish_state()
+            print(f"[gateway] rejected {envelope.route_key}: {reason}", flush=True)
+        return True
+
+    async def ingest_message(
+        self, envelope: MessageEnvelope, deliver: Callable[[MessageEnvelope], Awaitable[bool]],
+        *, load_attachments: Callable[[], Awaitable[tuple[list[dict], list[str]]]] | None = None,
+    ) -> bool:
+        """Apply policy to provider metadata before requesting any attachment bytes."""
+        if load_attachments is not None:
+            decision = await self._filter_incoming(envelope)
+            if decision is not None:
+                return decision
+            attachments, notices = await load_attachments()
+            envelope = replace(
+                envelope,
+                text="\n\n".join(filter(None, (envelope.text, "\n".join(notices)))),
+                attachments=tuple(attachments),
+                metadata={**envelope.metadata, "attachment_count": len(attachments)},
+            )
+        if not envelope.text and not envelope.attachments:
             return True
-        allowed, _reason = self.authorized(envelope)
-        if not allowed:
-            return await self.receive(envelope)
+        return await deliver(envelope)
+
+    async def admit(self, envelope: MessageEnvelope) -> bool:
+        """Acknowledge durable inbox admission without awaiting a model reply."""
+        decision = await self._filter_incoming(envelope)
+        if decision is not None:
+            return decision
         text = self.clean_text(envelope)
         if not text and envelope.attachments:
             text = "Please inspect the attached item or items."

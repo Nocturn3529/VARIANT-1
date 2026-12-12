@@ -188,7 +188,7 @@ def _session_payload(srv, sid: str, *, stored=_NO_SESSION):
 def register(on):
     @on("session:settings:get")
     async def _session_settings_get(srv, websocket, session, msg):
-        from model_runtime.context import session_model_route
+        from model_runtime.context import SessionModelRouteUnavailable, session_model_route
         sid = str(msg.get("session_id") or msg.get("id") or "").strip() or _chat_runtime(srv).viewed_session_id(session)
         response = {"type":"session:settings:snapshot", "request_id":str(msg.get("request_id") or "")[:512],
                     "session_id":sid, "pending":False, "route":None}
@@ -197,7 +197,10 @@ def register(on):
         else:
             registry = srv.require_runtime().session_runtimes
             response["pending"] = registry.configuration_pending(sid)
-            response["route"] = session_model_route(_sessions(srv), sid, srv.router)
+            try:
+                response["route"] = session_model_route(_sessions(srv), sid, srv.router)
+            except SessionModelRouteUnavailable as exc:
+                response["error"] = exc.user_message
         await websocket.send_json(response)
 
     @on("chat:context")
@@ -316,10 +319,11 @@ def register(on):
 
     @on("chat:session:new")
     async def _chat_session_new(srv, websocket, session, msg):
-        from model_runtime.context import normalize_model_route
+        from model_runtime.context import session_model_route
 
         try:
             sid = _sessions(srv).create_session(request_id=str(msg.get("request_id") or ""))
+            session_model_route(_sessions(srv), sid, srv.router, pin_default=True)
         except Exception as exc:
             await websocket.send_json({
                 "type": "chat:new:result", "request_id": str(msg.get("request_id") or "")[:512],
@@ -327,8 +331,6 @@ def register(on):
                 "status": "rejected", "error": str(exc),
             })
             return
-        if not _sessions(srv).get_model_route(sid):
-            _sessions(srv).set_model_route(sid, normalize_model_route(srv.router))
         session.viewed_session_id = sid
         _bind_runtime_attachment(srv, websocket, session, sid)
         await srv.hub.broadcast(_chat_runtime(srv).sessions_message())
@@ -472,11 +474,12 @@ def register(on):
         if steps is None and receipt is None:
             await websocket.send_json({"type": "chat:session:annotated", "ok": True, **annotation_meta})
             return
-        sess = _sessions(srv).annotate_last_assistant(
-            sid, steps=steps, receipt=receipt if isinstance(receipt, dict) else None,
+        saved = await asyncio.to_thread(
+            _sessions(srv).save_last_assistant_annotation, sid,
+            steps=steps, receipt=receipt if isinstance(receipt, dict) else None,
             run_id=str(msg.get("run_id") or "").strip(),
         )
-        if sess is None:
+        if not saved:
             await websocket.send_json({
                 "type": "chat:session:annotated", "ok": False, **annotation_meta,
                 "error": "could not annotate session",
