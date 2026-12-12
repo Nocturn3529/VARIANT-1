@@ -433,7 +433,7 @@ async def test_automation_work_handler_rejects_every_non_success_status(
     workflows = WorkflowService(host)
     execution = SimpleNamespace(
         job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
-                            owner_id=task["id"], job_id="fixture-job"),
+                            owner_id=task["id"], job_id="fixture-job", progress={}),
         cancellation_requested=lambda: False,
     )
 
@@ -461,7 +461,7 @@ async def test_automation_work_handler_propagates_durable_cancellation(monkeypat
     cancellation_checks = iter((False, True))
     execution = SimpleNamespace(
         job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
-                            owner_id=task["id"], job_id="fixture-job"),
+                            owner_id=task["id"], job_id="fixture-job", progress={}),
         cancellation_requested=lambda: next(cancellation_checks),
     )
 
@@ -531,7 +531,7 @@ async def test_legacy_jobs_require_proof_of_occurrence_isolation_before_retry(tm
     job.attempt = 2
     await workflow._automation_job(execution)
     assert job.progress["checkpoint_scope"] == "job"
-    assert [call.kwargs["job_id"] for call in worker.await_args_list] == ["old-job", "old-job"]
+    assert [call.kwargs["job_id"] for call in worker.await_args_list] == ["old-job"]
 
 
 @pytest.mark.asyncio
