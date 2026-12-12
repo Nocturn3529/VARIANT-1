@@ -225,7 +225,9 @@ async def _activate_picker_model(srv, websocket, target, requested: str) -> bool
     target["model"] = local_model
     if (
         srv.router.inference_runtime_id == "llamacpp"
-        and not local_model_matches(srv.router, local_model)
+        and (not local_model_matches(srv.router, local_model)
+             or (local_mmproj and _model_identity_key(getattr(srv.router.engine, "mmproj", ""))
+                 != _model_identity_key(local_mmproj)))
     ):
         outcome = await srv.require_runtime().models.restart_engine(
             local_model,

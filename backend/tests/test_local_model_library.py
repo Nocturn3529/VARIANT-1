@@ -365,3 +365,22 @@ async def test_delete_rechecks_download_after_withdrawal(tmp_path, monkeypatch):
         await library.delete(model['id'])
     assert (folder / 'late.txt').read_text() == 'arrived'
     assert Path(model['path']).read_bytes() == PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_picker_restores_missing_projector_when_weights_are_already_selected(tmp_path):
+    from host_model_service import ModelService
+    from ws_config import _activate_picker_model
+
+    parts = ['tiny.gguf', 'vision/mmproj-selected.gguf']
+    library, _, models = stack(tmp_path, files=dict.fromkeys(parts, PAYLOAD))
+    await finish(library, await library.download('owner/model', parts))
+    row, = library.installed()
+    models.scan_models = ModelService(library.host).scan_models
+    engine = library.host.router.engine
+    engine.model = row['path']
+    assert await _activate_picker_model(library.host, None, {"mode": "local"}, row['path'])
+    models.restart_engine.assert_awaited_once_with(row['path'], row['mmproj'])
+    engine.mmproj = row['mmproj']
+    assert await _activate_picker_model(library.host, None, {"mode": "local"}, row['path'])
+    models.restart_engine.assert_awaited_once()

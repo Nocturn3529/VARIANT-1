@@ -1393,3 +1393,43 @@ async def test_discovery_search_precedes_limit_and_newest_inbox_pages(tmp_path):
         assert service.inbox(peer, after=page["cursor"])["messages"][0]["content"] == "4"
     finally:
         await _settle_service(service, runtimes)
+
+
+@pytest.mark.asyncio
+async def test_websocket_peer_search_covers_the_second_page(tmp_path, monkeypatch):
+    import ws_peers
+
+    service, runtimes, sessions, _, first, _ = _stack(tmp_path)
+    runtime = SimpleNamespace(peers=service, sessions=sessions)
+    host = SimpleNamespace(require_runtime=lambda: runtime)
+    handlers = {}
+
+    def on(*names):
+        def bind(handler):
+            handlers.update(dict.fromkeys(names, handler))
+            return handler
+        return bind
+
+    ws_peers.register(on)
+    socket = SimpleNamespace(send_json=AsyncMock())
+
+    async def request(**fields):
+        await handlers["peers:list"](host, socket, None, {
+            "chat_id": first, "request_id": "query", "type": "peers:list", **fields,
+        })
+        response = socket.send_json.await_args.args[0]
+        assert response["ok"] and response["request_id"] == "query"
+        return response["result"]
+
+    try:
+        rows = [{"id": str(i), "title": f"Work {i:03}"} for i in range(102)]
+        monkeypatch.setattr(sessions, "list_session_metadata", lambda: rows)
+        monkeypatch.setattr(runtimes, "snapshot", lambda _: {})
+        page = await request()
+        assert len(page["items"]) == 100 and page["has_more"]
+        last = await request(offset=page["next_offset"])
+        assert len(last["items"]) == 2 and not last["has_more"]
+        match = await request(query="WORK 101")
+        assert match["items"] == [last["items"][-1]]
+    finally:
+        await _settle_service(service, runtimes)
