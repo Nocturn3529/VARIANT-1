@@ -708,8 +708,17 @@ Fresh workbenches keep empty side panes hidden until requested or a first projec
 is selected. Saved layouts and explicit visibility changes take precedence.
 The Sessions sidebar stays on the left. Each chat opens in its own tile. Restoring an
 older layout separates stacked chats and preserves the selected tool tab.
-An empty chat shows only the product mark. Model readiness is still read
-for the chat's selected model route from backend projections.
+The empty chat canvas defaults to Meadow. The chat ID determines which
+mascot appears, so moving a chat between windows preserves its visitor.
+The renderer loads the artwork separately, respects reduced motion and
+removes the scene on the first message. **Settings → General → Appearance →
+New chat canvas** includes a logo-only option. Model readiness comes from
+the backend for the chat's selected route.
+
+The composer inserts a peer mention as visible text. Sending a request to
+another chat requires an explicit action in **Peers**. At widths of 980 px
+or less, the toolbar hides the center layout controls and keeps history
+and right-side tools available.
 The Mutation button in the window footer controls tool authoring for the focused chat.
 Activated overlays stay available when authoring is off.
 
