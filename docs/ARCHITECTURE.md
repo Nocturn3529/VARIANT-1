@@ -22,6 +22,7 @@ loops or state controllers.
 
 The in-process file tools use the same mounted proxy path. `grep` supports
 explicit literal and regex modes, including a distinct error for invalid regex.
+Search skips special files and verifies the opened descriptor before reading.
 The default search limit is 2,000,000 bytes per file. An exact file search can
 request a higher limit up to 64 MiB. Search results identify incomplete coverage.
 An `apply_patch` replacement can require an expected match count before the
@@ -104,6 +105,11 @@ An exact method search returns its owning root, category selection and up to
 three matching call signatures without changing the mount. Local
 `toolbelt.describe('object.method')` reads that pinned contract; unknown calls
 on a mounted object list its actual methods and the documentation entry point.
+A mount that displaces a user variable restores that binding on unmount.
+`toolbelt.describe` accepts both `tools.read_file` and `read_file`. A successful
+mount reports whether the worker has installed the new contracts. Inspect that
+status before using a new method in the same cell.
+
 `kernel_runtime.lease` owns one worker generation, while `continuity` coordinates
 portable capture/restoration and `worker_bridge` carries capability proxies.
 The separate `resources` module observes the interpreter and its owned process
@@ -135,7 +141,17 @@ checkpointing and retirement behavior is unchanged.
 
 Portable checkpoints preserve supported values and report exclusions. They do
 not capture arbitrary clients, connections, threads, or live handles. Portable
-checkpointing and restoration are optional and disabled by default.
+checkpointing and restoration are optional and disabled by default. New
+checkpoints preserve dictionary order and nested sharing for supported Python
+containers. Older checkpoint formats remain readable. An operator restart
+requires a durable, readable recovery reference if a checkpoint is requested.
+The most recent attempt and the last recoverable checkpoint are tracked
+separately.
+
+`session.restart()` and `session.checkpoint()` enqueue work for the admitting
+generation. Waiting in that same cell returns a deferred result. Finish the
+cell and check the job later. An obsolete request is superseded without
+touching its replacement worker or changing its recovery state.
 
 Chat history, model continuation records, artifacts, reusable
 tool source, and live Python objects have different persistence contracts.
@@ -156,8 +172,10 @@ completes the goal carries `goal_event`.
 The owning chat's model reads and sets the goal with `session.get_goal`,
 `create_goal` on explicit user request, and `update_goal` to mark it complete,
 blocked, or paused at the user's request. The composer offers pause, resume,
-edit, clear, and confirmed replacement. Stop pauses the goal before cancelling
-the turn. Each turn binds to the goal it can act on. A provider request carries
+edit, clear, and confirmed replacement. Stop cancels the turn and reports the
+goal pause separately. A failed durable pause suppresses local continuation
+until the pause succeeds or the user explicitly resumes. The goal can still be
+active after a process restart if persistence failed. Each turn binds to the goal it can act on. A provider request carries
 its goal identity from dispatch through settlement, including requests made
 by children with inherited scope. The goal's counter adds uncached input and
 output tokens, with cumulative usage applied once per request independently
@@ -344,7 +362,21 @@ lookup. This adds no dirty-worktree guard or destructive Git command policy.
 Managed process readiness refers to a running attempt. Health observations are
 applied only to the attempt that was checked. Scheduled automations start their
 first eligible window at creation or when the trigger changes. An already
-accepted occurrence retains its original settings.
+accepted occurrence retains its original settings. Invalid schedules are
+reported in the list and skipped independently during scheduling.
+
+For a manual run, send `automation:run` with an automation ID and a unique
+`request_id`. The matching `automation:accepted` response carries the durable
+job ID and status. After a disconnect, `automation:run:get` with the original
+IDs queries that admission without starting work. An unknown result requires
+reconciliation. Worker completion is saved separately from history, notification
+and scheduler completion. A retry can publish a pending result. If notification
+delivery is uncertain, the job ends as `unknown_effect`.
+
+The desktop peer list accepts a query and offset, filtering before the page
+limit. `peers:inbox` retains its ascending `after` cursor for existing callers.
+Use `newest: true` for descending results, then pass `next_before` as the
+exclusive `before` cursor when `has_more` is true.
 
 Stream framing uses consumed/search cursors and amortized buffer compaction.
 Valid UTF-8 is clipped at complete characters with byte accounting. Bounded
@@ -356,7 +388,10 @@ original connection still owns the catalog.
 Messaging recovery checks the stored incoming envelope against the current
 allowlist and prefix, then routes the normalized prompt saved at admission.
 Telegram and Discord checkpoint each confirmed reply chunk so a retry resumes
-after the durable delivery cursor.
+after the durable delivery cursor. An interrupted route with uncertain effects
+can recover a committed response by ticket. Without that evidence the gateway
+keeps the message in reconciliation. A configuration read failure blocks writes
+until a successful reload.
 
 Compaction labels matched tool outcomes with names and failure state. Its
 file-state section has a character budget, retains modified paths before reads,
@@ -571,6 +606,15 @@ override and the hidden-creation capture-surface race. Capture waits for paint u
 retries only an unavailable compositor surface; it does not reload a page or
 repeat page JavaScript. Electron 42.9.2 supplies the upstream hidden-view fix.
 
+## Managed local models
+
+The model picker and library read the same inventory. A managed download is
+identified by its repository, revision and exact manifest paths, including
+split weights and the selected projector. An additional GGUF in the directory
+is an unmanaged file. Deletion checks for unexpected entries before and after
+withdrawal, and removes only listed files and their empty directories.
+The picker uses the same action surface and model support matrix as activation.
+
 ## Mutation
 
 Mutation means changing executable tool methods, not training model weights.
@@ -582,7 +626,14 @@ alias and parameter names can be mounted in Python; example cases are
 optional and their outcomes are only reported. A registered tool stays until the
 model or user revises it, rolls it back, or resets it: failed calls are recorded
 but never remove it, and there is no lifetime limit on attempts. Older inactive
-versions are retired to bound storage. Each call runs in a fresh worker that does
+versions lose rollback eligibility. Their provenance remains available, and
+each object revision stores the effective source references for its methods.
+The resolver can inherit an unchanged method without walking the entire history.
+A saved proxy or failure targets the revision it originally observed. Revising
+a newer target requires a fresh reference. A failed first invocation identifies
+the newly activated callable and its arguments for repair.
+
+Each call runs in a fresh worker that does
 not share the chat's live namespace; registrations persist across kernel restarts.
 Turning authoring off does not silently remove an already-active tool overlay.
 
@@ -606,6 +657,15 @@ start a new generation after cancellation.
 The runtime operates with the current user's permissions; it is not a security
 sandbox. ASTB controls capability discovery, not ordinary Python's underlying
 authority. A selected project directory is not a filesystem security boundary.
+A running kernel keeps its launch directory when the chat's default project
+changes. Relative host calls from that worker stay with the original project.
+The model sees both paths and can use an absolute path or restart the kernel
+to adopt the new default. An explicit workspace revision still starts a new
+generation. A missing bound project rejects relative work.
+
+A terminal startup key identifies the initial command and its first input
+receipt. A repeated request returns that receipt. A different command with
+the same key is rejected. Uncertain writes are never retried automatically.
 One-shot command results report the launch directory and its relation to the
 active project when known. An existing literal relative `cwd` takes precedence
 over the project-name shorthand. Timeout errors identify the durable process
