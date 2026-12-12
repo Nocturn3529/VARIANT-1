@@ -591,8 +591,13 @@ class KernelLease:
             receipt = await self.manager.broker.invoke(ref, args, context)
             admission.activity.observe(admission, nested_id, ref.capability_id, args, receipt)
             refreshed_document = None
+            activation = receipt.result_metadata.get("mutation_activation")
+            activated = (
+                ref.capability_id == "toolbelt" and isinstance(activation, dict)
+                and activation.get("activated") is True
+            )
             if (
-                receipt.ok
+                (receipt.ok or activated)
                 and self.manager.catalog_service is not None
                 and execution_id in self._admissions
             ):
@@ -629,29 +634,23 @@ class KernelLease:
                         refreshed_document = document
                 except Exception:
                     refreshed_document = None
+            response = {"ok": receipt.ok, "receipt": receipt.to_dict()}
+            if refreshed_document is not None:
+                response["namespace"] = refreshed_document
             if receipt.ok:
-                response = {
-                    "ok": True,
-                    "result": (receipt.result_value if isinstance(receipt.result_value, bytes)
-                               else json_safe(receipt.result_value)),
-                    "receipt": receipt.to_dict(),
-                }
-                if refreshed_document is not None:
-                    response["namespace"] = refreshed_document
-                return response
-            error = receipt.error
-            return {
-                "ok": False,
-                "receipt": receipt.to_dict(),
-                "error": {
+                response["result"] = (
+                    receipt.result_value if isinstance(receipt.result_value, bytes)
+                    else json_safe(receipt.result_value)
+                )
+            else:
+                error = receipt.error
+                response["error"] = {
                     "code": str(error.code if error else receipt.status),
                     "message": str(error.message if error else receipt.status),
                     "retryable": bool(error.retryable if error else False),
-                    "may_have_applied": bool(
-                        error.may_have_applied if error else False
-                    ),
-                },
-            }
+                    "may_have_applied": bool(error.may_have_applied if error else False),
+                }
+            return response
         finally:
             await asyncio.shield(
                 self._capability_gate.release(parallel_safe, control=control)

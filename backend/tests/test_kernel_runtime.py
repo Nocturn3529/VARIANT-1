@@ -177,6 +177,7 @@ def test_mutation_mount_card_uses_current_recovery_api():
     assert "toolbelt.last_failure()" in text
     assert "toolbelt.mutate(" in text
     assert "toolbelt.synthesize(helper, invoke={...})" in text
+    assert "toolbelt.mutate(tools.restocking_fee, using=revised_fee)" in text
     assert "Optional authoring paths" not in text
 
 

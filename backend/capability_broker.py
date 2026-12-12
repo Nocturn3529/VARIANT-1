@@ -1265,6 +1265,8 @@ class CapabilityBroker:
                 duration_ms=(time.perf_counter() - started) * 1000,
                 cause_class=cause_class,
             )
+            if isinstance(exc, ToolError):
+                receipt.result_metadata.update(exc.receipt_metadata)
             return self._finalize(key=key, fingerprint=fingerprint, receipt=receipt)
 
         programmatic_artifact = None

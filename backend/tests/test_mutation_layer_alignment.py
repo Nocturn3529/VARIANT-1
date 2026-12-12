@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+from core_invariants import canonical_digest
 from kernel_runtime.candidate_contract import MAX_EXAMPLE_CASES, MAX_PURPOSE_CHARS
 from session_catalog.mutation import MutationError
 from test_mutation import _enable_mutation, mutable_stack  # noqa: F401
@@ -21,6 +22,45 @@ def _schema(param: str = "value") -> dict:
         "type": "object", "required": [param],
         "properties": {param: {"type": "string"}},
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("examples", [{}, {"tests": []}], ids=["omitted", "empty"])
+@pytest.mark.parametrize(("operation", "contract", "alias"), [
+    ("mutate", {"slot": "build/4"}, "apply_patch"),
+    ("synthesize", {"slot": "build/7", "alias": "echo", "schema": _schema()}, "echo"),
+])
+async def test_public_explicit_source_accepts_zero_examples(
+    mutable_stack, operation, contract, alias, examples,
+):
+    runtimes, broker, service, manager = mutable_stack
+    chat_id = "explicit-source"
+    _enable_mutation(runtimes, chat_id)
+    service.select(chat_id, "build")
+    args = {**contract, "source": SOURCE, "purpose": "Echo the value."}
+    try:
+        registered = await manager.execute(
+            chat_id=chat_id, run_id="explicit-source", outer_tool_call_id="register",
+            code=(
+                f"receipt = toolbelt.{operation}(**{args!r}, **{examples!r})\n"
+                "print(receipt['slot_version'], receipt['examples']['cases'])"
+            ),
+        )
+        assert registered.ok, registered.to_dict()
+        assert registered.output.text().strip() == "1 0"
+        # Older catalogs reject a present but empty tests field.
+        receipt, = [
+            row for row in broker.receipts() if row.capability["capability_id"] == "toolbelt"
+        ]
+        assert receipt.arguments_sha256 == canonical_digest({"operation": operation, **args})
+        invoked = await manager.execute(
+            chat_id=chat_id, run_id="explicit-source", outer_tool_call_id="invoke",
+            code=f"print(tools.{alias}(value='hello'))",
+        )
+        assert invoked.ok, invoked.to_dict()
+        assert invoked.output.text().strip() == "hello"
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

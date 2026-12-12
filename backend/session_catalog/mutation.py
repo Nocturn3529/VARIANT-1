@@ -20,7 +20,7 @@ from capability_broker import (
 )
 from core_invariants import sqlite_session_connection
 from observability.operational_log import emit as operational_log
-from tool_core import json_safe
+from tool_core import json_safe, unsuccessful_result_error
 from tools import ToolError, _normalize_schema_value
 
 from .catalog import (
@@ -1226,10 +1226,13 @@ class MutationManager:
             expected_authority_revision=authority.revision,
         )
         diagnostics: list[str] = []
-        for row in host_test.get("results") or ():
-            if not isinstance(row, Mapping) or row.get("ok") is True:
+        outcomes: list[dict[str, Any]] = []
+        for row in host_test["results"]:
+            index = row["index"]
+            passed = row["ok"]
+            outcomes.append({"index": index, "ok": passed})
+            if passed:
                 continue
-            index = int(row.get("index") or 0)
             error = row.get("error")
             if isinstance(error, Mapping):
                 code = str(error.get("code") or "candidate_error")
@@ -1239,12 +1242,10 @@ class MutationManager:
                 message = "candidate return value did not equal expected"
             diagnostics.append(f"case {index}: {code}: {message}".rstrip(": "))
         examples = {
-            "cases": int(host_test.get("case_count") or 0),
-            "passed": sum(
-                1 for row in host_test.get("results") or ()
-                if isinstance(row, Mapping) and row.get("ok") is True
-            ),
-            "failures": diagnostics[:5],
+            "cases": len(outcomes),
+            "passed": len(outcomes) - len(diagnostics),
+            "failures": diagnostics,
+            "results": outcomes,
         }
         draft = self._draft(chat_id, draft_id)
         now = _now()
@@ -1491,7 +1492,7 @@ class MutationManager:
                 mount_revision=result.get("mount_revision"),
                 already_active=bool(result.get("already_active")),
             )
-            return result
+            return {**result, "activated": True, "first_call": {"status": "not_requested"}}
         except MutationError as exc:
             if exc.code not in {
                 "mutation_write_disabled",
@@ -1550,7 +1551,7 @@ class MutationManager:
         activation: Mapping[str, Any],
         arguments: Mapping[str, Any],
     ) -> dict[str, Any]:
-        """Run an adaptation's first real call in the activation transaction flow."""
+        """Report the first real call alongside its already committed activation."""
 
         chat_id = str(context.chat_id or "")
         draft_id = str(activation.get("draft_id") or "")
@@ -1580,31 +1581,31 @@ class MutationManager:
             {"arguments": call_arguments},
             call_context,
         )
+        adapted = activation["invocation"]["qualified_name"]
+        first_call: dict[str, Any] = {"status": receipt.status, "receipt_id": receipt.receipt_id}
+        outcome = {**activation, "adapted": adapted, "first_call": first_call}
         if not receipt.ok:
-            message = receipt.error.message if receipt.error else receipt.status
-            raise ToolError(message)
-        result = receipt.result_value
-        namespace = "tools"
-        if declared_kind in {"method", "mutate"}:
-            _category, _position, base = _slot(
-                self.catalog_repository.load(str(draft["catalog_release_id"])),
-                slot_id,
+            error = receipt.error
+            code = error.code if error else receipt.status
+            message = error.message if error else receipt.status
+            first_call["error"] = error.to_dict() if error else {"code": code, "message": message}
+            outcome["ok"] = False
+            examples = activation["examples"]
+            failed = [row["index"] for row in examples["results"] if not row["ok"]]
+            summary = f"{examples['passed']}/{examples['cases']} examples passed"
+            if failed:
+                summary += f" (failed indices {failed})"
+            raise ToolError(
+                f"{adapted} v{version} activated. {summary}. First call {receipt.status}: {message}",
+                code=code,
+                cause_class=error.cause_class if error else "capability",
+                receipt_metadata={"mutation_activation": outcome},
             )
-            if str(base.get("projection") or "seeds") == "object":
-                namespace = str(base.get("bundle") or "tools")
-        alias = str(draft.get("alias") or "")
-        return {
-            "ok": True,
-            "adapted": f"{namespace}.{alias}" if namespace != "tools" else f"tools.{alias}",
-            "slot_id": slot_id,
-            "slot_version": version,
-            "mount_revision": int(
-                activation.get("mount_revision") or context.mount_revision or 0
-            ),
-            "probation": True,
-            "invocation": dict(activation.get("invocation") or {}),
-            "result": result,
-        }
+        result = receipt.result_value
+        reported_error = unsuccessful_result_error(result)
+        if reported_error is not None:
+            first_call.update(status="unsuccessful", error=reported_error)
+        return {**outcome, "result": result}
 
     async def mutate(
         self,

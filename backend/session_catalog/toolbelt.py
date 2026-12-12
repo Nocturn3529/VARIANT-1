@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from typing import Any
 
 from capability_broker import current_capability_invocation
@@ -15,7 +16,6 @@ def _tests_param(*, required: bool) -> dict[str, Any]:
     return {
         "type": "array",
         "required": bool(required),
-        "minItems": 1,
         "maxItems": 20,
         "desc": (
             "Optional example cases, never required, shaped as {'arguments': {...}, "
@@ -274,12 +274,30 @@ def register_toolbelt_tool(registry: Any, service: Any) -> None:
         operation = str(args.get("operation") or "")
         payload = _method_arguments(operation, args)
 
-        async def finish_activation(activation: Any, invoke: Any) -> Any:
+        async def finish_activation(
+            registration: Awaitable[dict[str, Any]], invoke: Any = None,
+        ) -> dict[str, Any]:
+            try:
+                activation = await registration
+            except (CatalogError, MutationError, ToolError) as exc:
+                code = getattr(exc, "code", "toolbelt_error")
+                outcome = {
+                    "ok": False,
+                    "activated": False,
+                    "examples": None,
+                    "first_call": {"status": "not_run" if invoke is not None else "not_requested"},
+                }
+                raise ToolError(
+                    f"Activation rejected [{code}]. No first call ran. {exc}",
+                    code=code,
+                    cause_class=getattr(exc, "cause_class", "capability"),
+                    receipt_metadata={"mutation_activation": outcome},
+                ) from exc
             if invoke is None:
                 return activation
             return await mutation.invoke_activation(
                 invocation,
-                dict(activation or {}),
+                activation,
                 dict(invoke or {}),
             )
 
@@ -310,12 +328,10 @@ def register_toolbelt_tool(registry: Any, service: Any) -> None:
                 )
             if operation == "mutate":
                 invoke = payload.pop("invoke", None)
-                activation = await mutation.mutate(chat_id, **payload)
-                return await finish_activation(activation, invoke)
+                return await finish_activation(mutation.mutate(chat_id, **payload), invoke)
             if operation == "synthesize":
                 invoke = payload.pop("invoke", None)
-                activation = await mutation.synthesize(chat_id, **payload)
-                return await finish_activation(activation, invoke)
+                return await finish_activation(mutation.synthesize(chat_id, **payload), invoke)
             if operation == "propose":
                 return mutation.propose(chat_id, **payload)
             if operation == "validate":
@@ -328,15 +344,14 @@ def register_toolbelt_tool(registry: Any, service: Any) -> None:
                     authority="model",
                 )
             if operation == "activate":
-                return await mutation.activate(
+                return await finish_activation(mutation.activate(
                     chat_id,
                     str(payload["draft_id"]),
                     expected_mount_revision=payload.get("expected_mount_revision"),
-                )
+                ))
             if operation == "propose_activate":
                 invoke = payload.pop("invoke", None)
-                activation = await mutation.propose_activate(chat_id, **payload)
-                return await finish_activation(activation, invoke)
+                return await finish_activation(mutation.propose_activate(chat_id, **payload), invoke)
             if operation == "rollback":
                 return mutation.rollback(
                     chat_id,

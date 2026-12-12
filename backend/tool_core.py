@@ -7,6 +7,7 @@ share one execution contract without changing provider-visible native results.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import json
 from typing import Any
@@ -33,10 +34,37 @@ class ToolError(RuntimeError):
         *,
         code: str = "tool_error",
         cause_class: str = "capability",
+        receipt_metadata: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(str(message))
         self.code = str(code or "tool_error")
         self.cause_class = str(cause_class or "capability")
+        self.receipt_metadata = dict(receipt_metadata or {})
+
+
+def unsuccessful_result_error(result: Any) -> dict[str, str] | None:
+    """Recognize the same unsuccessful tool values in direct and attached calls."""
+    if not isinstance(result, Mapping):
+        return None
+    action_status = str(result.get("action_status") or "").casefold()
+    code = ""
+    if action_status in {"no_effect", "unknown_effect", "failed", "error"}:
+        code = action_status
+    elif result.get("ok") is False:
+        code = str(result.get("code") or "unsuccessful_result")
+    elif result.get("success") is False:
+        code = str(result.get("code") or "unsuccessful_result")
+    elif bool(result.get("is_error")):
+        code = str(result.get("code") or "tool_result_error")
+    if not code:
+        return None
+    message = str(
+        result.get("action_error")
+        or result.get("error")
+        or result.get("message")
+        or f"Capability returned {code}."
+    )
+    return {"code": code, "message": message}
 
 
 class ToolProjectionResult(str):
