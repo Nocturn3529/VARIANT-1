@@ -7,6 +7,7 @@ import time
 import uuid
 import copy
 import threading
+from contextlib import contextmanager
 from functools import wraps
 from dataclasses import dataclass
 
@@ -82,6 +83,22 @@ class CredentialPoolStore:
         self.save = save
         self._lock = threading.RLock()
         self._runtime_status: dict[tuple[str, str], dict] = {}
+
+    @contextmanager
+    def staged_configuration(self):
+        """Stage a combined route and credential save under the credential lock.
+
+        The caller persists the candidate once before leaving the context.
+        A failed write leaves both the live configuration and cooldowns intact.
+        """
+        with self._lock:
+            candidate = CredentialPoolStore(copy.deepcopy(self.cfg), self.canonicalize, lambda: True)
+            candidate._runtime_status = copy.deepcopy(self._runtime_status)
+            yield candidate
+            self.cfg["cloud"] = candidate.cfg["cloud"]
+            if "mode" in candidate.cfg:
+                self.cfg["mode"] = candidate.cfg["mode"]
+            self._runtime_status = candidate._runtime_status
 
     @_credential_read
     def revision(self, provider: str) -> int:

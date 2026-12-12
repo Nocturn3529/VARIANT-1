@@ -14,6 +14,8 @@ import threading
 from collections import OrderedDict, deque
 from contextvars import Context
 
+from llm_usage import merge_reported_usage
+
 
 class ModelRequestManifestBus:
     """Bounded in-memory receipt window + non-blocking publish queue."""
@@ -32,6 +34,7 @@ class ModelRequestManifestBus:
         self._ledger_task: asyncio.Task | None = None
         self._response_identities: OrderedDict[str, dict] = OrderedDict()
         self._pending_partial: dict[str, dict] = {}
+        self._reported_usage: OrderedDict[str, dict] = OrderedDict()
         self._partial_lock = threading.Lock()
         self._usage_manifest_ids: set[str] = set()
         self._usage_manifest_order: deque[str] = deque(maxlen=8_192)
@@ -309,6 +312,20 @@ class ModelRequestManifestBus:
         except asyncio.QueueFull:
             self.ledger_failures += 1
             return False
+
+    def cumulative_usage(self, manifest_ref, frame: dict | None) -> dict:
+        """Merge before queue coalescing, including when the writer is already idle."""
+        identity = self.manifest_id_from_ref(manifest_ref)
+        frame = frame if isinstance(frame, dict) else {}
+        if not identity:
+            return frame
+        with self._partial_lock:
+            usage = merge_reported_usage(self._reported_usage.get(identity, {}), frame)
+            self._reported_usage[identity] = usage
+            self._reported_usage.move_to_end(identity)
+            if len(self._reported_usage) > self._usage_manifest_order.maxlen:
+                self._reported_usage.popitem(last=False)
+            return usage
 
     def submit_partial_usage(self, manifest_id: str, usage: dict) -> bool:
         """Queue at most one partial-usage write per request; it stores the latest."""
