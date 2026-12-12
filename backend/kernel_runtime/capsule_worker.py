@@ -72,7 +72,9 @@ _JSON_ENCODER = json.JSONEncoder(
     allow_nan=False,
     ensure_ascii=False,
     separators=(",", ":"),
-    sort_keys=True,
+    # Namespace values are ordered Python objects. Keep canonical sorting
+    # for protocol metadata only, never for a value's payload or digest.
+    sort_keys=False,
 )
 
 
@@ -272,6 +274,79 @@ def _portable_tree_analysis(
     return visit(value, 0)
 
 
+def _container_links(
+    name: str, value: Any, origins: dict[int, tuple[str, int]],
+) -> list[list[Any]]:
+    """Number containers in insertion order, including across namespace roots.
+
+    Values stay self-contained for incremental reuse. The manifest records
+    repeated nodes as (local slot, earlier root name, earlier slot). A link
+    replaces a subtree, so its descendants consume no additional slots.
+    """
+    links = []
+    slot = 0
+
+    def visit(node: Any) -> None:
+        nonlocal slot
+        if type(node) not in (list, dict, tuple):
+            return
+        current = slot
+        slot += 1
+        origin = origins.get(id(node))
+        if origin is not None:
+            links.append([current, *origin])
+            return
+        origins[id(node)] = (name, current)
+        for child in node.values() if type(node) is dict else node:
+            visit(child)
+
+    visit(value)
+    return links
+
+
+def _restore_container_links(
+    name: str, value: Any, rows: list[Any], roots: dict[str, list[Any]],
+) -> Any:
+    """Resolve only backwards references to already decoded, complete nodes."""
+    links = {}
+    for row in rows:
+        if (type(row) is not list or len(row) != 3
+                or type(row[0]) is not int or row[0] < 0 or row[0] in links
+                or type(row[1]) is not str or type(row[2]) is not int or row[2] < 0):
+            raise ValueError("invalid capsule container link")
+        links[row[0]] = (row[1], row[2])
+    slots: list[Any] = []
+    roots[name] = slots
+
+    def visit(node: Any) -> Any:
+        if type(node) not in (list, dict, tuple):
+            return node
+        current = len(slots)
+        slots.append(None)
+        target = links.pop(current, None)
+        if target is not None:
+            owner, slot = target
+            prior = roots.get(owner, ())
+            if slot >= len(prior) or type(prior[slot]) is not type(node):
+                raise ValueError("invalid capsule container link target")
+            return prior[slot]
+        if type(node) is dict:
+            for key, item in node.items():
+                node[key] = visit(item)
+        elif type(node) is list:
+            for index, item in enumerate(node):
+                node[index] = visit(item)
+        else:
+            node = tuple(visit(item) for item in node)
+        slots[current] = node
+        return node
+
+    restored = visit(value)
+    if links:
+        raise ValueError("unused capsule container link")
+    return restored
+
+
 def _portable_tree_encode(value: Any) -> dict[str, Any]:
     if value is None or type(value) in {bool, int, float, str}:
         return {"kind": "value", "value": value}
@@ -289,8 +364,8 @@ def _portable_tree_encode(value: Any) -> dict[str, Any]:
         return {
             "kind": "dict",
             "items": [
-                [key, _portable_tree_encode(value[key])]
-                for key in sorted(value)
+                [key, _portable_tree_encode(item)]
+                for key, item in value.items()
             ],
         }
     raise TypeError(f"unsupported portable tree value {_type_name(value)}")
@@ -889,6 +964,7 @@ class KernelCapsuleWorker:
         estimated_response_bytes = 2048
         reused_values = 0
         identities: dict[int, tuple[Any, str]] = {}
+        container_origins: dict[int, tuple[str, int]] = {}
 
         for raw_name in sorted(namespace, key=str):
             name = str(raw_name)
@@ -1002,6 +1078,10 @@ class KernelCapsuleWorker:
                 original = identities.setdefault(id(value), (value, name))
                 if original[1] != name:
                     entry["alias_of"] = original[1]
+            if not entry.get("alias_of") and serializer in {"json.strict.v1", "tuple.tree.v1"}:
+                links = _container_links(name, value, container_origins)
+                if links:
+                    entry["requirements"]["container_links_v1"] = links
             if reused:
                 entry["artifact_ref"] = str(previous["artifact_ref"])
                 reused_values += 1
@@ -1087,6 +1167,11 @@ class KernelCapsuleWorker:
 
         restored: dict[str, Any] = {}
         formats: dict[str, tuple[str, str, str]] = {}
+        container_roots: dict[str, list[Any]] = {}
+        has_links = any(
+            isinstance(row, dict) and isinstance(row.get("requirements"), dict)
+            and "container_links_v1" in row["requirements"] for row in raw_values
+        )
         for item in raw_values:
             if not isinstance(item, dict):
                 raise ValueError("kernel capsule value entry must be an object")
@@ -1209,6 +1294,13 @@ class KernelCapsuleWorker:
                     f"kernel capsule variable {name!r} uses unsupported serializer "
                     f"{serializer!r}"
                 )
+            if has_links and serializer in {"json.strict.v1", "tuple.tree.v1"}:
+                links = (item.get("requirements") or {}).get("container_links_v1", [])
+                if type(links) is not list:
+                    raise ValueError("invalid capsule container links")
+                value = _restore_container_links(name, value, links, container_roots)
+                if links and _digest(value, serializer, expected_bytes=expected_bytes) != expected_hash:
+                    raise ValueError(f"container links change the value of {name!r}")
             restored[name] = value
 
         namespace = self.context.namespace
