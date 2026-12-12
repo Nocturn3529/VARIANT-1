@@ -80,6 +80,7 @@ class ChatGoalService:
         self._clock = clock
         self._guard = threading.Lock()
         self._running: dict[str, _GoalTurn] = {}
+        self._stop_pending: set[str] = set()
         self._notes: dict[tuple[str, str], list[tuple[int, str]]] = {}
         self._streaks: dict[str, _Streaks] = {}
         self._pushes: dict[str, _Push] = {}
@@ -118,6 +119,8 @@ class ChatGoalService:
             self.store.create, chat_id, objective, request_id=request_id, replace=replace,
             expected_goal_id=expected_goal_id)
         if created:
+            with self._guard:
+                self._stop_pending.discard(chat_id)
             if expected_goal_id:
                 self._forget(expected_goal_id, chat_id)
             self.publish(chat_id)
@@ -140,9 +143,13 @@ class ChatGoalService:
                                             expected_version=expected_version)
             if updated is None and goal.status != "active":
                 raise GoalConflict(f"A {goal.status.replace('_', ' ')} goal can't be resumed")
+            with self._guard:
+                self._stop_pending.discard(chat_id)
             self._forget(goal.goal_id)
         elif action == "clear":
             self.store.clear(goal.goal_id, expected_version=expected_version)
+            with self._guard:
+                self._stop_pending.discard(chat_id)
             self._forget(goal.goal_id, chat_id)
             self.publish(chat_id)
             return None
@@ -159,21 +166,52 @@ class ChatGoalService:
             await self.continue_if_idle(chat_id, expected_goal_id=goal.goal_id)
         return self.current(chat_id)
 
-    def pause_for_stop(self, chat_id: str) -> None:
-        """The user pressed Stop: an active goal must not continue on its own."""
-        try:
-            goal = self.store.current(chat_id)
-            if goal is not None and goal.status == "active":
-                self.store.transition(goal.goal_id, "paused", reason="Stopped by you",
-                                      from_statuses={"active"})
-                self.publish(chat_id)
-        except Exception:
-            _LOG.exception("goal pause on stop failed")
+    def pause_for_stop(self, chat_id: str) -> dict[str, str]:
+        """Fence idle wakes immediately and retry a failed durable pause once."""
+        with self._guard:
+            self._stop_pending.add(chat_id)
+        return self._finish_stop(chat_id, self._persist_stop(chat_id))
+
+    async def pause_for_stop_async(self, chat_id: str) -> dict[str, str]:
+        """Let the turn observe cancellation even if the goal database is busy."""
+        with self._guard:
+            self._stop_pending.add(chat_id)
+        result = await asyncio.to_thread(self._persist_stop, chat_id)
+        return self._finish_stop(chat_id, result)
+
+    def _persist_stop(self, chat_id: str) -> dict[str, str]:
+        target_id = None
+        for attempt in range(2):
+            try:
+                goal = self.store.current(chat_id)
+                if goal is not None and goal.status == "active":
+                    if target_id and goal.goal_id != target_id:
+                        return {"status": "inactive"}
+                    target_id = goal.goal_id
+                    goal = self.store.transition(
+                        goal.goal_id, "paused", reason="Stopped by you", from_statuses={"active"},
+                    )
+                break
+            except Exception:
+                if attempt:
+                    _LOG.exception("goal pause on stop failed after retry")
+                    # Keep the in-memory fence until retry or explicit resume.
+                    return {"status": "failed", "error": "goal_pause_not_persisted"}
+        return {"status": "paused" if goal is not None and goal.status == "paused" else "inactive"}
+
+    def _finish_stop(self, chat_id: str, result: dict[str, str]) -> dict[str, str]:
+        if result["status"] != "failed":
+            with self._guard:
+                self._stop_pending.discard(chat_id)
+        if result["status"] == "paused":
+            self.publish(chat_id)
+        return result
 
     def notify_idle(self, chat_id: str) -> None:
         """Session-runtime idle listener; it may run inside registry callbacks."""
-        if self._closed:
-            return
+        with self._guard:
+            if self._closed or chat_id in self._stop_pending:
+                return
         loop = self._loop
         try:
             running = asyncio.get_running_loop()
@@ -195,11 +233,16 @@ class ChatGoalService:
     async def continue_if_idle(self, chat_id: str, *, expected_goal_id: str = "") -> bool:
         """Start the next goal turn if the chat is idle and its goal is active."""
         async with self._chat_lock(chat_id):
+            with self._guard:
+                if chat_id in self._stop_pending:
+                    return False
             goal = self.store.current(chat_id)
             if (self._closed or goal is None or goal.status != "active"
                     or (expected_goal_id and expected_goal_id != goal.goal_id)):
                 return False
             with self._guard:
+                if chat_id in self._stop_pending:
+                    return False
                 previous = self._running.get(chat_id)
                 if previous is not None:
                     if expected_goal_id:
@@ -226,7 +269,16 @@ class ChatGoalService:
         target = runtime.sessions.get_session_metadata(chat_id)
         if target is None or target.get("archived"):
             return False
-        admission = runtime.session_runtimes.try_reserve_run(chat_id, require_empty_queue=True)
+        from chat_turn_plan import TranscriptCommitRequired, transcript_guard
+
+        guard = ({"before_admit": transcript_guard(runtime.chat)}
+                 if callable(getattr(runtime.chat, "snapshot_resume_state", None)) else {})
+        try:
+            admission = runtime.session_runtimes.try_reserve_run(
+                chat_id, require_empty_queue=True, **guard,
+            )
+        except TranscriptCommitRequired:
+            return False
         if not admission:
             return False
         submission = goal.submission_pending
@@ -556,6 +608,7 @@ class ChatGoalService:
 
     def delete_chat(self, chat_id: str) -> None:
         with self._guard:
+            self._stop_pending.discard(chat_id)
             self._running.pop(chat_id, None)
             for key in [key for key in self._notes if key[0] == chat_id]:
                 del self._notes[key]

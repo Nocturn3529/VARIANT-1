@@ -547,15 +547,16 @@ def register(on):
             if action == "stop_cell":
                 runtimes = srv.require_runtime().session_runtimes
                 goals = getattr(srv.require_runtime(), "goals", None)
-                if goals is not None:
-                    goals.pause_for_stop(sid)
                 owner = runtimes.active_run_owner(sid)
                 if owner is not None:
                     request_interrupt = getattr(owner[0], "request_interrupt", None)
                     if callable(request_interrupt):
                         request_interrupt()
                 task = runtimes.cancel_active_run(sid)
-                outcome = {"cancel_requested": task is not None}
+                goal_pause = (
+                    await goals.pause_for_stop_async(sid) if goals is not None else {"status": "inactive"}
+                )
+                outcome = {"cancel_requested": task is not None, "goal_pause": goal_pause}
             elif action in {"restart_kernel", "stop_kernel"}:
                 closed = await srv.require_runtime().kernel.close_chat(
                     sid, reason="explicit_" + action

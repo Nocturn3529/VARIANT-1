@@ -23,7 +23,7 @@ def orphaned_task_payload(h, chat_id: str = '') -> dict | None:
 
 def snapshot_resume_state(h, chat_id: str = ""):
     """Main-chat resume source; lookup lives in agent_engine.snapshot_utils."""
-    from agent_engine.snapshot_utils import load_main_chat_resume_state
+    from agent_engine.snapshot_utils import is_terminal_commit_only_state, load_main_chat_resume_state
 
     graph_revision = ""
     runtime_record = None
@@ -51,14 +51,27 @@ def snapshot_resume_state(h, chat_id: str = ""):
             )
         except Exception:
             thread_ids = ()
+    from model_runtime.context import SessionModelRouteUnavailable, session_model_route
+
+    route_error = ""
+    try:
+        route = session_model_route(sessions, scoped_chat_id, getattr(h, "router", None))
+        current_model = route.get("model") or getattr(h, "active_model_name", lambda: "")()
+    except SessionModelRouteUnavailable as exc:
+        # A completed answer can still be committed. A new inference must
+        # report the route failure through the normal turn finalizer.
+        route_error = exc.user_message
+        current_model = ""
     state, error = load_main_chat_resume_state(
-        current_model=h.active_model_name(),
+        current_model=current_model,
         last_run_receipt=sessions.get_last_run_receipt(scoped_chat_id),
         current_graph_revision=graph_revision,
         current_session_capabilities=runtime_record,
         current_chat_id=scoped_chat_id,
         thread_ids=thread_ids,
     )
+    if route_error and not is_terminal_commit_only_state(state):
+        return None, route_error
     if state and scoped_chat_id:
         try:
             covered = sessions.get_stopped_context_coverage(

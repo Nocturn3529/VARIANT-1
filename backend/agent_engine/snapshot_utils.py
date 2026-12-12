@@ -169,14 +169,17 @@ def validate_run_state_for_resume(
     task = dict(state.get("task") or {})
     if not is_incomplete_run_state(state):
         return None, "checkpoint is not in progress"
-    updated = float(state.get("updated_at") or state.get("created_at") or time.time())
-    age = max(0.0, time.time() - updated)
-    if age > max_age_s:
-        return None, f"older than {max_age_s / 3600:.0f}h ({age / 3600:.1f}h)"
-    saved_model = str(task.get("model_name") or "").strip()
-    cur_model = str(current_model or "").strip()
-    if saved_model and cur_model and saved_model != cur_model:
-        return None, f"model changed ({saved_model!r} -> {cur_model!r})"
+    # Saving an existing answer does not start a new inference. Keep the
+    # source, revision, and capability checks common to both recovery paths.
+    if not is_terminal_commit_only_state(state):
+        updated = float(state.get("updated_at") or state.get("created_at") or time.time())
+        age = max(0.0, time.time() - updated)
+        if age > max_age_s:
+            return None, f"older than {max_age_s / 3600:.0f}h ({age / 3600:.1f}h)"
+        saved_model = str(task.get("model_name") or "").strip()
+        cur_model = str(current_model or "").strip()
+        if saved_model and cur_model and saved_model != cur_model:
+            return None, f"model changed ({saved_model!r} -> {cur_model!r})"
     saved_capabilities = session_capabilities_from_run_state(state)
     state["session_capabilities"] = saved_capabilities
     if current_session_capabilities is not None:
