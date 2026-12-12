@@ -76,6 +76,15 @@ guides the user through any missing grants. The backend keeps the guide open
 while macOS is waiting and confirms both grants with a read-only
 `check_permissions` call. Users can retry from Settings → Desktop control.
 
+Guided setup sends `mode:set` with `scope: "default"`, a `request_id`, and
+the selected cloud provider and model. The backend validates the configured
+provider and the new-chat support rules, then saves mode, provider and model
+in one write. The matching `mode:ack` reports `applied` with the saved route
+or `rejected` with a code and message. After a disconnect, `config:get`
+returns the current `mode`, `provider` and `cloud_model`. Applying a choice to
+the open chat is a separate `scope: "session"` request with its own
+`session:settings:ack`. Local model loading still goes through the local picker.
+
 Provider configuration and live connection evidence are separate. Settings checks
 refresh native OAuth when needed and verify model listings; recent checks expire
 after five minutes. Ollama's local helper and cloud tags do not prove cloud account

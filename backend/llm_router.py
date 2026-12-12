@@ -661,10 +661,11 @@ class LLMRouter:
 
         return projection_budget_tokens(self, route or self.bound_model_route())
 
-    def save_config(self, *, strict: bool = False, staged: dict | None = None) -> bool:
+    def save_config(self, *, strict: bool = False, staged: dict | None = None,
+                    explicit: dict | None = None) -> bool:
         return _cfg_save_config(
             self.config_path, self.cfg if staged is None else staged,
-            strict=strict, baseline=self._config_baseline,
+            strict=strict, baseline=self._config_baseline, explicit=explicit,
         )
 
     @property
@@ -692,6 +693,23 @@ class LLMRouter:
         self.engine = engine
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(self.cfg)
         self.save_config()
+
+    def commit_default_model_route(self, mode: str, *, provider: str = "", model: str = "") -> None:
+        """Publish a validated new-chat selection only after one durable write."""
+        with self.credential_pools.staged_configuration() as staged:
+            if not _cfg_apply_mode(staged.cfg, mode):
+                raise ValueError("Invalid model mode")
+            explicit = {"mode": mode}
+            cloud = staged.cfg.setdefault("cloud", {})
+            if provider:
+                selected = {"provider": provider}
+                if model:
+                    selected[f"{provider}_model"] = model
+                cloud.update(selected)
+                explicit["cloud"] = selected
+            if not self.save_config(strict=True, staged=staged.cfg, explicit=explicit):
+                raise RuntimeError("The default model was not saved.")
+        self.mode = mode
 
     def set_mode(self, mode: str):
         if not _cfg_apply_mode(self.cfg, mode):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import ntpath
 import os
 import uuid
@@ -310,6 +311,101 @@ async def _switch_local_model(srv, path: str, mmproj: str, generation: int) -> N
                 })
 
 
+class _DefaultModeError(ValueError):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def _default_model_selection(router, msg: dict) -> dict:
+    """Validate a new-chat choice without consulting or editing the viewed chat."""
+    from model_runtime.context import (
+        model_route_configured,
+        model_route_support_coordinates,
+        normalize_model_route,
+    )
+    from model_runtime.ollama_cloud import is_cloud_model_id
+    from session_catalog.profiles import ACTION_SURFACE
+    from session_catalog.support import UnsupportedModelRoute
+
+    scope = str(msg.get("scope") or "").strip().lower()
+    if scope not in {"", "default", "global"}:
+        raise _DefaultModeError("invalid_scope", "Choose a chat or the default model for new chats.")
+    mode = str(msg.get("mode") or "").strip().lower()
+    if mode not in {"local", "cloud"}:
+        raise _DefaultModeError("invalid_mode", "mode must be 'local' or 'cloud'")
+    provider = msg.get("provider", "")
+    if not isinstance(provider, str):
+        raise _DefaultModeError("invalid_provider", "Choose a valid provider.")
+    provider = provider.strip()
+    if mode == "local":
+        if provider not in {"", "local"} or msg.get("model"):
+            raise _DefaultModeError("invalid_local_selection", "Use the local model picker to load a model.")
+        return normalize_model_route(router, mode="local")
+
+    model = msg.get("model", "")
+    if "model" in msg:
+        if not provider:
+            raise _DefaultModeError("invalid_provider", "Choose a provider for this model.")
+        if not isinstance(model, str) or not model.strip() or not model.isprintable() or len(model) > 300:
+            raise _DefaultModeError("invalid_model", "Choose a valid cloud model.")
+    provider = router._kn(provider or router.cloud_provider)
+    if not router.provider_registry.get(provider) or provider in RETIRED_GOOGLE_OAUTH_PROVIDERS:
+        raise _DefaultModeError("unknown_provider", "This provider is unavailable. Choose another provider.")
+    target = normalize_model_route(router, mode=mode, provider=provider, model=model)
+    model = target["model"]
+    # Legacy mode/provider-only commands can configure a route before sign-in.
+    # A picker confirmation must instead refer to a usable, supported route.
+    if "model" in msg or scope == "default":
+        if not model or (provider == "ollama" and not is_cloud_model_id(model)):
+            raise _DefaultModeError("invalid_model", "Choose a valid cloud model.")
+        if provider == "hermes" and router.nous_model_available(model) is False:
+            raise _DefaultModeError("model_unavailable", "This model is unavailable in the signed-in Nous catalog.")
+        if not model_route_configured(router, target):
+            raise _DefaultModeError("provider_not_configured", "Connect this provider before choosing its model.")
+        try:
+            router._support_matrix.validate(
+                profile=ACTION_SURFACE, **model_route_support_coordinates(router, target),
+            )
+        except UnsupportedModelRoute as exc:
+            raise _DefaultModeError("unsupported_model_route", str(exc)) from exc
+    return {"mode": mode, "provider": provider, "model": model}
+
+
+async def _set_default_mode(srv, websocket, msg: dict) -> None:
+    request_id = str(msg.get("request_id") or "").strip()
+    try:
+        route = _default_model_selection(srv.router, msg)
+        cloud = route["mode"] == "cloud"
+        srv.router.commit_default_model_route(
+            route["mode"], provider=route["provider"] if cloud else "",
+            model=route["model"] if cloud and "model" in msg else "",
+        )
+    except Exception as exc:
+        code, error = "default_model_save_failed", "Could not save the default model. Try again."
+        if isinstance(exc, _DefaultModeError):
+            code, error = exc.code, str(exc)
+        else:
+            logging.getLogger(__name__).warning("Default model update failed (%s)", type(exc).__name__)
+        reply = {"type": "error", "code": code, "error": error}
+        if request_id:
+            reply.update(type="mode:ack", request_id=request_id, status="rejected")
+        await websocket.send_json(reply)
+        return
+
+    # A disconnect or status refresh failure cannot undo the committed choice.
+    background_tasks.spawn(
+        _reconcile_local_engine_policy(srv, "route change"),
+        name="local-engine-route-change",
+    )
+    if request_id:
+        await websocket.send_json({
+            "type": "mode:ack", "request_id": request_id, "status": "applied", "route": route,
+        })
+    await srv.hub.broadcast(srv.engine_status_message())
+    await websocket.send_json(srv.require_runtime().models.config_status())
+
+
 def register(on):
 
     @on("config:get")
@@ -365,14 +461,14 @@ def register(on):
     @on("mode:set")
     @session_settings_command("mode:set")
     async def _mode_set(srv, websocket, session, msg):
-        mode = str(msg.get("mode") or "").strip().lower()
-        if mode not in {"local", "cloud"}:
-            await websocket.send_json({
-                "type": "error",
-                "error": "mode must be 'local' or 'cloud'",
-            })
-            return
         if str(msg.get("scope") or "").strip().lower() == "session":
+            mode = str(msg.get("mode") or "").strip().lower()
+            if mode not in {"local", "cloud"}:
+                await websocket.send_json({
+                    "type": "error",
+                    "error": "mode must be 'local' or 'cloud'",
+                })
+                return
             from model_runtime.context import (
                 normalize_model_route,
                 projection_budget_tokens,
@@ -503,15 +599,7 @@ def register(on):
             context["model_configured"] = model_route_configured(srv.router, target)
             await websocket.send_json(context)
             return
-        srv.router.set_mode(mode)
-        if msg.get("provider"):
-            srv.router.set_cloud_provider(msg.get("provider"))
-        await srv.hub.broadcast(srv.engine_status_message())
-        await websocket.send_json(srv.require_runtime().models.config_status())
-        background_tasks.spawn(
-            _reconcile_local_engine_policy(srv, "route change"),
-            name="local-engine-route-change",
-        )
+        await _set_default_mode(srv, websocket, msg)
 
 
     @on("local:prewarm:set")
