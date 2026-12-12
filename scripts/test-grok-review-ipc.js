@@ -19,7 +19,7 @@ assert.ok(bounded.truncated && bounded.diff.length<=256*1024);
 assert.equal(bounded.originalBytesExact,true);
 assert.equal(projectGitDiff('Partial output',true).originalBytesExact,false);
 const handlers = new Map();
-const opens = [], reveals = [];
+const opens = [], reveals = [], trashed = [];
 const deck = {}, monitor = {}, overlay = {};
 let picks = 0;
 let saves=0,saveChoice={canceled:true},saveOptions;
@@ -44,7 +44,7 @@ vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     ipcMain: {handle: (name, fn) => handlers.set(name, fn), on: () => {}},
     BrowserWindow: {fromWebContents: sender => sender},
     dialog: {showOpenDialog: async () => {picks++; return {canceled: true};},showSaveDialog:async(_owner,options)=>{saves++;saveOptions=options;return saveChoice;}},
-    shell: {openPath: async value => {opens.push(value); return '';}, showItemInFolder: value => reveals.push(value)},
+    shell: {trashItem:async value=>trashed.push(value),openPath: async value => {opens.push(value); return '';}, showItemInFolder: value => reveals.push(value)},
   } : id === 'child_process' ? {execFile: fixtureExecFile} : localRequire(id),
   __dirname: root, process, Buffer, console, setTimeout, clearTimeout,
 }, {filename: file});
@@ -76,11 +76,29 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
     const git = (...args) => execFileSync('git', ['-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'), ...args], {
       cwd: repo, windowsHide: true, encoding: 'utf8', env: {...process.env, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:process.platform === 'win32' ? 'NUL' : '/dev/null'},
     });
-    const mutate = async (action, file) => {
-      const result = await handlers.get('workbench:git:run')({sender:deck}, action, repo, {file});
+    const reviewFile = (file, scope = 'unstaged') =>
+      handlers.get('workbench:git:review-diff')({sender:deck}, repo, file, {scope});
+    const revision = async file => {
+      const result = await reviewFile(file);
+      assert.equal(result.ok, true, result.error);
+      assert.match(result.discardRevision, /^[0-9a-f]{64}$/);
+      return result.discardRevision;
+    };
+    const run = (action, file, discardRevision) =>
+      handlers.get('workbench:git:run')({sender:deck}, action, repo, {file, discardRevision});
+    const refuse = async (file, discardRevision) => {
+      const result = await run('revert', file, discardRevision);
+      assert.equal(result.ok, false);
+      assert.equal(result.conflict, true, result.error);
+      assert.equal(trashed.length, 0);
+    };
+    const mutate = async (action, file, discardRevision) => {
+      const result = await run(action, file, discardRevision);
       assert.equal(result.ok, true, result.error);
     };
-    git('init', '-q');
+    git('init', '-q', '-b', 'release/1.2.3');
+    const statusForRepo = () => handlers.get('workbench:git:status')({sender:deck}, repo);
+    assert.equal((await statusForRepo()).branch, 'release/1.2.3', 'unborn branch');
     git('config', 'core.autocrlf', 'false');
     if (process.platform !== 'win32') {
       const plain = path.join(scratch, 'project');
@@ -134,6 +152,7 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
     try {
       const status = await handlers.get('workbench:git:status')({sender:deck}, repo);
       assert.equal(status.ok, true, status.error);
+      assert.equal(status.branch, 'release/1.2.3');
       const file = status.files.find(row => row.path === oldPath);
       assert.deepEqual([file.status, file.added, file.removed], [' M', 1, 1]);
       const diff = await handlers.get('workbench:git:review-diff')({sender:deck}, repo, oldPath, {scope:'unstaged'});
@@ -149,10 +168,73 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
       readInvocations = null;
       git('config', '--unset', 'core.fsmonitor');
     }
+    const tracked = path.join(repo, oldPath);
+    const reviewed = await revision(oldPath);
+    const previous = fs.statSync(tracked);
+    fs.writeFileSync(tracked, 'newer change\n');
+    fs.utimesSync(tracked, previous.atime, previous.mtime);
+    await refuse(oldPath, reviewed);
+    assert.equal(fs.readFileSync(tracked, 'utf8'), 'newer change\n', 'a same-length edit made during confirmation survives');
+    await refuse(oldPath);
+    const changedIndex = await revision(oldPath);
+    const indexSource = path.join(scratch, 'index-version');
+    const stageWithoutWriting = text => {
+      fs.writeFileSync(indexSource, text);
+      const oid = git('hash-object', '-w', indexSource).trim();
+      git('update-index', '--cacheinfo', '100644', oid, oldPath);
+    };
+    stageWithoutWriting('index only\n');
+    await refuse(oldPath, changedIndex);
+    assert.equal(fs.readFileSync(tracked, 'utf8'), 'newer change\n', 'a different index entry is never restored');
+    assert.equal((await reviewFile(oldPath, 'staged')).discardRevision, undefined);
+    assert.equal((await reviewFile(oldPath, 'uncommitted')).discardRevision, undefined, 'combined diff can hide part of the unstaged edit');
+    const sameStatus = await revision(oldPath);
+    stageWithoutWriting('another staged version\n');
+    await refuse(oldPath, sameStatus);
+    assert.equal(fs.readFileSync(tracked, 'utf8'), 'newer change\n', 'the index blob matters even with unchanged MM status');
+    const beforeRemoval = await revision(oldPath);
+    git('rm', '--cached', '--force', '--', oldPath);
+    await refuse(oldPath, beforeRemoval);
+    assert.equal(fs.readFileSync(tracked, 'utf8'), 'newer change\n', 'a formerly tracked file must not go to trash');
+    git('restore', '--staged', '--', oldPath);
+    const fresh = 'new.txt';
+    fs.writeFileSync(path.join(repo, fresh), 'newer change\n');
+    const secondRepo = fs.mkdtempSync(path.join(scratch, 'other-git-'));
+    execFileSync('git', ['init', '-q', secondRepo]);
+    fs.writeFileSync(path.join(secondRepo, fresh), 'newer change\n');
+    const beforeStage = await revision(fresh);
+    const foreign = await handlers.get('workbench:git:run')({sender:deck}, 'revert', secondRepo, {file:fresh, discardRevision:beforeStage});
+    assert.equal(foreign.conflict, true, 'a discard receipt cannot be used in a different repository');
+    assert.equal(trashed.length, 0);
+    await refuse(oldPath, beforeStage);
+    git('add', '--', fresh);
+    await refuse(fresh, beforeStage);
+    await mutate('unstage', fresh);
+    if (process.platform !== 'win32') {
+      const beforeLink = await revision(fresh);
+      fs.unlinkSync(path.join(repo, fresh));
+      fs.symlinkSync(tracked, path.join(repo, fresh));
+      await refuse(fresh, beforeLink);
+      fs.unlinkSync(path.join(repo, fresh));
+      fs.writeFileSync(path.join(repo, fresh), 'newer change\n');
+      const subdir = path.join(repo, 'subdir');
+      fs.mkdirSync(subdir);
+      fs.writeFileSync(path.join(subdir, fresh), 'reviewed');
+      const beforeEscape = await revision('subdir/' + fresh);
+      fs.unlinkSync(path.join(subdir, fresh));
+      fs.rmdirSync(subdir);
+      fs.symlinkSync(scratch, subdir);
+      fs.writeFileSync(path.join(scratch, fresh), 'keep outside');
+      await refuse('subdir/' + fresh, beforeEscape);
+      fs.unlinkSync(subdir);
+    }
+    await mutate('revert', fresh, await revision(fresh));
+    assert.deepEqual(trashed, [path.join(fs.realpathSync(repo), fresh)]);
+    fs.unlinkSync(path.join(repo, fresh));
     fs.writeFileSync(path.join(repo, oldPath), 'staged version\n');
     git('add', '--', oldPath);
     fs.unlinkSync(path.join(repo, oldPath));
-    await mutate('revert', oldPath);
+    await mutate('revert', oldPath, await revision(oldPath));
     assert.equal(fs.readFileSync(path.join(repo, oldPath), 'utf8'), 'staged version\n', 'discard restores a tracked deletion from the index');
     assert.equal(git('show', ':' + oldPath), 'staged version\n');
     assert.equal(git('diff','--cached','--name-only').trim(), oldPath);

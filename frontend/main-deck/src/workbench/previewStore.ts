@@ -123,9 +123,9 @@ function fileTabId(target: PreviewTarget): string {
   return `${target.kind}:${target.path || target.source || target.url}`;
 }
 
-function selectedBrowserId(tabs: readonly PreviewTab[]): string {
+function selectedBrowserId(tabs: readonly PreviewTab[]): string | undefined {
   const selected = tabs.find(tab => tab.id === store.getState().selectedId && tab.target.kind === "url");
-  return selected?.id || [...tabs].reverse().find(tab => tab.target.kind === "url")?.id || uniqueId("url");
+  return selected?.id || [...tabs].reverse().find(tab => tab.target.kind === "url")?.id;
 }
 
 export function usePreviewState(): PreviewState {
@@ -149,7 +149,7 @@ export function openPreview(target: PreviewTarget, options: {newBrowser?: boolea
   const preferredId = `${ownerChatId}:${fileTabId(target)}`;
   const occupied = [...state.tabs, ...closedTabs].some(tab => tab.id === preferredId && fileTabId(tab.target) !== fileTabId(target));
   const id = target.kind === "url"
-    ? (options.newBrowser ? uniqueId("url") : selectedBrowserId(owned))
+    ? (options.newBrowser ? uniqueId("url") : selectedBrowserId(owned) || uniqueId("url"))
     : existingFile?.id ?? (occupied ? uniqueId(target.kind) : preferredId);
   const existing = state.tabs.findIndex(tab => tab.id === id);
   const navigation = target.kind === "url" ? {revision: (state.tabs[existing]?.navigation?.revision || 0) + 1, url: target.url} : undefined;
@@ -188,6 +188,13 @@ export function allowedBrowserUrl(value: unknown): string {
 export function openBrowser(url = "about:blank", options: {newTab?: boolean; ownerChatId?: string; background?: boolean; agentRun?: string} = {}): string {
   const safe = allowedBrowserUrl(url);
   return openPreview({kind: "url", source: safe, url: safe, label: "Browser"}, {newBrowser: options.newTab, ownerChatId: options.ownerChatId, background: options.background, agentRun: options.agentRun});
+}
+
+export function selectOrOpenBrowser(chatId: string): string {
+  const id = selectedBrowserId(store.getState().tabs.filter(tab => (tab.ownerChatId || "") === chatId));
+  if (!id) return openBrowser("about:blank", {newTab:true, ownerChatId:chatId});
+  selectPreview(id);
+  return id;
 }
 
 export function requestBrowserNavigation(id: string, url: string): void {
@@ -290,7 +297,8 @@ export function openOutputPreview(target: Omit<PreviewTarget, "kind">, ownerChat
 }
 
 export function selectPreview(id: string): void {
-  if (store.getState().tabs.some(tab => tab.id === id)) patch({selectedId: id});
+  const state=store.getState();
+  if (state.selectedId !== id && state.tabs.some(tab => tab.id === id)) patch({selectedId: id});
 }
 
 const closedTabs: PreviewTab[] = [];
@@ -365,16 +373,20 @@ export function reopenPreview(id?: string): string | null {
   return tab.id;
 }
 
-export function closeOtherPreviews(id: string): boolean {
-  const state = store.getState();
-  if (!state.tabs.some(tab => tab.id === id)) return false;
-  return closeTabs(state.tabs.filter(tab => tab.id !== id && tab.ownerChatId === state.tabs.find(t=>t.id===id)?.ownerChatId).map(tab => tab.id));
+export function previewCloseCandidates(id: string, visibleIds: readonly string[]) {
+  const {tabs} = store.getState();
+  const tab = tabs.find(item => item.id === id);
+  if (!tab || !visibleIds.includes(id)) return {others:[], right:[]};
+  const owned = new Set(tabs.filter(item => item.ownerChatId === tab.ownerChatId).map(item => item.id));
+  const group = visibleIds.filter(item => owned.has(item));
+  return {others:group.filter(item => item !== id), right:group.slice(group.indexOf(id) + 1)};
 }
 
-export function closePreviewsToRight(id: string): boolean {
-  const state = store.getState();
-  const index = state.tabs.findIndex(tab => tab.id === id);
-  return index >= 0 && closeTabs(state.tabs.slice(index + 1).filter(tab=>tab.ownerChatId===state.tabs[index].ownerChatId).map(tab => tab.id));
+export function closeSiblingPreviews(id: string, candidates: readonly string[]): boolean {
+  const selecting = candidates.includes(store.getState().selectedId);
+  if (!closeTabs(candidates)) return false;
+  if (selecting) selectPreview(id);
+  return true;
 }
 
 export function setPreviewDirty(id: string, dirty: boolean): void {

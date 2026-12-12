@@ -14,8 +14,10 @@ import {sendUserMessage,setChatDraft} from "../frontend/main-deck/src/chat/compo
 import {setChatConnection} from "../frontend/main-deck/src/chat/connection";
 import {setGoalComposing} from "../frontend/main-deck/src/chat/goals";
 import {resetTraceAnnotations} from "../frontend/main-deck/src/chat/annotations";
+import {runChatRecovery} from "./test-chat-recovery-entry";
 
 export async function run() {
+  await runChatRecovery();
   const sent:Record<string,unknown>[]=[];
   const context={send:(row:Record<string,unknown>)=>{sent.push(row);return true;},notify(){},isOpen:()=>true};
   const reset=()=>{executionConnection(false);__resetChatStoreForTests();__resetTurnStoreForTests();__resetSessionStoreForTests();sent.length=0;

@@ -70,6 +70,23 @@ export type ChatSessionMessage = Readonly<{
   navigation?: ChatNavigationOutcome;
 }>;
 
+type GoalPauseOutcome = Readonly<{status: "paused" | "inactive" | "failed"; error?: string}>;
+
+function parseGoalPause(value: unknown): GoalPauseOutcome | undefined {
+  if (!value || typeof value !== "object") return;
+  const {status, error} = value as Record<string, unknown>;
+  if (status === "paused" || status === "inactive" || status === "failed") {
+    return {status, ...(typeof error === "string" ? {error} : {})};
+  }
+}
+
+export type ChatRuntimeActionDoneMessage = Readonly<{
+  type: "chat:runtime:action:done";
+  id: string;
+  action: string;
+  goal_pause?: GoalPauseOutcome;
+}>;
+
 export type ChatRuntimeMessage = Readonly<{
   type: "chat:runtime";
   id: string;
@@ -237,6 +254,7 @@ export type RunSettledMessage = Readonly<{
 
 export type StreamCancellingMessage = Readonly<{
   type: "cancelling";
+  goal_pause?: GoalPauseOutcome;
   accepted?: boolean;
   error?: string;
 } & StreamRouting>;
@@ -288,6 +306,7 @@ export type ChatWsMessage =
   | ChatEngineMessage
   | ChatSessionMessage
   | ChatRuntimeMessage
+  | ChatRuntimeActionDoneMessage
   | Readonly<RawWsEnvelope & {type: "chat:execution"}>
   | ChatPauseStateMessage
   | ChatSessionErrorMessage
@@ -406,6 +425,11 @@ export function parseChatWsMessage(
     }
     case "chat:execution":
       return {...row, type: "chat:execution"};
+    case "chat:runtime:action:done": {
+      const outcome = row.outcome as Record<string, unknown> | undefined;
+      return {type: "chat:runtime:action:done", id: str(row.id), action: str(row.action),
+        goal_pause: parseGoalPause(outcome?.goal_pause)};
+    }
     case "chat:runtime":
       return {
         type: "chat:runtime",
@@ -581,7 +605,7 @@ export function parseChatWsMessage(
         ...r,
       };
     case "cancelling":
-      return {type: "cancelling", ...r, ...(typeof row.accepted === "boolean" ? {accepted:row.accepted} : {}), ...(typeof row.error === "string" ? {error:row.error} : {})};
+      return {type: "cancelling", ...r, goal_pause:parseGoalPause(row.goal_pause), ...(typeof row.accepted === "boolean" ? {accepted:row.accepted} : {}), ...(typeof row.error === "string" ? {error:row.error} : {})};
     case "error":
       return {
         type: "error",

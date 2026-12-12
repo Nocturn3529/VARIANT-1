@@ -11,9 +11,9 @@ export type PeerRequest =
   | {operation:"grok:connect";binding_id:string}
   | {operation:"grok:permission";binding_id:string;permission_id:string;option_id:string}
   | {operation:"grok:delivery";peer_id:string;delivery_mode:"inbox"|"agent_context_prompt";expected_delivery_mode:"inbox"|"agent_context_prompt"}
-  | {operation:"list";kind?:string;status?:string;limit?:number}
+  | {operation:"list";query?:string;offset?:number;kind?:string;status?:string;limit?:number}
   | {operation:"get";peer_id:string}
-  | {operation:"inbox";after?:number;limit?:number;direction?:"incoming"|"outgoing"|"all"}
+  | {operation:"inbox";newest?:boolean;before?:number;after?:number;limit?:number;direction?:"incoming"|"outgoing"|"all"}
   | {operation:"send";peer_id:string;text:string;delivery?:"follow_up"|"steer";in_reply_to?:string;message_kind?:PeerMessageKind}
   | {operation:"reply";message_id:string;text:string;message_kind?:PeerMessageKind}
   | ({operation:"inspect"} & (
@@ -31,7 +31,7 @@ export type PeerRequestState = Readonly<{
   result?:Record<string,unknown>;
   error?:{code:string;message:string;commitState?:"not_committed"|"unknown"};
 }>;
-type PeerScope={peerId:string;peerIds:string[];messageIds:string[];cursor:number;hasMore:boolean;revision:number;changed:number;invalidations:Record<string,number>;grokChanged:number;grokVersions:Record<string,number>};
+type PeerScope={query?:string;nextOffset?:number;nextBefore?:number;peerId:string;peerIds:string[];messageIds:string[];cursor:number;hasMore:boolean;revision:number;changed:number;invalidations:Record<string,number>;grokChanged:number;grokVersions:Record<string,number>};
 type Draft={text:string;revision:number;messageKind?:PeerMessageKind};
 const emptyScope=():PeerScope=>({peerId:"",peerIds:[],messageIds:[],cursor:0,hasMore:false,revision:0,changed:0,invalidations:{},grokChanged:0,grokVersions:{}});
 const initialState=()=>({connected:false,requests:{} as Record<string,PeerRequestState>,peers:{} as Record<string,PeerEndpoint>,messages:{} as Record<string,PeerMessage>,scopes:{} as Record<string,PeerScope>,drafts:{} as Record<string,Draft>,
@@ -50,6 +50,9 @@ const confirmationMessage=(operation:PeerRequest["operation"])=>messageMutation(
 
 export function peerRequestKey(chatId:string,request:PeerRequest):string {
   const {operation,...fields}=request;
+  // Keep just the current directory and newest-first inbox request. Rapid
+  // search edits supersede the old request ID, so late results are ignored.
+  if(operation==="list" || (request.operation==="inbox" && request.newest))return JSON.stringify([chatId,operation]);
   const target=request.operation==="grok:setup" ? "setup" : request.operation==="grok:permission" ? [request.binding_id,request.permission_id] : request.operation==="grok:launch" ? "launch" : "binding_id" in request ? request.binding_id : "peer_id" in request ? request.peer_id : request.operation==="inspect" && request.lookup_request_id
     ? {lookup_request_id:request.lookup_request_id} : "message_id" in request ? request.message_id : fields;
   return JSON.stringify([chatId,operation,target]);
@@ -78,7 +81,8 @@ export function setPeerConnection(status:string):void {
 export function requestPeer(chatId:string,request:PeerRequest):string|null {
   if(!chatId || !store.getState().connected)return null;
   const key=peerRequestKey(chatId,request),prior=store.getState().requests[key];
-  if(prior?.phase==="pending" || prior?.phase==="unconfirmed")return null;
+  const newSearch=request.operation==="list" && prior?.request.operation==="list" && request.query!==prior.request.query;
+  if((prior?.phase==="pending" && !newSearch) || prior?.phase==="unconfirmed")return null;
   if(("text" in request && !request.text.trim()) || ("peer_id" in request && !request.peer_id) || ("binding_id" in request && !request.binding_id)
     || (request.operation==="grok:permission" && (!request.permission_id || !request.option_id))
     || (request.operation==="inspect" ? !request.message_id && !request.lookup_request_id : "message_id" in request && !request.message_id))return null;
@@ -240,15 +244,30 @@ function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
   }
   const state=store.getState(),scope={...(state.scopes[entry.chatId] || emptyScope())};
   const peers={...state.peers},messages={...state.messages};
-  if(entry.operation==="list" && Array.isArray(result.items)) {
-    scope.peerIds=[];
-    for(const value of result.items){const peer=parsePeer(value);if(!peer)continue;scope.peerIds.push(peer.peer_id);if(!peers[peer.peer_id] || peer.revision>=peers[peer.peer_id].revision)peers[peer.peer_id]=peer;}
+  if(entry.request.operation==="list" && Array.isArray(result.items)) {
+    const {query="",offset=0}=entry.request;
+    const ids=new Set(offset && scope.query===query ? scope.peerIds : []);
+    for(const value of result.items) {
+      const peer=parsePeer(value);if(!peer)continue;
+      ids.add(peer.peer_id);
+      if(!peers[peer.peer_id] || peer.revision>=peers[peer.peer_id].revision)peers[peer.peer_id]=peer;
+    }
+    scope.peerIds=[...ids];
+    scope.query=query;
+    const next=Number(result.next_offset);
+    scope.nextOffset=result.has_more && Number.isSafeInteger(next) && next>offset ? next : undefined;
   }
   if(entry.operation==="get") {const peer=parsePeer(result);if(peer && (!peers[peer.peer_id] || peer.revision>=peers[peer.peer_id].revision))peers[peer.peer_id]=peer;}
   const inbox=entry.operation==="inbox" && typeof result.peer_id==="string" && Array.isArray(result.messages);
   if(inbox) {
     scope.peerId=String(result.peer_id);
-    if(Number(result.cursor)>=scope.cursor && entry.request.operation==="inbox")scope.hasMore=(result.messages as unknown[]).length>=(entry.request.limit || 50);
+    if(entry.request.operation==="inbox" && entry.request.newest) {
+      const next=Number(result.next_before);
+      const hasPage=result.has_more && Number.isSafeInteger(next) && next>0 && (!entry.request.before || next<entry.request.before);
+      const overlaps=!entry.request.before && (result.messages as unknown[]).some(row=>scope.messageIds.includes(String(record(row).message_id)));
+      // On a refresh preserve the oldest page already loaded when the ranges join.
+      if(!overlaps || !hasPage || !scope.nextBefore || next<scope.nextBefore)scope.nextBefore=hasPage ? next : undefined;
+    } else if(Number(result.cursor)>=scope.cursor && entry.request.operation==="inbox")scope.hasMore=(result.messages as unknown[]).length>=(entry.request.limit || 50);
     scope.cursor=Math.max(scope.cursor,Number(result.cursor)||0);scope.revision=Math.max(scope.revision,Number(result.revision)||0);
   }
   const received=(inbox ? result.messages as unknown[] : ["send","reply","inspect"].includes(entry.operation) ? [result] : []).flatMap(value=>{
@@ -286,6 +305,31 @@ function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
       clearTimer(key);update(key,{phase:"accepted",result:{viewer_chat_id:entry.chatId,adapter:result.adapter,installed:true,profile_id:result.profile_id},error:undefined});
     }
   }
+}
+
+export function forgetPeerChat(chatId:string):void {
+  const state=store.getState();
+  const requests={...state.requests};
+  for(const [key,entry] of Object.entries(requests))if(entry.chatId===chatId) {
+    clearTimer(key);
+    delete requests[key];
+  }
+  const prefix="["+JSON.stringify(chatId)+",";
+  const drafts={...state.drafts};
+  for(const key of Object.keys(drafts))if(key.startsWith(prefix))delete drafts[key];
+  for(const [id,submission] of draftSubmissions)if(submission.key.startsWith(prefix))draftSubmissions.delete(id);
+  const scopes={...state.scopes},grokSessions={...state.grokSessions},grokLaunchDrafts={...state.grokLaunchDrafts};
+  delete scopes[chatId];delete grokSessions[chatId];delete grokLaunchDrafts[chatId];
+  const retained=new Set(Object.values(scopes).flatMap(scope=>scope.messageIds));
+  const messages={...state.messages};
+  for(const id of state.scopes[chatId]?.messageIds || [])if(!retained.has(id))delete messages[id];
+  const peers={...state.peers};
+  const removed=new Set(Object.keys(peers).filter(id=>peers[id].chat_id===chatId));
+  for(const id of removed)delete peers[id];
+  for(const [id,scope] of Object.entries(scopes))if(scope.peerIds.some(peer=>removed.has(peer))) {
+    scopes[id]={...scope,peerIds:scope.peerIds.filter(peer=>!removed.has(peer))};
+  }
+  store.setState({requests,drafts,scopes,messages,peers,grokSessions,grokLaunchDrafts});
 }
 
 export function disposePeers():void {

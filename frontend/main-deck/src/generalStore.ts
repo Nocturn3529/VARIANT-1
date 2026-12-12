@@ -42,6 +42,7 @@ const store = createModuleStore<GeneralState>({
     ttsConfigKey: "",
     voicesError: "",
     speechReceipt: null,
+    speechPending: {},
   },
 });
 
@@ -54,6 +55,12 @@ export function setGeneralContext(next: RuntimeContext) {
 export function setGeneralConnection(status: string) {
   const open = status === "connected";
   if (store.getState().connected === open) return;
+  if(!open) {
+    for(const timer of speechTimers.values())clearTimeout(timer);
+    if(speechTimers.size)notifyGeneral("Speech changes are unconfirmed. Reconnect to check the saved settings.");
+    speechTimers.clear();
+    store.setState({speechPending:{}});
+  }
   store.setConnected(open);
 }
 
@@ -63,6 +70,34 @@ export function sendGeneral(payload: WsCommand) {
 
 export function notifyGeneral(message: string) {
   store.getContext()?.notify(message);
+}
+
+const speechTimers=new Map<string,ReturnType<typeof setTimeout>>();
+
+function settleSpeech(requestId:string,error?:string) {
+  const speechPending={...store.getState().speechPending};
+  const key=Object.keys(speechPending).find(key=>speechPending[key]===requestId);
+  if(!key)return;
+  clearTimeout(speechTimers.get(requestId));
+  speechTimers.delete(requestId);
+  delete speechPending[key];
+  store.setState({speechPending});
+  if(error)notifyGeneral(error);
+}
+
+// Wait for the authoritative engine snapshot before changing saved controls.
+export function setSpeechOption(key:"tts_provider"|"stt_provider"|"auto_tts"|"voice"|"speed",value:string|boolean|number) {
+  const {connected,speechPending}=store.getState();
+  if(speechPending[key])return;
+  const requestId=crypto.randomUUID();
+  store.setState({speechPending:{...speechPending,[key]:requestId}});
+  speechTimers.set(requestId,setTimeout(()=>{
+    settleSpeech(requestId,"Speech change unconfirmed. Check the refreshed settings.");
+    sendGeneral({type:"config:get"});
+  },15_000));
+  if(!connected || !sendGeneral({type:"tts:set",key,value,request_id:requestId})) {
+    settleSpeech(requestId,"Could not save speech settings. Reconnect and try again.");
+  }
 }
 
 function applyConfig(
@@ -218,6 +253,7 @@ export function ingestGeneral(message: Record<string, unknown>) {
     return;
   }
   if (type === "speech:accepted" || type === "speech:rejected") {
+    settleSpeech(String(message.request_id || ""),type==="speech:rejected" ? String(message.error || "Could not save speech settings.") : "");
     store.setState({speechReceipt: {
       requestId: String(message.request_id || ""),
       accepted: type === "speech:accepted",
@@ -286,13 +322,13 @@ export function scanUserModels() {
 export async function openUserModelFolder() {
   try {
     const result = await store.getContext()?.api?.openAppPath?.("modelsUser");
-    if (result && result.ok === false) {
-      notifyGeneral(result.reason || "Could not open models\\user");
+    if (!result?.ok) {
+      notifyGeneral(result?.reason || "Could not open the models folder.");
       return false;
     }
     return true;
   } catch {
-    notifyGeneral("Could not open models\\user");
+    notifyGeneral("Could not open the models folder.");
     return false;
   }
 }

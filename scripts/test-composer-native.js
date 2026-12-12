@@ -123,6 +123,28 @@ async function native(){
     await click('[aria-label="Stop response"]');await click('[aria-label="Stop response"]');
     await check(`window.composerFixture.commands.filter(c=>c.type==='cancel').length===1`,'repeated Stop clicks emit one cancellation request');
     await check(`document.querySelector('[aria-label="Stop response"]').disabled`,'Stop shows pending until task settlement');
+    const originalSize=win.getContentSize();
+    await click('[aria-label="Overview"]');
+    for(const density of ["comfortable","compact"]){
+      win.setContentSize(760,520);
+      await run(`window.composerFixture.system("${density}")`);
+      await until('document.querySelectorAll(".live-performance-metrics .deck-metric__value").length===16',"four System panels");
+      await delay(180);
+      await check(`(()=>{
+        const grid=document.querySelector(".live-performance-grid");
+        return grid.scrollHeight<=grid.clientHeight+1 && [...grid.querySelectorAll(".deck-metric__value")].every(node=>
+          node.clientHeight>=parseFloat(getComputedStyle(node).lineHeight)-1 && node.scrollHeight<=node.clientHeight+1)
+          && [...grid.querySelectorAll(".live-performance-chart")].every(svg=>svg.clientHeight>=100 && svg.clientWidth>=160);
+      })()`,density+" System keeps the large graphs and all 16 values readable at 760 × 520");
+      await capture("system-"+density);
+    }
+    await run('window.composerFixture.system("comfortable",2)');
+    await until('document.querySelectorAll(".live-performance-panel").length===5',"extra GPU panel");
+    await check(`(()=>{
+      const grid=document.querySelector(".live-performance-grid");grid.scrollTop=grid.scrollHeight;
+      return grid.scrollTop>0 && grid.lastElementChild.getBoundingClientRect().bottom<=grid.getBoundingClientRect().bottom+1;
+    })()`,"additional GPUs remain reachable by scrolling");
+    await click('[aria-label="Close overview"]');win.setContentSize(...originalSize);
     win.focus();await until('document.hasFocus()','motion study focus');
     await run('window.composerFixture.showMotionStudy()');await until(`!!document.querySelector('#motion-study .mic-glyph__wave')`,'motion study');
     win.focus();await until(`document.querySelector('#motion-study .composer-mic-glyph').dataset.motion==='on'`,'motion study active');await delay(100);

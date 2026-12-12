@@ -1,3 +1,4 @@
+import {DesktopSettingsAction} from "./ui/DesktopSettingsAction";
 import {useMemo, useState} from "react";
 import {
   openPluginsFolder,
@@ -46,7 +47,9 @@ export function PluginsSettings() {
       title="Installed plugins"
       description="Add capabilities by dropping a manifest-backed plugin into the folder."
       action={<div className="plugins-settings__actions">
-        <Button tone="quiet" onClick={() => { void openPluginsFolder(); }}>Open folder</Button>
+        <DesktopSettingsAction category="plugins">
+          <Button tone="quiet" onClick={() => { void openPluginsFolder(); }}>Open folder</Button>
+        </DesktopSettingsAction>
         <Button tone="quiet" disabled={!connected || scanning} onClick={rescanPlugins}>
           {scanning ? "Scanning…" : "Rescan"}
         </Button>

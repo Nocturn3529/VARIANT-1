@@ -3,31 +3,69 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const vm = require('node:vm');
 const {EventEmitter} = require('node:events');
 const {createRequire} = require('node:module');
 const root = path.resolve(__dirname, '..');
-function load(name, electron) {
+function load(name, electron, resourcesPath, platform = process.platform) {
   const file = path.join(root, name), local = createRequire(file), module = {exports: {}};
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     module, exports: module.exports, require: id => id === 'electron' ? electron : local(id),
-    __dirname: root, process: {...process, argv: []}, console, Buffer, URL, setTimeout, clearTimeout,
+    __dirname: root, process: {...process, argv: [], env: {}, resourcesPath, platform}, console, Buffer, URL, setTimeout, clearTimeout,
   }, {filename: file});
   return module.exports;
 }
 (async () => {
-  for (const startHidden of [false, true]) {
+  for (const isPackaged of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-boot-'));
+    try {
+      const dataDir = path.join(dir, 'writable');
+      const platform = isPackaged ? 'win32' : 'darwin';
+      const init = load('electron-app-boot.js', {}, dir, platform).createInitDataDir({
+        appRoot: isPackaged ? dir : dataDir, app: {isPackaged, getPath: () => dataDir},
+        setDataDir: value => assert.equal(value, dataDir), setLogDir() {}, setConfigPath() {},
+        rebindSettingsStore() {}, beginSessionLog() {}, log: assert.fail,
+      });
+      init();
+      const readme = path.join(dataDir, 'models', 'speech', 'README.txt');
+      const speech = fs.readFileSync(readme, 'utf8');
+      assert.match(speech, /Settings > Voice to refresh/);
+      assert.equal(speech.includes('whisper-server.exe'), platform === 'win32');
+      if (platform !== 'win32') assert.match(speech, /executable whisper-server/);
+      fs.writeFileSync(readme, 'custom instructions');
+      const config = path.join(dataDir, 'config');
+      const retired = ['SOUL.md', 'soul.md', 'system_prompt.txt', 'models_catalog.json',
+        'prompts/chat.txt', 'prompts/conversation.txt', 'prompts/task.txt'];
+      fs.mkdirSync(path.join(config, 'prompts'), {recursive: true});
+      for (const name of retired) {
+        const file = path.join(config, name);
+        // SOUL.md and soul.md may share one file on a case-insensitive volume.
+        if (!fs.existsSync(file)) fs.writeFileSync(file, 'custom ' + name.toLowerCase());
+      }
+      for (let boot = 0; boot < 2; boot++) {
+        init();
+        assert.equal(fs.readFileSync(readme, 'utf8'), 'custom instructions');
+        for (const name of retired) assert.equal(fs.readFileSync(path.join(config, name), 'utf8'), 'custom ' + name.toLowerCase());
+      }
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  }
+  for (const startHidden of [false, true, 'false', null]) {
+    let reads = 0;
     const app = new EventEmitter(), calls = [];
     Object.assign(app, {requestSingleInstanceLock: () => true, whenReady: async () => {}, quit() {}, isPackaged: false});
     const boot = load('electron-app-boot.js', {globalShortcut: {register: () => true, unregisterAll() {}}});
     boot.registerAppLifecycle({app, protocol: {registerFileProtocol() {}}, appRoot: root,
       initDataDir() {}, setPortFile() {}, configurePermissionHandlers() {},
-      readSettings: () => ({general: {startHidden}}), openDeckWindow: () => {calls.push('deck');},
+      readSettings: () => { reads++; return startHidden === null ? null : {general: {startHidden}}; }, openDeckWindow: () => {calls.push('deck');},
       installTray: () => calls.push('tray'), startBackend: () => calls.push('backend'), stopBackend() {},
       getAutoUpdater: () => null, getDeckWindow: () => null, setQuitting() {}, log() {},
       getUserDataBackendJsonPath: () => 'fixture.json'});
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, startHidden ? ['tray', 'backend'] : ['deck', 'tray', 'backend']);
+    assert.equal(reads, 1);
+    assert.deepEqual(calls, startHidden === true ? ['tray', 'backend'] : ['deck', 'tray', 'backend']);
     app.emit('activate');
     assert.equal(calls.at(-1), 'deck', 'activate opens the workbench, never an avatar');
   }

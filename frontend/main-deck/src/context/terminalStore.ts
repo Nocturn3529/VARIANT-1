@@ -5,6 +5,7 @@ import type {RuntimeContext} from "../types";
 
 const MAX_SCROLLBACK_CHARS = 2_000_000;
 const POLL_INTERVAL_MS = 90;
+const requestId = createRequestIdFactory("");
 
 export type TerminalSummary = Readonly<{
   id: string;
@@ -13,6 +14,7 @@ export type TerminalSummary = Readonly<{
   profile: string;
   transport: string;
   truePty: boolean;
+  canResize: boolean;
   outputCursor: number;
   cols: number;
   rows: number;
@@ -30,6 +32,7 @@ export type ProcessSummary = Readonly<{
 
 export type TerminalState = Readonly<{
   notice?: string;
+  executionError?: string;
   output: string;
   outputStart: number;
   running: boolean;
@@ -61,7 +64,7 @@ const readRequests = new Map<string, string>();
 const readTimers=new Map<string,ReturnType<typeof setTimeout>>();
 const buffers = new Map<string, string>();
 const bufferStarts = new Map<string, number>();
-const resizePending = new Map<string,{requestId:string;timer:ReturnType<typeof setTimeout>}>();
+const resizePending = new Map<string,{requestId:string;timer:ReturnType<typeof setTimeout>;cols:number;rows:number}>();
 const resizeDesired = new Map<string,{cols:number;rows:number}>();
 const cursors = new Map<string, number>();
 const processBuffers = new Map<string, string>();
@@ -78,7 +81,7 @@ function dismissTerminal(id: string): void {
   closedTerminals.add(id);
   try { window.localStorage?.setItem(`variant1.closed-terminals.${ownerChatId}`,JSON.stringify([...closedTerminals].slice(-1000))); } catch {  }
   buffers.delete(id); terminalDecoders.delete(id); bufferStarts.delete(id); cursors.delete(id); readsInFlight.delete(id);
-  clearTimeout(resizePending.get(id)?.timer);resizePending.delete(id);resizeDesired.delete(id);
+  clearResize(id);
   try { window.localStorage?.removeItem(`variant1.terminal.scrollback.${id}`); } catch {  }
   const state = store.getState();
   const terminals = state.terminals.filter(item => item.id !== id);
@@ -88,7 +91,7 @@ function dismissTerminal(id: string): void {
 }
 
 const patch = store.setState;
-const requestId = createRequestIdFactory("");
+let refreshId = "";
 
 function terminalFrom(value: unknown): TerminalSummary | null {
   if (!value || typeof value !== "object") return null;
@@ -104,6 +107,7 @@ function terminalFrom(value: unknown): TerminalSummary | null {
     profile: String(row.profile || "terminal"),
     transport: String(row.transport || "unknown"),
     truePty: !!capabilities.true_pty,
+    canResize: capabilities.resize !== false,
     outputCursor: Number(row.output_cursor || 0),
     cols: Number(dimensions.cols || 120),
     rows: Number(dimensions.rows || 30),
@@ -192,6 +196,10 @@ function pollActive(): void {
   }
   const id = entityId;
   const process = !!state.selectedProcessId;
+  if (process) {
+    const selected=state.processes.find(row=>row.id===id);
+    if (!selected || (!processLive(selected.state) && (processCursors.get(id) || 0)>=selected.outputCursor)) return;
+  }
   const readRequestId = requestId(process ? "process-read" : "terminal-read");
   readsInFlight.add(id);
   readRequests.set(readRequestId, id);
@@ -213,7 +221,9 @@ function setTerminalContext(context: RuntimeContext): void {
   store.setContext({...context,send: command => {
     const tagged: {type:string;[key:string]:unknown}={...command, ...(ownerChatId ? {chat_id:ownerChatId} : {})};
     if(tagged.request_id) requestOwners.set(String(tagged.request_id),ownerChatId);
-    return context.send(tagged);
+    const sent=context.send(tagged);
+    if (!sent && tagged.request_id) requestOwners.delete(String(tagged.request_id));
+    return sent;
   }});
 }
 
@@ -221,12 +231,15 @@ function setTerminalConnection(status: string): void {
   const connected = status === "connected";
   patch({connected, supported: connected, ...(connected ? {} : {running: false})});
   if (connected) {
-    store.send({type: "execution:get", request_id: requestId("execution-get")});
+    refreshExecution();
     schedulePoll(0);
   } else {
     lifecycleGeneration += 1;
     stopPolling();
-    for(const pending of resizePending.values())clearTimeout(pending.timer);resizePending.clear();
+    for (const id of resizePending.keys()) clearResize(id);
+    resizeDesired.clear();
+    requestOwners.delete(refreshId);
+    refreshId="";
     creating = null; patch({opening:false});
     pendingOpen.forEach(resolve => resolve(false));
     pendingOpen.clear(); pendingClose.clear();
@@ -293,7 +306,15 @@ function ingestOutputPage(value: unknown, responseRequestId = ""): void {
 function ingestTerminal(message: Record<string, unknown>): void {
   const type = String(message.type || "");
   const state = store.getState();
-  if (type === "execution:snapshot") {
+  if (type === "execution:snapshot" || type === "execution:rejected") {
+    if (message.request_id && message.request_id !== refreshId) return;
+    requestOwners.delete(refreshId);
+    refreshId="";
+    if (type === "execution:rejected") {
+      const error=String(message.error || "Could not refresh terminals and background processes.");
+      patch({error,executionError:error});
+      return;
+    }
     const terminals = Array.isArray(message.terminals)
       ? (message.terminals.map(terminalFrom).filter(Boolean) as TerminalSummary[]).filter(item => !closedTerminals.has(item.id)) : [];
     for(const terminal of terminals)if(!terminalLive(terminal) && [...pendingClose.values()].includes(terminal.id))upsertTerminal(terminal);
@@ -306,7 +327,7 @@ function ingestTerminal(message: Record<string, unknown>): void {
     patch({
       terminals:visibleTerminals, processes, activeId,
       running: terminalLive(terminals.find(item => item.id === activeId)),
-      output: buffers.get(activeId) || "", outputStart:bufferStarts.get(activeId) || 0, supported: true, error: "",
+      output: buffers.get(activeId) || "", outputStart:bufferStarts.get(activeId) || 0, supported: true, error: "", executionError: "",
     });
     for(const id of resizeDesired.keys())flushResize(id);
     schedulePoll(0);
@@ -388,7 +409,9 @@ function ingestTerminal(message: Record<string, unknown>): void {
 function disposeTerminalRuntime() {
   lifecycleGeneration += 1;
   stopPolling();
-  for(const pending of resizePending.values())clearTimeout(pending.timer);resizePending.clear();resizeDesired.clear();
+  for (const id of resizePending.keys()) clearResize(id);
+  resizeDesired.clear();
+  requestOwners.delete(refreshId);
   store.setContext(null);
   creating = null; patch({opening:false});
   pendingOpen.forEach(resolve => resolve(false));
@@ -512,16 +535,43 @@ function writeTerminalInputFor(terminalId: string, data: string): boolean {
   return store.send({type:"terminal:write", request_id:requestId("terminal-write"), terminal_id:terminalId, data});
 }
 
+function clearResize(id:string) {
+  const pending=resizePending.get(id);
+  if (pending) {
+    clearTimeout(pending.timer);
+    requestOwners.delete(pending.requestId);
+    resizePending.delete(id);
+  }
+  resizeDesired.delete(id);
+}
+
 function flushResize(id:string):boolean {
-  if(resizePending.has(id))return true;
   const size=resizeDesired.get(id),state=store.getState(),terminal=state.terminals.find(row=>row.id===id);
-  if(!size || !state.connected || !terminalLive(terminal))return false;
-  if(terminal?.cols===size.cols && terminal.rows===size.rows){resizeDesired.delete(id);return true;}
+  if (!size) return false;
+  if (!state.connected || !terminal?.canResize || !terminalLive(terminal)) {
+    clearResize(id);
+    return false;
+  }
+  const pending=resizePending.get(id);
+  if (pending) {
+    if (pending.cols===size.cols && pending.rows===size.rows) resizeDesired.delete(id);
+    return true;
+  }
+  // Consume the request before sending. An unchanged acknowledgement or a
+  // timeout may flush a newer size, but must never retry the attempted size.
+  resizeDesired.delete(id);
+  if (terminal.cols===size.cols && terminal.rows===size.rows) return true;
   const key=requestId("terminal-resize");
-  const timer=setTimeout(()=>{if(resizePending.get(id)?.requestId===key){resizePending.delete(id);requestOwners.delete(key);flushResize(id);}},2000);
-  resizePending.set(id,{requestId:key,timer});
-  if(store.send({type:"terminal:resize",request_id:key,terminal_id:id,...size}))return true;
-  clearTimeout(timer);resizePending.delete(id);return false;
+  const timer=setTimeout(()=>{
+    if (resizePending.get(id)?.requestId!==key) return;
+    resizePending.delete(id);
+    requestOwners.delete(key);
+    flushResize(id);
+  },2000);
+  resizePending.set(id,{requestId:key,timer,...size});
+  if (store.send({type:"terminal:resize",request_id:key,terminal_id:id,...size})) return true;
+  clearResize(id);
+  return false;
 }
 function resizeTerminalFor(id:string,cols:number,rows:number):boolean {
   if(!Number.isInteger(cols)||!Number.isInteger(rows)||cols<2||rows<2)return false;
@@ -531,7 +581,7 @@ function resizeTerminal(cols:number,rows:number):boolean {return resizeTerminalF
 
 function dismissProcess(id=store.getState().selectedProcessId):boolean {
   const process=store.getState().processes.find(row=>row.id===id);
-  if(!process || !processFinished(process.state))return false;
+  if(!process || processLive(process.state))return false;
   dismissedProcesses.add(id);
   try{window.localStorage?.setItem(`variant1.dismissed-processes.${ownerChatId}`,JSON.stringify([...dismissedProcesses].slice(-1000)));}catch{ }
   processBuffers.delete(id);processDecoders.delete(id);processCursors.delete(id);readsInFlight.delete(id);
@@ -543,7 +593,12 @@ function dismissProcess(id=store.getState().selectedProcessId):boolean {
 function dismissExitedProcesses(){for(const row of store.getState().processes)if(processFinished(row.state))dismissProcess(row.id);}
 
 function refreshExecution(): boolean {
-  return store.send({type: "execution:get", request_id: requestId("execution-get")});
+  if (!ownerChatId || !store.getState().connected) return false;
+  requestOwners.delete(refreshId);
+  refreshId=requestId("execution-get");
+  if (store.send({type:"execution:get",request_id:refreshId})) return true;
+  refreshId="";
+  return false;
 }
 
 function activateTerminalSession(): void { refreshExecution(); schedulePoll(0); }
@@ -602,6 +657,7 @@ export function getTerminalSnapshot(chatId?:string){return runtime(chatId).getTe
 export function useTerminalState(chatId?:string){return runtime(chatId).useTerminalState();}
 export function observeTerminal(chatId:string){const value=runtime(chatId);value.observe(true);return ()=>value.observe(false);}
 
+export function processLive(state:string):boolean{return ["starting","running","healthy","restarting","terminating"].includes(state);}
 export function processFinished(state:string):boolean{return ["exited","terminated","failed","stopped","completed","cancelled"].includes(state);}
 export function dismissProcess(id:string,chatId?:string){return runtime(chatId).dismissProcess(id);}
 export function dismissExitedProcesses(chatId?:string){runtime(chatId).dismissExitedProcesses();}

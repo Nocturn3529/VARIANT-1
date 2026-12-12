@@ -1,12 +1,13 @@
 import {detachedChatId} from "../runtime/viewIdentity";
 import {notifyToast} from "../state/toastStore";
+import {openDetachedChat} from "./chatWindowStore";
 import {unregisterChatView,registerChatView} from "./chatViewStore";
 import {getSessionState} from "../state/sessionStore";
 import {dockAllNativeWindows, nativeWindowPlacements, parseNativePlacements, type NativeWindowPlacement} from "./nativeWindowStore";
 import {createExternalStore} from "../state/createModuleStore";
 import {DECK_BREAKPOINT} from "../layout";
 import {getAppearance} from "../state/appearanceStore";
-import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,reopenPreview} from "./previewStore";
+import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,reopenPreview,selectPreview} from "./previewStore";
 import {isSidePane} from "./trackModel";
 import {browserWindowSize, DEFAULT_BROWSER_VIEWPORT} from "./browserViewport";
 import {closeNativePaneWindows, closeNativeWindow, focusNativeWindow, hasNativeWindow, nativePaneKey, openNativeWindow} from "./nativeWindowStore";
@@ -308,7 +309,7 @@ export function isWorkbenchPaneDetached(paneId: string, state = store.getState()
 export function detachWorkbenchPane(paneId: string): void {
   if(paneId.startsWith("chatview:")) {
     const id=paneId.slice(9),title=getSessionState().items.find(s=>s.id===id)?.title || "Chat";
-    void window.variant1Deck?.openChatWindow?.(id,title);return;
+    void openDetachedChat(id,title);return;
   }
   paneId=chatPaneId(paneId);
   const state = store.getState();
@@ -402,12 +403,14 @@ export function noteHoveredGroup(groupId: string): void {
 
 export function selectPane(groupId: string, paneId: string): void {
   const state = store.getState();
+  if (findGroupOfPane(state.layout, paneId)?.id !== groupId) return;
   replace({
     layout: setActivePane(state.layout, groupId, paneId),
     hidden: {...state.hidden, [paneId]: false},
     activeGroupId: groupId,
     ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {}),
   });
+  if (paneId.startsWith("preview:")) selectPreview(paneId.slice("preview:".length));
 }
 
 function insertionAnchor(layout: LayoutNode, placement: "left" | "right" | "bottom" | "main"): {

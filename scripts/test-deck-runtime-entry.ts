@@ -1972,6 +1972,8 @@ function testCanonicalLocalModelIdentity(): void {
 }
 
 async function testDurableTerminalRuntime(): Promise<void> {
+  const previousChat=getSessionState().displayedSessionId;
+  noteDisplayedSession("durable-terminal");
   const sent: Array<Record<string, unknown>> = [];
   setTerminalContext({
     send(command) {
@@ -1982,7 +1984,8 @@ async function testDurableTerminalRuntime(): Promise<void> {
   });
   setTerminalConnection("connected");
   assert.equal(getTerminalSnapshot().supported, true);
-  assert.equal(sent[0]?.type, "execution:get",
+  assert.ok(sent.every(command=>command.chat_id), "every refresh has a chat owner");
+  assert.equal(sent.find(command=>command.chat_id==="durable-terminal")?.type, "execution:get",
     "backend connection must hydrate the durable execution snapshot");
 
   const opening = openNewTerminal("C:/workspace");
@@ -2052,6 +2055,7 @@ async function testDurableTerminalRuntime(): Promise<void> {
   assert.equal(writeTerminalInputFor("terminal-1", "echo bypass\n"), false,
     "terminal input must not fall back to an Electron-spawned shell");
   disposeTerminalRuntime();
+  noteDisplayedSession(previousChat);
 }
 
 function testNavigationAndVoiceOwnership(): void {

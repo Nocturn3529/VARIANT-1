@@ -1,3 +1,4 @@
+import {useLayoutEffect, useRef} from "react";
 import {Icon} from "./ui/Icon";
 import {Overlay} from "./ui/Overlay";
 import {SettingsPageContent} from "./SettingsPageContent";
@@ -16,6 +17,10 @@ export function SettingsOverlay({
   category: SettingsCategory;
   onClose: () => void;
 }) {
+  const main = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (main.current) main.current.scrollTop = 0;
+  }, [category]);
   const active = SETTINGS_PAGES.find(page => page.id === category) || SETTINGS_PAGES[0];
 
   return <Overlay className="settings-overlay" labelledBy="settings-overlay-title" onClose={onClose}>
@@ -59,8 +64,8 @@ export function SettingsOverlay({
           </select>
         </div>
 
-        <main className="settings-overlay__main scroll-fade-y">
-          <header key={category} className="settings-page-heading setting-field-flash">
+        <main ref={main} className="settings-overlay__main scroll-fade-y">
+          <header className="settings-page-heading">
             <h1 id="settings-overlay-title">{active.label}</h1>
             <p>{active.description}</p>
           </header>

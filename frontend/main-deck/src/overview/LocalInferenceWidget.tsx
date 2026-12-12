@@ -153,9 +153,10 @@ function LatencyMetric({label, value, detail}: {
 }
 
 export function LocalInferenceWidget({
-  telemetry,
+  telemetry,live,
   onRefresh,
 }: {
+  live:boolean;
   telemetry: Record<string, unknown> | null;
   onRefresh: () => void;
 }) {
@@ -213,7 +214,7 @@ export function LocalInferenceWidget({
 
   const state = text(displayTelemetry.state, "idle");
   const engineReady = Boolean(displayTelemetry.engine_ready);
-  const liveCopy = paused ? "Paused" : stateCopy(state, engineReady);
+  const liveCopy = paused ? "Paused" : !live ? "Waiting" : stateCopy(state, engineReady);
   const renderedState = state === "idle" && !engineReady ? "offline" : state;
   const runtimeName = text(displayTelemetry.runtime_name, "llama.cpp");
   const runtimeManaged = Boolean(displayTelemetry.runtime_managed);
@@ -221,7 +222,7 @@ export function LocalInferenceWidget({
 
   const rollingDecode = numeric(displayTelemetry.rolling_avg_decode_tps);
   const decodeDetail = state === "decode"
-    ? "Live stream"
+    ? live ? "Live stream" : "Last stream"
     : rollingDecode > 0
       ? `${rollingDecode.toFixed(1)} tok/s · 5m avg`
       : status === "complete" ? "Last request" : stateCopy(state, engineReady);
@@ -340,7 +341,7 @@ export function LocalInferenceWidget({
           <h2 className="deck-instrument__title" id="local-inference-title">Local LLM inference</h2>
           <span
             className="local-inference-state deck-instrument__status"
-            data-state={renderedState === "error" ? "warning" : renderedState === "offline" || paused ? "waiting" : "live"}
+            data-state={renderedState === "error" ? "warning" : renderedState === "offline" || paused || !live ? "waiting" : "live"}
           ><i />{liveCopy}</span>
         </div>
         <p className="deck-instrument__description">Real-time throughput and response latency for the selected local runtime</p>
@@ -367,8 +368,8 @@ export function LocalInferenceWidget({
           className="local-inference-toggle"
           aria-pressed={!paused}
           onClick={() => setPaused(current => !current)}
-        ><i /><span>{paused ? "Paused" : "Live"}</span></button>
-        <span>Live · Local telemetry</span>
+        ><i /><span>{paused ? "Paused" : live ? "Live" : "Waiting"}</span></button>
+        <span>{live ? "Live" : "Last known"} · Local telemetry</span>
       </div>
     </header>
 

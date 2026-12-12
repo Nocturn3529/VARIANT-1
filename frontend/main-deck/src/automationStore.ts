@@ -1,3 +1,4 @@
+import {automationDraft,triggerError,type AutomationDraft} from "./automationSchedule";
 import {createReconnectRefresh, pushWireStatus} from "./connectionUi";
 import type {WsCommand} from "./protocol";
 import {createModuleStore} from "./state/createModuleStore";
@@ -59,6 +60,11 @@ export type AutomationRun = {
 
 export type AutomationFilter = "all" | "active" | "scheduled" | "event";
 
+type LibraryAction={
+  id:string; requestId:string; action:"run"|"update"|"remove"; phase:"sending"|"checking"|"unknown";
+};
+const actionTimers=new Map<string,ReturnType<typeof setTimeout>>();
+
 type AutomationState = Readonly<{
   connected: boolean;
   items: AutomationItem[];
@@ -67,6 +73,8 @@ type AutomationState = Readonly<{
   filter: AutomationFilter;
   builderOpen: boolean;
   editing: AutomationItem | null;
+  draft: AutomationDraft;
+  actions: Record<string,LibraryAction>;
   editorGeneration: number;
   pendingSave: SaveAttempt | null;
   unconfirmedSave: {attempt:SaveAttempt; readId:string; checked:boolean} | null;
@@ -85,6 +93,8 @@ const store = createModuleStore<AutomationState>({
     filter: "all",
     builderOpen: false,
     editing: null,
+    draft: automationDraft(null),
+    actions: {},
     editorGeneration: 0,
     pendingSave: null,
     unconfirmedSave: null,
@@ -166,10 +176,14 @@ export function setAutomationContext(next: RuntimeContext) {
   store.setContext(next);
 }
 
-const refreshOnConnection = createReconnectRefresh(refreshAutomations);
+const refreshOnConnection = createReconnectRefresh(()=>{
+  refreshAutomations();
+  for(const action of Object.values(store.getState().actions))if(action.action==="run")checkAutomationRun(action.id);
+});
 export function setAutomationConnection(status: string) {
   if (status!=="connected") {
     interruptSave();
+    for(const action of Object.values(store.getState().actions))if(action.phase!=="unknown")interruptAction(action);
     const recovery=store.getState().unconfirmedSave;
     if(recovery && (recovery.readId || recovery.checked)) {
       patch({unconfirmedSave:{...recovery,readId:"",checked:false}});
@@ -196,6 +210,7 @@ export function refreshAutomationDefinitions() {
 }
 
 export function ingestAutomations(message: Record<string, unknown>) {
+  if ((message.type==="automation:accepted" || message.type==="automation:error") && receiveAction(message))return;
   if (message.type === "automation:accepted") {
     const {pendingSave, editorGeneration} = store.getState();
     const requestId = String(message.request_id || "");
@@ -271,12 +286,17 @@ export function setAutomationFilter(filter: AutomationFilter) {
 
 export function openAutomationBuilder(item: AutomationItem | null = null) {
   clearTimeout(saveTimer);
-  patch({builderOpen: true, editing: item, editorGeneration: store.getState().editorGeneration + 1, pendingSave: null, unconfirmedSave:null, saveError: ""});
+  patch({builderOpen: true, editing: item, draft:automationDraft(item), editorGeneration: store.getState().editorGeneration + 1, pendingSave: null, unconfirmedSave:null, saveError: ""});
 }
 
 export function closeAutomationBuilder() {
   clearTimeout(saveTimer);
-  patch({builderOpen: false, editing: null, editorGeneration: store.getState().editorGeneration + 1, pendingSave: null, unconfirmedSave:null, saveError: ""});
+  patch({builderOpen: false, editing: null, draft:automationDraft(null), editorGeneration: store.getState().editorGeneration + 1, pendingSave: null, unconfirmedSave:null, saveError: ""});
+}
+
+export function changeAutomationDraft(fields:Partial<AutomationDraft>) {
+  const state=store.getState();
+  if(state.builderOpen && !state.pendingSave)patch({draft:{...state.draft,...fields}});
 }
 
 export function saveAutomation(fields: AutomationFields) {
@@ -288,6 +308,8 @@ export function saveAutomation(fields: AutomationFields) {
     patch({saveError: "Add both a name and an instruction"});
     return false;
   }
+  const invalid=triggerError(fields.trigger);
+  if(invalid){patch({saveError:invalid});return false;}
   const payload = {
     name,
     prompt,
@@ -316,19 +338,100 @@ export function saveAutomation(fields: AutomationFields) {
   return true;
 }
 
-export function runAutomation(id: string) {
-  if (send({type: "automation:run", id})) {
-    store.getContext()?.notify("Automation queued", "utility:automations");
+function actionNotice(message:string) {
+  store.getContext()?.notify(message,"utility:automations");
+}
+
+function trackAction(entry:LibraryAction) {
+  clearTimeout(actionTimers.get(entry.id));
+  actionTimers.delete(entry.id);
+  patch({actions:{...store.getState().actions,[entry.id]:entry}});
+  if(entry.phase!=="unknown")actionTimers.set(entry.id,setTimeout(()=>{
+    if(store.getState().actions[entry.id]!==entry)return;
+    if(entry.action==="run" && entry.phase==="sending")checkAutomationRun(entry.id);
+    else interruptAction(entry);
+  },20_000));
+}
+
+function finishAction(id:string) {
+  clearTimeout(actionTimers.get(id));
+  actionTimers.delete(id);
+  const actions={...store.getState().actions};
+  delete actions[id];
+  patch({actions});
+}
+
+function interruptAction(entry:LibraryAction) {
+  if(entry.action==="run")trackAction({...entry,phase:"unknown"});
+  else {
+    finishAction(entry.id);
+    actionNotice("Change unconfirmed. Check the saved automation before retrying.");
+    if(store.getState().connected)refreshAutomationDefinitions();
   }
 }
 
-export function toggleAutomation(id: string, enabled: boolean) {
-  send({type: "automation:update", id, enabled});
+function receiveAction(message:Record<string,unknown>):boolean {
+  const entry=Object.values(store.getState().actions).find(row=>row.requestId===message.request_id);
+  if(!entry)return false;
+  const {id,action}=entry;
+  if((message.action && message.action!==action) || (message.id && message.id!==id))return true;
+  if(message.type==="automation:error") {
+    if(action==="run" && message.error==="automation_run_unknown") {
+      interruptAction(entry);
+      return true;
+    }
+    finishAction(id);
+    if(message.error==="automation_not_found") {
+      actionNotice("This automation no longer exists.");
+      refreshAutomationDefinitions();
+    } else actionNotice(String(message.error || message.message || "Automation request failed."));
+    return true;
+  }
+  if(message.action!==action || (action==="run" && message.id!==id))return true;
+  if(action==="run") {
+    if(typeof message.job_id!=="string" || !message.job_id.trim() || !message.status) {
+      interruptAction(entry);
+      return true;
+    }
+    actionNotice(message.status==="queued" ? "Automation queued" : "Automation run · "+String(message.status));
+  }
+  finishAction(id);
+  return true;
 }
 
-export function removeAutomation(id: string, name: string) {
-  if (!window.confirm(`Delete automation “${name}”?`)) return;
-  send({type: "automation:remove", id});
+function startAction(id:string,action:LibraryAction["action"],enabled?:boolean) {
+  if(!id || store.getState().actions[id])return;
+  const requestId=crypto.randomUUID();
+  trackAction({action,id,requestId,phase:"sending"});
+  const type=action==="run" ? "automation:run" : action==="remove" ? "automation:remove" : "automation:update";
+  if(!send({type,id,request_id:requestId,...(enabled===undefined ? {} : {enabled})})) {
+    finishAction(id);
+    actionNotice("Backend offline. The request was not sent.");
+  }
+}
+
+export function checkAutomationRun(id:string) {
+  const entry=store.getState().actions[id];
+  if(entry?.action!=="run" || entry.phase==="checking")return;
+  trackAction({...entry,phase:"checking"});
+  if(!send({type:"automation:run:get",id,request_id:entry.requestId}))interruptAction(entry);
+}
+
+export function dismissUnknownRun(id:string) {
+  const entry=store.getState().actions[id];
+  if(entry?.phase==="unknown" && window.confirm("This run may already have started. Allow another run despite the risk of duplicate work?"))finishAction(id);
+}
+
+export function runAutomation(id:string) {
+  startAction(id,"run");
+}
+
+export function toggleAutomation(id:string,enabled:boolean) {
+  startAction(id,"update",enabled);
+}
+
+export function removeAutomation(id:string,name:string) {
+  if(!store.getState().actions[id] && window.confirm(`Delete automation “${name}”?`))startAction(id,"remove");
 }
 
 export function automationKind(item: AutomationItem): "scheduled" | "event" {

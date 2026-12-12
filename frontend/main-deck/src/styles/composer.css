@@ -33,7 +33,7 @@
 .composer .composer-icon-button:disabled, .composer .voice-button:disabled { opacity: .4; cursor: default; }
 .composer .voice-button.recording { color: var(--deck-text-primary); border-color: var(--deck-text-muted); background: var(--deck-surface-raised); }
 .composer .voice-button.processing { color: var(--deck-text-secondary); }
-.composer .model-button { width: 100%; min-width: 0; height: var(--deck-control-height); display: flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--deck-radius-md); color: var(--deck-text-secondary); background: transparent; font: 500 var(--deck-label-text)/1 var(--font-ui); cursor: pointer; }
+.composer .model-button { width: 100%; min-width: 0; height: var(--deck-control-height); display: flex; align-items: center; gap: 6px; padding: 0 9px; border: 1px solid transparent; border-radius: var(--deck-radius-md); color: var(--deck-text-primary); background: var(--deck-surface-raised); font: 500 var(--deck-label-text)/1 var(--font-ui); cursor: pointer; }
 .composer .model-button:hover:not(:disabled), .composer .model-button[aria-expanded="true"] { color: var(--deck-text-primary); border-color: var(--deck-line); background: var(--deck-surface-raised); }
 .model-button__label { min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-button > .deck-icon { width: 11px; height: 11px; flex: none; opacity: .6; transition: transform var(--deck-motion-fast) ease, opacity var(--deck-motion-fast) ease; }
@@ -77,6 +77,12 @@
   100% { opacity: 0; transform: scale(.55); }
 }
 .composer-status { margin: 0; padding: 10px 14px 0; color: var(--deck-text-muted); font: var(--deck-label-text)/1.4 var(--font-ui); }
+.composer-delivery-recovery { max-height: min(10rem, 24vh); overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
+.composer-delivery-recovery .composer-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.composer-delivery-recovery span { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
+.composer-delivery-recovery strong { color: var(--deck-text-primary); font-weight: 500; }
+.composer-delivery-recovery button { min-height: 28px; padding: 4px 8px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-sm); color: var(--deck-text-primary); background: var(--deck-surface-raised); font: inherit; cursor: pointer; }
+.composer-delivery-recovery button:hover { background: var(--deck-surface-strong); border-color: var(--deck-text-muted); }
 .composer-engine { display: flex; align-items: center; gap: 8px; min-height: 32px; margin: 0 0 8px; padding: 5px 8px 5px 12px; border: 1px solid var(--deck-line); border-radius: var(--deck-radius-md); background: var(--deck-surface-panel); color: var(--deck-text-muted); font: var(--deck-label-text)/1.4 var(--font-ui); }
 .composer-engine__dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--deck-warning); }
 .composer-engine > span { min-width: 0; flex: 1; }

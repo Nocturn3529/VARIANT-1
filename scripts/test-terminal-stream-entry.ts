@@ -1,11 +1,28 @@
 import assert from "node:assert/strict";
-import {dismissProcess,disposeTerminalRuntime,getTerminalSnapshot,ingestTerminal,resizeTerminalFor,setTerminalConnection,setTerminalContext} from "../frontend/main-deck/src/context/terminalStore";
-export function run(){
+import {act,createElement} from "react";
+import {createRoot} from "react-dom/client";
+import {REACT_MODULE_MESSAGE_TYPES} from "../frontend/main-deck/src/protocol";
+import {BackgroundProcesses,processCounts,processMark,processStateLabel} from "../frontend/main-deck/src/chat/BackgroundProcesses";
+import {refreshExecution,dismissExitedProcesses,dismissProcess,disposeTerminalRuntime,getTerminalSnapshot,ingestTerminal,resizeTerminalFor,setTerminalConnection,setTerminalContext} from "../frontend/main-deck/src/context/terminalStore";
+export async function run(){
   const sent:Record<string,unknown>[]=[];
   setTerminalContext({notify(){},send:row=>{sent.push(row);return true;}});setTerminalConnection("connected");
+  assert.equal(sent.length,0,"an ownerless connection does not request an execution snapshot");
+  assert.equal(refreshExecution(""),false);
+  assert.ok(REACT_MODULE_MESSAGE_TYPES["react-runtime-execution"].includes("execution:rejected"));
   const terminal=(cols=80,rows=24)=>({id:"stream-terminal",state:"running",dimensions:{cols,rows}});
   const process={id:"finished-worker",state:"exited"};
   const snapshot=()=>ingestTerminal({type:"execution:snapshot",chat_id:"stream-chat",terminals:[terminal()],processes:[process]});snapshot();
+  const firstRefresh=sent.find(row=>row.type==="execution:get")!;
+  assert.equal(firstRefresh.chat_id,"stream-chat");
+  refreshExecution("stream-chat");
+  ingestTerminal({type:"execution:rejected",chat_id:"stream-chat",request_id:firstRefresh.request_id,error:"stale"});
+  assert.equal(getTerminalSnapshot("stream-chat").error,"");
+  ingestTerminal({type:"execution:rejected",request_id:sent.at(-1)?.request_id,error:"cannot refresh"});
+  assert.equal(getTerminalSnapshot("stream-chat").executionError,"cannot refresh");
+  assert.equal(getTerminalSnapshot("stream-chat").processes.length,1,"a failed refresh preserves the previous snapshot");
+  snapshot();
+  assert.equal(getTerminalSnapshot("stream-chat").executionError,"");
   const page=(frame:Record<string,unknown>,kind="terminal",id="stream-terminal")=>ingestTerminal({type:kind==="process" ? "process:accepted" : "terminal:accepted",chat_id:"stream-chat",operation:kind==="process" ? "logs" : "read",result:{entity:{id,kind},frames:[frame],next_cursor:1}});
   page({data_base64:"4oI=",text:"�"});page({data_base64:"rA==",text:"�"});
   assert.equal(getTerminalSnapshot("stream-chat").output,"€","UTF-8 split between pages is decoded as a single glyph");
@@ -17,6 +34,37 @@ export function run(){
   const first=requests()[0];ack(first,100,30);assert.equal(requests().length,2);assert.equal(requests()[1].cols,125,"only the newest queued geometry is sent");
   ack(requests()[1],125,45);ack(first,100,30);assert.equal(getTerminalSnapshot("stream-chat").terminals[0].cols,125,"a stale resize ack cannot roll dimensions back");
   resizeTerminalFor("stream-terminal",125,45,"stream-chat");assert.equal(requests().length,2);
+  resizeTerminalFor("stream-terminal",100,28,"stream-chat");
+  resizeTerminalFor("stream-terminal",100,28,"stream-chat");
+  ack(requests()[2],125,45);
+  assert.equal(requests().length,3,"unchanged size acknowledgements do not create a retry loop");
+  const originalTimeout=globalThis.setTimeout;
+  let expire!:()=>void;
+  try {
+    globalThis.setTimeout=((callback:()=>void,delay:number)=>{assert.equal(delay,2000);expire=callback;return 1;}) as typeof setTimeout;
+    resizeTerminalFor("stream-terminal",105,29,"stream-chat");
+    expire();
+    assert.equal(requests().length,4,"a timeout does not resend the same geometry");
+  } finally {globalThis.setTimeout=originalTimeout;}
+  ingestTerminal({type:"execution:snapshot",chat_id:"stream-chat",terminals:[{...terminal(),capabilities:{resize:false}}],processes:[process]});
+  assert.equal(resizeTerminalFor("stream-terminal",90,20,"stream-chat"),false);
+  assert.equal(requests().length,4,"pipe fallback never sends resize");
+  const recovered={id:"recovered",state:"unknown_effect",recipe:{argv:["worker"]}};
+  ingestTerminal({type:"execution:snapshot",chat_id:"recovery",processes:[recovered,{id:"live",state:"healthy"},process]});
+  dismissExitedProcesses("recovery");
+  const processes=getTerminalSnapshot("recovery").processes;
+  assert.deepEqual(processCounts(processes),{running:1,finished:0,unknown:1});
+  assert.equal(processMark(processes[0]),"attention");
+  assert.equal(processStateLabel(processes[0]),"Outcome unknown");
+  assert.equal(dismissProcess("live","recovery"),false);
+  const host=document.createElement("div"),root=createRoot(host);
+  await act(async()=>root.render(createElement(BackgroundProcesses,{chatId:"recovery",processes:[processes[0]]})));
+  assert.match(host.textContent || "",/1 unknown/);
+  assert.doesNotMatch(host.textContent || "",/running|pid/);
+  await act(async()=>host.querySelector<HTMLButtonElement>('[data-process-id="recovered"]')!.click());
+  await act(async()=>[...host.querySelectorAll("button")].find(button=>button.textContent==="Dismiss")!.click());
+  assert.deepEqual(getTerminalSnapshot("recovery").processes.map(row=>row.id),["live"]);
+  await act(async()=>root.unmount());
   assert.equal(dismissProcess("finished-worker","stream-chat"),true);snapshot();assert.equal(getTerminalSnapshot("stream-chat").processes.length,0,"dismissed exited records stay removed after snapshots");
   disposeTerminalRuntime();setTerminalContext({notify(){},send:()=>true});setTerminalConnection("connected");snapshot();
   assert.equal(getTerminalSnapshot("stream-chat").processes.length,0,"dismissal survives a runtime reload");

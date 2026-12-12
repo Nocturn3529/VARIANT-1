@@ -3,7 +3,8 @@ import {allPaneIds,findGroupOfPane,group,split,isLayoutNode,insertAtGroup,movePa
 import {allocateTracks, childTracks, COLLAPSED_TRACK, paneInGrid, paneSide, trackFor, type TrackContext} from "../frontend/main-deck/src/workbench/trackModel";
 import {
   __resetWorkbenchForTests, applyWorkbenchPreset, closePane, getWorkbenchState,
-  isWorkbenchPaneVisible, revealPane, setWorkbenchCompact,
+  isWorkbenchPaneVisible, revealPane, revealPreviewPane, setWorkbenchCompact,
+  selectPane, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
   canCloseWorkbenchGroup,closeWorkbenchGroup,setWorkbenchSplitWeights,flushWorkbenchLayout,
   saveWorkbenchPreset,
   resetWorkbenchLayout,
@@ -19,7 +20,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import {createEditorWriter, readFileSnapshot, workbenchFileOperations} from "../electron-workbench-files";
 import {reviewPath} from "../frontend/main-deck/src/workbench/diffModel";
-import {renamePreviewPath, closeOtherPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
+import {terminalShortcut, terminalShortcutLabel} from "../frontend/main-deck/src/workbench/terminalShortcuts";
+import {renamePreviewPath, previewCloseCandidates, closeSiblingPreviews, closePreview, getPreviewState, openFilePreview, reopenPreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
 import {noteDisplayedSession,ingestSessions,setSessionContext,deleteSession} from "../frontend/main-deck/src/state/sessionStore";
 import {openChatView,getChatViews} from "../frontend/main-deck/src/workbench/chatViewStore";
 import {getTerminalSnapshot,ingestTerminal,disposeTerminalRuntime,setTerminalContext,setTerminalConnection} from "../frontend/main-deck/src/context/terminalStore";
@@ -216,7 +218,8 @@ async function testDraftLifetimeAndWrites() {
   closeWorkbenchGroup(groupId);
   assert.ok(getPreviewState().tabs.some(tab=>tab.id===id),"cancelled group close preserves its unsaved tab");
   const clean = openFilePreview("C:\\review-fixture\\clean.txt", "clean.txt");
-  assert.equal(closeOtherPreviews(clean), false, "bulk close cannot silently discard another tab's edit");
+  const {others}=previewCloseCandidates(clean,[id,clean]);
+  assert.equal(closeSiblingPreviews(clean,others), false, "bulk close cannot silently discard another tab's edit");
   assert.ok(getPreviewState().tabs.some(tab => tab.id === id));
   assert.ok(!window.localStorage.getItem("variant1.workbench.preview-tabs.v1")?.includes("Unsaved working draft"),
     "tab persistence must not write file buffers to localStorage");
@@ -249,8 +252,23 @@ async function testReadRaces() {
   resolveRead({ok: true, text: "Read result", mtimeMs: 2});
   await pending;
   assert.equal(getFileDocument(id)?.text, "Typed after read began");
-  cancelFileEdit(id);
-  assert.equal(getFileDocument(id)?.text, "Original");
+  await cancelFileEdit(id, "sample", async()=>({ok:false,error:"File unavailable"}));
+  assert.equal(getFileDocument(id)?.text, "Typed after read began", "cancel does not show a stale original when reload fails");
+  assert.equal(getFileDocument(id)?.conflict, true);
+  assert.equal(getFileDocument(id)?.editing, true);
+  assert.equal(getFileDocument(id)?.error, "File unavailable");
+  const cancelling = cancelFileEdit(id,"sample",()=>new Promise(resolve=>{resolveRead=resolve;}));
+  updateFileDraft(id,"Typed during reload");
+  resolveRead({ok:true,text:"External edit",mtimeMs:3});
+  await cancelling;
+  assert.equal(getFileDocument(id)?.text,"Typed during reload");
+  await cancelFileEdit(id,"sample",async()=>({ok:true,text:"Latest on disk",mtimeMs:4,revision:"version-four"}));
+  assert.equal(getFileDocument(id)?.text, "Latest on disk");
+  assert.equal(getFileDocument(id)?.original, "Latest on disk");
+  assert.equal(getFileDocument(id)?.revision, "version-four");
+  assert.equal(getFileDocument(id)?.editing,false);
+  assert.equal(getFileDocument(id)?.conflict,false);
+  assert.equal(isFileDocumentDirty(id),false);
   const stale = loadFileDocument(id, "sample", () => new Promise(resolve => { resolveRead = resolve; }));
   forgetFileDocument(id);
   await loadFileDocument(id, "sample", async () => ({ok: true, text: "Reopened", mtimeMs: 3}));
@@ -260,7 +278,69 @@ async function testReadRaces() {
   forgetFileDocument(id);
 }
 
+function testTerminalShortcuts() {
+  const keys={key:"`",code:"Backquote",ctrlKey:true,metaKey:false,shiftKey:false,altKey:false,isComposing:false};
+  assert.equal(terminalShortcut(keys),"toggle");
+  const shifted={...keys,shiftKey:true};
+  assert.equal(terminalShortcut({...shifted,key:"~"}),"open");
+  assert.equal(terminalShortcut({...shifted,key:"Dead"}),"open","physical key survives non-US layouts");
+  assert.equal(terminalShortcutLabel("open"),"Ctrl+Shift+`");
+  assert.equal(terminalShortcut({...shifted,key:"ArrowUp",code:"ArrowUp"}),"previous");
+  assert.equal(terminalShortcut({...shifted,key:"ArrowDown",code:"ArrowDown"}),"next");
+  assert.equal(terminalShortcut({...shifted,key:"W",code:"KeyW"}),"close");
+  assert.equal(terminalShortcut({...shifted,metaKey:true}),undefined);
+  assert.equal(terminalShortcut({...shifted,isComposing:true}),undefined);
+}
+
+async function testPreviewGroup() {
+  const chatId="tab-order";
+  __resetWorkbenchForTests(true);
+  noteDisplayedSession(chatId);
+  adoptWorkbenchOwner(chatId);
+  const [a,b,c,other]=["a","b","c","other"].map(name=>{
+    const id=openBrowser(`https://${name}.test/`,{newTab:true,ownerChatId:chatId});
+    revealPreviewPane(id);
+    return id;
+  });
+  const pane=(id:string)=>"preview:"+id;
+  const current=()=>findGroupOfPane(getWorkbenchState().layout,pane(a))!;
+  moveWorkbenchPane(pane(other),current().id,"right");
+  assert.notEqual(current().id,findGroupOfPane(getWorkbenchState().layout,pane(other))!.id);
+  reorderWorkbenchPane(current().id,pane(c),pane(a));
+  const visible=current().panes.filter(id=>id.startsWith("preview:")).map(id=>id.slice(8));
+  assert.deepEqual(visible,[c,a,b]);
+  const candidates=previewCloseCandidates(a,visible);
+  assert.deepEqual(candidates,{others:[c,b],right:[b]},"use the displayed order inside a single group");
+  selectPane(current().id,pane(a));
+  assert.equal(getPreviewState().selectedId,a);
+  assert.equal(cycleFocusedGroup(1),pane(b));
+  assert.equal(getPreviewState().selectedId,b);
+  assert.equal(activateFocusedSlot(1),pane(c));
+  assert.equal(getPreviewState().selectedId,c);
+  assert.equal(openBrowser("https://selected.test/",{ownerChatId:chatId}),c,"navigation follows the selected slot");
+  const before=getPreviewState().tabs.find(tab=>tab.id===c)!;
+  hidePane(pane(c));
+  for (const event of ["tool:start","tool:activity","tool:result"]) syncPaneFromActivity({chatId,event,tool:"browser_read"});
+  await revealPaneForStep({id:"read",kind:"tool",tool:"browser_read",label:"Read",ts:0},chatId);
+  assert.equal(isWorkbenchPaneVisible(pane(c)),true);
+  assert.equal(getPreviewState().tabs.find(tab=>tab.id===c),before,"revealing a browser does not create a navigation intent");
+  selectPane(current().id,pane(b));
+  assert.equal(closeSiblingPreviews(a,candidates.right),true);
+  assert.equal(getPreviewState().selectedId,a);
+  assert.deepEqual(getPreviewState().tabs.filter(tab=>tab.ownerChatId===chatId).map(tab=>tab.id),[a,c,other]);
+  for(const id of [a,c,other])closePreview(id);
+  syncPaneFromActivity({chatId,event:"tool:start",tool:"browser_read"});
+  const blank=getPreviewState().tabs.find(tab=>tab.ownerChatId===chatId)!;
+  assert.equal(blank.target.url,"about:blank");
+  syncPaneFromActivity({chatId,event:"tool:result",tool:"browser_read"});
+  assert.equal(getPreviewState().tabs.find(tab=>tab.ownerChatId===chatId),blank);
+  closePreview(blank.id);
+  noteDisplayedSession(null);
+}
+
 export async function run() {
+  testTerminalShortcuts();
+  await testPreviewGroup();
   await testEvidenceOrigin();
   await testCommandActivityKeepsTerminalClosed();
   testSizingAndCompactNavigation();

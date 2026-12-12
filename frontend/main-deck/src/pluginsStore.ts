@@ -119,8 +119,8 @@ export function setPluginEnabled(packageId: string, enabled: boolean): boolean {
 export async function openPluginsFolder(): Promise<boolean> {
   try {
     const result = await store.getContext()?.api?.openAppPath?.("plugins");
-    if (result && result.ok === false) {
-      store.setState({error: result.reason || "Could not open the plugins folder"});
+    if (!result?.ok) {
+      store.setState({error: result?.reason || "Could not open the plugins folder"});
       return false;
     }
     return true;

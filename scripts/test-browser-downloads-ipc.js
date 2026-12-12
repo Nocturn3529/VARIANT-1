@@ -11,14 +11,14 @@ const source = fs.readFileSync(path.join(__dirname, '../electron-browser-downloa
 const owner = {}, nativeOwner = {}, outsider = {};
 const guests = new Map([7, 8, 9].map(id => [id, {id, hostWebContents: id === 8 ? nativeOwner : id === 9 ? outsider : owner, getType: () => 'webview', isDestroyed: () => false}]));
 const managers = [];
-function harness(dataDir = temporary, getRetainedGuest) {
+function harness(dataDir = temporary, getRetainedGuest, fileSystem = fs) {
   const handlers = new Map(), partition = new EventEmitter(), module = {exports: {}};
   const electron = {app: {whenReady: () => Promise.resolve(), isReady: () => true},
     ipcMain: {handle: (name, fn) => handlers.set(name, fn)},
     session: {fromPartition: () => partition}, webContents: {fromId: id => guests.get(id)}};
   const deck = {webContents: owner, isDestroyed: () => false};
   owner.send = () => {};
-  vm.runInNewContext(source, {module, require: id => id === 'electron' ? electron : require(id), setTimeout, clearTimeout});
+  vm.runInNewContext(source, {module, require: id => id === 'electron' ? electron : id === 'node:fs' ? fileSystem : require(id), setTimeout, clearTimeout});
   const manager = module.exports.registerBrowserDownloads({getDataDir: () => dataDir, getDeckWindow: () => deck,
     isTrustedIpcSender: event => event.trusted === true, isNativeHost: contents => contents === nativeOwner, getRetainedGuest});
   managers.push(manager);
@@ -39,6 +39,37 @@ async function until(predicate) {
 }
 (async () => {
   if (process.argv.includes('--composition-only')) return testAppRootComposition();
+  const slowDir = path.join(temporary, 'slow');
+  let releaseDigest, hashing = false, readyToRestart = false;
+  const digestGate = new Promise(resolve => { releaseDigest = resolve; });
+  const slow = harness(slowDir, null, {...fs,
+    async *createReadStream(file) {
+      hashing = true;
+      await digestGate;
+      yield fs.readFileSync(file);
+    },
+  });
+  await slow.manager.ready;
+  slow.bind('slow', 7);
+  const slowItem = item();
+  slow.partition.emit('will-download', {}, slowItem, guests.get(7));
+  slowItem.emit('done', {}, 'completed');
+  await until(() => hashing);
+  assert.equal((await slow.command({action: 'list'})).downloads[0].status, 'finalizing');
+  const prepared = slow.manager.waitForFinalizers().then(() => { readyToRestart = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readyToRestart, false, 'restart waits for hashing and durable metadata');
+  releaseDigest();
+  await prepared;
+  slow.manager.dispose();
+  const restarted = harness(slowDir);
+  await restarted.manager.ready;
+  const drained = await restarted.command({action: 'drain_downloads', tab_id: 'slow'});
+  assert.equal(drained.downloads.length, 1);
+  assert.match(drained.downloads[0].sha256, /^[a-f0-9]{64}$/);
+  assert.match(fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8'),
+    /prepareInstall: async [\s\S]*await browserDownloads\.waitForFinalizers\(\);[\s\S]*resumeAfterFailedInstall:/);
+
   const managed={id:10,hostWebContents:null,getType:()=> 'window',isDestroyed:()=>false};guests.set(10,managed);
   const retained=harness(path.join(temporary,'retained'), id=>id===10?{contents:managed,owner,tabId:'retained'}:null);
   await retained.manager.ready;

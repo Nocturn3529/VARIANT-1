@@ -40,6 +40,11 @@ export function setChatConnection(status: string) {
       if(chat.initialSubmission) withCachedChatState(chat.sessionId,()=>patchChatState({
         initialSubmission:{...chat.initialSubmission!,uncertain:true,checkFailed:false,readId:undefined,readAt:undefined},
       }));
+      if (chat.pendingActiveInputs.length) withCachedChatState(chat.sessionId, () => patchChatState({
+        pendingActiveInputs: chat.pendingActiveInputs.map(item => ({
+          ...item, uncertain: true, checkFailed: false, readId: undefined, readAt: undefined,
+        })),
+      }));
       if (chat.peerWaits?.length) withCachedChatState(chat.sessionId, () => patchChatState({peerWaits: undefined}));
       withCachedChatState(chat.sessionId,()=>{const team=getChatState().agentTeam;patchChatState({agentTeam:{...team,synced:false,readId:undefined,detailReadId:undefined,detailDirty:!!team.selectedId}});});
       withCachedChatState(chat.sessionId,disconnectComposerGoal);

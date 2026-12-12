@@ -198,7 +198,13 @@ export async function run() {
     assert.equal(send().disabled,false);assert.equal(getContextForSession("A").reasoningEffort,"high");
 
     const missing="meituan/longcat-2.5-preview:free", free="qwen/qwen4-max:free", paid="qwen/qwen4-max", binary="tencent/hy4-flash:free";
-    const nousRows=[{id:missing,selectable:false,detail:"Saved model absent from the live catalog."},
+    const savedText=host.querySelector("textarea")!.value;
+    await act(async()=>ingestSessionContext({type:"chat:context",session_id:"A",route:"cloud",provider:"example",model:"x",model_configured:false}));
+    assert.ok(send().disabled);assert.match(host.textContent!,/Connect example in Settings/);
+    assert.equal(host.querySelector("textarea")!.value,savedText);
+    await act(async()=>ingestSessionContext({type:"chat:context",session_id:"A",route:"local",provider:"local",model:"C:/models/B/shared.gguf",model_configured:false}));
+    assert.equal(send().disabled,false,"a cold local engine can start on demand");
+    const nousRows=[{id:missing,selectable:false,detail:"Older detail",disabled_reason:"Saved model absent from the live catalog."},
       {id:free,reasoning_efforts:["xhigh","high","low","none"],default_reasoning_effort:"high"},
       {id:paid,reasoning_efforts:["low"]},{id:binary,reasoning_toggle:true,reasoning_default_enabled:true},
       {id:"stepfun/step-3.7-flash:free",reasoning_mandatory:true,reasoning_efforts:["high","medium","low"]}];
@@ -218,6 +224,7 @@ export async function run() {
     await openNous();
     assert.equal(document.querySelector<HTMLButtonElement>(`[data-model-option="${missing}"]`)!.disabled,true);
     assert.match(host.querySelector("#model-button")!.textContent!,/Unavailable/);
+    assert.match(host.textContent!,/Saved model absent from the live catalog/);
     assert.equal(send().disabled,true,"a confirmed missing saved model requires a deliberate choice");
     await openEfforts(free);
     assert.deepEqual(choices().map(b=>b.textContent),["XHigh","High","Low","None"]);

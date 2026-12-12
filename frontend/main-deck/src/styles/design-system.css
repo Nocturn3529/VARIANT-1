@@ -183,9 +183,9 @@
 .deck-input-dialog label { display: grid; gap: 6px; }
 .deck-input-dialog input { width: 100%; height: var(--deck-control-height); padding: 0 9px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-sm); color: inherit; background: var(--deck-canvas); font: inherit; }
 .deck-input-dialog footer, .deck-confirm-dialog footer { justify-content: flex-end; margin-top: 20px; }
-.deck-input-dialog p[role="alert"], .deck-confirm-dialog p[role="alert"] { margin: 10px 0 0; color: var(--deck-danger); font-size: var(--deck-text-sm); }
+.deck-input-dialog p[role="alert"], .deck-confirm-dialog p[role="alert"] { overflow-wrap: anywhere; margin: 10px 0 0; color: var(--deck-danger); font-size: var(--deck-text-sm); }
 .deck-confirm-dialog__message { margin: 0; color: var(--deck-text-secondary); font-size: var(--deck-text-sm); line-height: 1.55; }
-.deck-confirm-dialog__detail { margin: 8px 0 0; color: var(--deck-text-muted); font-size: var(--deck-text-xs); line-height: 1.5; }
+.deck-confirm-dialog__detail { max-height: 35vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; color: var(--deck-text-muted); font-size: var(--deck-text-xs); line-height: 1.5; }
 .deck-confirm-dialog__done { display: inline-flex; align-items: center; gap: 6px; color: var(--deck-positive); font-size: var(--deck-text-xs); font-weight: 550; }
 .deck-button--danger { color: var(--deck-danger); border-color: color-mix(in srgb, var(--deck-danger) 42%, var(--deck-line-strong)); background: color-mix(in srgb, var(--deck-danger) 10%, var(--deck-surface-raised)); }
 .deck-button--danger:hover:not(:disabled) { color: var(--deck-text-primary); border-color: var(--deck-danger); background: color-mix(in srgb, var(--deck-danger) 20%, var(--deck-surface-raised)); }

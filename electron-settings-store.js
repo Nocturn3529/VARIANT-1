@@ -13,20 +13,24 @@ const {randomUUID} = require('node:crypto');
 function createSettingsStore({ configPath, log }) {
   const cfg = () => (typeof configPath === 'function' ? configPath() : configPath);
 
+  const record = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+
   function readSettings() {
+    // Recover in memory. Keep the original file untouched during startup.
+    let settings = {};
     try {
-      const raw = fs.readFileSync(cfg(), 'utf-8');
-      const settings = JSON.parse(raw);
-      if (settings && settings.general && typeof settings.general === 'object') {
-        delete settings.general.projectRoot;
-      }
-      return settings;
+      settings = record(JSON.parse(fs.readFileSync(cfg(), 'utf-8')));
     } catch (err) {
-      return {
-        voice: { muted: false },
-        general: { autoStart: false },
-      };
+      if (err.code !== 'ENOENT') log?.('Settings unavailable. Using startup defaults.');
     }
+    const general = record(settings.general);
+    const voice = record(settings.voice);
+    delete general.projectRoot;
+    return {
+      ...settings,
+      general: {...general, autoStart: general.autoStart === true, startHidden: general.startHidden === true},
+      voice: {...voice, muted: voice.muted === true},
+    };
   }
 
   function writeSettings(settings) {

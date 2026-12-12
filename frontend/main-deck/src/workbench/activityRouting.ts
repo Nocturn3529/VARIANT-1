@@ -2,8 +2,8 @@ import type {ChatTurnStep} from "../chat/types";
 import {evidenceFilePath} from "../chat/evidence";
 import {notifyToast} from "../state/toastStore";
 import {getSessionState} from "../state/sessionStore";
-import {openBrowser, openFilePreview} from "./previewStore";
-import {PANE, chatPaneId, revealPane} from "./workbenchStore";
+import {openBrowser, openFilePreview, selectOrOpenBrowser} from "./previewStore";
+import {PANE, chatPaneId, revealPane, revealPreviewPane} from "./workbenchStore";
 
 export function paneForTool(tool: string): "review" | "browser" | "terminal" | null {
   const name = String(tool || "").trim();
@@ -26,7 +26,7 @@ export function syncPaneFromActivity(input: {
   const active = event === "tool:start" || event === "tool:activity" || event === "tool:result";
   if (!pane || !active || input.chatId !== (getSessionState().displayedSessionId || "")) return;
   if (pane === "review") revealPane(chatPaneId(PANE.review, input.chatId), "right");
-  else if (pane === "browser") openBrowser("about:blank", {ownerChatId: input.chatId});
+  else if (pane === "browser") revealPreviewPane(selectOrOpenBrowser(input.chatId));
 }
 
 export function canRevealPaneForStep(step: ChatTurnStep): boolean {
@@ -62,6 +62,6 @@ export async function revealPaneForStep(step: ChatTurnStep, chatId: string): Pro
   }
   const pane = paneForTool(step.tool || "");
   if (pane === "review") revealPane(chatPaneId(PANE.review, chatId), "right");
-  else if (pane === "browser") openBrowser("about:blank", {ownerChatId: chatId});
+  else if (pane === "browser") revealPreviewPane(selectOrOpenBrowser(chatId));
   else if (pane === "terminal") revealPane(chatPaneId(PANE.terminal, chatId), "bottom");
 }

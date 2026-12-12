@@ -784,8 +784,7 @@
 }
 
 @container overview (max-width: 1180px) {
-  .live-performance-grid { gap: 6px; }
-  .live-performance-grid { flex: 1; min-height: 0; grid-auto-rows: minmax(0, 1fr); }
+  .live-performance-grid { flex: 1; min-height: 0; gap: 6px; grid-auto-rows: minmax(183px, 1fr); overflow-y: auto; }
   .live-performance-panel { min-height: 0; }
   .live-performance-panel { display: grid; grid-template-columns: minmax(0, 1fr) 152px; grid-template-rows: auto minmax(0, 1fr); grid-template-areas: "head head" "chart metrics"; }
   .live-performance-toolbar { grid-area: head; min-height: 0; grid-template-areas: "title legend hardware"; grid-template-columns: auto minmax(0, 1fr) auto; gap: 14px; padding: 7px 12px; }
@@ -797,8 +796,8 @@
   .live-performance-chart { height: auto; min-height: 90px; flex: 1; }
   .live-performance-chart-scale { top: 13px; right: 6px; bottom: 31px; }
   .live-performance-chart-axis { padding-top: 4px; }
-  .live-performance-metrics { grid-area: metrics; grid-template-columns: 1fr; align-content: start; margin: 8px 12px; border: 0; background: transparent; }
-  .live-performance-metrics article { min-height: 0; display: grid; gap: 1px; padding: 3px 0 4px; border-right: 0; border-bottom: 1px solid var(--deck-line-soft); background: transparent; }
+  .live-performance-metrics { grid-area: metrics; grid-template-columns: 1fr; align-content: center; margin: 4px 12px; border: 0; background: transparent; }
+  .live-performance-metrics article { min-height: 35px; display: grid; gap: 1px; padding: 1px 0 2px; border-right: 0; border-bottom: 1px solid var(--deck-line-soft); background: transparent; }
   .live-performance-metrics article:last-child { border-bottom: 0; }
   .live-performance-metrics span { letter-spacing: .04em; }
   .overview-live-performance .live-performance-metrics .deck-metric__value { font-size: 13px; line-height: 16px; }
@@ -1802,6 +1801,8 @@
   outline-offset: 2px;
 }
 
+.overview-freshness { margin-left: auto; align-self: center; font-variant-numeric: tabular-nums; }
+.overview-freshness[data-live="false"] { color: var(--deck-text-secondary); }
 .overview-page { animation: overview-tab-in 180ms var(--deck-ease-out); }
 @keyframes overview-tab-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 

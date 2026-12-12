@@ -177,6 +177,9 @@ export function markQueuedPromptDelivered(ticketId:string,item?:InputQueueItem|i
       pendingActiveInputs:state.pendingActiveInputs.filter(item=>item.optimisticTurnId!==ticketId)});return;
   }
   if(!item)return;
+  if(state.pendingActiveInputs.some(row=>row.optimisticTurnId===ticketId)) {
+    patchChatState({pendingActiveInputs:state.pendingActiveInputs.filter(row=>row.optimisticTurnId!==ticketId)});
+  }
   const origin=item.origin;
   if(origin && item.delivery==="steer" && sharedTurnActive()){
     if(state.turnSteps.some(step=>step.peerInbound?.message_id===origin.message_id))return;

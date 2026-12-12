@@ -1,4 +1,6 @@
 export {default as SessionRuntimePopover} from "../shell/SessionRuntimePopover";
+export {PeerDialog} from "../peers/PeerDialog";
+export {ConnectorDialog} from "../peers/ConnectorDialog";
 export {PaletteDialog} from "../ui/PaletteDialog";
 export {AutomationsDestination} from "../AutomationsDestination";
 export {OverviewDestination} from "../OverviewDestination";

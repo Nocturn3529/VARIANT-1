@@ -1,4 +1,5 @@
 import type {ChatSessionAnnotateCommand} from "../protocol/chatCommands";
+import type {ChatMessage} from "./types";
 import {getChatState, patchChatState, sendChat, withCachedChatState} from "./stateCore";
 import {registerChatProjectionCleanup,registerChatProjectionRetention} from "../state/chatProjectionLifecycle";
 
@@ -48,6 +49,13 @@ export function persistTrace(command: ChatSessionAnnotateCommand): void {
   });
   const entry: Pending = {command:{...command, ...(steps ? {steps} : {}), request_id:globalThis.crypto.randomUUID()}, attempts:0};
   pending.set(identity, entry);mark(entry, "pending");dispatch(entry);
+}
+
+export function persistTraceCorrection(id: string, message: ChatMessage): void {
+  const runId = message.runId;
+  // An optimistic row without a commit must still wait for chat:appended before annotating it.
+  if (!runId || (message.tracePersistence !== "saved" && !pending.has(key(id, runId)))) return;
+  persistTrace({type: "chat:session:annotate", id, run_id: runId, steps: message.steps || [], receipt: message.receipt});
 }
 
 export function acknowledgeTrace(message: {id: string; run_id: string; request_id: string; ok: boolean}): void {

@@ -1,4 +1,5 @@
-import {lazy, Suspense, useLayoutEffect, useRef, useState} from "react";
+import {LazySurface} from "../ui/LazySurface";
+import {lazy, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {version} from "../../../../package.json";
 import {setMutationWriteEnabled, shallowChatSelection, useChatSelection} from "../chatStore";
@@ -41,9 +42,9 @@ function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: bo
       onClick={() => setOpen(!open)}>
       <Icon name="layers"/>Cache {cacheState === "unknown" ? "—" : cacheState}
     </button>
-    {open && <Suspense fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
+    {open && <LazySurface label="Session runtime" onDismiss={() => setOpen(false)} fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
       sessionId={navigating ? "" : chat.sessionId || ""} cache={measured ? cached : null}
-      onClose={() => setOpen(false)}/></Suspense>}
+      onClose={() => setOpen(false)}/></LazySurface>}
     {mutation.visible && <button type="button" className="footer-mutation" aria-label="Mutation"
       aria-pressed={mutation.checked} aria-busy={!!chat.pending || undefined} disabled={!!blocked || mutation.disabled}
       title={blocked || (mutation.disabled ? mutation.title : `${mutation.title}. Turn ${mutation.checked ? "off" : "on"} tool authoring for this chat.`)}

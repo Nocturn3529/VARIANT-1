@@ -35,9 +35,9 @@ import {
 import {extractEvidence, mergeEvidence} from "./evidence";
 import {getChatProjects} from "../state/chatProjectStore";
 import {syncPaneFromActivity} from "../workbench/activityRouting";
-import {normalizeActivityStatus} from "./activityModel";
+import {normalizeActivityStatus, observedStep, unobservedStep} from "./activityModel";
 import {boundedPreview, retainTurnSteps} from "./preview";
-import {persistTrace} from "./annotations";
+import {persistTrace, persistTraceCorrection} from "./annotations";
 import {isGoalTurnSource} from "../protocol/goals";
 
 function activityTimeMs(value: number | undefined): number {
@@ -55,7 +55,8 @@ export function pushTurnStep({appendDetail, ...partial}: Omit<ChatTurnStep, "ts"
     for (let i = steps.length - 1; i >= 0; i -= 1) {
       const exactIdentity = !!partial.callId || !!partial.id || key.startsWith("loop:");
       if (steps[i].key === key && (exactIdentity || steps[i].status === "running")) {
-        if (exactIdentity && steps[i].status !== "running" && steps[i].completedAt && partial.status === "running") return;
+        if (exactIdentity && steps[i].status !== "running" && partial.status === "running"
+          && (steps[i].completedAt || steps[i].rawStatus === "result_unobserved")) return;
         if (exactIdentity && steps[i].kind==="tool" && steps[i].status!=="running" && steps[i].completedAt
           && partial.status && partial.status!==steps[i].status) return;
         const revision = steps[i].summaryRevision;
@@ -150,7 +151,7 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
     pushTurnStep({kind:"step",label:`Message to ${peer.target_display_name || "Peer agent"}`,key:`peer:${peer.message_id}`,callId:`peer:${peer.message_id}`,peerMessage:peer,status:peer.state==="failed" ? "error" : "done",rawStatus:peer.state});return;
   }
   if(message.durable_replay) {
-    enrichReplayedActivity(message);
+    enrichToolResult(message);
     return;
   }
   const event = message.event;
@@ -279,6 +280,7 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
     const completedAt = activityTimeMs(message.ts);
     const terminalStatus = normalizeActivityStatus(statusRaw, event);
     const steps = state.turnSteps.map(s => (
+      s.kind === "tool" && s.status === "running" ? unobservedStep(s) :
       s.status === "running" || s.summaryState === "running" ? {
         ...s,
         status: terminalStatus,
@@ -319,26 +321,45 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
   }
 }
 
-function enrichReplayedActivity(message:StreamActivityMessage):void {
-  const callId=message.call_id;
-  const runId=message.run_id;
-  if(!callId || !runId || message.event!=="tool:result")return;
-  const status=normalizeActivityStatus(message.status.toLowerCase(),message.event);
-  if(status==="running")return;
-  let changed=false;
-  const update=(step:ChatTurnStep):ChatTurnStep=>{
-    if(step.callId!==callId)return step;
-    const next={...step,status,rawStatus:message.status || step.rawStatus,
-      cellAction:message.cell_action || step.cellAction,
-      resultPreview:message.text?message.text.slice(0,16000):step.resultPreview,
-      durationMs:message.duration_ms ?? message.total_duration_ms ?? step.durationMs,
-      completedAt:message.ts?activityTimeMs(message.ts):step.completedAt};
-    if(JSON.stringify(step)===JSON.stringify(next))return step;
-    changed=true;return next;
+// Late results may repair missing evidence, but must not replay live UI actions or revive a turn.
+export function enrichToolResult(message: StreamActivityMessage, unobservedOnly = false): void {
+  const {call_id: callId, run_id: runId, admission_id: admissionId} = message;
+  if (!callId || !runId || message.event !== "tool:result") return;
+  const state = getChatState(), turn = turnApi().snapshot();
+  if (message.session_id !== state.sessionId && (unobservedOnly || message.session_id)) return;
+  const status = normalizeActivityStatus(message.status, message.event);
+  if (status === "running") return;
+  const matchesAdmission = (id?: string) => {
+    if (unobservedOnly && id) return admissionId === id;
+    return !admissionId || !id || admissionId === id;
   };
-  const state=getChatState(),turnSteps=turnApi().snapshot().runId===runId ? state.turnSteps.map(update) : state.turnSteps;
-  const messages=state.messages.map(row=>row.runId===runId && row.steps?.some(step=>step.callId===callId)?{...row,steps:row.steps.map(update)}:row);
-  if(changed)patchChatState({turnSteps,messages});
+  const update = (step: ChatTurnStep): ChatTurnStep => {
+    if (step.kind !== "tool" || step.callId !== callId) return step;
+    if (unobservedOnly && step.rawStatus !== "result_unobserved") return step;
+    if (step.status !== "running" && step.rawStatus !== "result_unobserved" && status !== step.status) return step;
+    const next = {...observedStep(step), status, rawStatus: message.status || status,
+      cellAction: message.cell_action || step.cellAction,
+      resultPreview: message.text ? message.text.slice(0, 16000) : step.resultPreview,
+      durationMs: message.duration_ms ?? message.total_duration_ms ?? step.durationMs,
+      completedAt: message.ts ? activityTimeMs(message.ts) : step.completedAt};
+    return JSON.stringify(step) === JSON.stringify(next) ? step : next;
+  };
+  const turnSteps = turn.runId === runId && matchesAdmission(turn.admissionId) ? state.turnSteps.map(update) : state.turnSteps;
+  let corrected: ChatMessage | undefined;
+  const messages = state.messages.map(row => {
+    if (row.role !== "assistant" || row.runId !== runId || !row.steps
+      || !matchesAdmission(row.admissionId || (turn.runId === runId ? turn.admissionId : undefined))) return row;
+    const steps = row.steps.map(update);
+    if (!steps.some((step, index) => step !== row.steps![index])) return row;
+    if (row.steps.some(step => step.callId === callId && step.rawStatus === "result_unobserved")) {
+      corrected = {...row, steps};
+      return corrected;
+    }
+    return {...row, steps};
+  });
+  if (!messages.some((row, index) => row !== state.messages[index]) && !turnSteps.some((step, index) => step !== state.turnSteps[index])) return;
+  patchChatState({turnSteps, messages});
+  if (corrected && state.sessionId) persistTraceCorrection(state.sessionId, corrected);
 }
 
 export function settleRunningThinking(): void {
@@ -372,6 +393,7 @@ export function finishStream(message: StreamDoneMessage) {
   const now = nowMs / 1000;
   const steps = state.turnSteps.length
     ? state.turnSteps.map(s => (
+      s.kind === "tool" && s.status === "running" ? unobservedStep(s) :
       s.status === "running" || s.summaryState === "running" ? {
         ...s,
         status: cancelled ? "cancelled" as const : message.status ? normalizeActivityStatus(message.status, "task:done") : "done" as const,
@@ -387,7 +409,7 @@ export function finishStream(message: StreamDoneMessage) {
   cleaned.push({
     role: "assistant",
     runId,
-    ...(isGoalTurnSource(message.source) && admissionId ? {admissionId} : {}),
+    ...(admissionId ? {admissionId} : {}),
     text: finalText,
     ts: now,
     steps,

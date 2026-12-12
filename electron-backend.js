@@ -170,6 +170,7 @@ function createBackendManager(deps) {
   let backendProc = null;
   const exitedChildren = new WeakSet();
   let backendInfo = null;
+  let latestStatus = {status: 'starting'};
   let backendRestarts = 0;
   let backendStopping = false;
   let portFile = null;
@@ -343,12 +344,15 @@ function createBackendManager(deps) {
     } catch (_) {}
   }
 
-  function setBackendStatus(status, extra) {
+  function setBackendStatus(status, extra, terminal = false) {
     log('[backend] status: ' + status + (extra ? ' ' + extra : ''));
-    const payload = {status, info: plainInfo(backendInfo)};
+    // Keep the last status available to windows created after a launch failure.
+    latestStatus = {status};
+    if (terminal) latestStatus.terminal = true;
     if (extra != null && (typeof extra === 'string' || typeof extra === 'number' || typeof extra === 'boolean')) {
-      payload.detail = extra;
+      latestStatus.detail = extra;
     }
+    const payload = {...latestStatus, info: plainInfo(backendInfo)};
     for (const win of getStatusWindows() || []) {
       if (win && !win.isDestroyed()) {
         try { win.webContents.send('backend:status', payload); } catch (_) {}
@@ -685,6 +689,17 @@ function createBackendManager(deps) {
     }
   }
 
+  async function retryBackend() {
+    if (latestStatus.status !== 'failed' || backendStopping || backendStopPromise || backendStartPromise || backendInfo) {
+      return {ok: false};
+    }
+    clearScheduledRestarts();
+    backendRestarts = 0;
+    setBackendStatus('starting');
+    await startBackend();
+    return {ok: true};
+  }
+
   async function startBackendOnce(controller) {
     const {signal} = controller;
     if (retirement) {
@@ -750,7 +765,11 @@ function createBackendManager(deps) {
 
     let launch;
     try { launch = resolveBackendCommand(); }
-    catch (error) { log('[backend] ' + error.message); setBackendStatus('failed'); return; }
+    catch (error) {
+      log('[backend] ' + error.message);
+      setBackendStatus('failed', 'The packaged backend is missing. Repair or reinstall VARIANT-1.', true);
+      return;
+    }
     const { command, args, label } = launch;
     const launchInstanceId = createInstanceId();
     log(`[backend] launching via ${label}: ${command} ${args.join(' ')}`);
@@ -854,7 +873,7 @@ function createBackendManager(deps) {
     if (backendStopping || restartTimer !== null || restartBudgetTimer !== null) return;
     if (backendRestarts >= MAX_BACKEND_RESTARTS) {
       log('[backend] giving up after ' + backendRestarts + ' restarts.');
-      setBackendStatus('failed');
+      setBackendStatus('failed', 'The backend could not start after repeated attempts.');
       restartBudgetTimer = setTimer(() => {
         restartBudgetTimer = null;
         if (backendStopping || (!retirement && (backendInfo || backendProc))) return;
@@ -981,6 +1000,8 @@ function createBackendManager(deps) {
     setPortFile,
     getInfo,
     setBackendStatus,
+    getStatus: () => ({...latestStatus}),
+    retryBackend,
     startBackend,
     stopBackend,
     confirmBackendStopped,
@@ -989,15 +1010,22 @@ function createBackendManager(deps) {
 }
 
 /**
- * Register backend:getInfo for renderers. Lives next to the backend manager so
+ * Register backend IPC for renderers. Lives next to the backend manager so
  * main.js does not hold IPC bodies for the Python hub.
  *
  * @param {object} opts
  * @param {import('electron').IpcMain} opts.ipcMain
  * @param {(event: any) => boolean} opts.isTrustedIpcSender  Bound to the owning Deck window.
  * @param {() => object|null} opts.getInfo
+ * @param {() => object} [opts.getStatus]
+ * @param {() => Promise<{ok:boolean}>} [opts.retryBackend]
  */
-function registerBackendIpc({ ipcMain, isTrustedIpcSender, getInfo }) {
+function registerBackendIpc({ ipcMain, isTrustedIpcSender, getInfo, getStatus, retryBackend }) {
+  ipcMain.handle('backend:getStatus', event => isTrustedIpcSender(event) ? getStatus?.() ?? null : null);
+  ipcMain.handle('backend:retry', event => {
+    if (!isTrustedIpcSender(event) || !retryBackend) return {ok: false};
+    return retryBackend();
+  });
   ipcMain.handle('backend:getInfo', async (event) => {
     if (!isTrustedIpcSender(event)) return null;
     try {

@@ -6,7 +6,6 @@ import {BrandMark} from "../ui/BrandMark";
 import {
   lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -43,6 +42,7 @@ const OVERSCAN = 8;
 const NEAR_BOTTOM_PX = 80;
 const FRESH_MESSAGE_MS = 260;
 const EMPTY_FRESH_IDS: ReadonlySet<string> = new Set();
+import {LazySurface} from "../ui/LazySurface";
 const HistoryMatchNavigation = lazy(() => import("../deferred/destinations").then(module=>({default:module.HistoryMatchNavigation})));
 
 type IndexedMessage = {
@@ -395,6 +395,34 @@ const ChatTurnGroup = memo(function ChatTurnGroup({
 });
 
 
+function CompletionAnnouncement({active, runId, admissionId, optimisticId, messages, error}: {
+  active: boolean; runId: string; admissionId: string; optimisticId: string | null; messages: ChatMessage[]; error: string;
+}) {
+  const owner = useRef<{runId: string; admissionId: string; optimisticId: string | null; messages: ChatMessage[]} | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    const previous = owner.current;
+    owner.current = active ? {runId, admissionId, optimisticId, messages} : null;
+    if (active || error) {
+      setAnnouncement("");
+      return;
+    }
+    if (!previous) return;
+    let reply: ChatMessage | undefined;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index].role === "assistant") { reply = messages[index]; break; }
+    }
+    if (!reply || previous.messages.includes(reply) || reply.outcome || reply.streaming || !reply.text.trim()) return;
+    if (previous.admissionId && reply.admissionId && reply.admissionId !== previous.admissionId) return;
+    const matches = previous.runId ? reply.runId === previous.runId
+      : previous.optimisticId && reply.optimisticTurnId === previous.optimisticId;
+    if (matches) setAnnouncement(`VARIANT-1 replied: ${reply.text.trim()}`);
+  }, [active, runId, admissionId, optimisticId, messages, error]);
+  return <div className="chat-completion-announcement" role="status" aria-live="polite" aria-atomic="true">
+    {active ? "" : announcement}
+  </div>;
+}
+
 export function ChatMessageList() {
   const {
     messages:liveMessages, streaming:liveStreaming, streamText, turnActive:liveTurnActive, speechKey, speechPhase, turnSteps,
@@ -459,15 +487,9 @@ export function ChatMessageList() {
   const heightsRef = useRef<number[]>([]);
   const stickToBottomRef = useRef(true);
   const turnWasActiveRef = useRef(liveStreaming || liveTurnActive);
-  const announceWasActiveRef = useRef(liveStreaming || liveTurnActive);
   const previousHistoryWindow = useRef(historyWindow);
-  const lastStreamingTextRef = useRef("");
-  const assistantCountAtTurnStartRef = useRef(
-    messages.filter(item => item.role === "assistant").length,
-  );
   const [windowRange, setWindowRange] = useState({start: 0, end: 0, topPad: 0, bottomPad: 0});
   const [scrollVersion, setScrollVersion] = useState(0);
-  const [completedAnnouncement, setCompletedAnnouncement] = useState("");
 
   const total = turns.length;
 
@@ -600,25 +622,6 @@ export function ChatMessageList() {
     turnWasActiveRef.current = active;
   }, [liveStreaming, liveTurnActive, match]);
 
-  useEffect(() => {
-    const active = liveStreaming || liveTurnActive;
-    if (liveStreaming && streamText.trim()) lastStreamingTextRef.current = streamText;
-    if (active && !announceWasActiveRef.current) {
-      assistantCountAtTurnStartRef.current = liveMessages.filter(item => item.role === "assistant").length;
-      setCompletedAnnouncement("");
-    }
-    if (!active && announceWasActiveRef.current) {
-      const assistants = liveMessages.filter(item => item.role === "assistant" && item.text);
-      const latest = assistants.length > assistantCountAtTurnStartRef.current
-        ? assistants[assistants.length - 1]
-        : null;
-      const text = String(latest?.text || lastStreamingTextRef.current || "").trim();
-      setCompletedAnnouncement(liveError ? "" : (text ? `VARIANT-1 replied: ${text}` : "VARIANT-1 finished responding."));
-      lastStreamingTextRef.current = "";
-    }
-    announceWasActiveRef.current = active;
-  }, [liveMessages, liveStreaming, streamText, liveTurnActive, liveError]);
-
   const freshStateRef = useRef<{
     session: string | null;
     knownIds: Set<string>;
@@ -715,14 +718,10 @@ export function ChatMessageList() {
   }, [messages, recompute, userTurnIndexes]);
 
   return <div className="messages-frame">
-  {match && match.hit.id === sessionId ? <Suspense fallback={null}><HistoryMatchNavigation match={match} messages={messages}
-    viewport={scrollRef} reveal={revealMatch}/></Suspense> : null}
-  <div
-    className="chat-completion-announcement"
-    role="status"
-    aria-live="polite"
-    aria-atomic="true"
-  >{completedAnnouncement}</div>
+  {match && match.hit.id === sessionId ? <LazySurface key={`match-${sessionId}`} label="Search result" fallback={null}><HistoryMatchNavigation match={match} messages={messages}
+    viewport={scrollRef} reveal={revealMatch}/></LazySurface> : null}
+  <CompletionAnnouncement key={`completion-${sessionId || ""}`} active={liveStreaming || liveTurnActive} runId={liveRunId}
+    admissionId={bound ? snapshot.admissionId : ""} optimisticId={activeTurnId} messages={liveMessages} error={liveError}/>
   {lastError ? <div className="chat-turn-error" role="alert">{lastError}</div> : null}
   <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>

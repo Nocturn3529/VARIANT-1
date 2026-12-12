@@ -441,9 +441,18 @@ function renderMarkdownBlocks(blocks: MdBlock[], key = "md"): ReactNode[] {
 function RichTextPreview({path, text, line}: {path: string; text: string; line?:number}) {
   const selected=useRef<HTMLSpanElement>(null);
   useEffect(()=>{selected.current?.scrollIntoView?.({block:"center"});},[line,text]);
-  const lines=useMemo(()=>line?text.split(/\r?\n/):[],[text,line]);
-  const target=Math.min(line || 1,Math.max(1,lines.length));
-  if (line) return <div className="workbench-file-preview__source workbench-file-preview__located"><VirtualList items={lines} rowHeight={22} initialIndex={target-1} label={`Source lines, selected line ${target}`} itemKey={(_,index)=>String(index)} render={(value,index)=><span ref={index+1===target ? selected : undefined} className={index+1===target ? "workbench-file-preview__selected-line" : undefined} data-line={index+1}><small aria-hidden="true">{index+1}</small><code>{value}</code></span>}/></div>;
+  // Highlighting a whole large file can mount tens of thousands of spans.
+  const windowed=!!line || text.length>64*1024;
+  const lines=useMemo(()=>windowed?text.split(/\r?\n/):[],[text,windowed]);
+  const target=line ? Math.min(line,Math.max(1,lines.length)) : 0;
+  if (windowed) return <div className="workbench-file-preview__source workbench-file-preview__located">
+    <VirtualList items={lines} rowHeight={22} initialIndex={target ? target-1 : undefined}
+      label={target ? `Source lines, selected line ${target}` : "Source lines"} itemKey={(_,index)=>String(index)}
+      render={(value,index)=><span ref={index+1===target ? selected : undefined}
+        className={index+1===target ? "workbench-file-preview__selected-line" : undefined} data-line={index+1}>
+        <small aria-hidden="true">{index+1}</small><code>{value}</code>
+      </span>}/>
+  </div>;
   if (/\.(md|markdown)$/i.test(path)) {
     return <article className="workbench-markdown-preview">{renderMarkdownBlocks(runtimeLib.parseMarkdown(text))}</article>;
   }
@@ -497,7 +506,7 @@ function FilePreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
       <span title={path}>{path}</span>
       <div>
         {canEdit ? <button onClick={() => beginFileEdit(tab.id)}>Edit</button> : null}
-        {editing ? <><button disabled={saving} onClick={() => cancelFileEdit(tab.id)}>Cancel</button><button disabled={saving || !editable} onClick={() => void saveFileDocument(tab.id, path, api?.writeWorkbenchFile)}>{saving ? "Saving…" : "Save"}</button></> : null}
+        {editing ? <><button disabled={saving} onClick={() => void cancelFileEdit(tab.id, path, api?.readWorkbenchFile)}>Cancel</button><button disabled={saving || !editable} onClick={() => void saveFileDocument(tab.id, path, api?.writeWorkbenchFile)}>{saving ? "Saving…" : "Save"}</button></> : null}
         <button onClick={() => void api?.revealWorkbenchPath?.(path)}>Reveal</button>
         <button disabled={saving} onClick={() => void load()}>Reload</button>
       </div>

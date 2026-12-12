@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import {ProviderKeyRow} from "./ProviderCredentialPool";
 import {Button} from "./ui/Button";
+import {PopupMenu} from "./ui/PopupMenu";
 import {CopyButton} from "./ui/CopyButton";
 import {Icon} from "./ui/Icon";
 import {Overlay} from "./ui/Overlay";
@@ -31,12 +32,14 @@ function Status({ok}: {ok: boolean}) {
 }
 
 
-function TrashIcon() {
-  return <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5"/>
-  </svg>;
-}
-
+const accountHelp:Record<string,string>={
+  "openai-codex":"Sign in with a ChatGPT subscription.",
+  xai:"Use Grok through your xAI account.",
+  hermes:"Connect the Nous Portal account used by Hermes Agent.",
+  ollama:"Use cloud models through Ollama Desktop.",
+  lmstudio:"Use the LM Studio server on this device.",
+  "google-antigravity":"Connect a Google AI subscription.",
+};
 
 function providerMethods(provider: ProviderInfo): string[] {
   if (Array.isArray(provider.auth_methods)) {
@@ -145,28 +148,35 @@ function ProviderAccountRow({
   stateLabel: string;
 }) {
   const consoleLogin = provider.name === "opencode-go";
-  const removeLabel = consoleLogin ? "Sign out of OpenCode Console" : `Remove ${provider.display_name}`;
+  const [menu,setMenu]=useState<{x:number;y:number}|null>(null);
+  const removeLabel=consoleLogin ? "Sign out of OpenCode Console" : provider.name==="hermes"
+    ? "Sign out of Hermes Agent" : `Sign out of ${provider.display_name}`;
   const selectLabel = consoleLogin ? "Sign in with OpenCode Console for OpenCode Go"
     : `${providerMethods(provider).includes("oauth") ? "Connect or reconnect" : "Manage"} ${provider.display_name}`;
-  const description = provider.description || (consoleLogin ? "Sign in with OpenCode Console."
+  const problem=["refresh_needed","unavailable"].includes(provider.connection?.state || "") && provider.connection?.detail;
+  const description = problem || accountHelp[provider.name] || provider.description || (consoleLogin ? "Sign in with OpenCode Console."
     : external ? "Managed by its desktop service." : "Connect your account in the browser.");
   return <article className="provider-account-row">
     <button className="provider-account-row__main" type="button" onClick={onSelect}
-      aria-label={selectLabel}>
+      aria-label={selectLabel} title={problem || provider.description || description}>
       <span className="provider-account-row__copy">
         <span className="provider-account-row__title"><strong>{provider.display_name}</strong><em className="deck-status" data-tone={connected ? "positive" : "neutral"}>{stateLabel}</em></span>
-        <small>{provider.connection?.state === "refresh_needed" && provider.connection.detail || description}</small>
+        <small>{description}</small>
       </span>
       <span className="provider-account-row__trail" aria-hidden="true">{external ? "↗" : "›"}</span>
     </button>
-    <button className="provider-inline-link" type="button" onClick={onCheck} aria-label={`Check ${provider.display_name} connection`} title={provider.connection?.detail}>Check</button>
-    {onRemove ? <button
-      className="provider-account-row__remove"
-      type="button"
-      title={removeLabel}
-      aria-label={removeLabel}
-      onClick={onRemove}
-    ><TrashIcon/></button> : null}
+    <Button className="provider-account-row__check" onClick={onCheck}
+      aria-label={`Check ${provider.display_name} connection`} title={provider.connection?.detail}>Check</Button>
+    {onRemove && <>
+      <Button className="provider-account-row__actions" aria-label={`Account actions for ${provider.display_name}`}
+        aria-haspopup="menu" aria-expanded={!!menu} onClick={event=>{
+          const rect=event.currentTarget.getBoundingClientRect();
+          setMenu({x:rect.right-176,y:rect.bottom+4});
+        }}>…</Button>
+      {menu && <PopupMenu className="workbench-menu" {...menu} onClose={()=>setMenu(null)}>
+        <button role="menuitem" type="button" onClick={()=>{setMenu(null);onRemove();}}>{removeLabel}</button>
+      </PopupMenu>}
+    </>}
   </article>;
 }
 
@@ -216,7 +226,7 @@ export function ProviderAccounts() {
 
   function remove(provider: ProviderInfo) {
     const confirmation = provider.name === "hermes"
-      ? "Sign out of Nous Portal in the installed Hermes account? This also signs Hermes out; you can reconnect here afterward."
+      ? "Sign out of Nous Portal in the installed Hermes account? This also signs Hermes out. You can reconnect here afterward."
       : `Sign out of ${provider.name === "opencode-go" ? "OpenCode Console" : provider.display_name} in VARIANT-1?`;
     if (!window.confirm(confirmation)) return;
     if (!send({type: "cloud:oauth:disconnect", provider: provider.name})) {
@@ -257,7 +267,7 @@ export function ProviderAccounts() {
       </details>}
     <div className="provider-account-list">
       <button className="provider-account-row provider-account-row--local" type="button" onClick={() => selectSettingsCategory("local-models")}>
-        <span className="provider-account-row__copy"><span className="provider-account-row__title"><strong>Local models</strong></span><small>Run a GGUF model supplied on this device.</small></span>
+        <span className="provider-account-row__copy"><span className="provider-account-row__title"><strong>Local models</strong></span><small>Run a GGUF model on this device.</small></span>
         <span className="provider-account-row__trail" aria-hidden="true">›</span>
       </button>
       {connected.length ? <p className="provider-group-label">Checked</p> : null}

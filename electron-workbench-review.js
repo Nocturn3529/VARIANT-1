@@ -4,6 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {isUtf8} = require('node:buffer');
 const {projectGitDiff: defaultProjection, COMMAND_BYTES} = require('./electron-workbench-diff');
+const {discardSnapshot} = require('./electron-workbench-discard');
 const MAX_FILES = 2000;
 const MAX_CONTEXT = 1000;
 const oidPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -37,6 +38,11 @@ function terminated(text) {
 }
 function errorResult(error) {
   return {ok:false,error:String(error?.stderr || error?.message || error).slice(0, 2000)};
+}
+
+function parseGitBranch(header) {
+  const name = header.replace(/^## (?:No commits yet on |Initial commit on )?/, '').split(/\.\.\.| \[/, 1)[0];
+  return name === 'HEAD (no branch)' ? 'HEAD (detached)' : name;
 }
 
 function repositoryFile(root, raw) {
@@ -200,7 +206,7 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
         const tokens=terminated((await run(root,['status','--porcelain=v1','--untracked-files=all','-z','-b'])).stdout),files=[];
         const header=tokens.shift() || '';
         if(!header.startsWith('## '))throw new Error('invalid_git_status');
-        const branchName=/^## (?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.| \[|$)/.exec(header)?.[1];
+        const branchName=parseGitBranch(header);
         for(let cursor=0;cursor<tokens.length;) {
           const record=tokens[cursor++];
           if(record.length<4 || record[2]!==' ')throw new Error('invalid_git_status');
@@ -400,16 +406,30 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
           diff:sections.length===1?sections[0].diff:'',binary:row.binary,truncated:!!omittedSections || sections.some(row=>row.truncated),
           originalBytes:sections.reduce((sum,row)=>sum+row.originalBytes,0),originalBytesExact:!omittedSections && sections.every(row=>row.originalBytesExact)};
       }
+      // Bind the card to the same index and working file on both sides of
+      // reading its diff. A combined diff can hide a staged edit it cancels.
+      const canDiscard = row.unstaged && (value.scope === 'unstaged' || (value.scope === 'uncommitted' && !row.staged));
+      const snapshot = () => discardSnapshot(readGit, root, repositoryFile(root, selected)).catch(() => null);
+      const before = canDiscard ? await snapshot() : null;
+      const reviewed = async result => {
+        if (!before || result.truncated || result.binary) return result;
+        if (before.untracked !== (row.status === '??') || (value.scope === 'uncommitted' && before.staged)
+            || (await snapshot())?.revision !== before.revision) {
+          observations.clear();
+          throw new Error('The file or Git index changed while reading. Refresh Review and try again.');
+        }
+        return {...result, discardRevision:before.revision};
+      };
       if(row.untracked) {
         const data=await untracked(root,selected);
-        return {ok:true,root,...identity(value),context,fullContents:!data.binary,...projectGitDiff(data.binary?'':data.text,data.overflow),binary:data.binary,originalBytes:data.bytes,originalBytesExact:!data.overflow};
+        return await reviewed({ok:true,root,...identity(value),context,fullContents:!data.binary,...projectGitDiff(data.binary?'':data.text,data.overflow),binary:data.binary,originalBytes:data.bytes,originalBytesExact:!data.overflow});
       }
       let projection;
       try {projection=projectGitDiff((await run(root,diffArgs(value,['--patch',`--unified=${context}`],[...(row.originalPath?[row.originalPath]:[]),selected]))).stdout);}
       catch(error) {if(error.code!=='ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || !error.stdout)throw error;projection=projectGitDiff(error.stdout,true);}
-      return {ok:true,root,...identity(value),context,fullContents:false,...projection,binary:row.binary || projection.binary};
+      return await reviewed({ok:true,root,...identity(value),context,fullContents:false,...projection,binary:row.binary || projection.binary});
     } catch(error) {return errorResult(error);}
   }
   return {branches,history,files,diff,invalidate:()=>observations.clear()};
 }
-module.exports={createGitReviewReader,repositoryFile,MAX_CONTEXT,MAX_FILES};
+module.exports={createGitReviewReader,repositoryFile,parseGitBranch,MAX_CONTEXT,MAX_FILES};

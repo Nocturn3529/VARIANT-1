@@ -1,6 +1,10 @@
-import {useMemo, useState, type FormEvent} from "react";
+import {useMemo, type FormEvent} from "react";
+import {draftTrigger,nextCalendarTime,triggerError} from "./automationSchedule";
 import {
   automationKind,
+  changeAutomationDraft as change,
+  checkAutomationRun,
+  dismissUnknownRun,
   closeAutomationBuilder,
   openAutomationBuilder,
   relativeAutomationTime,
@@ -12,42 +16,24 @@ import {
   toggleAutomation,
   useAutomationState,
   type AutomationItem,
-  type AutomationTrigger,
 } from "./automationStore";
 import {isActionSurface} from "./chat/runtimeProfile";
 import {Button} from "./ui/Button";
 import {EmptyState} from "./ui/EmptyState";
 import {Switch} from "./ui/Switch";
 
-function triggerValue(item: AutomationItem | null, key: string, fallback: string): string {
-  const value = item?.trigger?.[key as keyof AutomationTrigger];
-  return value == null ? fallback : String(value);
-}
-
 function AutomationBuilder({item}: {item: AutomationItem | null}) {
-  const {pendingSave, unconfirmedSave, saveError} = useAutomationState();
-  const saving = !!pendingSave;
+  const {draft,pendingSave,unconfirmedSave,saveError}=useAutomationState();
+  const saving=!!pendingSave;
   const awaitingCheck=!!unconfirmedSave && !unconfirmedSave.checked;
-  const [name, setName] = useState(item?.name || "");
-  const [prompt, setPrompt] = useState(item?.prompt || "");
-  const [triggerType, setTriggerType] = useState(item?.trigger?.type || "daily");
-  const [originalTrigger] = useState(item?.trigger);
-  const retainedTrigger = !!originalTrigger && !["daily","weekdays","weekly","interval","cron"].includes(triggerType);
-  const [time, setTime] = useState(triggerValue(item, "time", "08:00"));
-  const [day, setDay] = useState(triggerValue(item, "day", "mon"));
-  const [seconds, setSeconds] = useState(triggerValue(item, "seconds", "3600"));
-  const [expr, setExpr] = useState(triggerValue(item, "expr", "0 9 * * *"));
-  const [misfire, setMisfire] = useState<"latest" | "skip">(item?.misfire_policy || "latest");
+  const {name,prompt,triggerType,originalTrigger,time,day,seconds,expr,misfire}=draft;
+  const retainedTrigger=!!originalTrigger && !["daily","weekdays","weekly","interval","cron"].includes(triggerType);
+  const trigger=draftTrigger(draft);
+  const invalid=triggerError(trigger);
+  const due=nextCalendarTime(trigger);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    let trigger: AutomationTrigger;
-    if (retainedTrigger) trigger = {...originalTrigger};
-    else if (triggerType === "weekly") trigger = {type: "weekly", day, time};
-    else if (triggerType === "interval") {
-      trigger = {type: "interval", seconds: Math.max(60, Number(seconds) || 3600)};
-    } else if (triggerType === "cron") trigger = {type: "cron", expr: expr.trim()};
-    else trigger = {type: triggerType, time};
     saveAutomation({name, prompt, trigger, misfire_policy: misfire});
   }
 
@@ -56,28 +42,31 @@ function AutomationBuilder({item}: {item: AutomationItem | null}) {
       <div className="deck-instrument__heading">
         <span className="deck-instrument__eyebrow">Automation definition</span>
         <h2 className="deck-instrument__title">{item ? "Edit automation" : "New automation"}</h2>
-        <p className="deck-instrument__description">Pair one instruction with a predictable schedule or local event.</p>
+        <p className="deck-instrument__description">{retainedTrigger ? "Edit the instruction for this event." : "Choose when to run this instruction."}</p>
       </div>
-      <Button tone="icon" aria-label="Close automation builder" onClick={closeAutomationBuilder}>×</Button>
+
     </div>
     <fieldset disabled={saving} className="automation-builder__grid">
-      <label><span>Name</span><input autoFocus maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder="Morning briefing"/></label>
-      <label className="automation-builder__instruction"><span>Instruction</span><textarea rows={3} maxLength={2000} value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="Summarize my priorities and send me the result."/></label>
-      <label><span>Trigger</span><select value={triggerType} onChange={e => setTriggerType(e.target.value)}>
+      <label><span>Name</span><input autoFocus maxLength={80} value={name} onChange={e => change({name:e.target.value})} placeholder="Morning briefing"/></label>
+      <label className="automation-builder__instruction"><span>Instruction</span><textarea rows={3} maxLength={2000} value={prompt} onChange={e => change({prompt:e.target.value})} placeholder="Summarize my priorities and send me the result."/></label>
+      <label><span>Trigger</span><select value={triggerType} onChange={e => change({triggerType:e.target.value})}>
         {retainedTrigger ? <option value={triggerType}>Existing {triggerType} trigger</option> : null}
         <option value="daily">Daily</option><option value="weekdays">Weekdays</option>
         <option value="weekly">Weekly</option><option value="interval">Interval</option>
         <option value="cron">Cron expression</option>
       </select></label>
       {retainedTrigger ? <p>Event configuration is preserved when you save this automation.</p> : null}
-      {(triggerType === "daily" || triggerType === "weekdays") && <label><span>At</span><input type="time" value={time} onChange={e => setTime(e.target.value)}/></label>}
-      {triggerType === "weekly" && <><label><span>Day</span><select value={day} onChange={e => setDay(e.target.value)}>{["mon","tue","wed","thu","fri","sat","sun"].map(value => <option value={value} key={value}>{value.toUpperCase()}</option>)}</select></label><label><span>At</span><input type="time" value={time} onChange={e => setTime(e.target.value)}/></label></>}
-      {triggerType === "interval" && <label><span>Every (seconds)</span><input type="number" min={60} value={seconds} onChange={e => setSeconds(e.target.value)}/></label>}
-      {triggerType === "cron" && <label><span>Cron</span><input value={expr} onChange={e => setExpr(e.target.value)} placeholder="0 9 * * *" required/></label>}
-      <label><span>Missed schedule</span><select value={misfire} onChange={e => setMisfire(e.target.value as "latest" | "skip")}><option value="latest">Run latest once</option><option value="skip">Skip</option></select></label>
+      {(triggerType === "daily" || triggerType === "weekdays") && <label><span>At</span><input type="time" required value={time} onChange={e => change({time:e.target.value})}/></label>}
+      {triggerType === "weekly" && <><label><span>Day</span><select value={day} onChange={e => change({day:e.target.value})}>{["mon","tue","wed","thu","fri","sat","sun"].map(value => <option value={value} key={value}>{value.toUpperCase()}</option>)}</select></label><label><span>At</span><input type="time" required value={time} onChange={e => change({time:e.target.value})}/></label></>}
+      {triggerType === "interval" && <label><span>Every (seconds)</span><input type="number" required step={1} min={60} value={seconds} onChange={e => change({seconds:e.target.value})}/></label>}
+      {triggerType === "cron" && <label><span>Cron</span><input value={expr} onChange={e => change({expr:e.target.value})} placeholder="0 9 * * *" required/></label>}
+      <label><span>Missed schedule</span><select value={misfire} onChange={e => change({misfire:e.target.value as "latest" | "skip"})}><option value="latest">Run latest once</option><option value="skip">Skip</option></select></label>
+      {due ? <small>Next local time · {due.toLocaleString(undefined,{weekday:"short",month:"short",day:"numeric",hour:"numeric",minute:"2-digit"})}</small> : null}
+      {triggerType==="interval" && !invalid && <small>Every {seconds} seconds from the schedule start.</small>}
     </fieldset>
+    {invalid && <p className="workbench-tool-error" role="alert">{invalid}</p>}
     {saveError ? <p className="workbench-tool-error" role="alert">{saveError} {unconfirmedSave && <Button onClick={refreshAutomationDefinitions}>Refresh definitions</Button>}</p> : null}
-    <div className="automation-builder__actions"><Button onClick={closeAutomationBuilder}>Cancel</Button><Button tone="primary" type="submit" disabled={saving || awaitingCheck}>{saving ? "Saving…" : item ? "Save changes" : "Create automation"}</Button></div>
+    <div className="automation-builder__actions"><Button disabled={saving} onClick={closeAutomationBuilder}>Cancel</Button><Button tone="primary" type="submit" disabled={saving || awaitingCheck || !!invalid}>{saving ? "Saving…" : item ? "Save changes" : "Create automation"}</Button></div>
   </form>;
 }
 
@@ -98,6 +87,9 @@ function runtimeLabel(item: AutomationItem): string {
 
 function AutomationCard({item}: {item: AutomationItem}) {
   const kind = automationKind(item);
+  const {actions,connected,builderOpen}=useAutomationState();
+  const action=actions[item.id];
+  const disabled=!connected || !!action;
   return <article className="automation-card deck-data-row" data-kind={kind}>
     <div className="automation-card__icon" aria-hidden="true">{kind === "event" ? <svg viewBox="0 0 24 24"><path d="M4 12h4l2-7 4 14 2-7h4"/></svg> : <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v5l3 2"/></svg>}</div>
     <div className="automation-card__copy">
@@ -108,14 +100,21 @@ function AutomationCard({item}: {item: AutomationItem}) {
       <small className="automation-card__runtime" title={item.runtime?.warning || item.runtime?.graph_revision || ""}>{runtimeLabel(item)}</small>
     </div>
     <div className="automation-card__actions">
-      <Button tone="quiet" onClick={() => runAutomation(item.id)}>Run</Button>
-      <Button tone="quiet" onClick={() => openAutomationBuilder(item)}>Edit</Button>
-      <Button tone="quiet" className="automation-card__delete" onClick={() => removeAutomation(item.id, item.name)}>Delete</Button>
+      {action?.phase==="unknown" ? <>
+        <span role="status">Run unconfirmed</span>
+        <Button disabled={!connected} onClick={()=>checkAutomationRun(item.id)}>Check run</Button>
+        <Button onClick={()=>dismissUnknownRun(item.id)}>Allow another run…</Button>
+      </> : <>
+      <Button tone="quiet" disabled={disabled} onClick={() => runAutomation(item.id)}>{action?.action==="run" ? action.phase==="checking" ? "Checking…" : "Sending…" : "Run"}</Button>
+      <Button tone="quiet" disabled={builderOpen || !!action} onClick={() => openAutomationBuilder(item)}>Edit</Button>
+      <Button tone="quiet" className="automation-card__delete" disabled={disabled} onClick={() => removeAutomation(item.id, item.name)}>{action?.action==="remove" ? "Deleting…" : "Delete"}</Button>
+      </>}
     </div>
     <div className="automation-toggle">
       <Switch
         checked={item.enabled}
-        caption={item.enabled ? "On" : "Off"}
+        disabled={disabled}
+        caption={action?.action==="update" ? "Saving…" : item.enabled ? "On" : "Off"}
         aria-label={`${item.name} ${item.enabled ? "on" : "off"}`}
         onChange={next => toggleAutomation(item.id, next)}
       />
@@ -157,7 +156,8 @@ export function AutomationsDestination() {
           </div>
           <Button
             className="automations-create"
-            aria-label="New automation — schedule or trigger"
+            aria-label="New automation — schedule a prompt"
+            disabled={state.builderOpen}
             onClick={() => openAutomationBuilder()}
           >
             <span className="automations-create__mark" aria-hidden="true">
@@ -165,7 +165,7 @@ export function AutomationsDestination() {
             </span>
             <span className="automations-create__copy">
               <strong>New automation</strong>
-              <small>Schedule or trigger</small>
+              <small>Schedule a prompt</small>
             </span>
           </Button>
         </div>
@@ -193,7 +193,7 @@ export function AutomationsDestination() {
             <div className="deck-segmented">{(["all", "active", "scheduled", "event"] as const).map(filter => <button type="button" key={filter} className={state.filter === filter ? "active" : ""} aria-pressed={state.filter === filter} onClick={() => setAutomationFilter(filter)}>{filter[0].toUpperCase() + filter.slice(1)}</button>)}</div>
             <span>{visible.length} shown</span>
           </div>
-          <div className="automations-list deck-data-list">{visible.map(item => <AutomationCard key={item.id} item={item}/>)}{!visible.length && <EmptyState tone="panel" title={state.items.length ? "No matching automations" : "No automations yet"} description="Create one to schedule a prompt or respond to a local event." />}</div>
+          <div className="automations-list deck-data-list">{visible.map(item => <AutomationCard key={item.id} item={item}/>)}{!visible.length && <EmptyState tone="panel" title={state.items.length ? "No matching automations" : "No automations yet"} description="Schedule a prompt to run automatically." />}</div>
         </section>
         <aside className="automations-history deck-section">
           <div className="automations-history__heading deck-section__header"><span>Recent runs</span><strong>Activity</strong></div>

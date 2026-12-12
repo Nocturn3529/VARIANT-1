@@ -14,7 +14,7 @@ import {ReviewSidebar} from "./ReviewSidebar";
 import {reviewTree} from "../workbench/reviewTree";
 import type {WorkbenchGitFile,WorkbenchGitBranch,WorkbenchGitCommit,WorkbenchReviewOptions,WorkbenchReviewAggregate} from "../types";
 
-type Menu={kind:"scope"|"branch"|"options"|"file";x:number;y:number;file?:WorkbenchGitFile};
+type Menu={kind:"scope"|"branch"|"options"|"file";x:number;y:number;file?:WorkbenchGitFile;discardRevision?:string};
 const labels={uncommitted:"Uncommitted",staged:"Staged",unstaged:"Unstaged",commit:"Selected commits",branch:"All commits"};
 const reviewError=(value:unknown)=>({invalid_commit_selection:"Select between 1 and 100 commits.",comparison_base_unavailable_select_explicit_base:"Choose a comparison base in the branch menu.",ambiguous_default_base_select_explicit_base:"Multiple default branches are available. Choose a comparison base in the branch menu.",review_status_changed_retry:"Files changed while reading Git status. Refresh changes to retry."}[String(value)] || String(value || "Unable to read changes."));
 function Counts({added,removed,complete=true}:{added:number;removed:number;complete?:boolean}){return <small title={complete?"Added and removed lines":"Partial counts"}>{!complete?"≥":""}<span className="is-added"><AnimatedInt value={added} prefix="+"/></span> <span className="is-removed"><AnimatedInt value={removed} prefix="−"/></span></small>;}
@@ -41,7 +41,7 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
   const [scroller,setScroller]=useState<HTMLElement|null>(null),[selected,setSelected]=useState(""),[notice,setNotice]=useState("");
   const [closedFolders,setClosedFolders]=useState<ReadonlySet<string>>(new Set());
   const [sidebarWidth,setSidebarWidth]=useState<number|null>(null);
-  const [confirmRevert,setConfirmRevert]=useState<WorkbenchGitFile|null>(null);
+  const [confirmRevert,setConfirmRevert]=useState<(WorkbenchGitFile & {discardRevision:string})|null>(null);
   async function loadBranches(){
     const token=++catalogEpoch.current;if(!directory)return;
     try{const value=await api?.getWorkbenchGitBranches?.(directory,{limit:200});if(token!==catalogEpoch.current)return;
@@ -82,7 +82,7 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
     finally{if(token===historyEpoch.current)setHistoryLoading(false);}
   }
   useEffect(()=>{
-    setRoot(directory);setOptions({scope:"uncommitted"});setFiles([]);setFilesTruncated(false);setCurrentBranch("");setQuery("");setBranchQuery("");setBranch("HEAD");setBranches([]);setCommits([]);setClosed(new Set());setMenu(null);setNotice("");setSelected("");setHistoryError("");
+    setRoot(directory);setOptions({scope:"uncommitted"});setFiles([]);setFilesTruncated(false);setCurrentBranch("");setQuery("");setBranchQuery("");setBranch("HEAD");setBranches([]);setCommits([]);setClosed(new Set());setMenu(null);setConfirmRevert(null);setNotice("");setSelected("");setHistoryError("");
     setAllBranches(false);setBaseRef("");setDefaultBase("");setComparisonBase("");setClosedFolders(new Set());setBranchAggregate(null);
     let current=true;
     if(directory){
@@ -105,7 +105,7 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
     const stop=watchPath(api,root,focused,{scope:"workspace",delay:150,onError:setError}),interval=ownerWindow.setInterval(focused,30000);
     return()=>{queue.dispose();stop();ownerWindow.removeEventListener("focus",focused);ownerWindow.clearInterval(interval);};
   },[root,api,ownerDocument]);
-  function disclose(event:MouseEvent<HTMLButtonElement>,kind:Menu["kind"],file?:WorkbenchGitFile){const rect=event.currentTarget.getBoundingClientRect();setMenu({kind,file,x:rect.left,y:rect.bottom+4});if(kind==="branch")void loadBranches();if(kind==="scope"){void loadHistory();void loadBranchAggregate();}}
+  function disclose(event:MouseEvent<HTMLButtonElement>,kind:Menu["kind"],file?:WorkbenchGitFile,discardRevision?:string){const rect=event.currentTarget.getBoundingClientRect();setMenu({kind,file,discardRevision,x:rect.left,y:rect.bottom+4});if(kind==="branch")void loadBranches();if(kind==="scope"){void loadHistory();void loadBranchAggregate();}}
   function selectCommit(oid:string,range=false){
     const anchor=commits.findIndex(row=>row.oid===commitAnchor.current),end=commits.findIndex(row=>row.oid===oid);
     if(range && anchor>=0 && end>=0){const ids=commits.slice(Math.min(anchor,end),Math.max(anchor,end)+1).map(row=>row.oid);if(ids.length>100){setError("Select up to 100 commits.");return;}setOptions({scope:"commit",commits:ids});}
@@ -113,7 +113,8 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
     commitAnchor.current=oid;
   }
   function navigate(file:string){setSelected(file);setClosed(prior=>{const next=new Set(prior);next.delete(file);return next;});requestAnimationFrame(()=>{[...panel.current?.querySelectorAll<HTMLElement>("[data-review-file]") || []].find(row=>row.dataset.reviewFile===file)?.scrollIntoView?.({block:"start"});});}
-  async function runMutate(action:string,file:WorkbenchGitFile,confirming=false){
+  async function runMutate(action:string,file:WorkbenchGitFile,discardRevision?:string){
+    const confirming=action==="revert";
     if (["commit","branch"].includes(options.scope) || mutating.current) {
       if (confirming) throw new Error("The selected change is no longer available. Refresh Review and try again.");
       return;
@@ -121,7 +122,8 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
     const token=epoch.current;
     mutating.current=true;
     try {
-      const result=await api?.runWorkbenchGit?.(action,root,{file:file.path});
+      const result=await api?.runWorkbenchGit?.(action,root,{file:file.path,...(confirming?{discardRevision}:{})});
+      if (result?.conflict && panel.current) await refreshRef.current();
       if (!result?.ok) throw new Error(String(result?.error || "Git action failed"));
       if (panel.current) await refreshRef.current();
     } catch (error) {
@@ -133,7 +135,10 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
   }
   async function mutate(action:string,file:WorkbenchGitFile){
     setMenu(null);if(["commit","branch"].includes(options.scope) || mutating.current)return;
-    if(action==="revert"){setConfirmRevert(file);return;}
+    if(action==="revert"){
+      if(menu?.discardRevision)setConfirmRevert({...file,discardRevision:menu.discardRevision});
+      return;
+    }
     await runMutate(action,file);
   }
   async function copy(file:WorkbenchGitFile,patch=false){
@@ -150,6 +155,7 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
       if(token===epoch.current)setNotice(patch?"Patch copied.":"Path copied.");
     }catch(error){if(token===epoch.current)setError(String(error));}
   }
+  const hasWorking=menu?.file && (menu.file.unstaged ?? menu.file.status[1]!==" ");
   const scopeLabel=options.scope==="commit"?options.commits?.length?`${options.commits.length} commit${options.commits.length===1?"":"s"}`:"Select commits":labels[options.scope];
   const branchLabel=branch==="HEAD"?currentBranch || "Current branch":branches.find(item=>item.ref===branch)?.name || branch;
   const treeRows=useMemo(()=>reviewTree(files,closedFolders,query),[files,closedFolders,query]);
@@ -165,7 +171,7 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
     <div className="workbench-review__body">
       <main ref={setScroller} className="workbench-review__diff" aria-label="File diffs">
         {!directory?<div className="workbench-tool-empty">Select a project for this chat to review changes.</div>:loading && !files.length?<div className="workbench-tool-empty" role="status">Loading changes…</div>:!files.length && !error?<div className="workbench-tool-empty">{options.scope==="commit" && !options.commits?.length?"Select commits to review their changes.":"No changes in this scope."}</div>:null}
-        {files.map((file,index)=><ReviewFile key={`${root}:${options.scope}:${options.ref}:${options.baseRef}:${options.commits?.join(",")}:${file.path}`} file={file} root={root} options={options} api={api} revision={revision} scrollParent={scroller} chatId={chatId} eager={index===0} collapsed={closed.has(file.path)} onToggle={()=>setClosed(prior=>{const next=new Set(prior);next.has(file.path)?next.delete(file.path):next.add(file.path);return next;})} onMenu={event=>disclose(event,"file",file)}/>)}
+        {files.map((file,index)=><ReviewFile key={`${root}:${options.scope}:${options.ref}:${options.baseRef}:${options.commits?.join(",")}:${file.path}`} file={file} root={root} options={options} api={api} revision={revision} scrollParent={scroller} chatId={chatId} eager={index===0} collapsed={closed.has(file.path)} onToggle={()=>setClosed(prior=>{const next=new Set(prior);next.has(file.path)?next.delete(file.path):next.add(file.path);return next;})} onMenu={(event,discardRevision)=>disclose(event,"file",file,discardRevision)}/>)}
       </main>
       {sidebar?<ReviewSidebar width={sidebarWidth} onResize={setSidebarWidth}><header><strong>Changed files</strong><span>{files.length}</span></header><input aria-label="Search changed files" placeholder="Search files…" value={query} onChange={event=>setQuery(event.target.value)}/>
         <VirtualList items={treeRows} rowHeight={28} label="Changed files" itemKey={row=>row.kind==="folder"?`folder:${row.path}`:row.file.path} render={row=>row.kind==="folder"?<button className="workbench-review__select workbench-review__folder" style={{paddingLeft:9+row.depth*12}} title={row.path} aria-expanded={!!query || !closedFolders.has(row.path)} onClick={()=>setClosedFolders(prior=>{const next=new Set(prior);next.has(row.path)?next.delete(row.path):next.add(row.path);return next;})}><Icon name={query || !closedFolders.has(row.path)?"down":"chevron"}/><Icon name="folder"/><span>{row.name}</span><small>{row.count}</small></button>:<button title={row.file.path} style={{paddingLeft:21+row.depth*12}} className={`workbench-review__select${selected===row.file.path?" is-selected":""}`} onClick={()=>navigate(row.file.path)}><Icon name={reviewFileIcon(row.file.path)}/><span>{row.name}</span><ReviewCounts file={row.file}/></button>}/>
@@ -193,18 +199,26 @@ export function ReviewPanel({directory="",chatId=""}:{directory?:string;chatId?:
       {menu.kind==="file" && menu.file?<>
         {!["commit","branch"].includes(options.scope)?<button role="menuitem" disabled={reviewDeleted(menu.file)} onClick={()=>{const path=reviewPath(root,menu.file!.path);if(menu.file!.untrackedDirectory)openDirectoryPreview(path,chatId);else openFilePreview(path,undefined,chatId);setMenu(null);}}>Open preview</button>:null}
         <button role="menuitem" onClick={()=>void copy(menu.file!)}>Copy path</button><button role="menuitem" disabled={menu.file.untrackedDirectory} onClick={()=>void copy(menu.file!,true)}>Copy patch</button>
-        {!menu.file.untrackedDirectory && !["commit","branch"].includes(options.scope)?<><hr/><button role="menuitem" onClick={()=>void mutate("stage",menu.file!)}>Stage file</button><button role="menuitem" disabled={!menu.file.staged} onClick={()=>void mutate("unstage",menu.file!)}>Unstage file</button><button role="menuitem" disabled={menu.file.status[1]===" "} onClick={()=>void mutate("revert",menu.file!)}>Discard unstaged changes…</button></>:null}
+        {!menu.file.untrackedDirectory && !["commit","branch"].includes(options.scope)?<><hr/>
+          {options.scope!=="staged" && hasWorking?<button role="menuitem" onClick={()=>void mutate("stage",menu.file!)}>Stage file</button>:null}
+          {options.scope!=="unstaged" && menu.file.staged?<button role="menuitem" onClick={()=>void mutate("unstage",menu.file!)}>Unstage file</button>:null}
+          {options.scope==="uncommitted" && menu.file.staged && hasWorking?
+            <button role="menuitem" onClick={()=>{setMenu(null);setOptions({scope:"unstaged"});}}>Review unstaged changes</button>
+          :options.scope!=="staged" && hasWorking?
+            <button role="menuitem" disabled={!menu.discardRevision} title={!menu.discardRevision?"Discard requires a complete, verified text diff. Expand the file or refresh Review.":undefined} onClick={()=>void mutate("revert",menu.file!)}>Discard unstaged changes…</button>
+          :null}
+        </>:null}
       </>:null}
     </PopupMenu>:null}
     {confirmRevert ? <ConfirmDialog
       title="Discard unstaged changes"
       message={`Discard unstaged changes in ${confirmRevert.path}?`}
-      detail="Staged changes will be kept."
+      detail={confirmRevert.status==="??"?"This untracked file will be moved to the trash.":"Staged changes will be kept."}
       confirmLabel="Discard"
       workingLabel="Discarding…"
       doneLabel="Discarded"
       danger
-      onConfirm={() => runMutate("revert", confirmRevert, true)}
+      onConfirm={() => runMutate("revert", confirmRevert, confirmRevert.discardRevision)}
       onCancel={() => setConfirmRevert(null)}
     /> : null}
   </section>;

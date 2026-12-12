@@ -5,7 +5,11 @@ import {ConfirmDialog} from "../frontend/main-deck/src/ui/ConfirmDialog";
 import {SurfaceDocumentContext} from "../frontend/main-deck/src/ui/SurfaceDocument";
 import {inferRuntimeStageIndex, LocalRuntimePanel} from "../frontend/main-deck/src/ProviderCenter";
 import {ingest as ingestPlatform} from "../frontend/main-deck/src/store";
-import {act} from "react";
+import {act,lazy} from "react";
+import {LazySurface} from "../frontend/main-deck/src/ui/LazySurface";
+import {ToastHost} from "../frontend/main-deck/src/ui/ToastHost";
+import {notifyToast} from "../frontend/main-deck/src/state/toastStore";
+import {SettingsOverlay} from "../frontend/main-deck/src/SettingsOverlay";
 import {createRoot} from "react-dom/client";
 import {TurnActivity} from "../frontend/main-deck/src/chat/TurnActivity";
 import {RunResults} from "../frontend/main-deck/src/chat/RunResults";
@@ -207,6 +211,38 @@ export async function run() {
 
     __resetSessionStoreForTests(); __resetTurnStoreForTests(); commands.length = 0;
     setChatState({...initialChatState(), sessionId: "design-chat", connected: true, draft: "Do this next", turnActive: true});
+    const failure=new Error("Fixture chunk missing");
+    const MissingSettings=lazy(async()=>{throw failure;});
+    const show=(open:boolean)=>root.render(<><ChatComposer/>{open && <LazySurface label="Settings" onDismiss={()=>show(false)}><MissingSettings/></LazySurface>}</>);
+    await act(async()=>show(false));
+    const input=host.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    const previousError=console.error;
+    console.error=(...args)=>{if(!args.some(arg=>arg===failure || String(arg).includes("Fixture chunk missing")))previousError(...args);};
+    try {await act(async()=>show(true));}finally{console.error=previousError;}
+    assert.match(host.querySelector("dialog[open] [role=alert]")!.textContent!,/Could not open Settings/);
+    await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click());
+    assert.equal(host.querySelector("dialog[open]"),null);
+    assert.equal(host.querySelector("#composer-input"),input);assert.equal(input.value,"Do this next");
+    await act(async()=>root.render(null));
+    const settings=(category:"general"|"providers",confirm=false)=>root.render(<>
+      <SettingsOverlay category={category} onClose={()=>{}}/>
+      {confirm && <ConfirmDialog title="Remove item" message="Continue?" danger onConfirm={()=>{}} onCancel={()=>{}}/>}
+      <ToastHost/>
+    </>);
+    await act(async()=>settings("general"));
+    const main=host.querySelector<HTMLElement>(".settings-overlay__main")!;
+    main.scrollTop=415;
+    const select=host.querySelector<HTMLSelectElement>('[aria-label="Settings page"]')!;
+    select.focus();
+    await act(async()=>settings("providers"));
+    assert.equal(main.scrollTop,0);assert.equal(document.activeElement,select);
+    await act(async()=>notifyToast("Settings saved"));
+    assert.equal(host.querySelector("dialog[open] .toast.visible")?.textContent,"Settings saved");
+    await act(async()=>settings("providers",true));
+    const nested=document.querySelector(".deck-confirm-dialog")!;
+    assert.ok(nested.contains(document.activeElement));
+    assert.equal(nested.querySelector(".toast.visible")?.textContent,"Settings saved");
+    await act(async()=>root.render(null));
     pushTurnStep({kind: 'thinking', label: 'Thinking', key: 'thinking', detail: 'First ', appendDetail: true, status: 'running'});
     pushTurnStep({kind: 'thinking', label: 'Thinking', key: 'thinking', detail: 'summary.', appendDetail: true, status: 'running'});
     settleRunningThinking();

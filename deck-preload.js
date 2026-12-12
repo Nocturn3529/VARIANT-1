@@ -59,6 +59,8 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   },
   openMonitor: () => ipcRenderer.invoke('deck:openMonitor'),
   getBackendInfo: () => ipcRenderer.invoke('backend:getInfo'),
+  getBackendStatus: () => ipcRenderer.invoke('backend:getStatus'),
+  retryBackend: () => ipcRenderer.invoke('backend:retry'),
   onBackendStatus: cb => {const listener=(_event,payload)=>cb(payload);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -78,6 +80,8 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   openExternal: (url) => ipcRenderer.invoke('external:open', String(url || '')),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   getUpdateState: () => ipcRenderer.invoke('update:getState'),
+  openMainWindow: () => ipcRenderer.invoke('chat-window:openMain'),
+  openDeckSettings: category => ipcRenderer.invoke('chat-window:openSettings', category),
   openDeckUpdates: () => ipcRenderer.invoke('chat-window:openUpdates'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   cancelUpdateDownload: () => ipcRenderer.invoke('update:cancel'),

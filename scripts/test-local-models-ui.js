@@ -14,7 +14,7 @@ const output = buildSync({stdin: {contents: 'export * from "./localModelsStore";
 const compiled = new Module(__filename + ".bundle", module); compiled.filename = __filename; compiled.paths = module.paths; compiled._compile(output, __filename);
 const api = compiled.exports, sent = [];
 const actions = ["search", "files", "download", "cancel", "activate", "eject", "delete"];
-const snapshot = {revision: 1, installed: [{id: "owned", name: "Owned.gguf", size_bytes: 1024 ** 3, active: false, managed_download: true}, {id: "user", name: "User.gguf", size_bytes: 1024 ** 3, active: true, managed_download: false}], jobs: [], hardware: {ram_total_mb: 32768}, supported_actions: actions};
+const snapshot = {revision: 1, installed: [{id: "owned", name: "Owned.gguf", size_bytes: 1024 ** 3, active: false, managed_download: true, source:{paths:["model-1.gguf","projector.gguf"]}}, {id: "user", name: "User.gguf", size_bytes: 1024 ** 3, active: true, managed_download: false}], jobs: [], hardware: {ram_total_mb: 32768}, supported_actions: actions};
 const last = operation => sent.filter(item => item.type === `local-models:${operation}`).at(-1);
 function reply(request, result, ok = true) {api.ingestLocalModels({type: "local-models:result", operation: request.type.split(":")[1], request_id: request.request_id, ok, result, error: ok ? undefined : {message: "Fixture failure"}});}
 const click = text => {const button = [...document.querySelectorAll("button")].find(item => item.textContent === text); assert.ok(button, text); React.act(() => button.click());};
@@ -76,6 +76,7 @@ assert.equal(api.modelJobFinished("running"),false);
   const findBtn = text => [...document.querySelectorAll("button")].find(item => item.textContent === text);
   // Open Delete dialog, then disconnect before confirming: must fail inline and never show "Deleted".
   click("Delete");
+  assert.match(document.querySelector(".deck-confirm-dialog__detail").textContent,/model-1\.gguf\s+projector\.gguf/);
   let dialog = document.querySelector("dialog.deck-confirm-dialog[open]");
   assert.ok(dialog, "delete opens ConfirmDialog");
   assert.equal(document.activeElement?.textContent, "Cancel", "destructive model delete focuses Cancel first");

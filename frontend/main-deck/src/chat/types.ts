@@ -97,7 +97,15 @@ export type ChatMessage = {
   tracePersistence?: "pending" | "saved" | "failed";
 };
 
-export type PendingActiveInput = {
+type DeliveryCheck = {
+  uncertain?: boolean;
+  readId?: string;
+  readAt?: number;
+  checkFailed?: boolean;
+};
+
+export type PendingActiveInput = DeliveryCheck & {
+  sentAt?: number;
   ownsComposer?: boolean;
   optimisticTurnId: string;
   localId: string;
@@ -198,7 +206,7 @@ export type ChatState = {
   peerWaits?: readonly {runId: string; outerCallId: string; callId: string; messageId: string}[];
   queuedFollowUps: number;
   activeTurnId: string | null;
-  initialSubmission?: {id:string; requestId:string; user:ChatMessage; uncertain?:boolean; readId?:string; readAt?:number; checkFailed?:boolean};
+  initialSubmission?: DeliveryCheck & {id:string; requestId:string; user:ChatMessage};
   retrySubmission?: {id:string; contents:string};
   recoveredInput?: {text:string; attachments:ChatAttachment[]; references:ChatBrowserReference[]};
   pendingTurnCommit?: {owner: string; appended?: import("../protocol/chatEvents").ChatAppendedMessage; failed?: boolean};

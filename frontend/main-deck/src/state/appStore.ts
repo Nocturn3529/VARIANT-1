@@ -1,4 +1,5 @@
 import DECK_ROUTES from "../../../../deck-routes.json";
+import {SETTINGS_PAGES} from "./settingsCatalog";
 import {closeCompactPane, hidePane, PANE, revealPane} from "../workbench/workbenchStore";
 import {getDeckRuntime} from "../runtime/runtimeBridge";
 import {createExternalStore} from "./createModuleStore";
@@ -44,14 +45,18 @@ const validViews = new Set<PrimaryView>(PRIMARY_VIEWS);
 export function isPrimaryView(value: string): value is PrimaryView {
   return validViews.has(value as PrimaryView);
 }
-const requestedInitialView = validViews.has(initialView as PrimaryView)
+export function desktopSettingsCategory(view: string | null): SettingsCategory | undefined {
+  return SETTINGS_PAGES.find(({id}) => DECK_ROUTES.desktopSettings.includes(id) && view === `settings:${id}`)?.id;
+}
+const initialCategory = desktopSettingsCategory(initialView);
+const requestedInitialView = initialCategory ? "settings" : validViews.has(initialView as PrimaryView)
   ? initialView as PrimaryView
   : "chat";
 const store = createExternalStore<AppState>({
   view: requestedInitialView === "memory" ? "settings" : requestedInitialView === "runtime" ? "chat" : requestedInitialView,
   runtimeOpen: requestedInitialView === "runtime",
   settingsReturnView: "chat",
-  settingsCategory: requestedInitialView === "memory" ? "session-context" : "general",
+  settingsCategory: requestedInitialView === "memory" ? "session-context" : initialCategory ?? "general",
 });
 
 export function navigateTo(view: PrimaryView): void {

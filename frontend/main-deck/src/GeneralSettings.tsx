@@ -11,6 +11,7 @@ import {send as sendPlatform, usePlatformState} from "./store";
 import {LocalRuntimePanel} from "./ProviderCenter";
 import {LocalModelLibrary} from "./LocalModelLibrary";
 import {SettingsSection, SettingToggleRow} from "./ui/Settings";
+import {DesktopSettingsAction} from "./ui/DesktopSettingsAction";
 import {AppearanceSettings} from "./ui/AppearanceSettings";
 
 export type GeneralSettingsPage = "general" | "local-models";
@@ -35,7 +36,8 @@ export function GeneralSettings({page = "general"}: {page?: GeneralSettingsPage}
   return <div className={`gen-shell gen-shell--${page}`}>
     {page === "general" ? <AppearanceSettings/> : null}
     {page === "local-models" ? <LocalRuntimePanel/> : null}
-    {page === "general" ? <SettingsSection eyebrow="Startup" title="When you sign in">
+    {page === "general" ? <SettingsSection title="Startup">
+      <DesktopSettingsAction category="general">
         <SettingToggleRow
           title="Launch VARIANT-1 at login"
           disabled={!s.launchAtLoginSupported}
@@ -51,9 +53,10 @@ export function GeneralSettings({page = "general"}: {page?: GeneralSettingsPage}
           checked={s.startHidden}
           onChange={value => { void setStartHidden(value); }}
         />
+      </DesktopSettingsAction>
     </SettingsSection> : null}
 
-    {page === "general" ? <SettingsSection eyebrow="Local engine" title="Availability">
+    {page === "general" ? <SettingsSection title="Local engine">
         <SettingToggleRow
           title="Pre-warm local engine"
           description="Keep the selected local runtime ready while this chat uses a cloud model."
@@ -68,8 +71,8 @@ export function GeneralSettings({page = "general"}: {page?: GeneralSettingsPage}
           type="button"
           className="gen-action deck-data-row"
           onClick={() => {
-            sendGeneral({type: "capabilities:get"});
-            notifyGeneral("Reading model capabilities…");
+            const sent=sendGeneral({type: "capabilities:get"});
+            notifyGeneral(sent ? "Reading model capabilities…" : "Reconnect to read model capabilities.");
           }}
         >
           <span>

@@ -745,7 +745,8 @@ body:has(.settings-overlay) .workbench-terminal-surface { visibility: hidden; po
 .startup-cover[data-phase="overlay-out"] .startup-cover__content {opacity:0;transform:translateY(6px);}
 .startup-cover strong {font-size:var(--deck-text-lg);font-family:var(--font-mono);font-weight:600;letter-spacing:.22em;}
 .startup-cover__line {font:600 var(--deck-text-xs)/1 var(--font-mono);letter-spacing:.28em;text-transform:uppercase;color:var(--deck-text-muted);}
-.startup-cover p {max-width:420px;text-align:center;font-size:var(--deck-text-sm);color:var(--deck-text-muted);}
+.startup-cover__actions {display:flex;flex-wrap:wrap;justify-content:center;gap:8px;}
+.startup-cover p {max-width:min(420px,90vw);text-align:center;font-size:var(--deck-text-sm);color:var(--deck-text-muted);}
 .startup-cover button {padding:8px 12px;border:1px solid var(--deck-line-strong);border-radius:var(--deck-radius-md);background:var(--deck-surface-subtle);color:var(--deck-text-primary);cursor:pointer;}
 .compact-chat {display:flex;flex-direction:column;height:100vh;min-width:0;}
 .compact-chat > .chat-workspace {flex:1;min-height:0;min-width:0;display:grid;}
