@@ -66,6 +66,7 @@ class _LiveRuntime:
     settings_change_id: str = ""
     kernel_retirement: Future[None] | None = None
     queue_park_reason: str = ""
+    closing: bool = False
 
 
 class SessionRuntimeRegistry:
@@ -138,7 +139,14 @@ class SessionRuntimeRegistry:
             if callback in self._idle_listeners:
                 self._idle_listeners.remove(callback)
 
+    def chat_closing(self, chat_id: str) -> bool:
+        with self._guard:
+            live = self._live.get(chat_id)
+            return bool(live and live.closing)
+
     def _notify_idle(self, chat_id: str) -> None:
+        if self.chat_closing(chat_id):
+            return
         for callback in tuple(self._idle_listeners):
             try:
                 callback(chat_id)
@@ -733,8 +741,9 @@ class SessionRuntimeRegistry:
                 if fields.get("require_empty_queue") and self.queued_input_count(clean):
                     return None
                 retirement = live.kernel_retirement
-            if retirement is not None:
-                await asyncio.shield(asyncio.wrap_future(retirement))
+            if retirement is None:
+                return None
+            await asyncio.shield(asyncio.wrap_future(retirement))
 
     def try_reserve_run(
         self,
@@ -745,10 +754,13 @@ class SessionRuntimeRegistry:
         require_empty_queue: bool = False,
         initial_ticket_id: str = "",
         submission_fingerprint: str = "",
+        before_admit: Callable[[str], None] | None = None,
     ) -> str | None:
         clean = self._chat_id(chat_id)
         record = self.ensure_runtime(clean)
         with self._guard:
+            if self._live[clean].closing or record.continuation_state == "owner_tombstoned":
+                return None
             park_reason = self._live[clean].queue_park_reason
         if park_reason:
             self.park_queued_input_tickets(clean, reason=park_reason)
@@ -758,13 +770,15 @@ class SessionRuntimeRegistry:
             )
         with self._guard:
             live = self._live.setdefault(clean, _LiveRuntime(clean))
-            if live.settings_change_id or live.kernel_retirement is not None:
+            if live.closing or live.settings_change_id or live.kernel_retirement is not None:
                 return None
             if require_empty_queue and self.queued_input_count(clean):
                 return None
             admission = live.admission
             if admission is not None:
                 return None
+            if before_admit is not None:
+                before_admit(clean)
             admission = _RunAdmission(
                 admission_id="admit_" + uuid.uuid4().hex,
                 initial_ticket_id=initial_ticket_id,
@@ -806,6 +820,8 @@ class SessionRuntimeRegistry:
             admission = self._reservations.get(str(admission_id or ""))
             if admission is None:
                 raise LookupError(f"unknown run admission: {admission_id}")
+            if self._live[admission.chat_id].closing:
+                task.cancel()
             admission.task = task
             self._pending_admission_tasks[admission.admission_id] = task
         def ended(_task):
@@ -841,6 +857,8 @@ class SessionRuntimeRegistry:
             admission = self._reservations.get(str(admission_id or ""))
             if admission is None:
                 raise LookupError(f"unknown run admission: {admission_id}")
+            if self._live[admission.chat_id].closing:
+                raise RuntimeDeleted("chat_closing")
             if admission.initial_ticket_id:
                 self.repository.bind_initial_ticket_run(admission.chat_id, admission.initial_ticket_id,
                                                         admission_id, run_id)
@@ -1082,7 +1100,7 @@ class SessionRuntimeRegistry:
         with self._guard:
             live = self._live.get(clean)
             admission = live.admission if live is not None else None
-            return bool(admission is not None and admission.accepting_inputs)
+            return bool(live and not live.closing and admission and admission.accepting_inputs)
 
     def active_run_owner(self, chat_id: str) -> tuple[Any, Any] | None:
         """Return the session and transport that own the active chat run.
@@ -1201,9 +1219,11 @@ class SessionRuntimeRegistry:
         expected_run_id: str = "",
     ) -> InputTicket:
         clean = self._chat_id(chat_id)
-        self.ensure_runtime(clean)
+        record = self.ensure_runtime(clean)
         with self._guard:
             live = self._live.get(clean)
+            if (live and live.closing) or record.continuation_state == "owner_tombstoned":
+                raise RuntimeDeleted("chat_closing")
             admission = live.admission if live is not None else None
             if live is not None and live.settings_change_id:
                 raise RuntimeError("session_configuration_pending")
@@ -1265,7 +1285,7 @@ class SessionRuntimeRegistry:
         clean = self._chat_id(chat_id)
         with self._guard:
             live = self._live.get(clean)
-            if not live or not live.admission or live.admission.admission_id != admission_id:
+            if not live or live.closing or not live.admission or live.admission.admission_id != admission_id:
                 raise RuntimeError("queue_admission_changed")
             return self.repository.queued_ticket_command(clean, ticket_id,
                 expected_revision=expected_revision, operation="continue")
@@ -1312,7 +1332,7 @@ class SessionRuntimeRegistry:
         with self._guard:
             live = self._live.get(clean)
             admission = live.admission if live is not None else None
-            if admission is not None and not admission.accepting_inputs:
+            if (live and live.closing) or (admission is not None and not admission.accepting_inputs):
                 return None
             claimed_run_id = admission.run_id if admission and admission.run_id else str(run_id or "")
             ticket = self.repository.claim_ticket(
@@ -1566,8 +1586,24 @@ class SessionRuntimeRegistry:
 
         clean = self._chat_id(chat_id)
         owners = sessions.deletion_chat_ids(clean)
-        with self._chat_deletion_fence(owners):
-            return await self._tombstone_chat_owners(clean, owners, sessions)
+        with self._guard:
+            if any(self.chat_closing(owner) for owner in owners):
+                raise RuntimeDeleted("chat_closing")
+            for owner in owners:
+                self._live.setdefault(owner, _LiveRuntime(owner)).closing = True
+        try:
+            with self._chat_deletion_fence(owners):
+                return await self._tombstone_chat_owners(clean, owners, sessions)
+        except BaseException:
+            # A cleanup can fail on either side of the Conversation commit.
+            # Only still-visible branches may admit another writer.
+            reopened = [owner for owner in owners if sessions.has_session(owner)]
+            with self._guard:
+                for owner in reopened:
+                    self._live[owner].closing = False
+            for owner in reopened:
+                self._notify_idle(owner)
+            raise
 
     async def _tombstone_chat_owners(self, clean: str, owners: tuple[str, ...], sessions: Any) -> str:
         tasks: list[asyncio.Task] = []

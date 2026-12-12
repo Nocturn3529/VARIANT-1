@@ -178,20 +178,21 @@ function rotateHistoryIfNeeded(historyPath) {
 function createLogger(logDirOrGetter) {
   const dir = () => (typeof logDirOrGetter === 'function' ? logDirOrGetter() : logDirOrGetter);
   let buffer = [];
+  let sequence = 0;
   const listeners = new Set();
   const streamRemainders = new Map();
   const recentInfo = new Map();
 
-  function notify(line) {
+  function notify(line, lineSequence) {
     for (const fn of listeners) {
-      try { fn(line); } catch (_) {  }
+      try { fn(line, lineSequence); } catch (_) {  }
     }
   }
 
   function pushBuffer(line) {
     buffer.push(line);
     if (buffer.length > LOG_BUFFER_MAX) buffer.splice(0, buffer.length - LOG_BUFFER_MAX);
-    notify(line);
+    notify(line, ++sequence);
   }
 
   function duplicateInfo(record, now) {
@@ -237,6 +238,7 @@ function createLogger(logDirOrGetter) {
       fs.writeFileSync(path.join(logDir, LOG_SESSION), banner.join('\n') + '\n', 'utf-8');
       fs.appendFileSync(path.join(logDir, LOG_HISTORY), banner.join('\n') + '\n', 'utf-8');
       buffer = banner.slice();
+      sequence += buffer.length;
       streamRemainders.clear();
       recentInfo.clear();
     } catch (_) {  }
@@ -279,6 +281,7 @@ function createLogger(logDirOrGetter) {
       fs.appendFileSync(path.join(logDir, LOG_HISTORY), bannerLines.join('\n') + '\n', 'utf-8');
     } catch (_) {  }
     buffer = bannerLines.slice();
+    sequence += buffer.length;
     return buffer.slice();
   }
 
@@ -294,6 +297,7 @@ function createLogger(logDirOrGetter) {
     logBackendStream,
     flushLogStreams,
     getLogBuffer,
+    getLogSnapshot: () => ({lines: getLogBuffer(), sequence}),
     clearLogBuffer,
     subscribeLog,
     getLogDir: dir,

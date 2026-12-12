@@ -541,12 +541,15 @@ class PeerRepository:
     def list_messages(
         self, peer_id: str, *, after: int = 0, limit: int = 50,
         direction: str = "incoming", states: tuple[str, ...] = (),
-        message_kind: str = "",
+        message_kind: str = "", newest: bool = False, before: int = 0,
     ) -> list[dict[str, Any]]:
         if direction not in MESSAGE_DIRECTIONS:
             raise ValueError("peer message direction must be incoming, outgoing, or all")
         clauses = ["sequence>?"]
         params: list[Any] = [max(0, int(after))]
+        if before:
+            clauses.append("sequence<?")
+            params.append(int(before))
         if direction == "incoming":
             clauses.append("target_peer_id=?")
             params.append(str(peer_id))
@@ -568,7 +571,7 @@ class PeerRepository:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM peer_message WHERE " + " AND ".join(clauses)
-                + " ORDER BY sequence LIMIT ?", params,
+                + (" ORDER BY sequence DESC LIMIT ?" if newest else " ORDER BY sequence LIMIT ?"), params,
             ).fetchall()
         return [self._message(row) or {} for row in rows]
 

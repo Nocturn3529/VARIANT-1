@@ -21,6 +21,23 @@ MAX_MODEL_TRACEBACK_LINES = 12
 MAX_MODEL_STREAM_CHARS = 2_000
 
 
+def explicit_workspace_requested(work_scope: WorkScope | dict[str, Any]) -> bool:
+    scope = coerce_work_scope(work_scope)
+    return bool(scope.workspace_id or scope.worktree_id or scope.workspace_revision)
+
+
+def workspace_binding_notice(pinned: str, requested: str) -> str:
+    """Describe the same binding before a turn and in its cell receipts."""
+    if not pinned or not requested or pinned == requested:
+        return ""
+    return (
+        "[Kernel workspace] This live kernel and its relative tool calls remain in "
+        f"{head_tail_text(repr(pinned), 512)}. The selected project is "
+        f"{head_tail_text(repr(requested), 512)}. Keep this session to reuse its state, "
+        "or restart the kernel to switch projects."
+    )
+
+
 class KernelUnavailable(RuntimeError):
     """The pinned kernel executable or generation could not be made ready."""
 
@@ -196,8 +213,10 @@ class KernelExecutionResult:
         )
         if (
             not self.hard_restarted
-            and self.status == "cancelled"
-            and self.error_code == "kernel_cell_cancelled"
+            and (self.status, self.error_code) in {
+                ("cancelled", "kernel_cell_cancelled"),
+                ("timed_out", "kernel_cell_timeout"),
+            }
             and self.generation > 0
         ):
             runtime_note = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 import importlib.util
 import json
 import os
@@ -26,6 +27,14 @@ class ProviderRegistry:
             self.register(profile, origin={"kind": "builtin"})
         for directory in plugin_dirs:
             self.discover(Path(directory))
+
+    def copy(self) -> ProviderRegistry:
+        """Stage profile changes without reloading providers or their plugins."""
+        candidate = copy(self)
+        candidate._profiles = self._profiles.copy()
+        candidate._aliases = self._aliases.copy()
+        candidate._origins = self._origins.copy()
+        return candidate
 
     @staticmethod
     def normalize(name: str) -> str:

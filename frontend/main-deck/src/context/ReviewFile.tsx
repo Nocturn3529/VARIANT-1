@@ -18,7 +18,7 @@ export function ReviewCounts({file}:{file:WorkbenchGitFile}){
 
 export function ReviewFile({file,root,options,api,scrollParent,revision,collapsed,onToggle,onMenu,chatId,eager}: {
   file:WorkbenchGitFile;root:string;options:WorkbenchReviewOptions;api:RuntimeApi|undefined;scrollParent:HTMLElement|null;
-  revision:number;collapsed:boolean;onToggle:()=>void;onMenu:(event:MouseEvent<HTMLButtonElement>)=>void;chatId:string;eager:boolean;
+  revision:number;collapsed:boolean;onToggle:()=>void;onMenu:(event:MouseEvent<HTMLButtonElement>,discardRevision?:string)=>void;chatId:string;eager:boolean;
 }) {
   const card=useRef<HTMLElement>(null),body=useRef<HTMLDivElement>(null);
   const [visible,setVisible]=useState(eager),[height,setHeight]=useState(120),[context,setContext]=useState(3);
@@ -45,7 +45,7 @@ export function ReviewFile({file,root,options,api,scrollParent,revision,collapse
   },[result,collapsed]);
   const patches=result?.sections?.length?result.sections:result?[{...result,oid:""}]:[];
   return <article ref={card} className="workbench-review__card" data-review-file={file.path}>
-    <header><button className="workbench-review__card-title" aria-expanded={!collapsed} onClick={onToggle} title={file.originalPath?`${file.originalPath} → ${file.path}`:file.path}><Icon name="chevron" className={collapsed?"":"is-expanded"}/><Icon name={reviewFileIcon(file.path)}/><ReviewPath path={file.path}/><ReviewCounts file={file}/></button><button title={`Actions for ${file.path}`} aria-label={`Actions for ${file.path}`} aria-haspopup="menu" onClick={onMenu}><Icon name="more"/></button></header>
+    <header><button className="workbench-review__card-title" aria-expanded={!collapsed} onClick={onToggle} title={file.originalPath?`${file.originalPath} → ${file.path}`:file.path}><Icon name="chevron" className={collapsed?"":"is-expanded"}/><Icon name={reviewFileIcon(file.path)}/><ReviewPath path={file.path}/><ReviewCounts file={file}/></button><button title={`Actions for ${file.path}`} aria-label={`Actions for ${file.path}`} aria-haspopup="menu" onClick={event=>onMenu(event,!collapsed && !loading && result?.ok ? result.discardRevision : undefined)}><Icon name="more"/></button></header>
     {!collapsed?<div ref={body} className="workbench-review__card-body" style={!result?{minHeight:height}:undefined}>
       {result?.sections?.length && result.truncated?<p className="workbench-diff__notice" role="status">Selected commit previews are limited.{result.omittedSections?` ${result.omittedSections} commit patch sections omitted.`:""} Select fewer commits to inspect the remaining changes.</p>:null}
       {file.untrackedDirectory?<p className="workbench-tool-empty">Nested repository. Open this folder as a project to review its changes.</p>:result?.ok===false?<div className="workbench-tool-empty" role="alert">{result.error}<button onClick={()=>setRetry(v=>v+1)}>Retry</button></div>:result?patches.map(patch=><section key={patch.oid || "live"}>

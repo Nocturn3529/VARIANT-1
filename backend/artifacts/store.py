@@ -313,7 +313,7 @@ class ContentAddressedArtifactStore:
         digest = hashlib.sha256()
         total = 0
         try:
-            with open(source, "rb") as reader, os.fdopen(fd, "wb") as writer:
+            with os.fdopen(fd, "wb") as writer, open(source, "rb") as reader:
                 while True:
                     chunk = reader.read(size)
                     if not chunk:

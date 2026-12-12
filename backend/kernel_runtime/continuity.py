@@ -484,6 +484,8 @@ class KernelContinuityCoordinator:
                 kind=str(kind),
                 scope=chat_id,
             )
+            if kind == "kernel_checkpoint_outcome" and clean["status"] == "captured":
+                self._verify_checkpoint_record(chat_id, kind, str(ref.ref), durable)
             clean["evidence_ref"] = str(ref.ref)
             refs[chat_id] = str(ref.ref)
         except Exception as exc:
@@ -538,30 +540,128 @@ class KernelContinuityCoordinator:
                 "evidence_ref": ref,
             }
 
+    def _verify_checkpoint_record(
+        self, chat_id: str, kind: str, ref: str, expected: dict[str, Any],
+    ) -> None:
+        """Use the same scoped lookup and verified read as a fresh manager."""
+        if (
+            self._latest_scoped_artifact_ref(chat_id, kind=kind) != ref
+            or self._read_small_scoped_json(chat_id, ref, expected_kind=kind) != expected
+        ):
+            raise ValueError(f"Latest {kind} does not match its write")
+
+    @staticmethod
+    def _recoverable_checkpoint(outcome: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not outcome:
+            return None
+        if outcome.get("status") != "captured":
+            outcome = outcome.get("previous_recoverable") or {}
+        if not outcome.get("capsule_ref") or not outcome.get("evidence_ref"):
+            return None
+        return {
+            "status": "captured",
+            "kernel_generation": outcome.get("kernel_generation"),
+            "capsule_ref": outcome["capsule_ref"],
+            "evidence_ref": outcome["evidence_ref"],
+        }
+
+    def checkpoint_status(self, chat_id: str) -> dict[str, Any]:
+        latest = self.durable_checkpoint_outcome(chat_id)
+        return {
+            "latest_checkpoint": latest,
+            "latest_recoverable_checkpoint": self._recoverable_checkpoint(latest),
+        }
+
     def _persist_checkpoint_outcome(
         self,
         outcome: dict[str, Any],
     ) -> dict[str, Any]:
-        return self._persist_scoped_outcome(
-            outcome,
+        chat_id = str(outcome["runtime_chat_id"])
+        current = dict(outcome)
+        current.pop("evidence_ref", None)
+        current.pop("persistence", None)
+        # Persist intent before publishing a new receipt. A process that dies
+        # between these writes must not silently select an older receipt.
+        try:
+            previous = self._recoverable_checkpoint(self.durable_checkpoint_outcome(chat_id))
+            if previous:
+                current["previous_recoverable"] = previous
+            if current.get("status") == "captured":
+                intent = {
+                    "schema": "variant1.kernel-checkpoint-attempt.v1",
+                    "runtime_chat_id": chat_id,
+                    "kernel_generation": current["kernel_generation"],
+                    "boundary": current.get("boundary"),
+                    "capsule_ref": current["capsule_ref"],
+                    "previous_recoverable": previous,
+                    "recorded_at": time.time(),
+                }
+                kind = "kernel_checkpoint_attempt"
+                ref = self.manager.artifact_store.put_json(intent, kind=kind, scope=chat_id)
+                self._verify_checkpoint_record(chat_id, kind, str(ref.ref), intent)
+                current["attempt_ref"] = str(ref.ref)
+        except Exception as exc:
+            current.update(status="failed", reason="checkpoint_attempt_write_failed",
+                           persistence={"status": "failed", "error": str(exc)[:500]})
+        stored = self._persist_scoped_outcome(
+            current,
             schema=KERNEL_CHECKPOINT_OUTCOME_SCHEMA,
             kind="kernel_checkpoint_outcome",
             cache=self._checkpoint_outcomes,
             refs=self._checkpoint_outcome_refs,
         )
+        if stored.get("persistence", {}).get("status") == "failed":
+            if stored.get("status") == "captured":
+                stored.update(status="failed", reason="checkpoint_receipt_write_failed")
+            self._checkpoint_outcomes[chat_id] = dict(stored)
+        return stored
 
     def durable_checkpoint_outcome(
         self,
         chat_id: str,
     ) -> dict[str, Any] | None:
-        return self._durable_scoped_outcome(
+        chat_id = str(chat_id).strip()
+        cached = self._checkpoint_outcomes.get(chat_id)
+        if cached is not None:
+            return dict(cached)
+        # Do not cache a candidate until its attempt record also agrees.
+        # In particular a failed lookup must not let the next call skip the fence.
+        outcome = self._durable_scoped_outcome(
             chat_id,
             schema=KERNEL_CHECKPOINT_OUTCOME_SCHEMA,
             kind="kernel_checkpoint_outcome",
-            cache=self._checkpoint_outcomes,
+            cache={},
             refs=self._checkpoint_outcome_refs,
             invalid_reason="checkpoint_evidence_invalid",
         )
+        if outcome and outcome.get("status") != "captured":
+            self._checkpoint_outcomes[chat_id] = dict(outcome)
+            return outcome
+        kind = "kernel_checkpoint_attempt"
+        ref = self._latest_scoped_artifact_ref(chat_id, kind=kind)
+        # Existing capsules created before attempt records remain readable.
+        if ref == str((outcome or {}).get("attempt_ref") or ""):
+            if outcome:
+                self._checkpoint_outcomes[chat_id] = dict(outcome)
+            return outcome
+        failure = {
+            "schema": KERNEL_CHECKPOINT_OUTCOME_SCHEMA,
+            "runtime_chat_id": chat_id, "status": "failed",
+            "reason": "checkpoint_receipt_missing", "attempt_ref": ref,
+            "previous_recoverable": self._recoverable_checkpoint(outcome),
+        }
+        try:
+            attempt = self._read_small_scoped_json(chat_id, ref, expected_kind=kind)
+            if (attempt.get("schema") != "variant1.kernel-checkpoint-attempt.v1"
+                    or attempt.get("runtime_chat_id") != chat_id):
+                raise ValueError("Checkpoint attempt identity is invalid")
+            failure.update({key: attempt.get(key) for key in (
+                "kernel_generation", "boundary", "capsule_ref", "previous_recoverable",
+            )})
+        except Exception as exc:
+            failure.update(reason="checkpoint_attempt_invalid", message=str(exc)[:500])
+        self._checkpoint_outcomes[chat_id] = failure
+        return dict(failure)
 
     def _persist_auto_restore_outcome(
         self,
@@ -689,7 +789,7 @@ class KernelContinuityCoordinator:
             "schema": "variant1.kernel-continuity.v1",
             "runtime_chat_id": chat_id,
             "policy": self._continuity_policy_state(chat_id),
-            "latest_checkpoint": self.durable_checkpoint_outcome(chat_id),
+            **self.checkpoint_status(chat_id),
             "latest_auto_restore": self.durable_auto_restore_outcome(chat_id),
             "latest_capsule": self.compact_latest_capsule(chat_id),
         }

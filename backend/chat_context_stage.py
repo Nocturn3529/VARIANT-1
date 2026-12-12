@@ -190,7 +190,7 @@ async def build_chat_context_stage(
 
             log_snapshot_event(
                 "resume_start",
-                source=resume_plan.resume_source or "native_snapshot",
+                resume_source=resume_plan.resume_source or "native_snapshot",
                 **summarize_run_state_for_log(resume_plan.resume_state),
             )
         except Exception:

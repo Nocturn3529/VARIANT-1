@@ -83,44 +83,45 @@ def _work(host: Any) -> Any:
 def register_kernel_control_job_handlers(host: Any) -> None:
     """Install control jobs before the Work scheduler begins leasing."""
 
-    async def checkpoint_kernel(execution: JobExecutionContext) -> JobResult:
-        manifest = dict(execution.job.input_manifest or {})
-        chat_id = str(manifest.get("runtime_chat_id") or "")
+    async def run_control(execution: JobExecutionContext, *, restart: bool) -> JobResult:
+        job = execution.job
+        manifest = dict(job.input_manifest or {})
+        scope = getattr(job, "scope", None)
+        chat_id = str(scope.chat_id if scope is not None else manifest.get("runtime_chat_id") or "")
+        generation = int(scope.kernel_generation) if scope is not None else 0
+        # The manager repeats both checks under its per-chat lifecycle lock.
         state = kernel_control.status(host, chat_id)
-        if str(state.get("state") or "") == "busy":
+        if state.get("state") == "busy" and (scope is None or generation == state.get("generation")):
             raise RetryJob("kernel is still executing the admitting cell", delay_s=0.25)
-        result = await _manager(host).checkpoint(
-            chat_id,
-            reason=str(manifest.get("reason") or "model_requested"),
-        )
+        if scope is None and not restart:
+            # A legacy explicit capture can use the observed generation.
+            # Never allow an unscoped control job to retire a worker.
+            generation = int(state.get("generation") or 0)
+        if restart:
+            result = await kernel_control.restart(
+                host, chat_id,
+                reason=str(manifest.get("reason") or "job_restart"),
+                expected_generation=generation,
+            )
+        else:
+            result = await _manager(host).checkpoint(
+                chat_id,
+                reason=str(manifest.get("reason") or "model_requested"),
+                expected_generation=generation,
+            )
+        if result.get("status") == "busy":
+            raise RetryJob("kernel has admitted cells", delay_s=0.25)
         artifact = host.require_runtime().session_artifacts.put_json(
-            result,
-            kind="kernel_control_result",
-            scope=chat_id,
+            result, kind="kernel_control_result", scope=chat_id,
         )
-        return JobResult(
-            result_ref=str(artifact.ref),
-            progress={"phase": "complete", **result},
-        )
+        phase = "superseded" if result.get("status") == "superseded" else "complete"
+        return JobResult(result_ref=str(artifact.ref), progress={"phase": phase, **result})
+
+    async def checkpoint_kernel(execution: JobExecutionContext) -> JobResult:
+        return await run_control(execution, restart=False)
 
     async def restart_kernel(execution: JobExecutionContext) -> JobResult:
-        chat_id = str(execution.job.input_manifest.get("runtime_chat_id") or "")
-        state = kernel_control.status(host, chat_id)
-        if str(state.get("state") or "") == "busy":
-            raise RetryJob("kernel is still executing the admitting cell", delay_s=0.25)
-        result = await kernel_control.restart(
-            host, chat_id,
-            reason=str(execution.job.input_manifest.get("reason") or "job_restart"),
-        )
-        artifact = host.require_runtime().session_artifacts.put_json(
-            result,
-            kind="kernel_control_result",
-            scope=chat_id,
-        )
-        return JobResult(
-            result_ref=str(artifact.ref),
-            progress={"phase": "complete", **result},
-        )
+        return await run_control(execution, restart=True)
 
     work = _work(host)
     work.register_job_handler(KERNEL_CHECKPOINT_JOB, checkpoint_kernel)
@@ -169,7 +170,7 @@ async def session_kernel_operation(
 
     async def kernel_checkpoint(args: dict[str, Any]) -> dict[str, Any]:
         context = _context()
-        scope = _scope(context)
+        scope = _scope(context).with_updates(kernel_generation=int(context.kernel_generation))
         request_key = str(
             args.get("idempotency_key")
             or context.idempotency_key
@@ -183,6 +184,7 @@ async def session_kernel_operation(
             scope=scope,
             input_manifest={
                 "runtime_chat_id": str(context.chat_id),
+                "requires_idle_kernel": True,
                 "reason": str(args.get("reason") or "model_requested")[:512],
             },
             retry_policy={"base_delay_s": 0.25, "max_delay_s": 2.0},
@@ -198,7 +200,7 @@ async def session_kernel_operation(
 
     async def kernel_restart(args: dict[str, Any]) -> dict[str, Any]:
         context = _context()
-        scope = _scope(context)
+        scope = _scope(context).with_updates(kernel_generation=int(context.kernel_generation))
         request_key = str(
             args.get("idempotency_key")
             or context.idempotency_key
@@ -212,6 +214,7 @@ async def session_kernel_operation(
             scope=scope,
             input_manifest={
                 "runtime_chat_id": str(context.chat_id),
+                "requires_idle_kernel": True,
                 "reason": str(args.get("reason") or "ipython_restart")[:512],
             },
             retry_policy={"base_delay_s": 0.25, "max_delay_s": 2.0},

@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import copy
 from contextlib import suppress
@@ -117,31 +118,40 @@ def _interval_seconds(trigger):
     return max(60, seconds)
 
 
-def _validate_interval(trigger):
+def _validate_trigger(trigger: dict) -> None:
+    """Check the same saved definition at write, display and claim time."""
     if not isinstance(trigger, dict):
         raise ValueError("A schedule must be an object.")
-    if trigger.get("type") == "interval" and _interval_seconds(trigger) is None:
-        raise ValueError("Interval seconds must be a positive whole number.")
+    kind = trigger.get("type")
+    if kind == "interval":
+        if _interval_seconds(trigger) is None:
+            raise ValueError("Interval seconds must be a positive whole number.")
+    elif kind in ("daily", "weekdays", "weekly"):
+        _parse_hhmm(trigger.get("time", "09:00"))
+        if kind == "weekly":
+            day = trigger.get("day", "mon")
+            if not isinstance(day, str) or day.lower() not in _DAYS:
+                raise ValueError("Choose a valid weekday from mon through sun.")
+    elif kind == "cron":
+        expr = trigger.get("expr")
+        if not isinstance(expr, str) or not expr.strip():
+            raise ValueError("A nonempty cron expression is required.")
+        if not HAS_CRONITER:
+            raise ValueError("Cron scheduling is unavailable because croniter is not installed.")
+        try:
+            croniter(expr.strip(), datetime.now()).get_next(datetime)
+        except Exception as exc:
+            raise ValueError(f"Invalid cron expression: {exc}") from exc
+    elif kind != "webhook":
+        raise ValueError("Choose a supported automation trigger.")
 
 
 def schedule_error(trigger: dict | None) -> str:
     """Return a user-visible reason a saved schedule cannot be evaluated."""
-    trigger = trigger or {}
     try:
-        _validate_interval(trigger)
+        _validate_trigger(trigger)
     except ValueError as exc:
         return str(exc)
-    if trigger.get("type") != "cron":
-        return ""
-    expr = str(trigger.get("expr") or "").strip()
-    if not expr:
-        return "Cron expression is empty."
-    if not HAS_CRONITER:
-        return "Cron scheduling is unavailable because croniter is not installed."
-    try:
-        croniter(expr, datetime.now()).get_next(datetime)
-    except Exception as exc:
-        return f"Invalid cron expression: {exc}"
     return ""
 
 
@@ -161,12 +171,10 @@ def _cron_due(expr: str, last: float, now_ts: float, *, catch_up: bool = True) -
         return False
 
 
-def _parse_hhmm(s: str):
-    try:
-        hh, mm = str(s).split(":")
-        return max(0, min(23, int(hh))), max(0, min(59, int(mm)))
-    except Exception:
-        return 9, 0
+def _parse_hhmm(s: str) -> tuple[int, int]:
+    if not isinstance(s, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", s):
+        raise ValueError("Schedule time must use HH:MM between 00:00 and 23:59.")
+    return int(s[:2]), int(s[3:])
 
 
 def _misfire_policy(task: dict) -> str:
@@ -191,9 +199,11 @@ def is_due(task: dict, now_ts: float) -> bool:
     if not task.get("enabled"):
         return False
     tr = task.get("trigger", {}) or {}
-    if not isinstance(tr, dict):
+    if schedule_error(tr):
         return False
     ttype = tr.get("type")
+    if ttype == "webhook":
+        return False
     last = max(float(task.get("last_run") or 0), float(task.get("schedule_started_at") or 0))
 
     if ttype == "interval":
@@ -238,7 +248,9 @@ def describe_trigger(tr: dict) -> str:
         s = _interval_seconds(tr)
         if s is None:
             return "Invalid interval"
-        return f"every {s // 3600}h" if s >= 3600 and s % 3600 == 0 else f"every {max(1, s // 60)} min"
+        if s % 3600 == 0:
+            return f"every {s // 3600}h"
+        return f"every {s // 60} min" if s % 60 == 0 else f"every {s} sec"
     if t == "daily":
         return f"daily at {tr.get('time', '09:00')}"
     if t == "weekdays":
@@ -336,7 +348,7 @@ class AutomationStore:
                 "trigger_claims": len(list(t.get("trigger_claims") or ())),
                 "scheduled_claim": copy.deepcopy(t.get("scheduled_claim")),
                 "webhook_token": (t.get("trigger", {}) or {}).get("token", "")
-                                 if (t.get("trigger", {}) or {}).get("type") == "webhook" else "",
+                                 if isinstance(trigger, dict) and trigger.get("type") == "webhook" else "",
             })
         return out
 
@@ -353,14 +365,14 @@ class AutomationStore:
         with self._lock:
             for t in self.tasks:
                 tr = t.get("trigger", {}) or {}
-                if tr.get("type") == "webhook" and tr.get("token") == token and t.get("enabled"):
+                if isinstance(tr, dict) and tr.get("type") == "webhook" and tr.get("token") == token and t.get("enabled"):
                     return copy.deepcopy(t)
         return None
 
     def add(self, name: str, prompt: str, trigger: dict, enabled: bool = True, *,
             misfire_policy: str = "latest", model_route: dict | None = None,
             create_request_id: str = "") -> dict:
-        _validate_interval(trigger or {})
+        _validate_trigger(trigger)
         trigger = dict(trigger or {})
         definition = {
             "name": name or "(unnamed)", "enabled": bool(enabled), "prompt": prompt or "",
@@ -408,7 +420,7 @@ class AutomationStore:
             if not t:
                 return False
             if "trigger" in fields:
-                _validate_interval(fields["trigger"])
+                _validate_trigger(fields["trigger"])
             for k in ("name", "prompt", "enabled", "trigger", "durable_checkpoints",
                       "misfire_policy", "model_route"):
                 if k in fields:

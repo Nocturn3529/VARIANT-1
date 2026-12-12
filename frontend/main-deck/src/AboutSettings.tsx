@@ -1,3 +1,4 @@
+import {DesktopSettingsAction} from "./ui/DesktopSettingsAction";
 import {Button} from "./ui/Button";
 import {UpdateStatusCard, VersionHero, manualInstallNote} from "./ui/UpdatesOverlay";
 import {useChatSelection} from "./chatStore";
@@ -61,7 +62,7 @@ export function AboutSettings() {
           <span className="about-kicker deck-instrument__eyebrow">SYSTEM HEALTH</span>
           <h3 className="deck-instrument__title">Core services for this session</h3>
         </div>
-        <Button tone="quiet" onClick={runHealthCheck}>Run full health check</Button>
+        <Button tone="quiet" disabled={!connected} onClick={runHealthCheck}>Run full health check</Button>
       </header>
       <div className="about-health deck-metric-rail">
         {healthCards.map(card => <article className="deck-metric" key={card.key}>
@@ -87,9 +88,11 @@ export function AboutSettings() {
           <span className="about-kicker deck-instrument__eyebrow">LOCAL STORAGE</span>
           <h3 className="deck-instrument__title">Inspect or back up VARIANT-1 data</h3>
         </div>
-        <Button tone="quiet" onClick={refreshAbout}>Refresh</Button>
+        <DesktopSettingsAction category="about">
+          <Button tone="quiet" onClick={refreshAbout}>Refresh</Button>
+        </DesktopSettingsAction>
       </header>
-      <div className="about-paths deck-data-list">
+      {inDeck && <div className="about-paths deck-data-list">
         {PATH_ROWS.map(row => {
           const path = paths[row.key] || "";
           return <button
@@ -106,7 +109,7 @@ export function AboutSettings() {
             <em>{path ? row.openLabel : "Unavailable"}</em>
           </button>;
         })}
-      </div>
+      </div>}
     </section>
   </div>;
 }

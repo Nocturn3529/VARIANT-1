@@ -13,6 +13,7 @@ const {
   backendIdentityMatches,
   backendSpawnEnv,
   createBackendManager,
+  registerBackendIpc,
   requestBackendShutdown,
   resolvePosixEngineExecutable,
   isOwnedPosixEnginePath,
@@ -214,6 +215,24 @@ async function testMissingPackagedBackendNeverSpawnsPython(tempDir) {
       assert.ok(result.logs.some(line => line.includes('Packaged backend executable is missing: ' + bundledExe)
         && line.includes('Repair or reinstall VARIANT-1.')), 'corrupt packaged install reports a specific repair diagnostic');
       assert.ok(statuses.some(item => item.status === 'failed'), 'boot reports failed instead of an endless starting state');
+      const handlers = new Map();
+      registerBackendIpc({ipcMain: {handle: (id, fn) => handlers.set(id, fn)}, isTrustedIpcSender: event => event.trusted,
+        getInfo: result.manager.getInfo, getStatus: result.manager.getStatus, retryBackend: result.manager.retryBackend});
+      const current = handlers.get('backend:getStatus'), retry = handlers.get('backend:retry');
+      assert.strictEqual(current({trusted: false}), null);
+      assert.deepStrictEqual(await retry({trusted: false}), {ok: false});
+      const failure = current({trusted: true});
+      assert.strictEqual(failure.status, 'failed');
+      assert.strictEqual(failure.terminal, true);
+      assert.match(failure.detail, /Repair or reinstall VARIANT-1/);
+      assert.ok(!('info' in failure), 'replayed launch status needs no credentials');
+      assert.strictEqual(statuses.at(-1).terminal, true);
+      assert.strictEqual(statuses.at(-1).detail, failure.detail);
+      const manual = retry({trusted: true});
+      assert.strictEqual(current({trusted: true}).status, 'starting');
+      assert.deepStrictEqual(await retry({trusted: true}), {ok: false}, 'only one manual retry at a time');
+      assert.deepStrictEqual(await manual, {ok: true});
+      assert.deepStrictEqual(current({trusted: true}), failure, 'a newly opened window can read the last failure');
       assert.deepStrictEqual(spawns, [], 'neither ambient nor bundled-venv Python may be spawned');
       assert.deepStrictEqual(subprocesses, [], 'the fixture must not execute helper processes');
       assert.deepStrictEqual(timers, [], 'missing executable must not schedule a respawn loop');

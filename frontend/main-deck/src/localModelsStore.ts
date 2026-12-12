@@ -3,7 +3,7 @@ import {createModuleStore} from "./state/createModuleStore";
 import {asRecord, createRequestIdFactory} from "./state/storePrimitives";
 
 export type ModelOperation = "get" | "search" | "files" | "download" | "cancel" | "activate" | "eject" | "delete";
-export type InstalledModel = {id: string; name: string; path: string; size_bytes?: number; active: boolean; managed_download: boolean; vision?: boolean};
+export type InstalledModel = {id: string; name: string; path: string; size_bytes?: number; active: boolean; managed_download: boolean; source?: {paths?:string[]}; vision?: boolean};
 export type ModelJob = {id: string; repo: string; status: string; phase: string; done_bytes: number; total_bytes: number; error?: string};
 export type ModelVariant = {label: string; paths: string[]; bytes: number; complete: boolean; projector: boolean};
 type Snapshot = {revision: number; installed: InstalledModel[]; jobs: ModelJob[]; hardware: Record<string, unknown>; supported_actions: string[]; warning?: string};

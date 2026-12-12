@@ -62,6 +62,8 @@ function testFilesAndStreamAssembly() {
   try {
     const logger = createLogger(logDir);
     logger.beginSessionLog();
+    const events = [];
+    logger.subscribeLog((line, sequence) => events.push({line, sequence}));
     logger.logToFile('[backend] [ws] out type=activity');
     logger.logToFile('[renderer] Black Cat loaded');
     logger.logToFile('[backend] [op] level=info source=model event=request_start model=unit');
@@ -82,6 +84,14 @@ function testFilesAndStreamAssembly() {
       assert.match(text, /\[WARN\] \[kernel\] retry/);
     }
     assert.strictEqual((session.match(/result tool=read_file status=ok/g) || []).length, 1);
+    const snapshot = logger.getLogSnapshot();
+    assert.deepStrictEqual(events.at(-1), {line: snapshot.lines.at(-1), sequence: snapshot.sequence});
+    logger.clearLogBuffer();
+    const clear = logger.getLogSnapshot();
+    assert(clear.sequence > snapshot.sequence);
+    logger.logToFile('warning after clear');
+    assert.strictEqual(events.at(-1).sequence, clear.sequence + 1);
+    assert.deepStrictEqual(logger.getLogBuffer(), [...clear.lines, events.at(-1).line]);
   } finally {
     fs.rmSync(logDir, {recursive: true, force: true});
   }

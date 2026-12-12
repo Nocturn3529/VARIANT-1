@@ -82,6 +82,24 @@ def register_work_fabric_tools(host: Any) -> None:
             runtime = _runtime(host)
             job = _require_scoped_job(runtime, context, str(identity.get("id") or ""))
             supplied_revision = int(identity.get("revision") or -1)
+            # A scheduler retry can advance the revision between submission and
+            # wait. This read-only reply never authorizes a stale control action.
+            if (
+                not control_only and method == "wait" and not job.terminal
+                and 1 <= supplied_revision <= job.revision
+                and job.input_manifest.get("requires_idle_kernel") is True
+                and job.scope.chat_id == context.chat_id
+                and job.scope.kernel_generation > 0
+                and str(job.scope.kernel_generation) == str(context.kernel_generation)
+            ):
+                return {
+                    "status": "deferred",
+                    "job_id": job.job_id,
+                    "message": (
+                        "Finish this cell so the kernel can become idle. "
+                        "Check session.continuity() in a later cell."
+                    ),
+                }
             cancel_revision = method == "cancel" and 1 <= supplied_revision <= job.revision
             if method != "refresh" and supplied_revision != job.revision and not cancel_revision:
                 raise ToolError(

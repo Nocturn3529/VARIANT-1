@@ -10,7 +10,7 @@ class GatewayChatSocket:
     """Minimal chat-pipeline sink that captures the user-facing final reply."""
 
     def __init__(self):
-        self.reply = ""
+        self.reply: str | None = None
 
     async def send_json(self, message: dict):
         if message.get("type") == "done" and message.get("text") is not None:
@@ -26,7 +26,12 @@ async def gateway_route(h, envelope, text: str) -> str:
     route_key = envelope.route_key
     chat_sessions = h.require_runtime().sessions
     sid = h.gateway.session_id(route_key)
+    reconcile_only = bool((envelope.metadata or {}).get("_variant1_ingress_reconcile_only"))
     if not sid or not chat_sessions.has_session(sid):
+        if reconcile_only:
+            raise MessagingIngressOutcomeUnknown(
+                "The original messaging session is unavailable for ticket lookup."
+            )
         title = (
             f"{envelope.adapter.title()}: "
             f"{envelope.conversation_name or envelope.user_name or envelope.conversation_id}"
@@ -38,8 +43,11 @@ async def gateway_route(h, envelope, text: str) -> str:
     session = ConnectionSession(viewed_session_id=sid)
     ticket_id = str(envelope.ticket_id)
     if chat_sessions.has_message_ticket(sid, ticket_id):
-        return chat_sessions.reply_for_message_ticket(sid, ticket_id)
-    if bool((envelope.metadata or {}).get("_variant1_ingress_reconcile_only")):
+        reply = chat_sessions.reply_for_message_ticket(sid, ticket_id)
+        if reply:
+            return reply
+        raise MessagingIngressOutcomeUnknown("The ticket has no committed assistant reply yet.")
+    if reconcile_only:
         raise MessagingIngressOutcomeUnknown(
             "the prior route has no durable transcript proof; refusing to rerun effects"
         )
@@ -52,15 +60,26 @@ async def gateway_route(h, envelope, text: str) -> str:
         ),
     )
     sink = GatewayChatSocket()
-    await h.require_runtime().chat.run_task(
-        sink, text, session,
-        client_id=(
-            f"gateway:{envelope.adapter}:{envelope.conversation_id}:"
-            f"{envelope.message_id}"
-        ),
-        source="messaging",
-        ticket_id=ticket_id,
-        images=images,
-        attachment_text=attachment_text,
-    )
+    run_task = h.require_runtime().chat.run_task
+    try:
+        await run_task(
+            sink, text, session,
+            client_id=(
+                f"gateway:{envelope.adapter}:{envelope.conversation_id}:"
+                f"{envelope.message_id}"
+            ),
+            source="messaging",
+            ticket_id=ticket_id,
+            images=images,
+            attachment_text=attachment_text,
+        )
+    except Exception as exc:
+        # A failed return does not prove that the turn had no effects.
+        raise MessagingIngressOutcomeUnknown(
+            "Messaging dispatch ended without a confirmed reply. Inspect the original ticket."
+        ) from exc
+    if sink.reply is None:
+        raise MessagingIngressOutcomeUnknown(
+            "The messaging turn returned without a final reply. Inspect the original ticket."
+        )
     return sink.reply

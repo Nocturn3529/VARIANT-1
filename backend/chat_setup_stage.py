@@ -136,22 +136,15 @@ async def prepare_chat_turn_stage(
     session.active.turn_persisted = False
 
     direct_command = is_direct_command(attachment.model_text)
-    engine = check_engine_ready(ports.io.router)
-    if not engine.ok and not direct_command:
-        if goal_turn:
-            from run_context import current_run_context
-            context = current_run_context()
-            if context is not None:
-                context.metadata["_terminal_reason"] = "host_preflight_error"
-        return ChatStageDone(_done(mood=engine.mood, text=engine.text))
-
     try:
         from agent_engine.snapshot_utils import log_snapshot_event
     except ImportError:
         _LOG.debug("checkpoint event helper is unavailable", exc_info=True)
         log_snapshot_event = None
     def _scoped_resume_state():
-        callback = ports.session.snapshot_resume_state
+        callback = getattr(ports.session, "snapshot_resume_state", None)
+        if not callable(callback):
+            return None, "resume snapshot service unavailable"
         try:
             parameters = tuple(inspect.signature(callback).parameters.values())
             accepts_chat_id = any(
@@ -196,19 +189,34 @@ async def prepare_chat_turn_stage(
         is_resume_request=is_resume_request,
         log_snapshot_event=log_snapshot_event,
     )
+    if not is_terminal_commit_only_state(resume_plan.resume_state):
+        engine = check_engine_ready(ports.io.router)
+        if not engine.ok and not direct_command:
+            if goal_turn:
+                from run_context import current_run_context
+                context = current_run_context()
+                if context is not None:
+                    context.metadata["_terminal_reason"] = "host_preflight_error"
+            return ChatStageDone(_done(mood=engine.mood, text=engine.text))
     plan = replace(plan, resume=resume_plan)
-    if resume_plan.is_resume and not str(text or "").strip():
+    if resume_plan.is_resume and (
+        not str(text or "").strip() or is_terminal_commit_only_state(resume_plan.resume_state)
+    ):
         resume_state = dict(resume_plan.resume_state or {})
         resume_task = dict(resume_state.get("task") or {})
         original_text = str(
             resume_task.get("goal") or resume_state.get("goal") or ""
         ).strip()
+        # A typed resume command must not replace the original question
+        # when committing an already completed exchange.
+        display_text, labels = display_user_message(original_text)
         plan = replace(
             plan,
             attachments=replace(
                 plan.attachments,
                 model_text=original_text,
-                display_text=original_text or "Resumed interrupted task",
+                display_text=display_text or "Resumed interrupted task",
+                display_attachments=tuple(labels),
             ),
         )
     apply_chat_turn_plan(session, plan)

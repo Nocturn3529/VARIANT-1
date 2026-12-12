@@ -57,9 +57,10 @@ async def interrupt(
 
 
 async def restart(
-    host: Any, chat_id: str, *, reason: str
+    host: Any, chat_id: str, *, reason: str, expected_generation: int | None = None,
 ) -> dict[str, Any]:
-    result = await manager(host).restart(str(chat_id), reason="operator_restart")
+    options = {} if expected_generation is None else {"expected_generation": expected_generation}
+    result = await manager(host).restart(str(chat_id), reason="operator_restart", **options)
     return {**result, "requested_reason": str(reason or "kernel_restart")[:512]}
 
 

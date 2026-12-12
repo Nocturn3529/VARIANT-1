@@ -1,5 +1,6 @@
-import {lazy, Suspense, useEffect} from "react";
-import {openPalette, usePalette} from "../state/paletteStore";
+import {LazySurface} from "./LazySurface";
+import {lazy, useEffect} from "react";
+import {closePalette, openPalette, usePalette} from "../state/paletteStore";
 import {useNativeWindows} from "../workbench/nativeWindowStore";
 import {primaryShortcut} from "./keyboardShortcuts";
 
@@ -20,5 +21,5 @@ export function ActionPalette() {
     documents.forEach(owner => owner.addEventListener("keydown", key, true));
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key, true));
   }, [windows]);
-  return state.open ? <Suspense fallback={null}><PaletteDialog key={state.mode} mode={state.mode}/></Suspense> : null;
+  return state.open ? <LazySurface label="Actions" onDismiss={closePalette} fallback={null}><PaletteDialog key={state.mode} mode={state.mode}/></LazySurface> : null;
 }

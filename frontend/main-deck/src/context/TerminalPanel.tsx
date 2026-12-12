@@ -1,6 +1,7 @@
 import {ConnectorControl} from "../peers/ConnectorControl";
 import {Icon} from "../ui/Icon";
-import {lazy,Suspense} from "react";
+import {LazySurface} from "../ui/LazySurface";
+import {lazy} from "react";
 const PersistentTerminalSurface = lazy(() => import("../workbench/TerminalSurface").then(module=>({default:module.PersistentTerminalSurface})));
 import {focusMainComposer, useSurfaceDocument} from "../ui/SurfaceDocument";
 import {useEffect, useRef, useState} from "react";
@@ -80,6 +81,6 @@ export function TerminalPanel({chatId = ""}: {chatId?:string}) {
       {state.error ? <div className="workbench-tool-error">{state.error}</div> : null}
       <div ref={slotRef} className="workbench-terminal-slot" aria-label="Interactive terminal"/>
     </div>
-    <Suspense fallback={null}><PersistentTerminalSurface chatId={chatId} onSelection={setSelection} onTransfer={transfer}/></Suspense>
+    <LazySurface label="Terminal" fallback={null}><PersistentTerminalSurface chatId={chatId} onSelection={setSelection} onTransfer={transfer}/></LazySurface>
   </section>;
 }

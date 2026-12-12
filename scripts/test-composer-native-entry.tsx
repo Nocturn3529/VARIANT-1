@@ -1,6 +1,8 @@
 import {createRoot} from "react-dom/client";
 import {MicGlyph} from "../frontend/main-deck/src/chat/ComposerMotion";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
+import {ingestOverview,setOverviewConnection} from "../frontend/main-deck/src/overviewStore";
+import {selectOverviewTab} from "../frontend/main-deck/src/overview/overviewTabStore";
 import {setAboutContext} from "../frontend/main-deck/src/aboutStore";
 import {version as buildVersion} from "../package.json";
 import {AppearanceBindings,setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
@@ -58,6 +60,15 @@ function seed(active=false) {
   root.render(<><AppearanceBindings/><DeckApp key={++version} api={{nativeWindowControls:window.variant1Deck?.nativeWindowControls}}/></>);
 }
 const fixture={commands,seed,
+  system(density:"comfortable"|"compact",count=1) {
+    setAppearance({density});
+    selectOverviewTab("system");
+    setOverviewConnection("connected");
+    ingestOverview({type:"hardware:telemetry",cpu:{utilization_pct:18,speed_mhz:4230,temperature_c:58,power_draw_w:31.4},
+      memory:{utilization_pct:61,total_mb:32768,used_mb:20480,variant1_used_mb:512,available_mb:12288},
+      disk:{utilization_pct:23,read_bytes_per_second:134217728,write_bytes_per_second:1048576,response_time_ms:1.4},
+      gpus:Array.from({length:count},(_,index)=>({index,utilization_pct:16,temperature_c:42,power_draw_w:76,vram_used_mb:8128,vram_total_mb:12288}))});
+  },
   setMutation(enabled:boolean){setChatState({...getChatState(),runtime:{...getChatState().runtime!,mutationEnabled:enabled,mutationEffectiveEnabled:enabled}});},
   acknowledgeMutation(){const command=[...commands].reverse().find(item=>item.type==="chat:runtime:mutation:set")!;
     ingestChat(parseChatWsMessage({type:"chat:runtime:mutation:set:done",id:command.id,request_id:command.request_id,enabled:command.enabled,effective_enabled:command.enabled,authority_revision:(getChatState().runtime?.mutationAuthorityRevision||0)+1}));

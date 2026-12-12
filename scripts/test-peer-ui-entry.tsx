@@ -14,8 +14,8 @@ import {disposePeers,ingestPeers,setPeerConnection,setPeerContext} from "../fron
 const wait=()=>new Promise(resolve=>setTimeout(resolve,180));
 const button=(text:string)=>[...document.querySelectorAll<HTMLButtonElement>("button")].find(node=>node.textContent===text)!;
 async function click(node:HTMLElement){assert.ok(node);await act(async()=>{node.click();});}
-async function input(node:HTMLTextAreaElement,value:string) {
-  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")!.set!.call(node,value);node.dispatchEvent(new Event("input",{bubbles:true}));});
+async function input(node:HTMLTextAreaElement | HTMLInputElement,value:string) {
+  await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(node),"value")!.set!.call(node,value);node.dispatchEvent(new Event("input",{bubbles:true}));});
 }
 export async function run() {
   const sent:Record<string,unknown>[]=[];
@@ -148,6 +148,26 @@ export async function run() {
       await ack("peers:grok:status",{adapter:"grok-peer-bridge",available:true,installed:true,items:[{...peer,binding_id:"binding",viewer_chat_id:chatId,session_id:"grok"}]});
       assert.equal(document.querySelector(".grok-delivery-mode strong")?.textContent,label);
     }
+    await act(async()=>root.render(<PeerControl chatId="chat-pages"/>));
+    await click(document.querySelector('[aria-label="Peers"]')!);await act(wait);
+    assert.equal(last("peers:inbox").newest,true);
+    const peer=(id:number)=>({peer_id:"chat-"+id,kind:"variant_chat",display_name:"Chat "+id});
+    await ack("peers:list",{items:Array.from({length:100},(_,i)=>peer(i+1)),has_more:true,next_offset:100});
+    await click(button("Load more peers"));assert.equal(last("peers:list").offset,100);
+    const stale=last("peers:list");
+    await input(document.querySelector<HTMLInputElement>('[aria-label="Find a peer"]')!,"Chat 101");await act(wait);
+    assert.equal(last("peers:list").query,"Chat 101");assert.ok(!last("peers:list").offset);
+    await ack("peers:list",{items:[peer(101)],has_more:false});
+    await act(async()=>ingestPeers({type:"peers:result",chat_id:stale.chat_id,operation:"list",request_id:stale.request_id,ok:true,result:{items:[peer(102)]}}));
+    assert.equal(document.querySelector(".peer-directory strong")!.textContent,"Chat 101");
+    await click(button("Inbox"));
+    for(const sequence of [301,201,101]) {
+      await ack("peers:inbox",{peer_id:"canonical-b",messages:[{...message,message_id:"page-"+sequence,sequence,content:"Message "+sequence}],has_more:sequence>101,next_before:sequence});
+      assert.match(document.querySelector(".peer-message")!.textContent!,/Message 301/);
+      if(sequence>101) {await click(button("Load older messages"));assert.equal(last("peers:inbox").before,sequence);}
+    }
+    assert.equal(button("Load older messages"),undefined);
+    assert.equal(document.querySelectorAll(".peer-message").length,3);
     console.log("Peer UI: chat ownership, explicit send/reply, receipt semantics, closed-view silence, canonical Grok bindings and explicit permission passed");
   } finally {await act(async()=>{root.unmount();disposePeers();disposeTerminalRuntime();});host.remove();}
 }

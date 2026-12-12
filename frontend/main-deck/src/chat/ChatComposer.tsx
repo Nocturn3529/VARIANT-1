@@ -23,7 +23,7 @@ import {
 import {cancelMic, toggleMic, useMicState} from "../state/micStore";
 import {
   requestSessionContext,
-  currentCatalogModel,
+  modelBlockReason,
   getContextForSession,
   changeSessionSettings,
   dismissSettingsError,
@@ -36,9 +36,10 @@ import {addBrowserReference, removeBrowserReference, setChatDelivery, submitUser
 import type {ChatBrowserReference} from "./types";
 import {keepBrowserTab, usePreviewState} from "../workbench/previewStore";
 import {workbenchBrowserTargets} from "../workbench/browserBridge";
+import {useAppState} from "../state/appStore";
 import {openLocalEngine, useLocalEngine} from "../localEngine";
 import {getComposerRevision,turnApi} from "./stateCore";
-import {checkInitialSubmission} from "./executionRecovery";
+import {keepUnsentCopy, retryDeliveryCheck} from "./executionRecovery";
 import {currentPause,requestChatPause} from "./pause";
 import {ActivityDock} from "./ActivityDock";
 import {goalCommandDraft} from "./goalCommand";
@@ -56,13 +57,6 @@ import {
 } from "./ModelPicker";
 import {MicGlyph} from "./ComposerMotion";
 import {PeerControl} from "../peers/PeerControl";
-import type {RuntimeApi} from "../types";
-
-declare global {
-  interface Window {
-    variant1Deck?: RuntimeApi;
-  }
-}
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -306,6 +300,25 @@ function SettingNotice({label, error, onChoose, onDismiss}: {label: string; erro
   </div>;
 }
 
+type DeliveryNotice = {ticket: string; label: string; failed?: boolean};
+
+function DeliveryRecovery({sessionId, notices}: {sessionId: string | null; notices: DeliveryNotice[]}) {
+  if (!notices.length) return null;
+  return <div className="composer-delivery-recovery">
+    {notices.map(({ticket, label, failed}) => (
+      <div className="composer-status" role="group" aria-label={label} key={ticket}>
+        <span role="status"><strong>{label}</strong> · {failed
+          ? "Delivery is unconfirmed. Sending a copy may duplicate work."
+          : "Checking delivery…"}</span>
+        {failed && <>
+          <button type="button" onClick={() => retryDeliveryCheck(sessionId, ticket)}>Check delivery</button>
+          <button type="button" onClick={() => keepUnsentCopy(sessionId, ticket)}>Keep unsent copy</button>
+        </>}
+      </div>
+    ))}
+  </div>;
+}
+
 export function ChatComposer() {
   const navigating = !!useSessionState().pendingAction;
   const {
@@ -314,13 +327,25 @@ export function ChatComposer() {
   const {goalComposing,goalPending}=useChatSelection(state=>({goalComposing:!!state.goal.composing,goalPending:!!state.goal.pending}),shallowChatSelection);
   const initialSend=useChatSelection(state=>state.initialSubmission);
   const waitingForMessage = !goalComposing && initialSend;
+  const deliveryNotices: DeliveryNotice[] = [];
+  if (connected && !navigating && !goalComposing) {
+    if (initialSend?.checkFailed) deliveryNotices.push({ticket: initialSend.id, label: "Message", failed: true});
+    for (const input of pendingActiveInputs) {
+      if (!input.uncertain) continue;
+      const text = input.text.trim().replace(/\s+/g, " ");
+      const excerpt = text.length > 64 ? text.slice(0, 64) + "…" : text;
+      deliveryNotices.push({ticket: input.optimisticTurnId, failed: input.checkFailed,
+        label: `${input.delivery === "steer" ? "Steer" : "Queue"} · ${excerpt}`});
+    }
+  }
   const composerRevision = getComposerRevision(sessionId || "");
   const {phase: micPhase, sessionTitle: micChat, error: micError} = useMicState();
-  const pendingIds = new Set(pendingActiveInputs.map(input => input.localId));
+  const pendingIds = new Set(pendingActiveInputs.filter(input => !input.uncertain).map(input => input.localId));
   const queued = turnActive ? messages.filter(message => message.role === "user" && (message.activeInputState === "queued" || (message.localId && pendingIds.has(message.localId)))) : [];
   const sessionContext = useSessionContextState();
   const composerContext=getContextForSession(sessionId || "");
-  const missingModel = currentCatalogModel(composerContext)?.selectable === false && (!turnActive || goalComposing);
+  const settingsOpen=useAppState().view==="settings";
+  const missingModel=(!turnActive || goalComposing) ? modelBlockReason(composerContext) : "";
   const pendingSetting=composerContext.settingsPending;
   const engine=useLocalEngine();
   const engineNote=composerContext.route==="local" && engine.missing;
@@ -335,10 +360,12 @@ export function ChatComposer() {
     : pauseControl?.state==="pausing" ? "Pausing after current step…"
     : paused ? "Paused · Messages stay queued until you resume" : "";
   const composerStatus=!connected ? "Offline · Your draft is kept" : navigating ? "Opening conversation…" : waitingForMessage
-    ? waitingForMessage.checkFailed ? "Delivery is unconfirmed. Your submitted message is kept." :
+    ? waitingForMessage.checkFailed ? "" :
       waitingForMessage.uncertain ? "Checking whether your message was received…" : "Waiting for the task to start…"
     : stopPending ? "Stopping task…" : pauseStatus ||
-    (pendingSetting ? "Waiting for model confirmation" : missingModel ? "Saved model unavailable. Choose a model to send." : "");
+    (pendingSetting ? "Waiting for model confirmation" : missingModel ||
+      (!turnActive && !engineNote && composerContext.route==="local" && composerContext.modelConfigured===false
+        ? "Local model is not loaded. Check the selection in Settings → Local models." : ""));
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const zoneRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -391,8 +418,8 @@ export function ChatComposer() {
   useEffect(()=>{setModelMenuOpen(false);setContextMenuOpen(false);setDismissedCommand("");setDragOver(false);composing.current=false;},[sessionId,navigating,turnActive,connected]);
 
   useEffect(() => {
-    requestSessionContext(sessionId);
-  }, [sessionId, sessionContext.connected]);
+    if(!settingsOpen)requestSessionContext(sessionId);
+  }, [sessionId, sessionContext.connected, settingsOpen]);
 
   useEffect(() => {
     const zone = zoneRef.current;
@@ -542,8 +569,8 @@ export function ChatComposer() {
           <Icon name="goal"/><span>Goal</span>
           <button type="button" aria-label="Leave goal mode" title="Send as a normal message instead" onClick={() => {setGoalComposing(false,sessionId);textareaRef.current?.focus();}}><Icon name="close"/></button>
         </div> : null}
-        {composerStatus ? <p className="composer-status" id="composer-status" role="status">{composerStatus}
-          {waitingForMessage && waitingForMessage.checkFailed && connected && <button type="button" onClick={()=>checkInitialSubmission(true)}>Check delivery</button>}</p> : null}
+        {composerStatus ? <p className="composer-status" id="composer-status" role="status">{composerStatus}</p> : null}
+        <DeliveryRecovery sessionId={sessionId} notices={deliveryNotices}/>
         <ComposerChips attachments={attachments} references={references} disabled={turnActive} />
         {attachmentsPreparing>0 ? <div className="composer-preparation" role="status"><i className="composer-spinner" aria-hidden="true"/><span>Preparing {attachmentsPreparing} {attachmentsPreparing===1 ? "attachment" : "attachments"}…</span><button type="button" onClick={invalidatePendingChatAttachments}>Cancel</button></div> : null}
         {!inputQueue.snapshot && (queued.length || queuedFollowUps) && turnActive ? <details className="composer-input-queue">

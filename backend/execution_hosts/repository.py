@@ -305,6 +305,8 @@ class ExecutionRepository:
         pid: int,
         pid_started_at: float,
         backend_instance_id: str,
+        launch_fingerprint: str = "",
+        initial_write_id: str = "",
     ) -> TerminalRecord:
         now = time.time()
         with self._write() as conn:
@@ -332,9 +334,37 @@ class ExecutionRepository:
                     "pid": int(pid), "profile": profile, "cwd": cwd,
                     "transport": transport, "capabilities": dict(capabilities),
                     "owner": owner.to_dict(),
+                    "launch_fingerprint": launch_fingerprint,
+                    "initial_write_id": initial_write_id,
                 }, at=now,
             )
         return self.get_terminal(terminal_id)
+
+    def terminal_launch(self, terminal_id: str) -> tuple[str, dict[str, Any]]:
+        """Read the original recipe and input, independent of the recent-write window."""
+        with self._read() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM execution_event WHERE entity_kind='terminal' "
+                "AND entity_id=? AND event_type='terminal.started' ORDER BY sequence LIMIT 1",
+                (terminal_id,),
+            ).fetchone()
+            launch = json.loads(row["payload_json"]) if row else {}
+            fingerprint = str(launch.get("launch_fingerprint") or "")
+            write_id = launch.get("initial_write_id")
+            if not write_id:
+                return fingerprint, {}
+            row = conn.execute(
+                "SELECT payload_json FROM execution_event WHERE entity_kind='terminal' "
+                "AND entity_id=? AND event_type LIKE 'terminal.input_%' "
+                "AND json_extract(payload_json, '$.write_id')=? ORDER BY sequence DESC LIMIT 1",
+                (terminal_id, write_id),
+            ).fetchone()
+            if row:
+                return fingerprint, json.loads(row["payload_json"])
+            # Registration committed but the first write has no durable receipt.
+            return fingerprint, {
+                "write_id": write_id, "state": "unknown_effect", "written_bytes": None,
+            }
 
     def create_process(
         self,

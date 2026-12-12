@@ -9,12 +9,15 @@ export type BackendInfo = {
   token?: string;
 };
 
-export type BackendStatus = {
+export type BackendStatus = Readonly<{
   status?: string;
-};
+  detail?: string;
+  terminal?: boolean;
+}>;
 
 export type BackendBridgeApi = {
   getBackendInfo?: () => Promise<BackendInfo | null | undefined>;
+  getBackendStatus?: () => Promise<BackendStatus | null>;
   onBackendStatus?: (listener: (status: BackendStatus) => void) => unknown;
   log?: (message: string) => void;
 };
@@ -85,6 +88,9 @@ export class BackendClient {
   private socket: BackendSocket | null = null;
   private reconnectTimer: unknown = null;
   private backendStatusUnsubscribe: (() => void) | null = null;
+  private launchStatus: BackendStatus = {};
+  private statusRevision = 0;
+  private readonly launchListeners = new Set<VoidListener>();
   private connecting = false;
   private started = false;
   private generation = 0;
@@ -110,21 +116,46 @@ export class BackendClient {
   start(): void {
     if (this.started) return;
     this.started = true;
-    this.connect();
+    const revision = ++this.statusRevision;
     const unsubscribe = this.api?.onBackendStatus?.(status => {
-      if (
-        this.started
-        && status?.status === "ready"
-        && !this.isOpen()
-        && !this.connecting
-      ) {
-        this.connectAttempt = 0;
-        this.connect();
-      }
+      if (!this.started) return;
+      this.statusRevision++;
+      this.updateLaunchStatus(status);
     });
+    // A live notification takes precedence over a delayed initial snapshot.
+    void this.api?.getBackendStatus?.().then(status => {
+      if (status && this.started && this.statusRevision === revision) this.updateLaunchStatus(status);
+    }).catch(() => {});
+    this.connect();
     if (typeof unsubscribe === "function") {
       if (this.started) this.backendStatusUnsubscribe = unsubscribe as () => void;
       else unsubscribe();
+    }
+  }
+
+  getLaunchStatus(): BackendStatus {
+    return this.launchStatus;
+  }
+
+  subscribeLaunchStatus(listener: VoidListener): () => void {
+    this.launchListeners.add(listener);
+    return () => this.launchListeners.delete(listener);
+  }
+
+  private updateLaunchStatus({status, detail, terminal}: BackendStatus): void {
+    this.launchStatus = {status, detail, terminal};
+    this.emitSafely(this.launchListeners, undefined, "launch");
+    if (terminal) {
+      this.cancelReconnect();
+      if (!this.socket) {
+        this.generation++;
+        this.connecting = false;
+        this.setState("offline");
+      }
+    } else if (status === "ready" && !this.isOpen() && !this.connecting) {
+      this.connectAttempt = 0;
+      this.cancelReconnect();
+      this.connect();
     }
   }
 
@@ -204,7 +235,7 @@ export class BackendClient {
   }
 
   private async connectInternal(): Promise<void> {
-    if (!this.started || !this.api || this.isOpen() || this.connecting) return;
+    if (!this.started || this.launchStatus.terminal || !this.api || this.isOpen() || this.connecting) return;
     if (this.socket?.readyState === 0) return;
 
     this.connecting = true;
@@ -218,10 +249,7 @@ export class BackendClient {
       info = null;
     }
 
-    if (!this.started || myGeneration !== this.generation) {
-      this.connecting = false;
-      return;
-    }
+    if (!this.started || myGeneration !== this.generation) return;
 
     if (!info?.port || !info.token) {
       this.connecting = false;
@@ -338,7 +366,7 @@ export class BackendClient {
   }
 
   private scheduleReconnect(): void {
-    if (!this.started) return;
+    if (!this.started || this.launchStatus.terminal) return;
     this.cancelReconnect();
     this.connectAttempt += 1;
     this.reconnectTimer = this.scheduler.setTimeout(() => {

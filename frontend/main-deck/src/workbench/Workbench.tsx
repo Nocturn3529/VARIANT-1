@@ -3,6 +3,7 @@ import {useChatViews,chatViewId} from "./chatViewStore";
 import {getSessionState,useSessionState} from "../state/sessionStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
 import {primaryShortcut} from "../ui/keyboardShortcuts";
+import {terminalShortcut} from "./terminalShortcuts";
 import {chatPaneId,paneOwner} from "./workbenchStore";
 import {openDirectoryPreview, previewPaneTitle} from "./previewStore";
 import {workbenchBrowserTargets} from "./browserBridge";
@@ -38,12 +39,12 @@ import {useAppearance} from "../state/appearanceStore";
 import {allocateTracks, childTracks, isSidePane, paneSide, trackFor, type TrackContext} from "./trackModel";
 import type {RuntimeApi} from "../types";
 import {
-  closeOtherPreviews,
+  closeSiblingPreviews,
   closePreview,
-  closePreviewsToRight,
+  previewCloseCandidates,
   getPreviewState,
   openBrowser,
-  selectPreview,
+  selectOrOpenBrowser,
   keepBrowserTab,
   takeBackgroundPlacement,
   usePreviewState,
@@ -133,6 +134,7 @@ type MenuState = {
   y: number;
   groupId: string;
   paneId: string;
+  visiblePreviews: string[];
 } | null;
 
 const PREVIEW_PREFIX = "preview:";
@@ -398,11 +400,7 @@ function GroupView({
               role="tab"
               aria-selected={selected}
               tabIndex={selected ? 0 : -1}
-              onClick={() => {
-                selectPane(node.id, paneId);
-                const tabId = previewTabId(paneId);
-                if (tabId) selectPreview(tabId);
-              }}
+              onClick={() => selectPane(node.id, paneId)}
               onKeyDown={event => {
                 if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
                   event.preventDefault();
@@ -449,8 +447,8 @@ function GroupView({
 function PaneMenu({menu, close}: {menu: Exclude<MenuState, null>; close: () => void}) {
   const tabId = previewTabId(menu.paneId);
   const preview = usePreviewState();
-  const index = preview.tabs.findIndex(tab => tab.id === tabId);
-  const selected = preview.tabs[index];
+  const selected = preview.tabs.find(tab => tab.id === tabId);
+  const {others, right} = previewCloseCandidates(tabId, menu.visiblePreviews);
   const native = hasNativeWindow(nativePaneKey(menu.groupId));
   const group = findGroupOfPane(getWorkbenchState().layout, menu.paneId);
   const retainsBrowser = group?.panes.some(id => preview.tabs.some(tab => previewPaneId(tab.id) === id && tab.target.kind === "url"));
@@ -476,8 +474,8 @@ function PaneMenu({menu, close}: {menu: Exclude<MenuState, null>; close: () => v
     </> : null}
     {tabId ? <>
       <hr/>
-      <button role="menuitem" onClick={() => action(() => closeOtherPreviews(tabId))}>Close others</button>
-      <button role="menuitem" disabled={index < 0 || index === preview.tabs.length - 1} onClick={() => action(() => closePreviewsToRight(tabId))}>Close to right</button>
+      <button role="menuitem" disabled={!others.length} onClick={() => action(() => closeSiblingPreviews(tabId, others))}>Close others</button>
+      <button role="menuitem" disabled={!right.length} onClick={() => action(() => closeSiblingPreviews(tabId, right))}>Close to right</button>
       <button role="menuitem" onClick={() => action(() => closePreview(tabId))}>Close</button>
     </> : menu.paneId !== PANE.workspace ? <button role="menuitem" onClick={() => action(() => closePane(menu.paneId))}>Hide</button> : null}
   </PopupMenu></SurfaceDocumentContext.Provider>;
@@ -533,8 +531,9 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     const key = (event: KeyboardEvent) => {
       const ownerDocument = event.currentTarget as Document;
       if (event.defaultPrevented || (ownerDocument === document && app.view !== "chat") || ownerDocument.querySelector("dialog[open], [data-deck-menu]")) return;
+      const terminalAction = terminalShortcut(event);
       const command = primaryShortcut(event);
-      if (!command && !(event.ctrlKey && (event.key === "Tab" || (event.shiftKey && event.key.toLowerCase() === "w")))) return;
+      if (!command && !terminalAction && !(event.ctrlKey && event.key === "Tab")) return;
       const groupId = ownerDocument !== document ? ownerDocument.querySelector<HTMLElement>(".workbench-group")?.dataset.groupId : undefined;
       const nativePane=ownerDocument !== document ? ownerDocument.querySelector<HTMLElement>("[data-pane-id]")?.dataset.paneId || "" : "";
       const actionChat = ownerDocument === document ? getSessionState().displayedSessionId || ""
@@ -548,22 +547,21 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         event.preventDefault(); togglePane(chatPaneId(PANE.review,actionChat), "right");
       } else if (command && event.shiftKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
-        if (!preview.tabs.some(tab => tab.target.kind === "url" && tab.ownerChatId === actionChat)) openBrowser("about:blank",{ownerChatId:actionChat});
-        else revealPane(previewPaneId([...preview.tabs].reverse().find(tab => tab.target.kind === "url" && tab.ownerChatId === actionChat)!.id), "right");
-      } else if (event.ctrlKey && event.key === "`") {
+        revealPreviewPane(selectOrOpenBrowser(actionChat));
+      } else if (terminalAction === "toggle" || terminalAction === "open") {
         event.preventDefault();
-        if (event.shiftKey) { revealPane(chatPaneId(PANE.terminal,actionChat), "bottom"); void openNewTerminal(undefined,actionChat); }
+        if (terminalAction === "open") { revealPane(chatPaneId(PANE.terminal,actionChat), "bottom"); void openNewTerminal(undefined,actionChat); }
         else togglePane(chatPaneId(PANE.terminal,actionChat), "bottom");
-      } else if (event.ctrlKey && event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      } else if (terminalAction === "next" || terminalAction === "previous") {
         const terminal = getTerminalSnapshot(actionChat);
         if (terminal.terminals.length) {
           event.preventDefault();
           const index = Math.max(0, terminal.terminals.findIndex(item => item.id === terminal.activeId));
-          const direction = event.key === "ArrowDown" ? 1 : -1;
+          const direction = terminalAction === "next" ? 1 : -1;
           selectTerminal(terminal.terminals[(index + direction + terminal.terminals.length) % terminal.terminals.length].id,actionChat);
           revealPane(chatPaneId(PANE.terminal,actionChat), "bottom");
         }
-      } else if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "w") {
+      } else if (terminalAction === "close") {
         event.preventDefault(); killTerminal(actionChat);
       } else if (command && event.key.toLowerCase() === "w") {
         if ((event.target as HTMLElement | null)?.closest("input,textarea,[contenteditable=true]")) return;
@@ -665,7 +663,8 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         dragging={dragging} setDragging={setDragging}
         openMenu={(event, groupId, paneId) => {
           event.preventDefault(); event.stopPropagation();
-          setMenu({x:event.clientX, y:event.clientY, groupId, paneId, ownerDocument:event.currentTarget.ownerDocument});
+          setMenu({x:event.clientX, y:event.clientY, groupId, paneId, ownerDocument:event.currentTarget.ownerDocument,
+            visiblePreviews:visible.map(previewTabId).filter(Boolean)});
         }}/>
     </NativeSurface>;
   };

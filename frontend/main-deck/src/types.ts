@@ -1,3 +1,5 @@
+import type {BackendStatus} from "./runtime/BackendClient";
+
 export type ProviderInfo = {
   connection?: {state: "unchecked" | "saved" | "refresh_needed" | "ready" | "service_ready" | "unavailable"; checked_at: number; detail: string};
   name: string;
@@ -429,6 +431,7 @@ export type GeneralState = {
   voicesLoaded: boolean;
   ttsConfigKey?: string;
   voicesError: string;
+  speechPending: Record<string,string>;
   speechReceipt: {requestId: string; accepted: boolean; error: string} | null;
 };
 
@@ -437,6 +440,12 @@ export type DesktopPermissionOnboarding = {
   claim(requestId: string): boolean;
   release(requestId: string): void;
 };
+
+declare global {
+  interface Window {
+    variant1Deck?: RuntimeApi;
+  }
+}
 
 export type RuntimeApi = {
   onCloseFocusedPane?: (callback: () => void) => () => void;
@@ -452,8 +461,10 @@ export type RuntimeApi = {
     port?: number;
     token?: string;
   } | null | undefined>;
+  getBackendStatus?: () => Promise<BackendStatus | null>;
+  retryBackend?: () => Promise<{ok:boolean}>;
   onBackendStatus?: (
-    listener: (status: {status?: string}) => void,
+    listener: (status: BackendStatus) => void,
   ) => unknown;
   log?: (message: string) => void;
   readWorkbenchDirectory?: (path: string) => Promise<{
@@ -508,6 +519,8 @@ export type RuntimeApi = {
   workbenchDownloads?: (command: Record<string, unknown>) => Promise<{ok?: boolean; error?: string; downloads?: unknown[]; [key: string]: unknown}>;
   onWorkbenchDownloads?: (callback: (rows: unknown) => void) => () => void;
   onNavigate?: (listener: (view: string) => void) => () => void;
+  openMainWindow?: () => Promise<{ok:boolean}>;
+  openDeckSettings?: (category:string) => Promise<{ok:boolean}>;
   openDeckUpdates?: () => Promise<{ok:boolean}>;
   onVoiceToggle?: (listener: () => void) => (() => void) | void;
   minimize?: () => void;
@@ -578,6 +591,7 @@ export type WorkbenchGitFile = {
   originalPath?: string;
   status: string;
   staged?: boolean;
+  unstaged?: boolean;
   added?: number|null;
   removed?: number|null;
   binary?:boolean;untracked?:boolean;untrackedDirectory?:boolean;
@@ -585,7 +599,7 @@ export type WorkbenchGitFile = {
 
 export type WorkbenchReviewOptions = {scope:"uncommitted"|"staged"|"unstaged"|"commit"|"branch";commits?:string[];ref?:string;baseRef?:string};
 export type WorkbenchReviewAggregate={added:number;removed:number;fileCount:number;binaryFiles:number;complete:boolean};
-export type WorkbenchReviewDiff = {ok?:boolean;error?:string;diff?:string;fullContents?:boolean;truncated?:boolean;binary?:boolean;context?:number;omittedSections?:number;sections?:Array<{oid:string;baseOid?:string;diff:string;fullContents?:boolean;truncated?:boolean;binary?:boolean}>};
+export type WorkbenchReviewDiff = {ok?:boolean;discardRevision?:string;error?:string;diff?:string;fullContents?:boolean;truncated?:boolean;binary?:boolean;context?:number;omittedSections?:number;sections?:Array<{oid:string;baseOid?:string;diff:string;fullContents?:boolean;truncated?:boolean;binary?:boolean}>};
 export type WorkbenchGitBranch = {ref:string;name:string;oid:string;current?:boolean;remote?:boolean};
 export type WorkbenchGitCommit = {oid:string;parents:string[];subject:string;authorName:string;committedAt:number;added?:number|null;removed?:number|null;fileCount?:number|null;binaryFiles?:number|null;statsComplete?:boolean};
 

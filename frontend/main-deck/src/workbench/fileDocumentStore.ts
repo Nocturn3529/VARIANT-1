@@ -59,9 +59,10 @@ export async function loadFileDocument(
   id: string, path: string, read: RuntimeApi["readWorkbenchFile"], discard = false,
 ): Promise<void> {
   const owner = documentFor(id);
-  if (owner.store.getState().saving) return;
+  const initial = owner.store.getState();
+  if (initial.saving) return;
   const epoch = ++owner.epoch;
-  owner.store.setState({loading: true, error: "", ...(discard ? {editing: false} : {})});
+  owner.store.setState({loading: true, error: ""});
   try {
     const result = await read?.(path);
     if (documents.get(id) !== owner || epoch !== owner.epoch) return;
@@ -71,7 +72,9 @@ export async function loadFileDocument(
     const mtimeMs = Number(result.mtimeMs || 0);
     const editable = !result.binary && result.editable !== false && typeof result.text === "string";
     const kind = editable ? "text" : "binary";
-    if (state.editing && !discard) {
+    // Cancel can require a fresh read. Keep the draft until that succeeds
+    // and never discard keystrokes that arrived after the user clicked.
+    if (state.editing && (!discard || state.text !== initial.text)) {
       owner.store.setState({loading: false, kind, editable,
         conflict: !editable || mtimeMs !== state.mtimeMs || result.revision !== state.revision || text !== state.original,
         error: editable ? "" : "The file is no longer editable text. Your draft has been kept."});
@@ -98,10 +101,12 @@ export function updateFileDraft(id: string, text: string): void {
   if (state.editing && state.editable && !state.saving) owner.store.setState({text});
 }
 
-export function cancelFileEdit(id: string): void {
+export async function cancelFileEdit(id: string, path: string, read: RuntimeApi["readWorkbenchFile"]): Promise<void> {
   const owner = documentFor(id);
   const state = owner.store.getState();
-  if (!state.saving) owner.store.setState({text: state.original, editing: false, conflict: false, error: ""});
+  if (state.saving || !state.editing) return;
+  if (state.conflict || state.error || state.loading) return loadFileDocument(id, path, read, true);
+  owner.store.setState({text: state.original, editing: false, conflict: false, error: ""});
 }
 
 export async function saveFileDocument(

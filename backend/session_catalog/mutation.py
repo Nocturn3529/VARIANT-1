@@ -114,6 +114,7 @@ class MutationManager:
         worker_root: str,
         mutation_allowed: Callable[[], bool] | None = None,
         child_outcome_available: Callable[[Any], bool] | None = None,
+        validate_projection: Callable[[list[dict[str, Any]]], Any] | None = None,
     ) -> None:
         self.path = os.path.abspath(database_path)
         self.artifact_store = artifact_store
@@ -124,6 +125,7 @@ class MutationManager:
         self.enabled_resolver = enabled_resolver
         self.mutation_allowed = mutation_allowed or (lambda: True)
         self.child_outcome_available = child_outcome_available
+        self.validate_projection = validate_projection
         self.worker = MutationWorkerClient(worker_root)
         self._lock = threading.RLock()
         self._initialize()
@@ -158,6 +160,7 @@ class MutationManager:
                     slot_id TEXT NOT NULL,
                     declared_kind TEXT NOT NULL,
                     parent_slot_id TEXT NOT NULL,
+                    parent_slot_version INTEGER,
                     alias TEXT NOT NULL,
                     purpose TEXT NOT NULL,
                     schema_json TEXT NOT NULL,
@@ -183,6 +186,7 @@ class MutationManager:
                     draft_id TEXT NOT NULL,
                     content_sha256 TEXT NOT NULL,
                     previous_version INTEGER NOT NULL,
+                    method_heads_json TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL,
                     created_at REAL NOT NULL,
                     PRIMARY KEY(chat_id, slot_id, version),
@@ -268,6 +272,8 @@ class MutationManager:
                     "ALTER TABLE mutation_draft ADD COLUMN "
                     "proposal_fingerprint TEXT NOT NULL DEFAULT ''"
                 )
+            if "parent_slot_version" not in columns:
+                conn.execute("ALTER TABLE mutation_draft ADD COLUMN parent_slot_version INTEGER")
             if "parameter_order_json" not in columns:
                 conn.execute(
                     "ALTER TABLE mutation_draft ADD COLUMN "
@@ -299,7 +305,62 @@ class MutationManager:
                         f"ALTER TABLE mutation_invocation ADD COLUMN {name} "
                         "TEXT NOT NULL DEFAULT ''"
                     )
+            version_columns = {row[1] for row in conn.execute("PRAGMA table_info(astb_slot_version)")}
+            if "method_heads_json" not in version_columns:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "ALTER TABLE astb_slot_version ADD COLUMN method_heads_json TEXT NOT NULL DEFAULT ''"
+                )
+                # Include retired versions. A retained method can inherit from one.
+                for row in conn.execute(
+                    "SELECT v.chat_id, v.slot_id, v.version, v.previous_version, "
+                    "v.draft_id, d.declared_kind, d.alias FROM astb_slot_version v "
+                    "JOIN mutation_draft d ON d.draft_id=v.draft_id "
+                    "WHERE d.declared_kind IN ('method','mutate') "
+                    "ORDER BY v.chat_id, v.slot_id, v.version"
+                ).fetchall():
+                    self._write_method_heads(conn, **dict(row))
             self._recover_state_in_conn(conn)
+
+    @staticmethod
+    def _write_method_heads(
+        conn: sqlite3.Connection, *, chat_id: str, slot_id: str, version: int,
+        previous_version: int, draft_id: str, declared_kind: str, alias: str,
+    ) -> None:
+        """Snapshot only effective method pointers, keeping the draft history intact."""
+        if declared_kind not in {"method", "mutate"}:
+            return
+        # A full replacement discards every inherited method, including base methods.
+        state = {"base": declared_kind == "method", "methods": {}}
+        if declared_kind == "method" and previous_version:
+            previous = conn.execute(
+                "SELECT method_heads_json FROM astb_slot_version "
+                "WHERE chat_id=? AND slot_id=? AND version=?",
+                (chat_id, slot_id, previous_version),
+            ).fetchone()
+            if previous and previous[0]:
+                state = json.loads(previous[0])
+        heads = state["methods"]
+        inherited = heads.get(alias)
+        effect = "pure"
+        if inherited:
+            # Include dependencies learned by real invocations up to replacement.
+            prior = conn.execute(
+                "SELECT dependencies_json FROM mutation_draft WHERE draft_id=? AND chat_id=?",
+                (inherited["draft_id"], chat_id),
+            ).fetchone()
+            effect = max(
+                [inherited["effect"]] + [
+                    item.get("effect_class") or "pure" for item in json.loads(prior[0])
+                ],
+                key=lambda value: _EFFECT_RANK.get(value, 99),
+            )
+        heads[alias] = {"draft_id": draft_id, "effect": effect}
+        conn.execute(
+            "UPDATE astb_slot_version SET method_heads_json=? "
+            "WHERE chat_id=? AND slot_id=? AND version=?",
+            (_stable(state), chat_id, slot_id, version),
+        )
 
     def _recover_state_in_conn(self, conn: sqlite3.Connection) -> None:
         """Repair only incomplete derived rows; committed activation CAS is authoritative."""
@@ -723,6 +784,18 @@ class MutationManager:
                 "invalid_alias", f"mutation alias {clean_alias!r} {problem}"
             )
         parent_slot_id = ""
+        parent_slot_version = None
+        if parent and "@" in parent:
+            # Proxy targets pin the full release/slot@version. Unversioned parents
+            # remain valid for callers deliberately targeting the current contract.
+            parent, _, version = parent.rpartition("@")
+            if parent != slot_id or not version.isdecimal() or len(version) > 18:
+                raise MutationError(
+                    "stale_mutation_target",
+                    "The saved target belongs to a different catalog slot. "
+                    "Inspect the current contract with toolbelt.describe and reacquire it.",
+                )
+            parent_slot_version = int(version)
         if declared_kind in {"mutate", "method"}:
             if not occupied:
                 raise MutationError(
@@ -863,15 +936,15 @@ class MutationManager:
             )
             conn.execute(
                 "INSERT INTO mutation_draft(draft_id, chat_id, catalog_release_id, "
-                "category_id, position, slot_id, declared_kind, parent_slot_id, alias, "
+                "category_id, position, slot_id, declared_kind, parent_slot_id, parent_slot_version, alias, "
                 "purpose, schema_json, params_json, source_ref, source_sha256, "
                 "proposal_fingerprint, parameter_order_json, dependencies_json, "
                 "tests_json, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
                 "'draft', ?, ?)",
                 (
                     draft_id, str(chat_id), loaded.release_id, category_id, position,
-                    slot_id, declared_kind, parent_slot_id, clean_alias, clean_purpose,
+                    slot_id, declared_kind, parent_slot_id, parent_slot_version, clean_alias, clean_purpose,
                     _stable(normalized_schema), _stable(params), source_artifact.ref,
                     source_artifact.sha256, proposal_fingerprint,
                     json.dumps(parameter_order) if parameter_order else "",
@@ -1270,6 +1343,19 @@ class MutationManager:
                 (str(chat_id), draft["slot_id"]),
             ).fetchone()
             draft_kind = str(draft.get("declared_kind") or "")
+            previous_version = int(current["version"] if current else 0)
+            expected_parent = draft.get("parent_slot_version")
+            if expected_parent is not None and (
+                draft["catalog_release_id"] != runtime["catalog_release_id"]
+                or draft["parent_slot_id"] != draft["slot_id"]
+                or int(expected_parent) != previous_version
+            ):
+                raise MutationError(
+                    "stale_mutation_target",
+                    f"Saved target {draft['slot_id']} v{expected_parent} is stale. "
+                    f"Current slot version is {previous_version}. Inspect the current "
+                    "contract with toolbelt.describe and reacquire the callable.",
+                )
             if draft_kind == "create" and current is not None:
                 raise MutationError(
                     "slot_already_active",
@@ -1285,7 +1371,6 @@ class MutationManager:
                     "revision_parent_changed",
                     "active synthesized revision parent changed before activation",
                 )
-            previous_version = int(current["version"] if current else 0)
             self._assert_projected_namespace_in_conn(
                 conn,
                 chat_id,
@@ -1317,6 +1402,11 @@ class MutationManager:
                             "dependencies": draft["dependencies"],
                         }), previous_version, now,
                     ),
+                )
+                self._write_method_heads(
+                    conn, chat_id=str(chat_id), slot_id=draft["slot_id"], version=version,
+                    previous_version=previous_version, draft_id=draft_id,
+                    declared_kind=draft_kind, alias=draft["alias"],
                 )
             else:
                 version = int(existing["version"])
@@ -1383,6 +1473,8 @@ class MutationManager:
                     str(runtime["selected_category_id"] or ""), now,
                 ),
             )
+            if draft_kind == "method":
+                self._validate_method_projection(conn, chat_id, _loaded, next_mount)
             conn.commit()
         return {
             "ok": True, "already_active": False, "draft_id": draft_id,
@@ -1584,6 +1676,20 @@ class MutationManager:
         adapted = activation["invocation"]["qualified_name"]
         first_call: dict[str, Any] = {"status": receipt.status, "receipt_id": receipt.receipt_id}
         outcome = {**activation, "adapted": adapted, "first_call": first_call}
+        result = receipt.result_value
+        reported_error = unsuccessful_result_error(result) if receipt.ok else None
+        if not receipt.ok or reported_error is not None:
+            # Preserve the actual invocation identity even if the new namespace
+            # cannot be installed, or a newer revision is already mounted.
+            first_call["target"] = {
+                "alias": draft["alias"], "qualified_alias": adapted,
+                "namespace": adapted.partition(".")[0],
+                "category_id": draft["category_id"], "position": draft["position"],
+                "catalog_release_id": draft["catalog_release_id"],
+                "slot_id": slot_id, "slot_version": version,
+                "session_local": True, "declared_kind": declared_kind,
+            }
+            first_call["receipt"] = receipt.to_dict()
         if not receipt.ok:
             error = receipt.error
             code = error.code if error else receipt.status
@@ -1601,8 +1707,6 @@ class MutationManager:
                 cause_class=error.cause_class if error else "capability",
                 receipt_metadata={"mutation_activation": outcome},
             )
-        result = receipt.result_value
-        reported_error = unsuccessful_result_error(result)
         if reported_error is not None:
             first_call.update(status="unsuccessful", error=reported_error)
         return {**outcome, "result": result}
@@ -1724,29 +1828,18 @@ class MutationManager:
         version: int,
         alias: str,
     ) -> dict[str, Any]:
-        """Resolve one method from the active object-version ancestry."""
-
-        self._active_row(chat_id, slot_id, version)
+        """Resolve a method without replaying the object's revision history."""
         with self._lock, self._connect() as conn:
-            current = int(version)
-            seen: set[int] = set()
-            while current > 0 and current not in seen:
-                seen.add(current)
-                row = conn.execute(
-                    "SELECT v.previous_version, d.draft_id, d.declared_kind, "
-                    "d.alias FROM astb_slot_version v JOIN mutation_draft d "
-                    "ON d.draft_id=v.draft_id WHERE v.chat_id=? AND "
-                    "v.slot_id=? AND v.version=?",
-                    (str(chat_id), str(slot_id), current),
-                ).fetchone()
-                if row is None:
-                    break
-                kind = str(row["declared_kind"] or "")
-                if kind in {"method", "mutate"} and str(row["alias"] or "") == str(alias):
-                    return self._draft(chat_id, str(row["draft_id"]))
-                if kind == "mutate":
-                    break
-                current = int(row["previous_version"] or 0)
+            row = conn.execute(
+                "SELECT v.method_heads_json FROM astb_activation a JOIN astb_slot_version v "
+                "ON v.chat_id=a.chat_id AND v.slot_id=a.slot_id AND v.version=a.version "
+                "WHERE a.chat_id=? AND a.slot_id=? AND a.version=? AND a.active=1",
+                (chat_id, slot_id, version),
+            ).fetchone()
+        if row and row[0]:
+            head = json.loads(row[0])["methods"].get(alias)
+            if head:
+                return self._draft(chat_id, head["draft_id"])
         raise MutationError(
             "stale_mutation_ref",
             f"active object mutation no longer provides method {alias!r}",
@@ -2096,6 +2189,8 @@ class MutationManager:
                     str(runtime["selected_category_id"] or ""), "mutation_" + action, now,
                 ),
             )
+            if replacement and replacement["declared_kind"] == "method":
+                self._validate_method_projection(conn, chat_id, loaded, next_mount)
             conn.commit()
         return {
             "ok": True, "slot_id": slot_id, "slot_version": int(target_version),
@@ -2183,6 +2278,18 @@ class MutationManager:
         )
         return {"ok": True, "reset_slots": len(results), "results": results}
 
+    def _validate_method_projection(
+        self, conn: sqlite3.Connection, chat_id: str, loaded: LoadedCatalog, mount_revision: int,
+    ) -> None:
+        if self.validate_projection is None:
+            return
+        # Read the candidate through the same transaction, before it becomes visible.
+        descriptors, _refs = self._overlays_in_conn(
+            conn, chat_id, loaded, mount_revision=mount_revision,
+            condition_flags={"mutation_write": True, "chat_goal_owner": True, "active_child": True},
+        )
+        self.validate_projection(descriptors)
+
     def active_overlays(
         self,
         chat_id: str,
@@ -2192,39 +2299,26 @@ class MutationManager:
         condition_flags: Mapping[str, bool] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, CapabilityRef]]:
         with self._lock, self._connect() as conn:
-            rows = conn.execute(
-                "SELECT a.version, d.* FROM astb_activation a "
-                "JOIN mutation_draft d ON d.draft_id=a.draft_id "
-                "WHERE a.chat_id=? AND a.active=1 ORDER BY d.category_id, d.position",
-                (str(chat_id),),
-            ).fetchall()
-            probation_rows = conn.execute(
-                "SELECT * FROM mutation_probation WHERE chat_id=?",
-                (str(chat_id),),
-            ).fetchall()
-            chains: dict[str, list[dict[str, Any]]] = {}
-            for active in rows:
-                if str(active["declared_kind"]) != "method":
-                    continue
-                slot_id = str(active["slot_id"])
-                version = int(active["version"])
-                seen: set[int] = set()
-                chain: list[dict[str, Any]] = []
-                while version > 0 and version not in seen:
-                    seen.add(version)
-                    version_row = conn.execute(
-                        "SELECT v.version AS active_version, v.previous_version, d.* "
-                        "FROM astb_slot_version v JOIN mutation_draft d "
-                        "ON d.draft_id=v.draft_id WHERE v.chat_id=? AND "
-                        "v.slot_id=? AND v.version=?",
-                        (str(chat_id), slot_id, version),
-                    ).fetchone()
-                    if version_row is None:
-                        break
-                    decoded = dict(version_row)
-                    chain.append(decoded)
-                    version = int(decoded.get("previous_version") or 0)
-                chains[slot_id] = chain
+            return self._overlays_in_conn(
+                conn, chat_id, loaded, mount_revision=mount_revision, condition_flags=condition_flags,
+            )
+
+    def _overlays_in_conn(
+        self, conn: sqlite3.Connection, chat_id: str, loaded: LoadedCatalog, *,
+        mount_revision: int, condition_flags: Mapping[str, bool] | None,
+    ) -> tuple[list[dict[str, Any]], dict[str, CapabilityRef]]:
+        rows = conn.execute(
+            "SELECT a.version, d.*, v.method_heads_json FROM astb_activation a "
+            "JOIN mutation_draft d ON d.draft_id=a.draft_id "
+            "JOIN astb_slot_version v ON v.chat_id=a.chat_id AND v.slot_id=a.slot_id "
+            "AND v.version=a.version WHERE a.chat_id=? AND a.active=1 "
+            "ORDER BY d.category_id, d.position",
+            (str(chat_id),),
+        ).fetchall()
+        probation_rows = conn.execute(
+            "SELECT * FROM mutation_probation WHERE chat_id=?",
+            (str(chat_id),),
+        ).fetchall()
         probation = {str(row["slot_id"]): dict(row) for row in probation_rows}
         descriptors: list[dict[str, Any]] = []
         refs: dict[str, CapabilityRef] = {}
@@ -2322,6 +2416,8 @@ class MutationManager:
                         "namespace": namespace,
                         "qualified_alias": f"{namespace}.{alias}",
                         "source_alias": str(transport.get("alias") or ""),
+                        "ref_id": base_ref.opaque_id,
+                        "owner_version": version,
                         "fixed_arguments": {
                             "operation": str(method.get("operation") or alias),
                         },
@@ -2332,12 +2428,23 @@ class MutationManager:
                         "slot_version": 0,
                         "mount_revision": int(mount_revision),
                     }
-                for prior in reversed(chains.get(str(row["slot_id"]), [])):
-                    prior_kind = str(prior.get("declared_kind") or "")
-                    if prior_kind not in {"mutate", "method"}:
-                        continue
-                    if prior_kind == "mutate":
-                        methods.clear()
+                state = json.loads(row["method_heads_json"])
+                if not state["base"]:
+                    methods.clear()
+                heads = state["methods"]
+                # One read per object, proportional to its live methods only. Resolve
+                # dependencies from the draft so newly observed tool calls count.
+                effective = conn.execute(
+                    "SELECT draft_id, alias, params_json, parameter_order_json, "
+                    "dependencies_json, purpose FROM mutation_draft "
+                    "WHERE chat_id=? AND slot_id=? AND draft_id IN ("
+                    + ",".join("?" for _ in heads) + ") ORDER BY rowid",
+                    (chat_id, row["slot_id"], *(head["draft_id"] for head in heads.values())),
+                ).fetchall()
+                if len(effective) != len(heads):
+                    raise MutationError("missing_method", "An inherited method draft is missing")
+                for source in effective:
+                    prior = dict(source)
                     prior_alias = str(prior.get("alias") or "")
                     prior_params = _ordered_params(
                         json.loads(str(prior.get("params_json") or "{}")),
@@ -2352,7 +2459,7 @@ class MutationManager:
                         or inherited.get("effect_class") or "pure"
                     )
                     prior_effect = max(
-                        [inherited_effect] + [
+                        [inherited_effect, heads[prior_alias]["effect"]] + [
                             str(item.get("effect_class") or "pure")
                             for item in dependencies
                             if isinstance(item, Mapping)

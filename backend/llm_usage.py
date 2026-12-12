@@ -45,6 +45,83 @@ def first_usage_path(raw_usage: dict, paths):
     return None, False
 
 
+_USAGE_PATHS = {
+    "input_tokens": (
+        ("input_tokens",),
+        ("prompt_tokens",),
+        ("promptTokenCount",),
+    ),
+    "output_tokens": (
+        ("output_tokens",),
+        ("completion_tokens",),
+        ("candidatesTokenCount",),
+    ),
+    "reported_total": (
+        ("total_tokens",),
+        ("totalTokenCount",),
+    ),
+    "cached_tokens": (
+        ("input_tokens_details", "cached_tokens"),
+        ("prompt_tokens_details", "cached_tokens"),
+        ("cache_read_input_tokens",),
+        ("cachedContentTokenCount",),
+        ("cached_input_tokens",),
+        ("cached_prompt_tokens",),
+        ("cached_tokens",),
+    ),
+    "reasoning_tokens": (
+        ("output_tokens_details", "reasoning_tokens"),
+        ("completion_tokens_details", "reasoning_tokens"),
+        ("reasoning_tokens",),
+        ("thoughtsTokenCount",),
+    ),
+    "cache_write_tokens": (
+        ("input_tokens_details", "cache_write_tokens"),
+        ("prompt_tokens_details", "cache_write_tokens"),
+        ("cache_creation_input_tokens",),
+        ("cache_write_input_tokens",),
+        ("cache_write_tokens",),
+    ),
+    "tool_prompt_tokens": (
+        ("toolUsePromptTokenCount",),
+        ("tool_prompt_tokens",),
+        ("tool_use_prompt_tokens",),
+    ),
+}
+
+
+def merge_reported_usage(previous: dict, frame: dict) -> dict:
+    """Merge cumulative provider fields, keeping their spelling and explicit zeros.
+
+    Read only allowlisted numeric fields. An update through a different alias
+    replaces the earlier value instead of letting path precedence mask it.
+    """
+    result = {}
+    for paths in _USAGE_PATHS.values():
+        for source in (frame, previous):
+            for path in paths:
+                value, present = usage_path(source, *path)
+                if present:
+                    target = result if len(path) == 1 else result.setdefault(path[0], {})
+                    target[path[-1]] = value
+                    break
+            else:
+                continue
+            break
+    for fields in (("cost_usd", "cost"), ("cost_in_usd_ticks",), ("ttft_ms",),
+                   ("prefill_tps",), ("generation_tps",)):
+        for source in (frame, previous):
+            for key in fields:
+                value = source.get(key)
+                if type(value) in (int, float) and 0 <= value < 10**12:
+                    result[key] = value
+                    break
+            else:
+                continue
+            break
+    return result
+
+
 def normalize_manifest_usage(
     provider: str,
     prompt_tokens=0,
@@ -56,47 +133,13 @@ def normalize_manifest_usage(
     """Reduce provider usage to an allowlisted, metadata-only receipt block."""
     provider_key = str(provider or "").strip().lower()
     raw = raw_usage if isinstance(raw_usage, dict) else {}
-    input_tokens, input_reported = first_usage_path(raw, (
-        ("input_tokens",),
-        ("prompt_tokens",),
-        ("promptTokenCount",),
-    ))
-    output_tokens, output_reported = first_usage_path(raw, (
-        ("output_tokens",),
-        ("completion_tokens",),
-        ("candidatesTokenCount",),
-    ))
-    reported_total, total_reported = first_usage_path(raw, (
-        ("total_tokens",),
-        ("totalTokenCount",),
-    ))
-    cached_tokens, cached_reported = first_usage_path(raw, (
-        ("input_tokens_details", "cached_tokens"),
-        ("prompt_tokens_details", "cached_tokens"),
-        ("cache_read_input_tokens",),
-        ("cachedContentTokenCount",),
-        ("cached_input_tokens",),
-        ("cached_prompt_tokens",),
-        ("cached_tokens",),
-    ))
-    reasoning_tokens, reasoning_reported = first_usage_path(raw, (
-        ("output_tokens_details", "reasoning_tokens"),
-        ("completion_tokens_details", "reasoning_tokens"),
-        ("reasoning_tokens",),
-        ("thoughtsTokenCount",),
-    ))
-    cache_write_tokens, cache_write_reported = first_usage_path(raw, (
-        ("input_tokens_details", "cache_write_tokens"),
-        ("prompt_tokens_details", "cache_write_tokens"),
-        ("cache_creation_input_tokens",),
-        ("cache_write_input_tokens",),
-        ("cache_write_tokens",),
-    ))
-    tool_prompt_tokens, tool_prompt_reported = first_usage_path(raw, (
-        ("toolUsePromptTokenCount",),
-        ("tool_prompt_tokens",),
-        ("tool_use_prompt_tokens",),
-    ))
+    input_tokens, input_reported = first_usage_path(raw, _USAGE_PATHS["input_tokens"])
+    output_tokens, output_reported = first_usage_path(raw, _USAGE_PATHS["output_tokens"])
+    reported_total, total_reported = first_usage_path(raw, _USAGE_PATHS["reported_total"])
+    cached_tokens, cached_reported = first_usage_path(raw, _USAGE_PATHS["cached_tokens"])
+    reasoning_tokens, reasoning_reported = first_usage_path(raw, _USAGE_PATHS["reasoning_tokens"])
+    cache_write_tokens, cache_write_reported = first_usage_path(raw, _USAGE_PATHS["cache_write_tokens"])
+    tool_prompt_tokens, tool_prompt_reported = first_usage_path(raw, _USAGE_PATHS["tool_prompt_tokens"])
 
     fallback_used = False
     if input_tokens is None:

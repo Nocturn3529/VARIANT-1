@@ -17,6 +17,8 @@ from typing import Any, Callable
 
 from capability_broker import CapabilityRef
 from core_invariants import canonical_digest
+from project_context import current_project_context
+from run_context import current_run_context
 from session_catalog.profiles import is_action_surface
 from work_fabric.scope import coerce_work_scope
 
@@ -29,6 +31,8 @@ from .contracts import (
     KernelExecutionResult,
     KernelLimits,
     KernelUnavailable,
+    explicit_workspace_requested,
+    workspace_binding_notice,
 )
 from .continuity import KernelContinuityCoordinator
 from .lease import KernelLease, _restrict_path, _safe_chat_dir
@@ -103,6 +107,7 @@ class KernelRuntimeManager:
             self.continuity = KernelContinuityCoordinator(self)
             self._boot_locks: dict[str, asyncio.Lock] = {}
             self._cell_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+            self._cell_waiters: dict[tuple[str, int], int] = {}
             self._boot_slots = asyncio.Semaphore(max(1, self.limits.max_boot_concurrency))
             self._boot_tasks: set[asyncio.Task] = set()
             self._guard = asyncio.Lock()
@@ -308,12 +313,18 @@ class KernelRuntimeManager:
         *,
         reason: str,
         hard: bool = False,
+        expected_generation: int | None = None,
     ) -> dict[str, Any]:
         """Own teardown under the same per-chat lock used for boot/install."""
 
         lock = self._boot_locks.setdefault(str(lease.chat_id), asyncio.Lock())
         async with lock:
             current = self._leases.get(str(lease.chat_id))
+            if expected_generation is not None:
+                if current is not lease or lease._closed or lease.generation != expected_generation:
+                    return self._superseded(expected_generation, current)
+                if lease.admitted_cells or lease.state != "ready":
+                    return {}
             if current is not lease or lease._closed:
                 return {}
             if reason in {"operator_restart", "operator_release"}:
@@ -563,10 +574,21 @@ class KernelRuntimeManager:
             namespace_document=namespace_document,
             cancellation=cancellation,
         )
+        key = (lease.chat_id, lease.generation)
+        lock = self._cell_locks.setdefault(str(chat_id), asyncio.Lock())
         lease.admitted_cells += 1
         try:
-            async with self._cell_locks.setdefault(str(chat_id), asyncio.Lock()):
+            self._cell_waiters[key] = self._cell_waiters.get(key, 0) + 1
+            try:
+                await lock.acquire()
+            finally:
+                self._cell_waiters[key] -= 1
+                if not self._cell_waiters[key]:
+                    del self._cell_waiters[key]
+            try:
                 return await self._execute_admitted(lease, admission, str(code), on_chunk, timeout_s)
+            finally:
+                lock.release()
         finally:
             lease.admitted_cells -= 1
 
@@ -799,16 +821,30 @@ class KernelRuntimeManager:
             target_workspace_digest=target_workspace_digest,
         )
 
+    @staticmethod
+    def _superseded(expected_generation: int, lease: KernelLease | None) -> dict[str, Any]:
+        return {
+            "status": "superseded",
+            "expected_generation": expected_generation,
+            "current_generation": lease.generation if lease and not lease._closed else 0,
+        }
+
     async def checkpoint(
         self,
         runtime_chat_id: str,
         *,
         reason: str = "model_requested",
+        expected_generation: int | None = None,
     ) -> dict[str, Any]:
-        return await self.continuity.checkpoint(
-            runtime_chat_id,
-            reason=reason,
-        )
+        chat_id = str(runtime_chat_id or "").strip()
+        async with self._boot_locks.setdefault(chat_id, asyncio.Lock()):
+            if expected_generation is not None:
+                lease = self._leases.get(chat_id)
+                if lease is None or lease._closed or lease.generation != expected_generation:
+                    return self._superseded(expected_generation, lease)
+                if lease.admitted_cells or lease.state != "ready":
+                    return {"status": "busy"}
+            return await self.continuity.checkpoint(chat_id, reason=reason)
 
     async def bounded_namespace_view(
         self,
@@ -888,6 +924,7 @@ class KernelRuntimeManager:
         runtime_chat_id: str,
         *,
         reason: str = "operator_restart",
+        expected_generation: int | None = None,
     ) -> dict[str, Any]:
         """Fence and close one live generation; the next cell boots a new one."""
 
@@ -895,6 +932,10 @@ class KernelRuntimeManager:
         if not chat_id:
             raise ValueError("runtime_chat_id is required")
         lease = self._leases.get(chat_id)
+        if expected_generation is not None and (
+            lease is None or lease._closed or lease.generation != expected_generation
+        ):
+            return self._superseded(expected_generation, lease)
         if lease is None or lease._closed:
             return {
                 "schema": "variant1.kernel-control.v1",
@@ -912,14 +953,17 @@ class KernelRuntimeManager:
                 return {"schema": "variant1.kernel-control.v1", "runtime_chat_id": chat_id,
                         "operation": "restart", "status": "busy", "previous_generation": previous,
                         "next_generation": previous}
-        if lease.state == "busy" and lease._admissions:
+        if expected_generation is None and lease.state == "busy" and lease._admissions:
             with suppress(Exception):
                 lease._send_interrupt(intent="stop")
         checkpoint = await self._close_lease_serialized(
             lease,
             reason=selected_reason,
             hard=True,
+            expected_generation=expected_generation,
         )
+        if checkpoint.get("status") == "superseded":
+            return checkpoint
         return {
             "schema": "variant1.kernel-control.v1",
             "runtime_chat_id": chat_id,
@@ -1316,10 +1360,11 @@ class KernelRuntimeManager:
         return {key: row[key] for key in (
             "execution_id", "status", "duration_ms", "error_code", "completed_at")}
 
-    @staticmethod
-    def _queued_cells(lease: KernelLease) -> int:
+    def _queued_cells(self, lease: KernelLease) -> int:
+        # Manager waiters have not reached the lease execution lock yet.
+        admitted = self._cell_waiters.get((lease.chat_id, lease.generation), 0)
         waiters = getattr(lease.execution_lock, "_waiters", None) or ()
-        return sum(1 for waiter in waiters if not waiter.done())
+        return admitted + sum(1 for waiter in waiters if not waiter.done())
 
     def live_inventory(self) -> list[dict[str, Any]]:
         now = time.monotonic()
@@ -1366,7 +1411,7 @@ class KernelRuntimeManager:
                 "generation": 0,
                 "pid": None,
                 "runtime_profile": self.runtime_profile.to_dict(),
-                "latest_checkpoint": self.continuity.durable_checkpoint_outcome(str(chat_id)),
+                **self.continuity.checkpoint_status(str(chat_id)),
                 "latest_capsule": self.continuity.compact_latest_capsule(str(chat_id)),
                 "latest_auto_restore": self.continuity.durable_auto_restore_outcome(
                     str(chat_id)
@@ -1397,7 +1442,7 @@ class KernelRuntimeManager:
             },
             "created_at_monotonic": float(lease.created_at),
             "last_used_at_monotonic": float(lease.last_used_at),
-            "latest_checkpoint": self.continuity.durable_checkpoint_outcome(str(chat_id)),
+            **self.continuity.checkpoint_status(str(chat_id)),
             "latest_capsule": self.continuity.compact_latest_capsule(str(chat_id)),
             "latest_auto_restore": self.continuity.durable_auto_restore_outcome(str(chat_id)),
         }
@@ -1414,6 +1459,15 @@ class KernelRuntimeManager:
         live = bool(lease is not None and not lease._closed and lease.process is not None and lease.process.poll() is None)
         state = (f'Live CPython generation {lease.generation}; state {lease.state}.' if live
                  else 'No live CPython worker is currently retained; inspect runtime state before claiming continuity.')
+        binding_note = ""
+        context = current_run_context()
+        if (
+            live and lease.state in {"ready", "busy"} and context is not None
+            and (context.metadata.get("chat_id") or context.work_scope.chat_id) == chat_id
+            and not explicit_workspace_requested(context.work_scope)
+        ):
+            requested_project = current_project_context(self.app_root)
+            binding_note = workspace_binding_notice(lease.workspace_root, requested_project.cwd)
         names = []
         requested = list(dict.fromkeys(
             token for token in re.findall(r'\w+', str(current_user_text)) if token.isidentifier()
@@ -1452,6 +1506,7 @@ class KernelRuntimeManager:
             )
         return ('[Host kernel continuation]\n'+state+
                 f' Last recorded cell: {latest.execution_id}, generation {latest.kernel_generation}, status {latest.status}.\n'+
+                (binding_note + "\n" if binding_note else "") +
                 outcome_context+
                 ('Recorded namespace names after the last cell (bounded, values omitted): '+', '.join(names)+'.\n' if names else '')+
                 'Existing state may belong to earlier tasks; use it only when relevant to this request. '

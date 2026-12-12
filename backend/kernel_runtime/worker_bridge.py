@@ -9,6 +9,7 @@ from collections.abc import Mapping
 import contextvars
 from contextlib import suppress
 from dataclasses import dataclass, field
+import dis
 import inspect
 import json
 import math
@@ -2010,45 +2011,95 @@ class KernelBridgeClient:
             "mount_revision": int(details.get("mount_revision") or 0),
             "args": _encode_host_argument(dict(args or {})),
         })
+        return self._finish_invocation(details, args, response)
+
+    def _finish_invocation(
+        self, details: dict[str, Any], args: dict[str, Any], response: dict[str, Any],
+    ) -> Any:
+        """Install a returned namespace before confirming a mount or recording an error."""
         refreshed = response.get("namespace")
+        refresh_error = response.get("refresh_error")
+        control = details.get("capability_id") == "toolbelt"
         if isinstance(refreshed, dict):
-            install_document(self.kernel, self, refreshed)
-        if response.get("ok"):
+            try:
+                install_document(self.kernel, self, refreshed)
+            except Exception as exc:
+                if not control:
+                    raise
+                refresh_error = f"{type(exc).__name__}: {str(exc)[:400]}"
+        receipt = response.get("receipt")
+        if not isinstance(receipt, dict):
+            receipt = {}
+        ok = response.get("ok")
+        result = None
+        if ok:
             self._observe_receipt_control(response)
             result = _decode_host_result(response.get("result"), self)
-            self._remember_unsuccessful_result(
-                details,
-                args,
-                result,
-                receipt=(
-                    response.get("receipt")
-                    if isinstance(response.get("receipt"), dict)
-                    else None
-                ),
-            )
+        error = response.get("error") or {}
+        failure = None
+        if control:
+            metadata = receipt.get("result_metadata") or {}
+            report = result if ok else metadata.get("mutation_activation")
+            if isinstance(report, dict):
+                first_call = report.get("first_call") or {}
+                target = first_call.get("target")
+                if report.get("activated") and target and first_call.get("error"):
+                    problem = first_call["error"]
+                    failure = self._remember_failure(
+                        target, dict(args.get("invoke") or {}),
+                        code=problem.get("code") or "capability_error",
+                        message=problem.get("message") or "First invocation failed.",
+                        receipt=first_call.get("receipt"),
+                        result=report.get("result"),
+                    )
+                if "mount_revision" in report:
+                    self._confirm_mount(report, refresh_error)
+        if ok:
+            if failure is None:
+                self._remember_unsuccessful_result(details, args, result, receipt=receipt)
             return result
-        error = response.get("error") if isinstance(response.get("error"), dict) else {}
-        failure = self._remember_failure(
-            details,
-            args,
-            code=str(error.get("code") or "capability_error"),
-            message=str(error.get("message") or "Host capability failed."),
-            receipt=(
-                response.get("receipt")
-                if isinstance(response.get("receipt"), dict)
-                else None
-            ),
+        code = str(error.get("code") or "capability_error")
+        message = str(error.get("message") or "Host capability failed.")
+        if refresh_error:
+            message += f" Namespace refresh failed: {refresh_error}"
+        if failure is None:
+            failure = self._remember_failure(
+                details, args, code=code, message=message, receipt=receipt,
+            )
+        raise Variant1CapabilityError(code, message, receipt=receipt, failure=failure)
+
+    def _confirm_mount(self, report: dict[str, Any], refresh_error: str | None) -> None:
+        document = getattr(self.kernel, "document", None) or {}
+        revision = document.get("mount_revision")
+        installed = (
+            not refresh_error and revision == report["mount_revision"]
+            and document.get("catalog_release_id") == report.get(
+                "catalog_release_id", document.get("catalog_release_id")
+            )
+            and document.get("selected_category_id") == report.get(
+                "category_id", document.get("selected_category_id")
+            )
         )
-        raise Variant1CapabilityError(
-            str(error.get("code") or "capability_error"),
-            str(error.get("message") or "Host capability failed."),
-            receipt=(
-                response.get("receipt")
-                if isinstance(response.get("receipt"), dict)
-                else None
-            ),
-            failure=failure,
-        )
+        report["installed"] = installed
+        report["installed_mount_revision"] = revision
+        report["mount_status"] = "failed" if refresh_error else "installed" if installed else "pending"
+        if refresh_error:
+            report["refresh_error"] = refresh_error
+            report["message"] = (
+                f"Change committed. Namespace refresh failed: {refresh_error}. "
+                "Inspect the next cell before using the changed capability."
+            )
+        elif report.get("schema") == "variant1.astb.mount-selection.v1":
+            report["message"] = (
+                f"Mounted {report['category_id']} at revision {revision}. "
+                "Its capabilities are available in this cell."
+                if installed else
+                "Selection pending in this worker. Check the mount before use."
+            )
+        invocation = report.get("invocation")
+        if installed and isinstance(invocation, dict):
+            if invocation.get("category_id") in {"base", document.get("selected_category_id")}:
+                invocation["available"] = "this_cell"
 
     async def _signal_cancellation(
         self,
@@ -2151,49 +2202,7 @@ class KernelBridgeClient:
                     "Awaitable host capability exceeded its bridge transport deadline.",
                     failure=failure,
                 ) from exc
-            refreshed = response.get("namespace")
-            if isinstance(refreshed, dict):
-                install_document(self.kernel, self, refreshed)
-            if response.get("ok"):
-                self._observe_receipt_control(response)
-                result = _decode_host_result(response.get("result"), self)
-                self._remember_unsuccessful_result(
-                    details,
-                    args,
-                    result,
-                    receipt=(
-                        response.get("receipt")
-                        if isinstance(response.get("receipt"), dict)
-                        else None
-                    ),
-                )
-                return result
-            error = (
-                response.get("error")
-                if isinstance(response.get("error"), dict)
-                else {}
-            )
-            failure = self._remember_failure(
-                details,
-                args,
-                code=str(error.get("code") or "capability_error"),
-                message=str(error.get("message") or "Host capability failed."),
-                receipt=(
-                    response.get("receipt")
-                    if isinstance(response.get("receipt"), dict)
-                    else None
-                ),
-            )
-            raise Variant1CapabilityError(
-                str(error.get("code") or "capability_error"),
-                str(error.get("message") or "Host capability failed."),
-                receipt=(
-                    response.get("receipt")
-                    if isinstance(response.get("receipt"), dict)
-                    else None
-                ),
-                failure=failure,
-            )
+            return self._finish_invocation(details, args, response)
 
         return invoke_bound()
 
@@ -2808,49 +2817,62 @@ def _promoted_helper_contract(
     ):
         argument.annotation = None
     prelude: list[ast.stmt] = []
-    try:
-        closure_variables = inspect.getclosurevars(helper)
-    except TypeError:
-        closure_variables = None
-    if closure_variables is not None:
-        for name, value in sorted(closure_variables.globals.items()):
-            statement = ""
-            if isinstance(value, (CapabilityProxy, ReadOnlyTools, MountedPythonAPI)):
-                target = (
-                    value.__qualname__ if isinstance(value, CapabilityProxy)
-                    else object.__getattribute__(value, "_namespace")
-                    if isinstance(value, ReadOnlyTools)
-                    else object.__getattribute__(value, "_name")
-                )
-                if name != target:
-                    prelude.extend(ast.parse(f"{name} = {target}", mode="exec").body)
+    # Each nested scope owns its global loads. Looking at co_names alone
+    # also captures unrelated attribute names and misses generator bodies.
+    pending = [helper.__code__]
+    names: set[str] = set()
+    while pending:
+        code = pending.pop()
+        names.update(
+            instruction.argval for instruction in dis.get_instructions(code)
+            if instruction.opname in {"LOAD_GLOBAL", "LOAD_NAME"}
+        )
+        pending.extend(value for value in code.co_consts if isinstance(value, types.CodeType))
+    for name in sorted(names):
+        if name not in helper.__globals__:
+            if name in helper.__builtins__:
                 continue
-            if isinstance(value, types.ModuleType):
-                module_name = str(getattr(value, "__name__", "") or "")
-                if module_name and all(part.isidentifier() for part in module_name.split(".")):
-                    statement = f"import {module_name} as {name}"
-            elif inspect.isclass(value) or inspect.isfunction(value):
-                module_name = str(getattr(value, "__module__", "") or "")
-                member_name = str(getattr(value, "__name__", "") or "")
-                if (
-                    module_name not in {"", "__main__"}
-                    and all(part.isidentifier() for part in module_name.split("."))
-                    and member_name.isidentifier()
-                ):
-                    statement = f"from {module_name} import {member_name} as {name}"
+            raise ValueError(f"referenced global {name!r} is undefined and cannot be packaged")
+        value = helper.__globals__[name]
+        if value is helper and name == helper.__name__:
+            continue
+        statement = ""
+        if isinstance(value, (CapabilityProxy, ReadOnlyTools, MountedPythonAPI)):
+            target = (
+                value.__qualname__ if isinstance(value, CapabilityProxy)
+                else object.__getattribute__(value, "_namespace")
+                if isinstance(value, ReadOnlyTools)
+                else object.__getattribute__(value, "_name")
+            )
+            if name != target:
+                prelude.extend(ast.parse(f"{name} = {target}", mode="exec").body)
+            continue
+        if isinstance(value, types.ModuleType):
+            module_name = str(getattr(value, "__name__", "") or "")
+            if module_name and all(part.isidentifier() for part in module_name.split(".")):
+                statement = f"import {module_name} as {name}"
+        elif inspect.isclass(value) or inspect.isfunction(value):
+            module_name = str(getattr(value, "__module__", "") or "")
+            member_name = str(getattr(value, "__name__", "") or "")
+            if (
+                module_name not in {"", "__main__"}
+                and all(part.isidentifier() for part in module_name.split("."))
+                and member_name.isidentifier()
+            ):
+                statement = f"from {module_name} import {member_name} as {name}"
+        else:
+            try:
+                json.dumps(value, allow_nan=False)
+            except (TypeError, ValueError):
+                pass
             else:
-                try:
-                    json.dumps(value, allow_nan=False)
-                except (TypeError, ValueError):
-                    pass
-                else:
-                    statement = f"{name} = {value!r}"
-            if not statement:
-                raise ValueError(
-                    f"referenced global {name!r} cannot be packaged; import it inside "
-                    "the helper or pass a JSON value as an argument"
-                )
-            prelude.extend(ast.parse(statement, mode="exec").body)
+                statement = f"{name} = {value!r}"
+        if not statement:
+            raise ValueError(
+                f"referenced global {name!r} cannot be packaged; import it inside "
+                "the helper or pass a JSON value as an argument"
+            )
+        prelude.extend(ast.parse(statement, mode="exec").body)
     module = ast.Module(body=[*prelude, function_node], type_ignores=[])
     ast.fix_missing_locations(module)
     packaged_source = ast.unparse(module)
@@ -3192,10 +3214,16 @@ class ToolbeltNamespace:
         else:
             kind = "mutate"
         short_slot = f"{category}/{position}"
+        parent = short_slot
+        if isinstance(target, (CapabilityProxy, Variant1CapabilityFailure)):
+            # An untouched method keeps its base invocation reference, while the
+            # editable object owning it can already have a newer version.
+            version = descriptor.get("owner_version", descriptor.get("slot_version", 0))
+            parent = f"{descriptor['slot_id']}@{int(version)}"
         payload = {
             "kind": kind,
             "slot": short_slot,
-            "parent": short_slot,
+            "parent": parent,
             "alias": alias,
             "purpose": _registration_purpose(
                 purpose, using, f"Session replacement for {namespace}.{alias}"
@@ -3319,10 +3347,11 @@ class ToolbeltNamespace:
 
     def missing_capability(self, alias: str, *, namespace: str = "tools") -> str:
         """Explain local disclosure state without mounting or invoking anything."""
-        name = str(alias).removeprefix("tools.")
+        name = str(alias).strip().replace("-", "_")
+        display = name if "." in name else f"{namespace}.{name}"
         matches = self._matching_contracts(name)
         current = self._document.get("selected_category_id") or "base"
-        prefix = f"{namespace}.{alias} is not available in this namespace (selected category: {current})."
+        prefix = f"{display} is not available in this namespace (selected category: {current})."
         enabled = [row for row in matches if row.get("enabled", True)]
         categories = sorted({str(row['category_id']) for row in enabled if row.get('category_id')})
         if categories:
@@ -3337,7 +3366,11 @@ class ToolbeltNamespace:
     def _matching_contracts(self, name: str) -> list[dict[str, Any]]:
         matches = []
         for row in self._index:
-            if name in {str(row.get("alias") or ""), str(row.get("qualified_alias") or "")}:
+            alias = str(row.get("alias") or "")
+            names = {alias, str(row.get("qualified_alias") or "")}
+            if row.get("namespace") == "tools":
+                names.add(f"tools.{alias}")
+            if name in names:
                 matches.append(dict(row))
                 continue
             for method in row.get("methods") or ():
@@ -3353,7 +3386,7 @@ class ToolbeltNamespace:
         return matches
 
     def describe(self, alias: str) -> dict[str, Any]:
-        clean = str(alias or "").replace("-", "_")
+        clean = str(alias or "").strip().replace("-", "_")
         if clean in self.methods():
             return self.documentation(clean)
         category = next((row for row in self._document.get("category_options", ())
@@ -3420,8 +3453,10 @@ def install_document(
         raise RuntimeError("kernel capability descriptor document is invalid")
     namespace = context.namespace
     tools_namespace = ReadOnlyTools(descriptors, bridge, kernel_context=context)
-    namespace["tools"] = tools_namespace
-    _install_import_shim("tools", tools_namespace)
+    # Validate all incoming descriptors before changing live bindings.
+    mounts: dict[str, Any] = {"tools": tools_namespace}
+    python_apis: dict[str, MountedPythonAPI] = {}
+    mounted_objects: dict[str, MountedSeedObject] = {}
     if str(document.get("schema") or "").startswith("variant1.astb.namespace"):
         services = document.get("services") if isinstance(document.get("services"), dict) else {}
         if services:
@@ -3430,7 +3465,6 @@ def install_document(
             document.get("python_apis")
             if isinstance(document.get("python_apis"), dict) else {}
         )
-        python_apis: dict[str, MountedPythonAPI] = {}
         toolbelt_descriptor = None
         for api_name, api_descriptor in raw_python_apis.items():
             if not isinstance(api_descriptor, dict):
@@ -3446,7 +3480,6 @@ def install_document(
             document.get("mounted_objects")
             if isinstance(document.get("mounted_objects"), dict) else {}
         )
-        mounted_objects: dict[str, MountedSeedObject] = {}
         for object_name, object_descriptor in raw_mounted_objects.items():
             if not isinstance(object_descriptor, dict):
                 continue
@@ -3462,80 +3495,66 @@ def install_document(
             mounted_objects[clean_name] = MountedSeedObject(
                 object_descriptor, bridge
             )
-        previous_names = set(
-            getattr(context, "mounted_namespace_names", ()) or ()
-        )
-        next_names = set(python_apis) | set(mounted_objects)
-        for removed_name in sorted(previous_names - next_names):
-            namespace.pop(removed_name, None)
-            module = sys.modules.get(removed_name)
-            if bool(getattr(module, "__variant1_preloaded_namespace__", False)):
-                sys.modules.pop(removed_name, None)
-        mounted_namespaces: dict[str, Any] = {
-            **python_apis,
-            **mounted_objects,
-        }
-        toolbelt_namespace = ToolbeltNamespace(
+        mounts["toolbelt"] = ToolbeltNamespace(
             document,
             bridge,
             control_descriptor=toolbelt_descriptor,
         )
-        namespace["toolbelt"] = toolbelt_namespace
-        _install_import_shim("toolbelt", toolbelt_namespace)
-        namespace.update(mounted_namespaces)
-        for mounted_name, mounted_namespace in mounted_namespaces.items():
-            _install_import_shim(mounted_name, mounted_namespace)
-        context.python_api_names = tuple(sorted(python_apis))
-        context.mounted_object_names = tuple(sorted(mounted_objects))
-        context.mounted_namespace_names = tuple(sorted(next_names))
+        mounts.update(python_apis)
+        mounts.update(mounted_objects)
+
+    runtime = getattr(context, "runtime_globals", {})
+    conflicts = mounts.keys() & (runtime.keys() | {"display", "clear_output"})
+    if conflicts:
+        raise ValueError(f"mounted name conflicts with a runtime helper: {min(conflicts)}")
+    previous = context.protected_globals
+    displaced = getattr(context, "shadowed_globals", {})
+    modules = getattr(context, "shadowed_modules", {})
+    # Only save a binding on entry. Reinstalling the same mount (including
+    # capsule restore) must never replace the saved object with a proxy.
+    for name in mounts.keys() - previous.keys():
+        if name in namespace:
+            displaced[name] = namespace[name]
+        if name in sys.modules:
+            modules[name] = sys.modules[name]
+    for name in previous.keys() - runtime.keys() - mounts.keys():
+        module = sys.modules.get(name)
+        shim = bool(getattr(module, "__variant1_preloaded_namespace__", False))
+        if name in displaced:
+            namespace[name] = displaced.pop(name)
+        else:
+            namespace.pop(name, None)
+        if shim:
+            if name in modules:
+                sys.modules[name] = modules[name]
+            else:
+                sys.modules.pop(name, None)
+        modules.pop(name, None)
+
+    context.shadowed_globals = displaced
+    context.shadowed_modules = modules
+    context.protected_globals = {**runtime, **mounts}
+    namespace.update(context.protected_globals)
+    for name, target in mounts.items():
+        _install_import_shim(name, target)
+    context.python_api_names = tuple(sorted(python_apis))
+    context.mounted_object_names = tuple(sorted(mounted_objects))
+    context.mounted_namespace_names = tuple(sorted(python_apis.keys() | mounted_objects.keys()))
     capsule_runtime = getattr(context, "capsule_runtime", None)
     if capsule_runtime is not None:
         capsule_runtime.update_document(document)
     context.document = json.loads(json.dumps(document))
-    protected_names = {"tools"}
-    if str(document.get("schema") or "").startswith("variant1.astb.namespace"):
-        protected_names.add("toolbelt")
-        protected_names.update(
-            getattr(context, "mounted_namespace_names", ()) or ()
-        )
-    context.protected_globals = {
-        name: namespace[name]
-        for name in sorted(protected_names)
-        if name in namespace
-    }
-
-
-def _refresh_worker_protected_globals(
-    context: Any,
-    bridge: KernelBridgeClient,
-) -> None:
-    protected = dict(
-        getattr(context, "protected_globals", {}) or {}
-    )
-    protected.update({
-        "Variant1CapabilityError": Variant1CapabilityError,
-        "Variant1CapabilityFailure": Variant1CapabilityFailure,
-        "_variant1_bridge": bridge,
-    })
-    context.protected_globals = protected
 
 
 def repair_worker_namespace(
     context: Any,
     bridge: KernelBridgeClient,
 ) -> None:
-    namespace = context.namespace
-    protected = getattr(context, "protected_globals", {}) or {}
-    if all(namespace.get(name) is value for name, value in protected.items()):
-        return
-    document = getattr(context, "document", None)
-    if not isinstance(document, dict):
-        raise RuntimeError("kernel namespace integrity document is absent")
-    install_document(context, bridge, document)
-    namespace["Variant1CapabilityError"] = Variant1CapabilityError
-    namespace["Variant1CapabilityFailure"] = Variant1CapabilityFailure
-    namespace["_variant1_bridge"] = bridge
-    _refresh_worker_protected_globals(context, bridge)
+    # Repair the original identities, including the display functions defined
+    # by the REPL. Reconstructing a catalog cannot recreate those closures.
+    for name, value in context.protected_globals.items():
+        if context.namespace.get(name) is not value:
+            context.namespace[name] = value
 
 
 def install_worker_namespace(context: Any) -> KernelBridgeClient:
@@ -3577,12 +3596,12 @@ def install_worker_namespace(context: Any) -> KernelBridgeClient:
     )
     bridge.handshake()
     context.bridge = bridge
-    namespace = context.namespace
+    context.runtime_globals.update({
+        "Variant1CapabilityError": Variant1CapabilityError,
+        "Variant1CapabilityFailure": Variant1CapabilityFailure,
+        "_variant1_bridge": bridge,
+    })
     install_document(context, bridge, document)
-    namespace["Variant1CapabilityError"] = Variant1CapabilityError
-    namespace["Variant1CapabilityFailure"] = Variant1CapabilityFailure
-    namespace["_variant1_bridge"] = bridge
-    _refresh_worker_protected_globals(context, bridge)
     from .capsule_worker import KernelCapsuleWorker
 
     capsule_runtime = KernelCapsuleWorker(
@@ -3591,5 +3610,4 @@ def install_worker_namespace(context: Any) -> KernelBridgeClient:
         document=document,
     )
     context.capsule_runtime = capsule_runtime
-    context._baseline_names = tuple(sorted(namespace))
     return bridge

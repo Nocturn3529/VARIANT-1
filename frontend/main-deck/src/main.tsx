@@ -74,7 +74,6 @@ import type { RuntimeContext } from "./types";
 import type { RuntimeApi } from "./types";
 import { DeckRuntime } from "./runtime/DeckRuntime";
 import type {BackendConnectionState} from "./runtime/BackendClient";
-import {turnController} from "./state/turnStore";
 import {
   ingestBrowserHost,
   setBrowserHostConnection,
@@ -370,13 +369,6 @@ reg("react-runtime-overview", {
     enterOverview(view);
   },
   stop(){stopOverview();},
-});
-
-deckRuntime.subscribeClose(() => {
-  turnController.end({
-    status: turnController.isActive() ? "error" : "complete",
-    force: true,
-  });
 });
 
 window.addEventListener("error", event => {

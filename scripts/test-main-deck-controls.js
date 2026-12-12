@@ -229,8 +229,8 @@ assert.match(providerAccounts, /others\.length > 0[\s\S]*Connect another provide
   'Accounts must disclose only real unconnected account-auth providers');
 assert.doesNotMatch(providerAccounts, /<strong>API key provider<\/strong>|<strong>Custom endpoint<\/strong>/,
   'Accounts must not duplicate the API keys or Custom endpoints subsections');
-assert.match(providerCenter, /TrashIcon[\s\S]*cloud:oauth:disconnect[\s\S]*ProviderKeyRow/,
-  'stored OAuth and API-key credentials must expose visible remove actions');
+assert.match(providerCenter, /Account actions for[\s\S]*role="menuitem"[\s\S]*cloud:oauth:disconnect[\s\S]*ProviderKeyRow/,
+  'saved accounts must expose sign-out in the actions menu alongside credential controls');
 assert.doesNotMatch(providerCenter + platformStore + protocol,
   /cloud:provider:(?:set|accepted|rejected)/,
   'credential rows must not select or label a process-global inference route');

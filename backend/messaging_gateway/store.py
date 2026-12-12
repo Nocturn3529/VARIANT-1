@@ -46,7 +46,7 @@ class IngressRecord:
 
     @property
     def needs_reconciliation(self) -> bool:
-        return self.status == "routing"
+        return self.status in {"routing", "reconciling", "unknown"}
 
 
 class MessagingIngressStore:
@@ -117,10 +117,6 @@ class MessagingIngressStore:
                         "ALTER TABLE messaging_outbox ADD COLUMN "
                         "confirmed_chars INTEGER NOT NULL DEFAULT 0"
                     )
-                conn.execute(
-                    "UPDATE messaging_ingress SET status='admitted' "
-                    "WHERE status='unknown'"
-                )
             finally:
                 conn.close()
 
@@ -243,7 +239,7 @@ class MessagingIngressStore:
         with sqlite_unit_of_work(
             self._connect, self._write_lock, fault_name="messaging.routing.before_commit"
         ) as conn:
-            conn.execute(
+            claimed = conn.execute(
                 "UPDATE messaging_ingress SET status='routing',attempts=attempts+1,"
                 "updated_at=? WHERE adapter=? AND conversation_id=? AND message_id=? "
                 "AND status='admitted'",
@@ -256,20 +252,23 @@ class MessagingIngressStore:
             ).fetchone()
             if row is None:
                 raise LookupError("messaging ingress admission is unavailable")
-            return self._record(row)
+            return self._record(row, duplicate=claimed.rowcount != 1)
 
-    def release_routing(self, envelope: MessageEnvelope, *, error: str = "") -> IngressRecord:
-        """Return an unproven route to the retryable admitted state."""
+    def release_routing(
+        self, envelope: MessageEnvelope, *, error: str = "", uncertain: bool = False,
+    ) -> IngressRecord:
+        """Only a known pre-dispatch failure is safe to admit for another attempt."""
 
         identity = self._identity(envelope)
         with sqlite_unit_of_work(
             self._connect, self._write_lock, fault_name="messaging.release.before_commit"
         ) as conn:
             conn.execute(
-                "UPDATE messaging_ingress SET status='admitted',error=?,updated_at=? "
-                "WHERE adapter=? AND conversation_id=? AND message_id=? "
-                "AND status IN ('routing','unknown')",
-                (str(error)[:16000], time.time(), *identity),
+                "UPDATE messaging_ingress SET status=CASE "
+                "WHEN status='routing' AND ?=0 THEN 'admitted' ELSE 'unknown' END, "
+                "error=?,updated_at=? WHERE adapter=? AND conversation_id=? AND message_id=? "
+                "AND status IN ('routing','reconciling','unknown')",
+                (int(uncertain), str(error)[:16000], time.time(), *identity),
             )
             row = conn.execute(
                 "SELECT * FROM messaging_ingress WHERE adapter=? "
@@ -279,6 +278,14 @@ class MessagingIngressStore:
             if row is None:
                 raise LookupError("messaging ingress admission is unavailable")
             return self._record(row)
+
+    def awaiting_reconciliation(self, envelope: MessageEnvelope) -> bool:
+        with sqlite_read_connection(self._connect) as conn:
+            return conn.execute(
+                "SELECT 1 FROM messaging_ingress WHERE adapter=? AND conversation_id=? "
+                "AND message_id=? AND status IN ('unknown','reconciling')",
+                self._identity(envelope),
+            ).fetchone() is not None
 
     def complete(
         self,
@@ -345,7 +352,7 @@ class MessagingIngressStore:
         exclude: tuple[tuple[str, str, str], ...] = (),
         reclassify_before: float | None = None,
     ) -> list[MessageEnvelope]:
-        """Re-admit interrupted routes and return their durable envelopes."""
+        """Queue interrupted routes for ticket lookup only, never a fresh dispatch."""
 
         with sqlite_unit_of_work(
             self._connect, self._write_lock, fault_name="messaging.recover.before_commit"
@@ -360,7 +367,7 @@ class MessagingIngressStore:
                 params.append(str(adapter))
             self._exclude_ingress(clauses, params, exclude)
             conn.execute(
-                f"UPDATE messaging_ingress SET status='admitted',updated_at=? WHERE {' AND '.join(clauses)}",
+                f"UPDATE messaging_ingress SET status='reconciling',updated_at=? WHERE {' AND '.join(clauses)}",
                 tuple(params),
             )
         return self.pending_ingress(adapter=adapter, limit=limit, exclude=exclude)
@@ -376,8 +383,9 @@ class MessagingIngressStore:
 
     def pending_ingress(self, *, adapter: str = "", limit: int = 200,
                         exclude: tuple[tuple[str, str, str], ...] = ()) -> list[MessageEnvelope]:
-        """Page admitted work without changing ownership of live routing rows."""
-        clauses, params = ["status='admitted'"], []
+        """Page new work and bounded retries of unresolved ticket lookups."""
+        clauses = ["(status IN ('admitted','reconciling') OR (status='unknown' AND updated_at<=?))"]
+        params = [time.time() - 30.0]
         if adapter:
             clauses.append("adapter=?")
             params.append(str(adapter))
@@ -386,7 +394,7 @@ class MessagingIngressStore:
         with sqlite_read_connection(self._connect) as conn:
             rows = conn.execute(
                 f"SELECT payload_json FROM messaging_ingress WHERE {' AND '.join(clauses)} "
-                "ORDER BY created_at,adapter,conversation_id,message_id LIMIT ?", tuple(params),
+                "ORDER BY updated_at,adapter,conversation_id,message_id LIMIT ?", tuple(params),
             ).fetchall()
         envelopes = []
         for row in rows:
@@ -403,7 +411,8 @@ class MessagingIngressStore:
         with sqlite_unit_of_work(self._connect, self._write_lock) as conn:
             conn.execute(
                 "UPDATE messaging_ingress SET status='rejected',error=?,updated_at=? "
-                "WHERE adapter=? AND conversation_id=? AND message_id=? AND status='admitted'",
+                "WHERE adapter=? AND conversation_id=? AND message_id=? "
+                "AND status IN ('admitted','reconciling','unknown')",
                 (str(reason), time.time(), *self._identity(envelope)),
             )
 

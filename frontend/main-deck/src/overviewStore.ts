@@ -2,7 +2,14 @@ import type { WsCommand } from "./protocol";
 import {createModuleStore} from "./state/createModuleStore";
 import type { RuntimeContext } from "./types";
 
+type Stream="inference"|"hardware"|"cloudUsage"|"modelUsage";
+export type HardwareFrame={second:number;data:Record<string,unknown>};
 export type OverviewTelemetry = {
+  connected:boolean;
+  received:Partial<Record<Stream,number>>;
+  fresh:Partial<Record<Stream,boolean>>;
+  history:HardwareFrame[];
+  now:number;
   inference: Record<string, unknown> | null;
   hardware: Record<string, unknown> | null;
   cloudUsage: Record<string, unknown> | null;
@@ -561,6 +568,11 @@ export function normalizeModelRequestManifest(value: unknown): ModelRequestRecei
 
 const store = createModuleStore<OverviewTelemetry>({
   initialState: {
+    connected:false,
+    received:{},
+    fresh:{},
+    history:[],
+    now:0,
     inference: null,
     hardware: null,
     cloudUsage: null,
@@ -619,7 +631,6 @@ export function requestTelemetry({notify = false} = {}) {
   send({type: "hardware:telemetry"}, {notify});
   send({type: "cloud:usage"}, {notify});
   send({type: "model:usage"}, {notify});
-  send({type: "model:request_manifests"}, {notify});
 }
 
 export function setOverviewContext(next: RuntimeContext) {
@@ -627,28 +638,52 @@ export function setOverviewContext(next: RuntimeContext) {
 }
 
 export function setOverviewConnection(status: string) {
-  if (status === "connected" && store.getState().active) {
-    requestTelemetry({notify: false});
-  }
+  const connected=status==="connected";
+  const state=store.getState();
+  if(connected===state.connected)return;
+  store.setState({connected,fresh:{}});
+  if(connected && state.active)requestTelemetry();
+}
+
+function observe(stream:Stream,data:Record<string,unknown>) {
+  const state=store.getState();
+  const now=Date.now();
+  const second=Math.floor(now/1000);
+  // Retain the last actual observation per second. Missing seconds have
+  // no bar, even if a window is hidden or receives a burst on wake.
+  const history=stream==="hardware"
+    ? [...state.history.filter(frame=>frame.second>second-60 && frame.second<second),{second,data}]
+    : state.history;
+  store.setState({[stream]:data,now,history,received:{...state.received,[stream]:now},fresh:{...state.fresh,[stream]:true}});
+}
+
+export function streamLive(state:OverviewTelemetry,stream:Stream):boolean {
+  const received=state.received[stream];
+  return !!(state.connected && state.fresh[stream] && received!==undefined && state.now-received<(stream==="hardware" ? 3500 : 12000));
 }
 
 export function enterOverview(view: string) {
   overviewView = view;
-  clearTimers();
   const active = view === "overview" || overviewDetached;
-  const telemetry = store.getState();
-  if (telemetry.active !== active) {
-    store.setState({active});
-  }
+  if(store.getState().active===active)return;
+  clearTimers();
+  store.setState({active,now:Date.now(),fresh:{}});
   if (!active) return;
 
-  requestTelemetry({notify: true});
+  if(store.getState().connected)requestTelemetry({notify: true});
   inferenceTimer = setInterval(() => {
+    if(!store.getState().connected)return;
     send({type: "inference:telemetry"});
     send({type: "cloud:usage"});
     send({type: "model:usage"});
   }, 5000);
-  hardwareTimer = setInterval(() => send({type: "hardware:telemetry"}), 1000);
+  hardwareTimer = setInterval(() => {
+    const state=store.getState();
+    if(!state.connected)return;
+    const now=Date.now();
+    if(now-state.now>=1000)store.setState({now});
+    send({type:"hardware:telemetry"});
+  },1000);
 }
 
 export function ingestOverview(message: Record<string, unknown>) {
@@ -661,15 +696,15 @@ export function ingestOverview(message: Record<string, unknown>) {
   }
 
   if (type === "hardware:telemetry") {
-    store.setState({hardware: message});
+    observe("hardware",message);
     return;
   }
   if (type === "cloud:usage") {
-    store.setState({cloudUsage: message});
+    observe("cloudUsage",message);
     return;
   }
   if (type === "model:usage") {
-    store.setState({modelUsage: message});
+    observe("modelUsage",message);
     return;
   }
   if (type === "model:request_manifest") {
@@ -702,7 +737,7 @@ export function ingestOverview(message: Record<string, unknown>) {
     return;
   }
   if (type === "inference:telemetry") {
-    store.setState({inference: message});
+    observe("inference",message);
   }
 }
 

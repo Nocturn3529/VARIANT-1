@@ -1,11 +1,13 @@
-import {ingestTerminal, setTerminalConnection, setTerminalContext, disposeTerminalRuntime} from "../frontend/main-deck/src/context/terminalStore";
+import {getTerminalSnapshot, ingestTerminal, setTerminalConnection, setTerminalContext, disposeTerminalRuntime} from "../frontend/main-deck/src/context/terminalStore";
 import {ingestChatProjects} from "../frontend/main-deck/src/state/chatProjectStore";
 import {getSessionState, ingestSessions, noteDisplayedSession, openHistoryMatch, setSessionContext, setSessionSearchQuery} from "../frontend/main-deck/src/state/sessionStore";
 import {getChatState, initialChatState, setChatState} from "../frontend/main-deck/src/chat/stateCore";
 import {applySession} from "../frontend/main-deck/src/chat/session";
 import {runWorkbenchBrowserCommand, waitForWorkbenchBrowser} from "../frontend/main-deck/src/workbench/browserBridge";
 import {closePreview, getPreviewState, openBrowser, openFilePreview, openPreview, requestBrowserNavigation, setBrowserViewport} from "../frontend/main-deck/src/workbench/previewStore";
-import {chatPaneId, detachWorkbenchPane, getWorkbenchState, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
+import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
+import {chatPaneId, detachWorkbenchPane, getWorkbenchState, isWorkbenchPaneVisible, moveWorkbenchPane, reorderWorkbenchPane, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
 import {dockAllNativeWindows} from "../frontend/main-deck/src/workbench/nativeWindowStore";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -24,8 +26,9 @@ export async function checkWorkbench(base: string) {
   const list = {type:"chat:sessions", items:[{id:a,title:a,project:{root,name:"Variant"}},{id:b,title:b}]};
   ingestSessions(list); ingestChatProjects(list); noteDisplayedSession(a);
   const controls = (window as Window & {browserFixture: FixtureControls}).browserFixture;
-  const closes: Array<Record<string, unknown>> = [];
+  const closes: Array<Record<string, unknown>> = [], opens: Array<Record<string, unknown>> = [];
   setTerminalContext({notify(){}, send(command) {
+    if (command.type === "terminal:open") { opens.push(command); return false; }
     if (command.type === "terminal:close") closes.push(command);
     return true;
   }});
@@ -58,11 +61,30 @@ export async function checkWorkbench(base: string) {
   await until(()=>tab()?.committedUrl === first,"first committed URL");
   await runWorkbenchBrowserCommand({action:"evaluate",tab_id:id,expression:"document.querySelector('a[href=\"#linked\"]').click();true"});
   await until(()=>tab()?.committedUrl === url,"linked URL");
+  const form = (expression:string) => runWorkbenchBrowserCommand({action:"evaluate",tab_id:id,expression});
+  await form("document.querySelector('input').value='Unsaved draft'");
+  for (const event of ["tool:start","tool:activity","tool:result"]) syncPaneFromActivity({chatId:a,event,tool:"browser_read"});
+  await pause(150);
+  if ((await form("document.querySelector('input')?.value")).value !== "Unsaved draft") throw new Error("Browser activity lost the form");
   const tabButton = await until(()=>document.querySelector<HTMLElement>(`[data-pane-tab="preview:${id}"]`),"browser tab menu target");
   tabButton.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:80,clientY:100}));
   const external = await until(()=>[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el=>el.textContent === "Open external" && !el.disabled),"Open external");
   external.click();
   await until(()=>controls.lastExternal() === url,"committed external URL");
+  await checkPreviewOrder(a,root);
+  const terminalId = chatPaneId("terminal",a);
+  const terminalKey = (key:string,code:string,shiftKey=true) => document.dispatchEvent(
+    new KeyboardEvent("keydown",{key,code,ctrlKey:true,shiftKey,bubbles:true,cancelable:true}));
+  const wasOpen=isWorkbenchPaneVisible(terminalId);
+  terminalKey("`","Backquote",false);
+  await until(()=>isWorkbenchPaneVisible(terminalId)!==wasOpen,"Control+Backquote toggles Terminal");
+  terminalKey("~","Backquote");
+  await until(()=>opens.length===1 && opens[0].chat_id===a,"shifted backquote opens a terminal for A");
+  ingestTerminal({type:"execution:snapshot",chat_id:a,terminals:[{id:"pty-"+a,state:"running"},{id:"second",state:"running"}]});
+  terminalKey("ArrowDown","ArrowDown");
+  await until(()=>getTerminalSnapshot(a).activeId==="second","Control+Shift+Down");
+  terminalKey("ArrowUp","ArrowUp");
+  await until(()=>getTerminalSnapshot(a).activeId==="pty-"+a,"Control+Shift+Up");
 
   const key = (owner: Document) => owner.dispatchEvent(new KeyboardEvent("keydown",{key:"W",ctrlKey:true,shiftKey:true,bubbles:true,cancelable:true}));
   noteDisplayedSession(b);
@@ -103,6 +125,39 @@ export async function checkWorkbench(base: string) {
   noteDisplayedSession(a);
   await checkSearchAndPresets(a,controls);
   return {id,url};
+}
+
+async function checkPreviewOrder(chatId:string, root:string) {
+  const [a,b,c,other]=["A","B","C","Detached"].map(name=>{
+    const id=openFilePreview(root+"/"+name+".ts",name,chatId);
+    revealPreviewPane(id);
+    return id;
+  });
+  const pane=(id:string)=>"preview:"+id;
+  const button=(id:string)=>document.querySelector<HTMLButtonElement>(`[data-pane-tab="${pane(id)}"] [role="tab"]`);
+  const group=findGroupOfPane(getWorkbenchState().layout,pane(a))!;
+  moveWorkbenchPane(pane(other),group.id,"right");
+  const mount=await until(()=>button(other)?.closest(".native-surface-mount"),"other preview group");
+  detachWorkbenchPane(pane(other));
+  await until(()=>mount.ownerDocument!==document,"second preview window");
+  reorderWorkbenchPane(group.id,pane(c),pane(a));
+  const first=await until(()=>button(a),"reordered preview");
+  first.click();
+  first.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true,cancelable:true}));
+  await until(()=>getPreviewState().selectedId===c && button(c)?.getAttribute("aria-selected")==="true","arrow selects moved tab");
+  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",ctrlKey:true,bubbles:true,cancelable:true}));
+  await until(()=>getPreviewState().selectedId===a,"Control+Tab follows the reordered strip");
+  first.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:80,clientY:100}));
+  const closeRight=await until(()=>[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el=>el.textContent==="Close to right" && !el.disabled),"Close to right");
+  closeRight.click();
+  await until(()=>!getPreviewState().tabs.some(tab=>tab.id===b),"close the tab to the right");
+  if (!button(c) || !getPreviewState().tabs.some(tab=>tab.id===other) || mount.ownerDocument===document) {
+    throw new Error("Closing to the right crossed the reordered tab or detached window");
+  }
+  dockAllNativeWindows();
+  await until(()=>mount.ownerDocument===document,"redock other preview");
+  for (const id of [a,c,other]) closePreview(id);
+  await pause(75);
 }
 
 async function checkSearchAndPresets(chatId: string, controls: FixtureControls) {

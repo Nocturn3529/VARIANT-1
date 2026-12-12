@@ -23,3 +23,19 @@ assert.doesNotMatch(frontendScriptsJob, /run: node scripts\/test-/);
 assert.equal(require('../package.json').scripts['test:frontend'], 'node scripts/test-frontend.js');
 assert.match(require('../package.json').scripts['test:deck:e2e'], /test-native-popouts-electron/);
 console.log('M06: npm test and CI delegate to the maintained frontend runner; desktop tests stay selectable');
+
+function ciJob(name) {
+  const block = ciText.split(new RegExp('^  ' + name + ':$', 'm'))[1];
+  assert.ok(block, 'Missing CI job ' + name);
+  return block.split(/^ {2}[a-z0-9_-]+:$/m)[0];
+}
+assert.match(ciJob('backend-macos'), /node scripts\/test-python\.js tests /);
+assert.match(ciJob('release'), /needs: .*backend-macos/);
+for (const os of ['macos', 'linux', 'windows']) {
+  const job = ciJob(os + '-package');
+  const build = job.indexOf('npm run build:backend');
+  const smoke = job.indexOf('npm run test:frozen');
+  assert.ok(build >= 0 && smoke > build, os + ' must test the newly frozen backend and kernel');
+}
+assert.equal(require('../package.json').scripts['test:frozen'],
+  'npm run test:backend:frozen && npm run test:kernel:frozen');

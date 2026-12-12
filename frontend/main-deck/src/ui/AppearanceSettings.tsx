@@ -3,7 +3,7 @@ import {SettingsSection} from "./Settings";
 
 export function AppearanceSettings() {
   const value = useAppearance();
-  return <SettingsSection eyebrow="Appearance" title="Reading and motion">
+  return <SettingsSection title="Appearance">
     <div className="appearance-row"><div><strong>Interface density</strong><p>Comfortable adds room to read. Compact keeps more in view.</p></div>
       <div className="appearance-options" role="group" aria-label="Interface density">
         {(["comfortable", "compact"] as const).map(density => <button key={density} type="button" aria-pressed={value.density === density}

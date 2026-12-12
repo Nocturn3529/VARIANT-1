@@ -5,7 +5,9 @@ import {ReviewPanel} from "../frontend/main-deck/src/context/ReviewPanel";
 import {DiffView} from "../frontend/main-deck/src/context/DiffView";
 import {parseDiff} from "../frontend/main-deck/src/workbench/diffModel";
 import {reviewTree} from "../frontend/main-deck/src/workbench/reviewTree";
-import {getPreviewState,closePreview} from "../frontend/main-deck/src/workbench/previewStore";
+import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
+import {noteDisplayedSession} from "../frontend/main-deck/src/state/sessionStore";
+import {getPreviewState,closePreview,openFilePreview,openBrowser} from "../frontend/main-deck/src/workbench/previewStore";
 import type {RuntimeApi} from "../frontend/main-deck/src/types";
 import {PreviewPane} from "../frontend/main-deck/src/workbench/PreviewPane";
 
@@ -41,7 +43,7 @@ export async function run() {
     getWorkbenchGitBranches:async()=>({ok:true,branches:[{ref:"refs/heads/other",name:"other",oid:"other-oid"}]}),
     getWorkbenchGitHistory:async(_root,options)=>{historyRequests.push(options);return {ok:true,resolvedOid:options.ref,commits:["a","b","c"].map((value,index)=>({oid:value.repeat(40),parents:[String.fromCharCode(value.charCodeAt(0)+1).repeat(40)],subject:`Fix review ${index+1}`,authorName:"Tester",committedAt:1,added:2,removed:1,statsComplete:true}))};},
     getWorkbenchReviewFiles:async()=>({ok:true,root:"C:\\fixture",files:fixtureFiles,aggregate:{added:2,removed:1,fileCount:1,binaryFiles:0,complete:true}}),
-    getWorkbenchReviewDiff:async(_root,file,options)=>{diffRequests.push({file,scope:options.scope,context:options.context,commits:options.commits});return {ok:true,diff:patch,...(options.scope==='commit' && (options.commits?.length || 0)>1?{sections:options.commits!.map(oid=>({oid,diff:patch}))}:{})};},
+    getWorkbenchReviewDiff:async(_root,file,options)=>{diffRequests.push({file,scope:options.scope,context:options.context,commits:options.commits});return {ok:true,diff:patch,discardRevision:"fixture-revision",...(options.scope==='commit' && (options.commits?.length || 0)>1?{sections:options.commits!.map(oid=>({oid,diff:patch}))}:{})};},
     runWorkbenchGit:async()=>{throw new Error("Inspection must not mutate Git");},
   } as RuntimeApi;
   const button=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('button')].find(row=>row.textContent===label || row.getAttribute('aria-label')===label)!;
@@ -76,9 +78,14 @@ export async function run() {
     assert.match(host.textContent || '',/complete patch could not be copied/);
     window.variant1Deck!.getWorkbenchReviewDiff=originalDiff;
     let revertCalls=0;
-    let finishDiscard!: (value:{ok:boolean;error?:string}) => void;
-    window.variant1Deck!.runWorkbenchGit=()=>{revertCalls+=1;return new Promise(resolve=>{finishDiscard=resolve;});};
+    let finishDiscard!: (value:{ok:boolean;error?:string;conflict?:boolean}) => void;
+    window.variant1Deck!.runWorkbenchGit=(action,_root,args)=>{assert.equal(action,"revert");assert.deepEqual(args,{file:"sample.ts",discardRevision:"fixture-revision"});revertCalls+=1;return new Promise(resolve=>{finishDiscard=resolve;});};
     await act(async()=>button('Actions for sample.ts').click());
+    assert.equal(button('Discard unstaged changes…'),undefined,'review mixed changes against the index before discard');
+    await act(async()=>button('Review unstaged changes').click());
+    assert.equal(diffRequests.at(-1)?.scope,'unstaged');
+    await act(async()=>button('Actions for sample.ts').click());
+    assert.equal(button('Unstage file'),undefined);
     await act(async()=>button('Discard unstaged changes…').click());
     const discardDialog=document.querySelector<HTMLDialogElement>('dialog.deck-confirm-dialog[open]');
     assert.ok(discardDialog,'discard opens confirmation dialog');
@@ -98,7 +105,9 @@ export async function run() {
     window.variant1Deck!.getWorkbenchReviewFiles = async (...args) => { refreshed=true; return readFiles(...args); };
     await act(async()=>{window.dispatchEvent(new Event('focus')); await new Promise(resolve=>setTimeout(resolve,300));});
     assert.equal(refreshed,true,'the visible pane completed a refresh while Git was pending');
-    await act(async()=>finishDiscard({ok:false,error:'index.lock exists'}));
+    refreshed=false;
+    await act(async()=>finishDiscard({ok:false,conflict:true,error:'index.lock exists'}));
+    assert.equal(refreshed,true,'a stale discard reloads the visible changes');
     assert.match(discardDialog.textContent || '',/index\.lock exists/,'rejected Git discard surfaces inline error in dialog');
     assert.doesNotMatch(discardDialog.textContent || '',/Discarded/,'rejected discard never claims Discarded');
     await act(async()=>cancelBtn.click());
@@ -107,6 +116,11 @@ export async function run() {
     await act(async()=>host.querySelector<HTMLButtonElement>('.workbench-review__scope')!.click());
     await act(async()=>button('Staged').click());
     assert.equal(diffRequests.at(-1)?.scope,'staged');
+    await act(async()=>button('Actions for sample.ts').click());
+    assert.ok(button('Unstage file'));
+    assert.equal(button('Stage file'),undefined);
+    assert.equal(button('Discard unstaged changes…'),undefined);
+    await act(async()=>button('Copy path').click());
     assert.equal(host.querySelector('[aria-label="Open current file at line 4"]'),null,'index coordinates cannot be presented as worktree coordinates');
     await act(async()=>host.querySelector<HTMLButtonElement>('.workbench-diff__expand')!.click());
     assert.equal(diffRequests.at(-1)?.context,53,'context expansion reads real unchanged lines');
@@ -168,6 +182,37 @@ export async function run() {
     await act(async()=>{root.render(<PreviewPane tabId={tab.id} api={sourceApi}/>);await pause();});
     assert.equal(host.querySelector('.workbench-file-preview__selected-line code')?.textContent,'Line 4','the related preview selects the requested source line');
     assert.ok(host.querySelectorAll('[data-line]').length<40,'line navigation keeps a large source preview virtualized');
+    const largeText="const a = 12; // example row\n".repeat(10_000);
+    const largeApi={readWorkbenchFile:async()=>({ok:true,text:largeText,editable:true,mtimeMs:1})} as RuntimeApi;
+    for (const line of [undefined,8500]) {
+      const start=performance.now();
+      await act(async()=>{
+        const id=openFilePreview("/fixture/large.js","large.js","review-chat",line);
+        root.render(<PreviewPane tabId={id} api={largeApi}/>);
+        await pause();
+      });
+      assert.equal(host.querySelector(`[data-line="${line || 1}"] code`)?.textContent,"const a = 12; // example row");
+      assert.equal(!!host.querySelector(".workbench-file-preview__selected-line"),!!line);
+      assert.ok(host.querySelectorAll("*").length<200,"ordinary and linked large files keep a bounded number of mounted elements");
+      console.log(`Large source line ${line || 1} rendered in ${Math.round(performance.now()-start)} ms (JSDOM)`);
+    }
+    noteDisplayedSession("review-chat");
+    let browserId="";
+    await act(async()=>{
+      browserId=openBrowser("https://form.test/",{newTab:true,ownerChatId:"review-chat"});
+      root.render(<PreviewPane tabId={browserId} api={null}/>);
+    });
+    const guest=host.querySelector("webview")!;
+    const field=document.createElement("input");
+    field.value="Unsaved form text";
+    guest.appendChild(field);
+    Object.assign(guest,{getWebContentsId:()=>1,loadURL:async()=>{field.value="";}});
+    await act(async()=>{
+      for (const event of ["tool:start","tool:activity","tool:result"]) syncPaneFromActivity({chatId:"review-chat",event,tool:"browser_read"});
+    });
+    assert.equal(host.querySelector("webview"),guest);
+    assert.equal(field.value,"Unsaved form text","showing browser activity does not reload the guest");
+    noteDisplayedSession(null);
     console.log('Review: unified parsing/gutters, hunk disclosure, bounded DOM, exact line navigation, copy, staged selection and scope/branch disclosure, real context expansion and footer removal passed');
   } finally {
     await act(async()=>root.unmount());host.remove();window.variant1Deck=priorApi;

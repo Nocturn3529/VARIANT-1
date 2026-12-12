@@ -9,7 +9,8 @@ const { isAllowedExternalUrl } = require('./electron-security');
 const {createWorkbenchWatchers, createReadCache, limitReadConcurrency, sharePendingRead} = require('./electron-workbench-watchers');
 const { isEditableText, readFileSnapshot, createEditorWriter, workbenchFileOperations } = require('./electron-workbench-files');
 const {projectGitDiff, COMMAND_BYTES} = require('./electron-workbench-diff');
-const {createGitReviewReader, repositoryFile} = require('./electron-workbench-review');
+const {createGitReviewReader, repositoryFile, parseGitBranch} = require('./electron-workbench-review');
+const {discardSnapshot} = require('./electron-workbench-discard');
 
 function normalizeAbsoluteLocalPath(rawPath) {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
@@ -97,7 +98,6 @@ async function workbenchGitStatus(startPath) {
   const branchResult = await readGit(['status', '--porcelain=v1', '--untracked-files=all', '--renames', '-z', '-b'], { cwd: root });
   const records = branchResult.stdout.split('\0');
   const header = records.shift() || '';
-  const branchMatch = /^##\s+([^\.\s]+)(?:\.\.\.([^\s]+))?(?:\s+\[ahead\s+(\d+)(?:,\s+behind\s+(\d+))?\])?/.exec(header);
   const files = [];
   for (let index = 0; index < records.length; index += 1) {
     const row = records[index];
@@ -159,7 +159,7 @@ async function workbenchGitStatus(startPath) {
   return {
     ok: true,
     root,
-    branch: branchMatch ? branchMatch[1] : header.replace(/^##\s*/, ''),
+    branch: parseGitBranch(header),
     ahead: Number(/\bahead (\d+)/.exec(header)?.[1] || 0),
     behind: Number(/\bbehind (\d+)/.exec(header)?.[1] || 0),
     files,
@@ -181,6 +181,7 @@ async function workbenchGitStatus(startPath) {
  * @param {(s: object) => void} deps.writeSettings
  * @param {(msg: string) => void} deps.log
  * @param {() => string[]} [deps.getLogBuffer]
+ * @param {() => {lines: string[], sequence: number}} [deps.getLogSnapshot]
  * @param {() => string[]} [deps.clearLogBuffer]
  * @param {ReturnType<typeof import('./electron-updates').createUpdateService>} deps.updates
  */
@@ -199,6 +200,7 @@ function registerDeckIpc(deps) {
     writeSettings,
     log,
     getLogBuffer,
+    getLogSnapshot,
     clearLogBuffer,
     updates,
   } = deps;
@@ -582,16 +584,13 @@ function registerDeckIpc(deps) {
       }
       else if (action === 'revert') {
         if (!selected) throw new Error('revert requires a file');
-        const absolute = file.absolute;
-        const status = await workbenchGitStatus(root);
-        const row = status.files.find(item => item.path === selected && item.status[1] !== ' ');
-        if (!row) return { ok: true, root };
-        if (row.status === '??') {
-          const realRoot = await fs.promises.realpath(root);
-          const realParent = await fs.promises.realpath(path.dirname(absolute));
-          const parentRelative = path.relative(realRoot, realParent);
-          if (parentRelative === '..' || parentRelative.startsWith('..' + path.sep) || path.isAbsolute(parentRelative)) throw new Error('invalid_repository_file');
-          await shell.trashItem(absolute);
+        const current = input.discardRevision && await discardSnapshot(readGit, root, file).catch(() => null);
+        if (!current || current.revision !== input.discardRevision) {
+          invalidateGit();
+          return {ok:false, conflict:true, error:'The file or Git index changed. Cancel and review the refreshed changes before discarding.'};
+        }
+        if (current.untracked) {
+          await shell.trashItem(file.absolute);
           invalidateGit();
           return { ok: true, root };
         }
@@ -701,13 +700,13 @@ function registerDeckIpc(deps) {
 
   ipcMain.handle('logs:getHistory', (event) => {
     if (!isTrustedIpcSender(event, monWin())) return [];
-    return typeof getLogBuffer === 'function' ? getLogBuffer() : [];
+    return getLogSnapshot?.() ?? getLogBuffer?.() ?? [];
   });
 
   ipcMain.handle('logs:clear', (event) => {
     if (!isTrustedIpcSender(event, monWin())) return [];
     if (typeof clearLogBuffer === 'function') clearLogBuffer();
-    return typeof getLogBuffer === 'function' ? getLogBuffer() : [];
+    return getLogSnapshot?.() ?? getLogBuffer?.() ?? [];
   });
 
   ipcMain.handle('logs:openFolder', async (event) => {

@@ -217,7 +217,7 @@ function parseModelProviders(value: unknown): ComposerModelProvider[] {
       return [{
         id: modelId,
         label: String(model.label || modelId),
-        detail: String(model.detail || ""),
+        detail: String((model.selectable===false && model.disabled_reason) || model.detail || ""),
         vision: !!model.vision,
         selectable: model.selectable !== false,
         reasoningEfforts: efforts,
@@ -252,6 +252,18 @@ export function currentCatalogModel(context: SessionContextState): ComposerModel
     return path;
   };
   return provider?.models.find(model => pathKey(model.id) === pathKey(context.model));
+}
+
+// A cold local runtime can load on demand. Only an explicit catalog
+// refusal or an unconfigured cloud route prevents a new submission.
+export function modelBlockReason(context:SessionContextState):string {
+  const selected=currentCatalogModel(context);
+  if(selected?.selectable===false)return selected.detail || "Saved model unavailable. Choose a model to send.";
+  if(context.route==="cloud" && context.modelConfigured===false) {
+    const provider=context.modelProviders.find(row=>row.mode==="cloud" && row.id===context.provider);
+    return `Connect ${provider?.name || context.provider || "your provider"} in Settings → Providers or add an API key.`;
+  }
+  return "";
 }
 
 export function setSessionContextContext(next: RuntimeContext): void {

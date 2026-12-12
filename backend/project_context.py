@@ -30,6 +30,19 @@ class ProjectContext:
     cwd: str
     roots: tuple[str, ...]
     environment: Mapping[str, Any]
+    bound: bool = False
+
+    def relative_base(self) -> str:
+        """A missing run binding must never redirect a relative operation."""
+        if self.cwd and os.path.isdir(self.cwd):
+            return self.cwd
+        if self.bound:
+            raise ProjectBindingError(
+                "project_root_unavailable",
+                f"The bound project is unavailable: {self.cwd!r}. "
+                "Restore or reselect the project, or supply an absolute path.",
+            )
+        return ""
 
 
 class ProjectBindingError(ValueError):
@@ -86,7 +99,7 @@ def stored_project_binding(value: Any) -> dict[str, str] | None:
 
 def _explicit_host_root() -> str:
     """Return the optional deployment-level working-directory override."""
-    explicit = _path(os.path.expandvars(os.environ.get("VARIANT1_PROJECT_ROOT", "").strip()))
+    explicit = _path(os.environ.get("VARIANT1_PROJECT_ROOT", ""))
     if explicit and os.path.isdir(explicit):
         return explicit
     return ""
@@ -141,7 +154,7 @@ def chat_project_context(host: Any, chat_id: str) -> ProjectContext:
     if root and os.path.isdir(root):
         canonical = _path(root)
         return ProjectContext(
-            cwd=canonical, roots=(canonical,), environment={},
+            cwd=canonical, roots=(canonical,), environment={}, bound=True,
         )
     raise ProjectBindingError(
         "project_root_unavailable",
@@ -158,18 +171,21 @@ def current_project_context(default_cwd: str = "") -> ProjectContext:
         resolved = _path(value)
         if resolved and resolved not in roots:
             roots.append(resolved)
-    cwd = _path(
+    binding = (
         metadata.get("working_directory")
         or metadata.get("project_root")
         or (roots[0] if roots else "")
-        or default_cwd
-        or os.getcwd()
     )
-    if cwd and cwd not in roots:
+    cwd = _path(binding or default_cwd or os.getcwd())
+    if cwd and (not roots or cwd != roots[0]):
+        if cwd in roots:
+            roots.remove(cwd)
         roots.insert(0, cwd)
     raw_environment = metadata.get("project_environment") or {}
     environment = dict(raw_environment) if isinstance(raw_environment, Mapping) else {}
-    return ProjectContext(cwd=cwd, roots=tuple(roots), environment=environment)
+    return ProjectContext(
+        cwd=cwd, roots=tuple(roots), environment=environment, bound=bool(binding),
+    )
 
 
 __all__ = [

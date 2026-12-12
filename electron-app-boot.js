@@ -264,36 +264,22 @@ function createInitDataDir(deps) {
         fs.writeFileSync(speechReadme, [
           'VARIANT-1 user-supplied speech models',
           '',
-          'STT: drop a complete Windows whisper.cpp server distribution into whisper/.',
-          'It must include whisper-server.exe, its adjacent DLLs, and a compatible ggml *.bin model.',
+          'For speech recognition, place a complete whisper.cpp server distribution in whisper/.',
+          process.platform === 'win32'
+            ? 'Include whisper-server.exe, its adjacent DLLs, and a compatible ggml *.bin model.'
+            : 'Include an executable whisper-server, its required libraries, and a compatible ggml *.bin model.',
           'VARIANT-1 uses the configured model filename when present, otherwise the first *.bin.',
           '',
-          'TTS: install/start your own Kokoro-compatible speech server separately.',
+          'For text to speech, install and start your own Kokoro-compatible speech server separately.',
           'In Settings > Voice > Kokoro set its API base URL (including /v1), model and voice.',
-          'For example: http://127.0.0.1:8880/v1. Use Preview to verify the connection.',
+          'A local server may use http://127.0.0.1:8880/v1. Use Preview to verify the connection.',
           'Model files alone do not install a speech engine. No offline speech runtime is bundled.',
           '',
-          'Use Settings > General > Voice to refresh availability.',
+          'Use Settings > Voice to refresh availability.',
           '',
         ].join('\n'), {encoding: 'utf8', flag: 'wx'});
       }
     } catch (error) { if (error?.code !== 'EEXIST') log('[boot] could not seed speech instructions: ' + String(error?.message || error)); }
-    for (const legacyName of ['SOUL.md', 'soul.md', 'system_prompt.txt']) {
-      try { fs.rmSync(path.join(dataDir, 'config', legacyName), { force: true }); }
-      catch (e) { log('remove legacy ' + legacyName + ' failed: ' + e.message); }
-    }
-    for (const legacyPrompt of ['chat.txt', 'conversation.txt', 'task.txt']) {
-      try {
-        fs.rmSync(path.join(dataDir, 'config', 'prompts', legacyPrompt), { force: true });
-      } catch (e) {
-        log('remove legacy prompt ' + legacyPrompt + ' failed: ' + e.message);
-      }
-    }
-    try {
-      fs.rmSync(path.join(dataDir, 'config', 'models_catalog.json'), { force: true });
-    } catch (e) {
-      log('remove retired model catalog failed: ' + e.message);
-    }
     rebindSettingsStore();
     beginSessionLog();
     if (app.isPackaged) {
@@ -457,7 +443,7 @@ function registerAppLifecycle(deps) {
     } catch (e) { log('permission handler failed: ' + e); }
 
     const startHidden = process.argv.includes('--hidden')
-      || !!(readSettings().general && readSettings().general.startHidden);
+      || readSettings()?.general?.startHidden === true;
 
     if (!startHidden) openDeckWindow('chat');
     installTray();

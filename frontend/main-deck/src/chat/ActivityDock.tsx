@@ -1,12 +1,12 @@
 import {useEffect, useId, useState} from "react";
 import {useChatSelection, shallowChatSelection} from "../chatStore";
-import {useTerminalState, processFinished} from "../context/terminalStore";
+import {useTerminalState} from "../context/terminalStore";
 import {Icon} from "../ui/Icon";
 import {Overlay} from "../ui/Overlay";
 import {ActivityMark, type MarkState} from "../motion/ActivityMark";
 import {AgentTeamPanel} from "./AgentTeamPanel";
 import {InputQueuePanel} from "./InputQueuePanel";
-import {BackgroundProcesses, processMark, useProcessRefresh} from "./BackgroundProcesses";
+import {BackgroundProcesses, processCounts, processMark, useProcessRefresh} from "./BackgroundProcesses";
 import {queueAdmissionPending} from "./inputQueue";
 import {closeTeamAgent} from "./agentTeam";
 
@@ -21,7 +21,7 @@ export function ActivityDock() {
     sessionId: state.sessionId, connected: state.connected, agentTeam: state.agentTeam, inputQueue: state.inputQueue,
   }), shallowChatSelection);
   const chatId = sessionId || "";
-  const processes = useTerminalState(chatId || undefined).processes;
+  const {processes, executionError} = useTerminalState(chatId || undefined);
   useProcessRefresh(chatId, processes, connected);
   const [open, setOpenState] = useState<Section | null>(() => openByChat.get(chatId) ?? null);
   useEffect(() => { setOpenState(openByChat.get(chatId) ?? null); }, [chatId]);
@@ -45,12 +45,12 @@ export function ActivityDock() {
       text: parked === items.length && parked ? `${parked} waiting` : parked ? `${items.length-parked} queued · ${parked} waiting` : `${items.length} queued`,
       label: `Queued messages: ${items.length}${parked ? `, ${parked} waiting for you` : ""}`});
   }
-  if (processes.length) {
-    const running = processes.filter(process => !processFinished(process.state)).length;
+  if (processes.length || executionError) {
+    const {running, unknown} = processCounts(processes);
     const failed = processes.some(process => processMark(process) === "failed");
-    chips.push({section: "processes", title: "Processes", mark: running ? "live" : failed ? "failed" : "done",
-      text: plural(running || processes.length, "process", "processes"),
-      label: `Background processes: ${running} running of ${processes.length}`});
+    chips.push({section: "processes", title: "Processes", mark: executionError || unknown ? "attention" : running ? "live" : failed ? "failed" : "done",
+      text: executionError ? "Refresh failed" : unknown && !running ? `${unknown} unknown` : plural(running || processes.length, "process", "processes"),
+      label: executionError ? "Background process refresh failed" : `Background processes: ${running} running of ${processes.length}${unknown ? `, ${unknown} unknown` : ""}`});
   }
 
   if (!chips.length) return null;

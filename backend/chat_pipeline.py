@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from chat_turn_plan import resolve_session_id
+from chat_turn_plan import resolve_session_id, transcript_guard
 from llm_router import observe_usage
 from model_runtime.context import session_model_route, validate_local_model_route
 from chat_commands import is_direct_command
@@ -37,6 +37,7 @@ from observability.trace_events import (
     trace_durability_barrier,
 )
 from chat_attachments import (
+    display_user_message,
     attachment_labels_from_suffix,
     parse_chat_attachments,
     strip_inlined_attachments,
@@ -415,6 +416,10 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
             ports.io.sessions, getattr(session, "viewed_session_id", None)
         )
     )
+    from agent_engine.snapshot_utils import is_resume_request, is_terminal_commit_only_state
+
+    if source not in {"goal:submit", "goal:continue"}:
+        resume = bool(resume) or is_resume_request(str(text or ""))
     ctx = current_run_context()
     if not (ctx and ctx.metadata.get("_server_bound_kind") == "chat"):
         chat_ctx = ports.session.make_run_context(
@@ -444,6 +449,7 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
             if not admission_id:
                 admission_id = await runtime_registry.reserve_run(
                     bound_sid,
+                    before_admit=None if resume else transcript_guard(ports.session),
                     attachment_id=getattr(session, "attachment_id", ""),
                 ) or ""
                 if not admission_id:
@@ -465,6 +471,7 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 runtime_registry.finish_run(admission_id, status="stale_turn")
             return
         ctx_at_admission = current_run_context()
+        commit_only = False
         if runtime_registry is not None and admission_id:
             try:
                 runtime_registry.begin_run(
@@ -502,6 +509,7 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     resume_state, _resume_error = (
                         ports.session.snapshot_resume_state(bound_sid)
                     )
+                    commit_only = is_terminal_commit_only_state(resume_state)
                     resume_task = dict((resume_state or {}).get("task") or {})
                     resume_thread_id = str(
                         (resume_state or {}).get("thread_id")
@@ -542,14 +550,27 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 usage_events.append(dict(event))
 
         try:
+            # Errors during route selection still own the submitted question.
+            # Bind display labels only, never the inlined attachment contents.
+            bind_turn_identity(session, client_id=client_id, source=source)
+            session.active.turn_ticket_id = str(ticket_id or "").strip()[:96]
+            session.active.turn_session_id = bound_sid
+            display_text, labels = display_user_message(
+                str(text or ""), attach_suffix=attachment_text, has_image=bool(images),
+            )
+            if source in {"goal:submit", "goal:continue"}:
+                display_text = ctx.metadata.get("goal_display_text") or display_text
+            session.active.turn_display_user_text = display_text
+            session.active.turn_display_attachments = labels
+            session.active.turn_persisted = False
             model_route = (
                 session_model_route(ports.io.sessions, bound_sid, turn_router, pin_default=True)
-                if turn_router is not None else {}
+                if turn_router is not None and not commit_only else {}
             )
-            if not is_direct_command(str(text or "")):
+            if not commit_only and not is_direct_command(str(text or "")):
                 validate_local_model_route(turn_router, model_route)
             push_route = getattr(turn_router, "push_model_route", None)
-            if callable(push_route):
+            if not commit_only and callable(push_route):
                 route_token = push_route(model_route)
             if (turn_router is not None and model_route.get("mode") == "local"
                     and not turn_router.engine_ready):
@@ -558,7 +579,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                     await engine_manager.ensure_local_engine(turn_router)
                 except Exception:
                     _LOG.exception("local engine warm-up failed before readiness gate")
-            session.active.turn_ticket_id = str(ticket_id or "").strip()[:96]
             with observe_usage(_capture_usage):
                 await ports.session.handle_chat(
                     websocket, text, session, resume=resume,

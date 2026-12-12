@@ -41,14 +41,15 @@ const {
   logBackendStream,
   flushLogStreams,
   getLogBuffer,
+  getLogSnapshot,
   clearLogBuffer,
   subscribeLog,
 } = createLogger(() => LOG_DIR);
 
-subscribeLog((line) => {
+subscribeLog((line, sequence) => {
   try {
     if (monitorWindow && !monitorWindow.isDestroyed()) {
-      monitorWindow.webContents.send('logs:line', line);
+      monitorWindow.webContents.send('logs:line', line, sequence);
     }
   } catch (_) {  }
 });
@@ -81,6 +82,7 @@ const updates = createUpdateService({
     if (!backendStop.stopped) {
       throw new Error(`the backend is still running (process ${backendStop.remaining.join(', ') || 'unknown'})`);
     }
+    await browserDownloads.waitForFinalizers();
   },
   resumeAfterFailedInstall: () => { openDeckWindow('settings'); return backend.startBackend(); },
 });
@@ -218,10 +220,12 @@ registerBackendIpc({
   ipcMain,
   isTrustedIpcSender: (event) => !!deckWindow && isTrustedIpcSender(event, deckWindow),
   getInfo: () => backend.getInfo(),
+  getStatus: backend.getStatus,
+  retryBackend: backend.retryBackend,
 });
 
 chatWindows = require('./electron-chat-windows').createChatWindows({appRoot:APP_ROOT,getDeckWindow:()=>deckWindow,openDeckWindow,
-  getBackendInfo:()=>backend.getInfo(),isTrustedIpcSender,hardenAppWindow});
+  getBackendInfo:()=>backend.getInfo(),getBackendStatus:backend.getStatus,isTrustedIpcSender,hardenAppWindow});
 
 // Decoded once, lazily (after ready); undefined means "use the executable icon".
 let windowIcon = null;
@@ -290,6 +294,7 @@ registerDeckIpc({
   writeSettings: (s) => writeSettings(s),
   log: logToFile,
   getLogBuffer,
+  getLogSnapshot,
   clearLogBuffer,
   updates,
 });

@@ -6,6 +6,7 @@ const { app, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
+const SETTINGS_VIEWS = new Set(DECK_ROUTES.desktopSettings.map(id => 'settings:' + id));
 const windowFrame = process.platform === 'darwin'
   ? {titleBarStyle: 'hidden', trafficLightPosition: {x: 12, y: 10}}
   : {frame: false};
@@ -119,7 +120,7 @@ function createAppWindows(deps) {
   function getMonitorWindow() { return monitorWindow; }
 
   function openDeckWindow(initialView = 'chat') {
-    const targetView = initialView === 'updates' || DECK_VIEWS.has(initialView) ? initialView : 'chat';
+    const targetView = initialView === 'updates' || DECK_VIEWS.has(initialView) || SETTINGS_VIEWS.has(initialView) ? initialView : 'chat';
 
     if (deckWindow && !deckWindow.isDestroyed()) {
       if (deckReveal && !deckReveal.isRevealed()) deckReveal.reveal('reopen');

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import {act} from "react";
 import {createRoot} from "react-dom/client";
+import {OverviewDestination} from "../frontend/main-deck/src/OverviewDestination";
+import {selectOverviewTab} from "../frontend/main-deck/src/overview/overviewTabStore";
+import * as overview from "../frontend/main-deck/src/overviewStore";
+import {nextCalendarTime} from "../frontend/main-deck/src/automationSchedule";
+import {runHealthCheck,setAboutContext,setAboutConnection} from "../frontend/main-deck/src/aboutStore";
 import {AutomationsDestination} from "../frontend/main-deck/src/AutomationsDestination";
 import * as automation from "../frontend/main-deck/src/automationStore";
 import {VoiceSettings} from "../frontend/main-deck/src/VoiceSettings";
@@ -40,6 +45,48 @@ function button(host: Element, text: string): HTMLButtonElement {
   assert.ok(node, `missing button ${text}`); return node;
 }
 
+async function testOverviewFreshness() {
+  const host=document.createElement("div");document.body.appendChild(host);
+  const root=mount(host);
+  const clock=Date.now,media=window.matchMedia;
+  let now=clock();
+  Date.now=()=>now;
+  window.matchMedia=()=>({matches:true}) as MediaQueryList;
+  try {
+    sent.length=0;
+    overview.setOverviewContext(context);
+    overview.setOverviewConnection("connected");
+    overview.enterOverview("overview");overview.enterOverview("overview");
+    selectOverviewTab("system");
+    await act(async()=>root.render(<OverviewDestination/>));
+    assert.deepEqual(sent.map(m=>m.type),["inference:telemetry","hardware:telemetry","cloud:usage","model:usage"]);
+    const observe=(n:number)=>overview.ingestOverview({type:"hardware:telemetry",cpu:{utilization_pct:n},gpus:[{index:1,utilization_pct:n}]});
+    const chart=()=>host.querySelector("path.is-total")!.getAttribute("d")!;
+    await act(async()=>observe(18));
+    assert.match(chart(),/v-45\.00/);
+    now+=1000;await act(async()=>observe(57));
+    assert.match(chart(),/v-142\.50/);
+    assert.match(host.querySelectorAll("path.is-total")[4].getAttribute("d")!,/v-142\.50/);
+    await act(async()=>{overview.ingestOverview({type:"cloud:usage",total:{calls:3}});overview.setOverviewConnection("offline");});
+    const before=chart();now+=6200;
+    await act(async()=>overview.ingestOverview({type:"model:usage"}));
+    assert.equal(chart().split("M").length,before.split("M").length,"a gap cannot produce new bars");
+    assert.ok(!host.querySelector(".overview-live-performance.is-live"));
+    await act(async()=>selectOverviewTab("cloud"));
+    assert.match(host.textContent!,/Offline/);assert.doesNotMatch(host.textContent!,/Provider telemetry live/);
+    await act(async()=>{overview.setOverviewConnection("connected");overview.setOverviewConnection("connected");});
+    assert.equal(sent.length,8);assert.match(host.textContent!,/Last update/);
+    await act(async()=>overview.ingestOverview({type:"cloud:usage"}));assert.ok(host.querySelector(".overview-api-cost.is-live"));
+    now+=14000;await act(async()=>observe(72));assert.ok(!host.querySelector(".overview-api-cost.is-live"));
+    await act(async()=>selectOverviewTab("system"));assert.match(chart(),/v-180\.00/);
+    assert.equal(chart().split("M").length,4);
+  } finally {
+    Date.now=clock;window.matchMedia=media;
+    await act(async()=>root.unmount());host.remove();
+    overview.stopOverview();overview.setOverviewConnection("offline");
+  }
+}
+
 async function testEditorOwnership() {
   // The initiating form lives in another document; the main document has no toast host.
   const child = document.implementation.createHTMLDocument("Detached Automations");
@@ -48,6 +95,19 @@ async function testEditorOwnership() {
   automation.setAutomationContext(context);
   await act(async () => { automation.openAutomationBuilder(); root.render(<AutomationsDestination/>); });
   await change(field(host, "Name"), "A"); await change(field(host, "Instruction"), "First instruction");
+  await act(async()=>root.render(null));await act(async()=>root.render(<AutomationsDestination/>));
+  assert.equal(field(host,"Name").value,"A");assert.equal(field(host,"Instruction").value,"First instruction");
+  await change(field(host,"At"),"");
+  assert.equal(button(host,"Create automation").disabled,true);
+  await change(field(host,"Trigger"),"interval");
+  for(const invalid of ["","0","59","63.5"]) {
+    await change(field(host,"Every (seconds)"),invalid);
+    assert.equal(button(host,"Create automation").disabled,true);
+  }
+  await change(field(host,"Trigger"),"weekdays");await change(field(host,"At"),"08:00");
+  assert.match(host.textContent!,/Next local time/);
+  assert.equal(nextCalendarTime({type:"weekdays",time:"08:00"},new Date(2026,11,11,10))?.getTime(),new Date(2026,11,14,8).getTime());
+  await change(field(host,"Trigger"),"daily");
   sent.length = 0;
   await act(async () => { button(host, "Create automation").click(); });
   const first = sent.at(-1)!;
@@ -116,6 +176,32 @@ async function testEditorOwnership() {
   assert.equal(sent.at(-1)?.prompt, "Recover this edit");
   await act(async () => root.unmount());
   automation.closeAutomationBuilder();
+  const noticeCount=notices.length;
+  sent.length=0;
+  automation.runAutomation("saved");automation.runAutomation("saved");
+  const run=sent[0];
+  assert.ok(run.request_id);assert.equal(sent.length,1);assert.equal(notices.length,noticeCount);
+  automation.setAutomationConnection("offline");automation.setAutomationConnection("connected");
+  assert.equal(sent.filter(row=>row.type==="automation:run").length,1);
+  assert.equal(sent.find(row=>row.type==="automation:run:get")!.request_id,run.request_id);
+  automation.ingestAutomations({type:"automation:error",request_id:run.request_id,action:"run",error:"automation_run_unknown"});
+  assert.equal(automation.getAutomationState().actions.saved.phase,"unknown");
+  automation.runAutomation("saved");assert.equal(sent.filter(row=>row.type==="automation:run").length,1);
+  automation.checkAutomationRun("saved");
+  const receipt={type:"automation:accepted",request_id:run.request_id,id:"saved",action:"run",status:"queued"};
+  automation.ingestAutomations({...receipt,id:"wrong",job_id:"other"});
+  assert.equal(notices.length,noticeCount);
+  automation.ingestAutomations({...receipt,job_id:"abc"});assert.equal(notices.at(-1),"Automation queued");
+  automation.toggleAutomation("saved",false);
+  const toggle=sent.at(-1)!;assert.ok(toggle.request_id);
+  automation.ingestAutomations({type:"automation:error",action:"update",request_id:toggle.request_id,error:"Could not save"});
+  assert.equal(notices.at(-1),"Could not save");
+  const previous=window.confirm;window.confirm=()=>true;
+  try{automation.removeAutomation("saved","Saved");}finally{window.confirm=previous;}
+  const remove=sent.at(-1)!;
+  assert.ok(remove.request_id);assert.notEqual(remove.request_id,toggle.request_id);
+  automation.ingestAutomations({type:"automation:error",request_id:remove.request_id,action:"remove",error:"automation_not_found"});
+  assert.match(notices.at(-1)!,/no longer exists/);assert.deepEqual(automation.getAutomationState().actions,{});
   console.log("M08/M46: delayed saves, duplicate submit, and persistent feedback in a detached form passed");
 }
 
@@ -130,6 +216,12 @@ async function testSpeechAndEndpoints() {
   await act(async () => button(card.querySelector('.voice-provider-credential')!, "Save").click());
   const keyRequest = sent.at(-1)!;
   await change(card.querySelector(".voice-provider-select select")!, "elevenlabs");
+  const changeProvider=sent.at(-1)!;
+  assert.equal(card.querySelector<HTMLSelectElement>('[aria-label="Speech input provider"]')!.value,"openai");
+  await act(async()=>{
+    ingestGeneral({type:"speech:accepted",request_id:changeProvider.request_id});
+    ingestGeneral({type:"engine",voice:{stt:{provider:"elevenlabs",providers},tts:{provider:"openai",providers,voice:"saved-voice"}}});
+  });
   card = host.querySelector('.voice-provider-card')!;
   assert.equal(card.querySelector<HTMLInputElement>('input[type="password"]')!.value, "");
   await change(card.querySelector('input[type="password"]')!, "dummy-key-B");
@@ -145,8 +237,21 @@ async function testSpeechAndEndpoints() {
   await act(async () => voice.focus()); await change(voice, "entered-voice");
   await act(async () => voice.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", bubbles: true})));
   assert.equal(sent.length, 1); assert.equal(sent[0].value, "entered-voice");
+  await act(async()=>ingestGeneral({type:"speech:rejected",request_id:sent[0].request_id,error:"Voice rejected"}));
+  assert.equal(voice.value,"saved-voice");assert.equal(notices.at(-1),"Voice rejected");
   await act(async () => voice.focus()); await change(voice, "blurred-voice"); await act(async () => voice.blur());
   assert.equal(sent.length, 2); assert.equal(sent[1].value, "blurred-voice");
+  const speak=host.querySelector<HTMLButtonElement>('[aria-label="Speak replies out loud"]')!;
+  await act(async()=>speak.click());assert.equal(speak.getAttribute("aria-checked"),"true");
+  await act(async()=>setGeneralConnection("offline"));
+  assert.ok(speak.disabled && button(host,"Play sample").disabled && voice.disabled);
+  await act(async()=>setGeneralConnection("connected"));
+  assert.equal(speak.getAttribute("aria-checked"),"true");
+  const fail={...context,send:()=>false};setGeneralContext(fail);
+  await act(async()=>button(host,"Play sample").click());assert.match(notices.at(-1)!,/Could not request/);
+  await act(async()=>speak.click());assert.equal(speak.getAttribute("aria-checked"),"true");
+  setAboutContext(fail);setAboutConnection("connected");runHealthCheck();assert.match(notices.at(-1)!,/Could not start/);
+  setGeneralContext(context);
 
   await act(async () => { ingest({type: "config", custom_endpoints: []}); root.render(<CustomEndpointsPanel/>); });
   const id = field(host, "Provider ID");
@@ -318,6 +423,7 @@ async function testBrowserNavigation() {
 
 export async function run() {
   try {
+    await testOverviewFreshness();
     await testEditorOwnership();
     await testInterruptedForms();
     await testSpeechAndEndpoints();

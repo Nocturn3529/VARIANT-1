@@ -207,6 +207,7 @@ class CatalogService:
             enabled_resolver=enabled_resolver,
             worker_root=os.path.join(os.path.dirname(database_path), "mutation-workers"),
             child_outcome_available=self._child_outcome_available,
+            validate_projection=self._refs_from_descriptors,
             mutation_allowed=(
                 mutation_allowed if callable(mutation_allowed)
                 else (lambda: False)
@@ -822,9 +823,10 @@ class CatalogService:
             )
             avoid_tokens = _tokens(str(row.get("avoid") or ""))
             score = 0.0
-            if phrase and phrase in {
-                alias.casefold(), public_alias.casefold(),
-            }:
+            exact_names = {alias.casefold(), public_alias.casefold()}
+            if row.get("namespace") == "tools":
+                exact_names.add(f"tools.{public_alias}".casefold())
+            if phrase and phrase in exact_names:
                 score += 100.0
             if phrase and phrase in alias.casefold():
                 score += 30.0
@@ -1910,9 +1912,10 @@ class CatalogService:
             "object-prefixed calls use top-level globals. "
             "`toolbelt` provides category "
             "search, mounting, and mutation controls. A category may be selected "
-            "in the same cell as related ordinary Python work. Use a newly mounted "
-            "seed/object in that same cell only when its exact call contract is "
-            "already known; otherwise select the category first. When deterministic "
+            "in the same cell as related ordinary Python work. When toolbelt.mount "
+            "reports installed=true, use its exact call contracts immediately. If the "
+            "mount is pending or refresh failed, inspect the next cell before use. "
+            "When deterministic "
             "steps do not require a model decision between them, compose their "
             "calculation, timed loops or specified start/wait/stop sequences, "
             "file or artifact writes, validation, and concise evidence "
@@ -2020,7 +2023,8 @@ class CatalogService:
             "remains available independently. Use `toolbelt.search(query)` for cross-mount "
             "discovery. "
             "Use `ipython(category=...)` or `toolbelt.mount(category=...)` to "
-            "change the next-cell domain mount. An official proxy saved in a "
+            "change the selected domain. Check the returned installed flag before "
+            "using a toolbelt mount in the same cell. An official proxy saved in a "
             "named variable remains usable while its capability revision and "
             "session scope remain unchanged."
         )

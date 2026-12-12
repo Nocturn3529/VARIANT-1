@@ -6,6 +6,16 @@ const dom = new JSDOM('<div id="root"></div>', {url: "http://localhost"});
 global.window = dom.window; global.document = dom.window.document;
 Object.defineProperty(global, "navigator", {value: dom.window.navigator, configurable: true});
 global.IS_REACT_ACT_ENVIRONMENT = true;
+dom.window.HTMLElement.prototype.showPopover=function(){};
+global.ResizeObserver=class {observe(){} disconnect(){}};
+global.requestAnimationFrame=callback=>callback();
+function actions(name){return document.querySelector(`[aria-label="Account actions for ${name}"]`);}
+function openActions(name){
+  const trigger=actions(name);assert.ok(trigger);
+  React.act(()=>{trigger.focus();trigger.click();});
+  const action=document.querySelector('[role="menuitem"]');
+  assert.ok(action);assert.equal(document.activeElement,action);return action;
+}
 dom.window.HTMLDialogElement.prototype.showModal = function () {this.open = true;};
 dom.window.HTMLDialogElement.prototype.close = function () {this.open = false;};
 const React = require("react"), {createRoot} = require("react-dom/client");
@@ -57,11 +67,17 @@ assert.equal(sent.at(-1).type, "cloud:oauth:start", "external Hermes can reconne
 assert.equal(sent.at(-1).provider, "hermes");
 const confirmations = [];
 dom.window.confirm = text => {confirmations.push(text); return true;};
-React.act(() => document.querySelector('[aria-label="Remove Hermes Agent (Nous OAuth)"]').click());
+React.act(()=>api.dismissOAuthFlow());
+assert.equal(openActions("Hermes Agent (Nous OAuth)").textContent,"Sign out of Hermes Agent");
+React.act(()=>document.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true})));
+assert.equal(document.querySelector('[role="menuitem"]'),null);
+assert.equal(document.activeElement,actions("Hermes Agent (Nous OAuth)"));
+const hermesSignOut=openActions("Hermes Agent (Nous OAuth)");
+React.act(()=>hermesSignOut.click());
 assert.equal(sent.at(-1).type, "cloud:oauth:disconnect");
 assert.match(confirmations[0], /also signs Hermes out/);
 React.act(() => api.ingest({type: "config", providers: [{name: "xai", display_name: "xAI", auth_methods: ["oauth"]}], oauth_by_provider: {xai: {connected: false, stored: true}}}));
-assert.ok(document.querySelector('[aria-label="Remove xAI"]'), "expired stored grants can still be removed");
+assert.ok(actions("xAI"), "expired stored grants can still be removed");
 React.act(() => {
   api.dismissOAuthFlow();
   api.ingest({type: "config", providers: [{name: "fixture", display_name: "Fixture", auth_methods: ["api_key"]}], credentials_by_provider: {fixture: []}, credential_revision_by_provider: {fixture: 0}});
@@ -134,7 +150,7 @@ function checkOpenCodeGo() {
     assert.equal(dialog(), null);
   };
   const accountButton = () => document.querySelector('[aria-label="Sign in with OpenCode Console for OpenCode Go"]');
-  const signOut = () => document.querySelector('[aria-label="Sign out of OpenCode Console"]');
+  const signOut = () => actions("OpenCode Go");
   const verify = {verification_url: "https://opencode.ai/console/device", user_code: "ABCD-1234"};
 
   const firstKeyCommand = sent.length;
@@ -204,7 +220,7 @@ function checkOpenCodeGo() {
   click(findButton("Done"));
   assert.ok(signOut());
   dom.window.confirm = text => { assert.match(text, /OpenCode Console/); return true; };
-  click(signOut());
+  const item=openActions("OpenCode Go");assert.equal(item.textContent,"Sign out of OpenCode Console");click(item);
   assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider: go.name});
   React.act(() => api.ingest({type: "cloud:oauth:disconnected", provider: go.name, status: {connected: false, stored: false}}));
   assert.equal(signOut(), null);
@@ -243,7 +259,7 @@ function checkGoogleAccounts() {
   const list = document.querySelector(".provider-account-list").textContent;
   assert.match(list, /Google AI subscription/);
   assert.ok(document.querySelector('[aria-label="Connect or reconnect Google AI subscription"]'));
-  assert.equal(document.querySelector('[aria-label="Remove Google AI subscription"]'), null);
+  assert.equal(actions("Google AI subscription"), null);
   assert.doesNotMatch(list, /Gemini|Retired Google connection|Claude/);
   assert.equal(findButton("Remove saved Gemini project connection"), undefined);
   configure({"google-antigravity": {stored: true}, "gemini-oauth": {stored: true}});
@@ -255,10 +271,10 @@ function checkGoogleAccounts() {
   React.act(() => findButton("Remove saved Gemini project connection").click());
   assert.equal(sent.length, before);
   dom.window.confirm = () => true;
-  React.act(() => document.querySelector('[aria-label="Remove Google AI subscription"]').click());
+  const accountAction=openActions("Google AI subscription");React.act(()=>accountAction.click());
   assert.deepEqual(sent.at(-1), {type: "cloud:oauth:disconnect", provider: "google-antigravity"});
   React.act(() => api.ingest({type: "cloud:oauth:disconnected", provider: "google-antigravity", status: {stored: false, connected: false}}));
-  assert.equal(document.querySelector('[aria-label="Remove Google AI subscription"]'), null);
+  assert.equal(actions("Google AI subscription"), null);
   for (const [provider, label] of [["gemini-oauth", "Gemini project"]]) {
     const button = () => findButton(`Remove saved ${label} connection`);
     React.act(() => button().click());

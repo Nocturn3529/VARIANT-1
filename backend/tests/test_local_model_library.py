@@ -309,3 +309,78 @@ async def test_published_model_recovers_after_final_history_write_fails(tmp_path
     reopened, _, _ = stack(tmp_path)
     assert reopened.jobs[job["id"]]["status"] == "done"
     assert Path(reopened.installed()[0]["path"]).read_bytes() == PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_download_never_owns_an_unlisted_sibling(tmp_path):
+    library, _, _ = stack(tmp_path)
+    await finish(library, await library.download('owner/model', ['tiny.gguf']))
+    model = library.installed()[0]
+    folder = Path(model['path']).parent
+    (folder / 'personal.gguf').write_bytes(PAYLOAD)
+    (folder / 'notes.txt').write_text('mine')
+    personal = next(row for row in library.installed() if row['id'] != model['id'])
+    assert not personal['managed_download'] and not personal['source']
+    with pytest.raises(ValueError, match='Only models downloaded'):
+        await library.delete(personal['id'])
+    with pytest.raises(ValueError, match='notes.txt.*personal.gguf'):
+        await library.delete(model['id'])
+    assert (folder / 'notes.txt').read_text() == 'mine'
+    assert (folder / 'personal.gguf').read_bytes() == PAYLOAD
+    assert Path(model['path']).read_bytes() == PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_picker_reads_exact_projector_and_split_model_manifest(tmp_path):
+    from host_model_service import ModelService
+    from ws_config import _local_picker_model
+
+    parts = ['parts/tiny-00001-of-00002.gguf', 'parts/tiny-00002-of-00002.gguf',
+             'vision/mmproj-selected.gguf']
+    library, _, models = stack(tmp_path, files=dict.fromkeys(parts, PAYLOAD))
+    await finish(library, await library.download('owner/model', parts))
+    row, = library.installed()
+    models.scan_models = ModelService(library.host).scan_models
+    assert _local_picker_model(library.host, row['path']) == (row['path'], row['mmproj'])
+    assert row['mmproj'].endswith('mmproj-selected.gguf')
+    await library.delete(row['id'])
+    assert not list(library.library.iterdir())
+
+
+@pytest.mark.asyncio
+async def test_delete_rechecks_download_after_withdrawal(tmp_path, monkeypatch):
+    library, _, _ = stack(tmp_path)
+    await finish(library, await library.download('owner/model', ['tiny.gguf']))
+    model, = library.installed()
+    folder = Path(model['path']).parent
+    rename = Path.rename
+
+    def add_during_rename(path, target):
+        if path == folder:
+            (folder / 'late.txt').write_text('arrived')
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, 'rename', add_during_rename)
+    with pytest.raises(ValueError, match='late.txt'):
+        await library.delete(model['id'])
+    assert (folder / 'late.txt').read_text() == 'arrived'
+    assert Path(model['path']).read_bytes() == PAYLOAD
+
+
+@pytest.mark.asyncio
+async def test_picker_restores_missing_projector_when_weights_are_already_selected(tmp_path):
+    from host_model_service import ModelService
+    from ws_config import _activate_picker_model
+
+    parts = ['tiny.gguf', 'vision/mmproj-selected.gguf']
+    library, _, models = stack(tmp_path, files=dict.fromkeys(parts, PAYLOAD))
+    await finish(library, await library.download('owner/model', parts))
+    row, = library.installed()
+    models.scan_models = ModelService(library.host).scan_models
+    engine = library.host.router.engine
+    engine.model = row['path']
+    assert await _activate_picker_model(library.host, None, {"mode": "local"}, row['path'])
+    models.restart_engine.assert_awaited_once_with(row['path'], row['mmproj'])
+    engine.mmproj = row['mmproj']
+    assert await _activate_picker_model(library.host, None, {"mode": "local"}, row['path'])
+    models.restart_engine.assert_awaited_once()

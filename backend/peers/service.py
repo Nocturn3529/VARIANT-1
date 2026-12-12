@@ -270,10 +270,20 @@ class PeerCommunicationService:
         return item
 
     def list_peers(
-        self, kind: str = "", status: str = "", limit: int = 100,
+        self, kind: str = "", status: str = "", limit: int = 100, *,
+        query: str = "", offset: int = 0,
     ) -> list[dict[str, Any]]:
         wanted_kind = str(kind or "").strip()
         wanted_status = str(status or "").strip()
+        offset = max(0, int(offset))
+        needle = query.casefold().strip()
+
+        def matches(row):
+            return (not wanted_status or row["status"] == wanted_status) and (
+                not needle or any(needle in str(row.get(key) or "").casefold()
+                                  for key in ("display_name", "peer_id", "kind", "project"))
+            )
+
         cap = max(1, min(int(limit), 500))
         rows: list[dict[str, Any]] = []
         if wanted_kind in {"", "variant_chat"}:
@@ -281,21 +291,20 @@ class PeerCommunicationService:
                 if not isinstance(session, Mapping):
                     continue
                 row = self._native_descriptor(session)
-                if wanted_status and row["status"] != wanted_status:
+                if not matches(row):
                     continue
                 rows.append(row)
         if wanted_kind in {"", "external_harness"}:
             self.expire_connections()
             with closing(self.repository.endpoint_candidates()) as candidates:
                 descriptors = (self._external_descriptor(row) for row in candidates)
-                matched = (row for row in descriptors if not wanted_status or row["status"] == wanted_status)
-                rows.extend(islice(matched, cap))
+                rows.extend(islice(filter(matches, descriptors), offset + cap))
         rows.sort(key=lambda row: (
             str(row.get("kind") or ""),
             str(row.get("display_name") or "").casefold(),
             str(row.get("peer_id") or ""),
         ))
-        return rows[:cap]
+        return rows[offset:offset + cap]
 
     def get_peer(self, peer_id: str) -> dict[str, Any]:
         clean = str(peer_id or "").strip()
@@ -427,26 +436,30 @@ class PeerCommunicationService:
 
     def inbox(
         self, peer_id: str, after: int = 0, limit: int = 50,
-        direction: str = "incoming",
+        direction: str = "incoming", *, newest: bool = False, before: int = 0,
     ) -> dict[str, Any]:
         self.get_peer(peer_id)
         if direction not in MESSAGE_DIRECTIONS:
             raise PeerError(
                 "peer_direction_invalid", "direction must be incoming, outgoing, or all",
             )
-        rows = [
-            self._sync_native_state(row)
-            for row in self.repository.list_messages(
-                peer_id, after=after, limit=limit, direction=direction,
-            )
-        ]
-        return {
+        cap = max(1, min(int(limit), 100 if newest else 500))
+        page = self.repository.list_messages(
+            peer_id, after=after, limit=cap + int(newest), direction=direction,
+            newest=newest, before=before,
+        )
+        rows = [self._sync_native_state(row) for row in page[:cap]]
+        result = {
             "peer_id": str(peer_id),
             "direction": direction,
             "messages": rows,
-            "cursor": int(rows[-1]["sequence"]) if rows else max(0, int(after)),
+            "cursor": int(rows[0 if newest else -1]["sequence"]) if rows else max(0, int(after)),
             "revision": self.repository.revision(),
         }
+        if newest:
+            result.update(has_more=len(page) > cap,
+                          next_before=int(rows[-1]["sequence"]) if len(page) > cap else None)
+        return result
 
     def history(
         self, peer_id: str, other_peer_id: str, after: int = 0, limit: int = 50,

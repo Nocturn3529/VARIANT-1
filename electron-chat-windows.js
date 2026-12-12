@@ -1,10 +1,11 @@
 'use strict';
 const path = require('node:path');
 const {windowFrame} = require('./electron-app-windows');
+const {desktopSettings} = require('./deck-routes.json');
 const {BrowserWindow, ipcMain, shell} = require('electron');
 const {isAllowedExternalUrl} = require('./electron-security');
 
-function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,isTrustedIpcSender,hardenAppWindow,show=true}) {
+function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,getBackendStatus,isTrustedIpcSender,hardenAppWindow,show=true}) {
   const windows = new Map();
   const titles = new Map();let revision=0;
   const snapshot=()=>({revision,windows:[...windows].filter(([,win])=>!win.isDestroyed()).map(([chat_id,win])=>({chat_id,title:titles.get(chat_id)||'Chat',focused:win.isFocused()}))});
@@ -24,7 +25,15 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
   ipcMain.handle('chat-window:open',async(event,id,title)=>{
     if(!isTrustedIpcSender(event,getDeckWindow()) || typeof id !== 'string' || !/^[\w.:-]{1,256}$/.test(id))return {ok:false,error:'Invalid chat window request'};
     let win=windows.get(id);
-    if(win && !win.isDestroyed()){if(win.isMinimized())win.restore();win.show();win.focus();return {ok:true};}
+    if (win && !win.isDestroyed()) {
+      if (win.webContents.isCrashed?.()) win.destroy();
+      else {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        win.focus();
+        return {ok:true};
+      }
+    }
     win=new BrowserWindow({width:680,height:760,minWidth:380,minHeight:400,...windowFrame,show:false,
       title:String(title || 'Chat').slice(0,160),backgroundColor:'#090a0a',autoHideMenuBar:true,
       webPreferences:{preload:path.join(appRoot,'chat-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
@@ -33,16 +42,32 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
     win.on("focus",publish);win.on("blur",publish);publish();
     win.webContents.on('will-navigate',(e,url)=>{if(url!==target(id))e.preventDefault();});
     win.webContents.on('will-redirect',(e,url)=>{if(url!==target(id))e.preventDefault();});
-    win.once('closed',()=>{windows.delete(id);titles.delete(id);publish();});
+    win.once('closed', () => {
+      if (windows.get(id) !== win) return;
+      windows.delete(id);
+      titles.delete(id);
+      publish();
+    });
+    win.webContents.once('render-process-gone', () => {
+      if (!win.isDestroyed()) win.destroy();
+    });
     win.once('ready-to-show',()=>{if(show && !win.isDestroyed())win.show();});
-    try {await win.loadURL(target(id));return {ok:true};}
+    try {
+      await win.loadURL(target(id));
+      return win.isDestroyed() ? {ok:false,error:'The chat window closed during startup.'} : {ok:true};
+    }
     catch(error){if(!win.isDestroyed())win.destroy();return {ok:false,error:String(error)};}
   });
   ipcMain.handle('chat-window:backendInfo',event=>owned(event) ? getBackendInfo() : null);
-  ipcMain.handle('chat-window:openUpdates',event=>{
+  ipcMain.handle('chat-window:backendStatus', event => owned(event) ? getBackendStatus?.() : null);
+  function handoff(event, view) {
     if (!owned(event) && !isTrustedIpcSender(event,getDeckWindow())) return {ok:false};
-    return {ok:!!openDeckWindow('updates')};
-  });
+    return {ok:!!openDeckWindow(view)};
+  }
+  ipcMain.handle('chat-window:openUpdates', event => handoff(event, 'updates'));
+  ipcMain.handle('chat-window:openMain', event => handoff(event, 'chat'));
+  ipcMain.handle('chat-window:openSettings', (event, category) =>
+    desktopSettings.includes(category) ? handoff(event, 'settings:' + category) : {ok:false});
   ipcMain.handle('chat-window:control',(event,action)=>{
     const win=owned(event);if(!win)return {ok:false};
     if(action==='close')win.close();else if(action==='minimize')win.minimize();else if(action==='maximize')win.isMaximized()?win.unmaximize():win.maximize();else return {ok:false};

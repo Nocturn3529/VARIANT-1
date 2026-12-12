@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import re
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -620,6 +621,12 @@ def test_pinned_data_runtime_profile_has_one_exact_dependency_digest():
     assert data.digest == runtime_profile(DATA_RUNTIME_PROFILE).digest
 
 
+def _data_import_timeout_s() -> int:
+    # A newly frozen Mac bundle loads dozens of native extensions on the
+    # first pandas import. Keep the normal cell budget for source workers.
+    return 60 if sys.platform == "darwin" and os.environ.get("VARIANT1_TEST_KERNEL_EXE") else 15
+
+
 @pytest.mark.asyncio
 async def test_data_runtime_profile_is_enforced_before_model_code(kernel_stack):
     manager, runtimes, _artifacts = kernel_stack
@@ -646,7 +653,7 @@ async def test_data_runtime_profile_is_enforced_before_model_code(kernel_stack):
                 ),
                 run_id="run-data-profile-ready",
                 outer_tool_call_id="outer-data-profile-ready",
-                timeout_s=15,
+                timeout_s=_data_import_timeout_s(),
             )
             assert result.ok, result.to_dict()
             assert "data-profile-ready" in result.output.text()
@@ -3459,7 +3466,7 @@ async def test_host_capsule_round_trips_pandas_through_scoped_cas(kernel_stack):
         ),
         run_id="run-pandas-capsule",
         outer_tool_call_id="outer-pandas-capsule",
-        timeout_s=15,
+        timeout_s=_data_import_timeout_s(),
     )
     assert seeded.ok, seeded.to_dict()
     manifest = await manager.create_capsule(runtime_chat_id=chat_id)

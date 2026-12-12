@@ -213,6 +213,10 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         return
     viewed_sid = requested_sid or resolve_session_id(sessions, getattr(session, "viewed_session_id", None))
     msg = {**msg, "session_id": viewed_sid}
+    if runtime_registry.chat_closing(viewed_sid):
+        await websocket.send_json({"type": "chat:rejected", "error": "chat_closing",
+                                   **_input_reply_fields(msg, viewed_sid)})
+        return
     ticket_id = msg.get("ticket_id", "") if queued_ticket is None else ""
     if not isinstance(ticket_id, str) or len(ticket_id) > 96:
         await websocket.send_json({"type": "chat:rejected", "error": "invalid_ticket_id",
@@ -300,7 +304,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
                 expected_run_id=str(msg.get("run_id") or ""),
             )
         except RuntimeError as exc:
-            if str(exc) == "session_configuration_pending":
+            if str(exc) in {"session_configuration_pending", "chat_closing"}:
                 await websocket.send_json({"type":"chat:queue_rejected", "error":str(exc),
                                            **_input_reply_fields(msg, bound_sid)})
                 return
@@ -333,27 +337,11 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
             **queue_meta,
         })
         return
-    from agent_engine.snapshot_utils import is_terminal_commit_only_state
+    from agent_engine.snapshot_utils import is_resume_request
+    from chat_turn_plan import TranscriptCommitRequired, transcript_guard
 
     chat_runtime = getattr(srv.require_runtime(), "chat", None)
-    snapshot_resume_state = getattr(chat_runtime, "snapshot_resume_state", None)
-
-    def _resume_snapshot():
-        if not callable(snapshot_resume_state):
-            return None, "resume snapshot service unavailable"
-        return snapshot_resume_state(bound_sid)
-
-    resume_requested = bool(msg.get("resume"))
-    if not resume_requested:
-        pending_state, _pending_error = _resume_snapshot()
-        if is_terminal_commit_only_state(pending_state):
-            await websocket.send_json({
-                "type": "chat:rejected",
-                "error": "transcript_commit_required",
-                "text": "Recover the prior completed turn before starting another one.",
-                **_input_reply_fields(msg, bound_sid),
-            })
-            return
+    resume_requested = bool(msg.get("resume")) or is_resume_request(str(msg.get("text") or ""))
     runtime_registry.attach(
         bound_sid,
         getattr(session, "attachment_id", ""),
@@ -391,8 +379,17 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         runtime_admission_id = await runtime_registry.reserve_run(
             bound_sid,
             attachment_id=getattr(session, "attachment_id", ""),
+            before_admit=None if resume_requested else transcript_guard(chat_runtime),
             **({"initial_ticket_id": ticket_id, "submission_fingerprint": fingerprint} if ticket_id else {}),
         ) or ""
+    except TranscriptCommitRequired:
+        await websocket.send_json({
+            "type": "chat:rejected",
+            "error": "transcript_commit_required",
+            "text": "Recover the prior completed turn before starting another one.",
+            **_input_reply_fields(msg, bound_sid),
+        })
+        return
     except Exception as exc:
         from session_runtime import BudgetExhausted
 
@@ -406,6 +403,10 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
             return
         raise
     if not runtime_admission_id:
+        if runtime_registry.chat_closing(bound_sid):
+            await websocket.send_json({"type": "chat:rejected", "error": "chat_closing",
+                                       **_input_reply_fields(msg, bound_sid)})
+            return
         if queued_ticket is not None:
             raise RuntimeError("chat_busy")
         if ticket_id:
@@ -432,7 +433,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
                 expected_run_id=str(msg.get("run_id") or ""),
             )
         except RuntimeError as exc:
-            if str(exc) == "session_configuration_pending":
+            if str(exc) in {"session_configuration_pending", "chat_closing"}:
                 await websocket.send_json({"type":"chat:queue_rejected", "error":str(exc),
                                            **_input_reply_fields(msg, bound_sid)})
                 return
@@ -476,7 +477,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         launcher = getattr(chat_service, "launch_reserved_turn", None)
         arguments = dict(
             runtime_admission_id=runtime_admission_id,
-            resume=bool(msg.get("resume")),
+            resume=resume_requested,
             client_id=str(msg.get("client_id") or ""),
             source=("queue_continue" if queued_ticket is not None else str(msg.get("source") or "")),
             images=images, attachment_text=attachment_text,
@@ -630,15 +631,15 @@ async def _cancel(srv, websocket, session, msg):
     if runtime_registry is not None and admission_id:
         runtime_registry.begin_run_finalization(admission_id)
     turn_task = getattr(owner_session.active, "turn_task", None)
-    if runtime_chat_id:
-        goals = getattr(host.require_runtime(), "goals", None)
-        if goals is not None:
-            goals.pause_for_stop(runtime_chat_id)
     if runtime_registry is not None and runtime_chat_id:
         runtime_task = runtime_registry.cancel_active_run(runtime_chat_id)
     chat_cancelled = bool(turn_task is not None and not turn_task.done()
                           and turn_task.cancel())
     chat_cancelled = bool(chat_cancelled or runtime_task is not None)
+    goal_pause = {"status": "inactive"}
+    goals = getattr(host.require_runtime(), "goals", None)
+    if runtime_chat_id and goals is not None:
+        goal_pause = await goals.pause_for_stop_async(runtime_chat_id)
     transcription_cancelled = False
     preview_cancelled = False
     runtime = host.require_runtime()
@@ -685,7 +686,9 @@ async def _cancel(srv, websocket, session, msg):
     meta = stream_meta(owner_session)
     await websocket.send_json({
         "type": "cancelling",
-        "accepted": chat_cancelled or transcription_cancelled or preview_cancelled,
+        "accepted": (chat_cancelled or transcription_cancelled or preview_cancelled
+                     or goal_pause["status"] == "paused"),
+        "goal_pause": goal_pause,
         "cleared_inputs": cleared_inputs,
         **meta,
         "session_id": runtime_chat_id,

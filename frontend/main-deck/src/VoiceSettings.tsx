@@ -1,11 +1,13 @@
 import {useEffect, useMemo, useRef, useState, type FormEvent} from "react";
 import {
   notifyGeneral,
+  setSpeechOption,
   refreshGeneral,
   sendGeneral,
   useGeneralState,
 } from "./generalStore";
 import type {SpeechProviderInfo} from "./types";
+import {DesktopSettingsAction} from "./ui/DesktopSettingsAction";
 import {Button} from "./ui/Button";
 import {createSwitchRow} from "./ui/Switch";
 import {useSaveRecovery} from "./state/useSaveRecovery";
@@ -169,9 +171,8 @@ function ProviderPanel({
   providers: SpeechProviderInfo[];
   selectedId: string;
 }) {
-  const [choice, setChoice] = useState(selectedId);
-  useEffect(() => setChoice(selectedId), [selectedId]);
-  const provider = providers.find(item => item.id === choice) || providers[0];
+  const {connected,speechPending}=useGeneralState();
+  const provider = providers.find(item => item.id === selectedId) || providers[0];
   if (!provider) return <section className="voice-provider-card"><p>No providers available.</p></section>;
   const key = capability === "tts" ? "tts_provider" : "stt_provider";
   const needsCredential = provider.auth === "api_key";
@@ -179,10 +180,8 @@ function ProviderPanel({
     <div className="voice-provider-select deck-data-row">
       <span><strong>{capability === "tts" ? "Speech output" : "Speech input"}</strong>
         <small>{provider.description}</small></span>
-      <select value={choice} onChange={event => {
-        setChoice(event.target.value);
-        sendGeneral({type: "tts:set", key, value: event.target.value});
-      }}>
+      <select aria-label={capability==="tts" ? "Speech output provider" : "Speech input provider"}
+        value={selectedId} disabled={!connected || !!speechPending[key]} onChange={event=>setSpeechOption(key,event.target.value)}>
         {providers.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
       <em data-ready={provider.available}>{status(provider)}</em>
@@ -198,9 +197,14 @@ function ProviderPanel({
 function LocalAssetNotice({path, children}: {path: string; children: string}) {
   return <div className="gen-row gen-asset-drop deck-data-row">
     <span><strong>User-supplied runtime</strong><small>{children}</small>{path ? <code>{path}</code> : null}</span>
-    <div><Button tone="quiet" disabled={!path} onClick={() => {
-      if (path) void window.variant1Deck?.openLocalPath?.(path);
-    }}>Open folder</Button><Button tone="quiet" onClick={refreshGeneral}>Refresh</Button></div>
+    <div><DesktopSettingsAction category="voice">
+      <Button tone="quiet" disabled={!path} onClick={async () => {
+        try {
+          const result = await window.variant1Deck?.openLocalPath?.(path);
+          if (!result?.ok) notifyGeneral(result?.reason || "Could not open the speech folder.");
+        } catch { notifyGeneral("Could not open the speech folder."); }
+      }}>Open folder</Button>
+    </DesktopSettingsAction><Button tone="quiet" onClick={refreshGeneral}>Refresh</Button></div>
   </div>;
 }
 
@@ -209,10 +213,13 @@ export function VoiceSettings() {
   const [voiceDraft, setVoiceDraft] = useState(state.currentVoice);
   const voiceCancelled = useRef(false);
   const [speedDraft, setSpeedDraft] = useState(state.voiceSpeed);
-  const [autoSpeakDraft, setAutoSpeakDraft] = useState(state.voiceEnabled);
+  const unavailable=!state.connected || !state.voiceAvailable || !!state.speechPending.tts_provider;
+  function commitSpeed() {
+    if(!unavailable && speedDraft!==state.voiceSpeed)setSpeechOption("speed",speedDraft);
+    setSpeedDraft(state.voiceSpeed);
+  }
   useEffect(() => setVoiceDraft(state.currentVoice), [state.currentVoice, state.ttsProvider]);
   useEffect(() => setSpeedDraft(state.voiceSpeed), [state.voiceSpeed]);
-  useEffect(() => setAutoSpeakDraft(state.voiceEnabled), [state.voiceEnabled]);
   const selectedTts = useMemo(() => state.ttsProviders.find(item => item.id === state.ttsProvider),
     [state.ttsProvider, state.ttsProviders]);
   const anyCloud = selectedTts?.kind === "cloud"
@@ -233,26 +240,24 @@ export function VoiceSettings() {
 
     <section className="gen-card gen-card--speaker deck-instrument">
       <header className="deck-instrument__header"><div><h3 className="deck-instrument__title">Playback</h3></div>
-        <Button tone="quiet" disabled={!state.voiceAvailable} onClick={() => {
-          sendGeneral({type: "tts:preview", purpose: "preview", voice: voiceDraft});
-          notifyGeneral("Generating voice sample…");
+        <Button tone="quiet" disabled={unavailable} onClick={() => {
+          const sent=sendGeneral({type: "tts:preview", purpose: "preview", voice: voiceDraft});
+          notifyGeneral(sent ? "Generating voice sample…" : "Could not request a voice sample. Reconnect and try again.");
         }}>Play sample</Button></header>
       <div className="gen-stack deck-data-list">
         {state.voicesError ? <p className="runtime-error" role="alert">{state.voicesError}</p> : null}
         <SwitchRow title="Speak replies out loud"
           detail="Automatically play a spoken version when a reply finishes. Manual Play remains available."
-          checked={autoSpeakDraft} disabled={!state.voiceAvailable}
-          onChange={value => {
-            setAutoSpeakDraft(value);
-            sendGeneral({type: "tts:set", key: "auto_tts", value});
-          }}/>
+          checked={state.voiceEnabled} disabled={unavailable || !!state.speechPending.auto_tts}
+          onChange={value => setSpeechOption("auto_tts",value)}/>
         <div className="gen-row deck-data-row"><span><strong>Voice</strong>
           <small>Free input accepts provider voices that are not in the suggestions.</small></span>
-          <input className="gen-select" value={voiceDraft}
+          <input className="gen-select" aria-label="Voice" value={voiceDraft} disabled={!state.connected || !!state.speechPending.voice || !!state.speechPending.tts_provider}
             list="active-tts-voices" onFocus={() => { voiceCancelled.current = false; }} onChange={event => setVoiceDraft(event.target.value)}
             onBlur={event => {
               if (voiceCancelled.current) return;
-              if (event.currentTarget.value !== state.currentVoice) sendGeneral({type: "tts:set", key: "voice", value: event.currentTarget.value});
+              if (event.currentTarget.value !== state.currentVoice && state.connected)setSpeechOption("voice",event.currentTarget.value);
+              setVoiceDraft(state.currentVoice);
             }}
             onKeyDown={event => {
               if (event.key === "Enter") { event.preventDefault(); event.currentTarget.blur(); }
@@ -270,10 +275,8 @@ export function VoiceSettings() {
         <label className="gen-row gen-row--range deck-data-row"><span><strong>Voice speed</strong>
           <small>Provider-safe speech speed.</small></span><span className="gen-range">
           <input type="range" min={25} max={400} value={Math.round(speedDraft * 100)}
-            disabled={!state.voiceAvailable} onChange={event => setSpeedDraft(Number(event.target.value) / 100)}
-            onPointerUp={event => sendGeneral({type: "tts:set", key: "speed", value: event.currentTarget.valueAsNumber / 100})}
-            onKeyUp={event => sendGeneral({type: "tts:set", key: "speed", value: event.currentTarget.valueAsNumber / 100})}
-            onBlur={event => sendGeneral({type: "tts:set", key: "speed", value: event.currentTarget.valueAsNumber / 100})}/><output>{speedDraft.toFixed(2)}x</output></span></label>
+            disabled={unavailable || !!state.speechPending.speed} onChange={event => setSpeedDraft(Number(event.target.value) / 100)}
+            onPointerUp={commitSpeed} onKeyUp={commitSpeed} onBlur={commitSpeed}/><output>{speedDraft.toFixed(2)}x</output></span></label>
       </div>
       <div className={`gen-info deck-data-row${anyCloud ? " gen-info--cloud" : ""}`}>
         <span className="gen-info__icon" aria-hidden="true">{anyCloud ? "C" : "L"}</span>

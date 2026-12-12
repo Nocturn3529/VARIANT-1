@@ -277,6 +277,8 @@ kbd {
 
 .toast { position: fixed; z-index: var(--z-toast); left: 50%; bottom: 22px; padding: 8px 12px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-md); color: var(--deck-text-secondary); background: var(--deck-surface-raised); box-shadow: var(--deck-shadow-elevated); font-size: var(--deck-text-xs); opacity: 0; pointer-events: none; transform: translate(-50%, 8px); transition: opacity var(--deck-motion-panel) var(--deck-ease-out), transform var(--deck-motion-panel) var(--deck-ease-out); }
 .toast.visible { opacity: 1; transform: translate(-50%, 0); }
+dialog[open] > .toast { max-width: calc(100% - 32px); width: max-content; white-space: normal; overflow-wrap: anywhere; }
+dialog.deck-overlay[open] > .toast { position: absolute; bottom: 12px; }
 @media (max-width: 1180px) {
   .section-footer__nav { gap: 0; }
   .section-footer__button { width: 32px; justify-content: center; padding: 0; }

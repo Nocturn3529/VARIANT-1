@@ -104,7 +104,10 @@ TOOLBELT_OBJECT_METHODS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "mount",
-        "description": "Select one capability category for the next Python cell.",
+        "description": (
+            "Select a capability category. When installed is true, its calls "
+            "are available immediately in this cell."
+        ),
         "effect_class": "write",
         "params": {"category": {"type": "string", "required": True}},
     },
@@ -315,11 +318,10 @@ def register_toolbelt_tool(registry: Any, service: Any) -> None:
                 )
                 return {
                     **selected,
-                    "message": (
-                        f"Mounted {selected.get('category_id') or payload.get('category')} "
-                        "for the next Python cell. End this cell, then call its "
-                        "capabilities in a new cell."
-                    ),
+                    "installed": False,
+                    "installed_mount_revision": None,
+                    "mount_status": "pending",
+                    "message": "Category selected. Awaiting installation in the Python worker.",
                 }
             mutation = service.mutation
             if operation == "mutation_status":

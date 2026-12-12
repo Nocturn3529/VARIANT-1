@@ -253,8 +253,8 @@ setOverviewContext({
 });
 requestTelemetry();
 assert.ok(
-  sent.includes("model:request_manifests"),
-  "Overview activation/reconnect must request the bounded receipt snapshot",
+  !sent.includes("model:request_manifests"),
+  "No active dashboard consumes request manifests. Keep incoming receipts bounded without fetching an unused snapshot.",
 );
 assert.ok(!sent.includes("inference:operations"),
   "Overview must rely on its four dedicated dashboards, not the aggregate operations projection");
@@ -307,18 +307,14 @@ assert.match(livePerformanceView, /const SAMPLE_COUNT = 60/,
   "Live Performance must retain a one-minute window without oversampling it");
 assert.match(livePerformanceView, /viewBox="0 0 960 250"/,
   "Live Performance must preserve the original bar-chart geometry");
-assert.match(livePerformanceView, /\}, 1000\);/,
-  "Live Performance must sample once per second for its 60-second window");
+assert.doesNotMatch(livePerformanceView, /setInterval\(/,
+  "Charts must only draw samples from observations, including in reduced motion");
 assert.match(livePerformanceView, /<path className="is-total" d=\{paths\.total\}/,
   "Live Performance must batch total-usage bars into one SVG path");
 assert.match(livePerformanceView, /<path className="is-variant1" d=\{paths\.variant1\}/,
   "Live Performance must batch VARIANT-1-usage bars into one SVG path");
-assert.match(livePerformanceView, /ownerDocument\.hidden/,
-  "Live Performance must stop chart churn while the Deck is hidden");
-assert.match(livePerformanceView, /matchMedia\("\(prefers-reduced-motion: reduce\)"\)/,
-  "Live Performance must react to the operating system motion preference");
-assert.match(livePerformanceView, /if \(reducedMotion\) return/,
-  "Live Performance must pause history updates when reduced motion is enabled");
+assert.match(performanceStyles, /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.overview-live-performance/,
+  "Reduce the visual motion without suppressing measurements");
 assert.match(livePerformanceView, /fill=\{`url\(#\$\{patternId\}\)`\}\s+stroke="none"/,
   "the chart grid rectangle must not inherit the Main Deck's bright global SVG stroke");
 assert.match(performanceStyles, /\.live-performance-chart\s*\{[^}]*border:\s*1px solid var\(--deck-line\)[^}]*border-radius:\s*0/s,

@@ -1,5 +1,7 @@
+import {openDetachedChat} from "../workbench/chatWindowStore";
 import {openChatView,chatViewId} from "../workbench/chatViewStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
+import {macKeyboard} from "../ui/keyboardShortcuts";
 import {Icon} from "../ui/Icon";
 import {KernelGlyph} from "../motion/KernelGlyph";
 import {useChatState} from "../chatStore";
@@ -143,7 +145,7 @@ function SessionMenu({
     >
       <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"right"))}>Open beside</button>
       <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"bottom"))}>Open below</button>
-      {window.variant1Deck?.openChatWindow ? <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>{void window.variant1Deck?.openChatWindow?.(session.id,session.title);})}>Detach chat</button>:null}
+      {window.variant1Deck?.openChatWindow ? <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>{void openDetachedChat(session.id,session.title);})}>Detach chat</button>:null}
       <button className="runtime-session-menu__item" role="menuitem" type="button" onClick={rename}>
         Rename
       </button>
@@ -292,7 +294,7 @@ export function HistoryRail() {
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>New chat</span>
-      <kbd>Ctrl N</kbd>
+      <kbd>{macKeyboard() ? "⌘ N" : "Ctrl N"}</kbd>
     </button>
 
     <button type="button" className="history-utility-button" aria-haspopup="dialog" onClick={() => navigateTo("automations")}>

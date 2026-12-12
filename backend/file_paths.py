@@ -72,8 +72,8 @@ def effective_path(path: str, *, default_cwd: str = "") -> str:
         return normalize_path(value)
     from project_context import current_project_context
 
-    working_directory = current_project_context(default_cwd=default_cwd).cwd
-    if working_directory and os.path.isdir(working_directory):
+    working_directory = current_project_context(default_cwd=default_cwd).relative_base()
+    if working_directory:
         return normalize_path(os.path.join(working_directory, value))
     cwd_candidate = normalize_path(value)
     if os.path.exists(cwd_candidate):

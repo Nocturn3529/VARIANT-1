@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import hashlib
 import os
 import socket
 import threading
@@ -29,6 +30,7 @@ from .models import (
     ProcessRecipe,
     ProcessRecord,
     TerminalRecord,
+    canonical_json,
     coerce_argv,
 )
 from .profiles import ExecutionProfileRegistry
@@ -61,7 +63,7 @@ def _signal_receipt(runtime, name: str, *, transport: str) -> dict[str, Any]:
     return receipt
 
 
-def _input_write(service, kind, identity, raw):
+def _input_write(service, kind, identity, raw, *, initial_write_id=""):
     with service._lock:
         runtime = service._live.get(identity)
         if runtime is None or service._closing:
@@ -77,7 +79,9 @@ def _input_write(service, kind, identity, raw):
                 kind, identity, f"{kind}.input_{receipt['state']}", receipt,
             ))
             service._inputs[identity] = queue
-        receipt = queue.submit(raw)
+        receipt = queue.submit(raw, write_id=initial_write_id)
+    if initial_write_id:
+        return receipt
     return {f"{kind}_id": identity, "bytes": 0, **receipt}
 
 
@@ -174,7 +178,9 @@ def _drain_output(repository, kind, identity, runtime):
 
 
 def _cwd(value: str) -> str:
-    raw = os.path.expandvars(os.path.expanduser(str(value or "").strip()))
+    raw = str(value or "")
+    if not os.path.isabs(raw):
+        raw = os.path.expandvars(os.path.expanduser(raw.strip()))
     if not raw:
         raise ExecutionValidationError("cwd is required; execution never rebinds implicitly")
     resolved = os.path.realpath(os.path.abspath(raw))
@@ -223,6 +229,7 @@ class TerminalService:
         argv: Sequence[str] | None = None,
         force_pipe_fallback: bool = False,
         terminal_id: str = "",
+        initial_input: str = "",
         cancellation_requested: Callable[[], bool] | None = None,
     ) -> TerminalRecord:
         width = int(cols)
@@ -235,6 +242,16 @@ class TerminalService:
             profile, argv=argv, environment=environment)
         environment_delta = dict(resolved.environment)
         env = inherited_environment(environment_delta)
+        initial_bytes = initial_input.encode("utf-8")
+        if len(initial_bytes) > 1024 * 1024:
+            raise ExecutionValidationError("one terminal write cannot exceed 1 MiB")
+        # Persist only the digest, never the command text or environment.
+        fingerprint = hashlib.sha256(canonical_json({
+            "profile": resolved.name, "argv": list(resolved.argv),
+            "cwd": workdir, "cols": width, "rows": height,
+            "environment": environment_delta, "initial_input": initial_input,
+            "force_pipe_fallback": bool(force_pipe_fallback),
+        }).encode("utf-8")).hexdigest()
         identity = str(terminal_id or new_execution_id("term"))
         registered = threading.Event()
         pending = _PendingSpawn(binding.scope.chat_id)
@@ -262,17 +279,21 @@ class TerminalService:
             except ExecutionNotFound:
                 existing = None
             if existing is not None:
-                if (
-                    existing.owner != binding
-                    or existing.cwd != workdir
-                    or existing.profile != resolved.name
-                    or existing.cols != width
-                    or existing.rows != height
-                ):
+                prior, receipt = self.repository.terminal_launch(identity)
+                if not prior:
+                    raise ExecutionUnavailable(
+                        "This terminal predates launch receipts. Inspect the existing terminal "
+                        "before starting a new one."
+                    )
+                if existing.owner != binding or prior != fingerprint:
                     raise ExecutionValidationError(
                         "terminal_id is reserved for a different terminal recipe or owner"
                     )
-                return existing
+                if identity not in self._live and receipt.get("state") in {
+                    "queued", "writing", "cancel_requested",
+                }:
+                    receipt.update(state="unknown_effect", written_bytes=None)
+                return replace(existing, initial_input=receipt)
             if identity in self._pending:
                 raise ExecutionUnavailable(f"terminal {identity} is already starting")
             self._pending[identity] = pending
@@ -294,14 +315,23 @@ class TerminalService:
                 _check_start_cancelled(cancellation_requested, pending)
                 if self._closing:
                     raise _StartCancelled("terminal service is shutting down")
+                initial_write_id = "input_" + uuid.uuid4().hex if initial_bytes else ""
                 record = self.repository.create_terminal(
                     terminal_id=identity, owner=binding, profile=resolved.name,
                     cwd=workdir, cols=width, rows=height,
                     transport=str(runtime.transport), capabilities=capabilities,
                     pid=int(runtime.pid), pid_started_at=float(runtime.pid_started_at),
                     backend_instance_id=self.backend_instance_id,
+                    launch_fingerprint=fingerprint, initial_write_id=initial_write_id,
                 )
                 self._live[identity] = runtime
+                # Only the creator enqueues the startup command. A retry sees
+                # the original write id even if the outcome is uncertain.
+                if initial_write_id:
+                    receipt = _input_write(
+                        self, "terminal", identity, initial_bytes, initial_write_id=initial_write_id,
+                    )
+                    record = replace(record, initial_input=receipt)
             registered.set()
             watcher = threading.Thread(
                 target=self._watch_terminal, args=(identity, runtime),
@@ -314,6 +344,7 @@ class TerminalService:
         except BaseException:
             registered.set()
             if runtime is not None:
+                _close_input(self, identity, runtime, retire=True)
                 runtime.terminate()
                 runtime.close()
             with self._lock:

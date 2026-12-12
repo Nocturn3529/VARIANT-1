@@ -30,6 +30,7 @@ import {refreshComposerGoal} from "./goals";
 import {refreshAgentTeam} from "./agentTeam";
 import {restoreRecoveryNotice,dismissRecoveryNotice} from "./recovery";
 import {persistTrace} from "./annotations";
+import {adoptBusyTurn} from "./executionRecovery";
 
 function parseRuntime(value: unknown): ChatRuntimeState | null {
   if (!value || typeof value !== "object") return null;
@@ -119,8 +120,7 @@ function hydrateTurn(runtime: ChatRuntimeState | null): void {
   if (state.initialSubmission) return;
   if (runtime.busy) {
     dismissRecoveryNotice();
-    if (!turn.isActive()) turn.begin({sessionId:state.sessionId || "", admissionId:runtime.activeAdmissionId, runId:runtime.activeRunId});
-    else turn.bind(runtime.activeAdmissionId, runtime.activeRunId);
+    adoptBusyTurn(runtime.activeAdmissionId, runtime.activeRunId);
   } else if (runtime.busy === false && turn.snapshot().admissionId) turn.end({status:"complete"});
 }
 
@@ -206,7 +206,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     const turnSession = turnApi()?.getSessionId() || state.sessionId || "";
     if (id && turnSession && id !== turnSession) return;
     const acceptPrefix=!state.initialSubmission && (!candidateRuntime || !runtimeConflictsWithActiveRun(candidateRuntime));
-    const delivered=new Set(acceptPrefix?messages.map(row=>row.ticketId).filter((id):id is string=>!!id):[]);
+    const delivered=new Set(acceptPrefix?messages.filter(row=>row.role==="user").map(row=>row.ticketId).filter((id):id is string=>!!id):[]);
     const snapshot = acceptPrefix ? parseRunSnapshot(session.run_snapshot, turnApi().snapshot().runId || parsedRuntime?.activeRunId || "",
       turnApi().snapshot().admissionId || parsedRuntime?.activeAdmissionId || "") : null;
     replaceChatState({
@@ -233,6 +233,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     return;
   }
 
+  const delivered = new Set(messages.filter(row => row.role === "user").map(row => row.ticketId));
   let nextMessages = messages;
   let recoveredTrace = false;
   const recoveredRun=turnApi().snapshot().runId;
@@ -240,7 +241,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     nextMessages=nextMessages.map(message=>{
       if(message.role!=="assistant" || message.runId!==recoveredRun || message.steps?.some(step=>!step.peerMessage))return message;
       recoveredTrace=true;
-      return {...message,steps:state.turnSteps};
+      return {...message,admissionId:message.admissionId || turnApi().snapshot().admissionId,steps:state.turnSteps};
     });
   }
   if (!sessionChanged) {
@@ -261,7 +262,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     queuedFollowUps: 0,
     activeTurnId: null,
     turnSteps: [],
-    pendingActiveInputs: [],
+    pendingActiveInputs: state.pendingActiveInputs.filter(item => !delivered.has(item.optimisticTurnId)),
     mutationTogglePending: sessionChanged || mutationSettledBySnapshot
       ? null
       : state.mutationTogglePending,

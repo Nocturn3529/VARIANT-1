@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import replace
 from weakref import WeakValueDictionary
 import json
 import os
 import secrets
 import time
+
+from durable_document import DocumentLoadError, load_document
 
 from .base import (
     GatewayAdapter,
@@ -21,6 +24,10 @@ from .catalog import BY_ID, definitions as platform_definitions
 
 
 _REMOVE = object()
+_DEFAULT_CONFIG = {
+    "enabled": False, "adapters": {}, "sessions": {},
+    "pairing": {"pending": [], "approved": []},
+}
 
 
 def _normalize_catalog_value(field: dict, value):
@@ -62,7 +69,14 @@ class MessagingGateway:
         self.credential_status_getter = credential_status_getter
         self.credential_required_getter = credential_required_getter
         self.credential_fields_getter = credential_fields_getter
-        self.config = self._load()
+        self.config = deepcopy(_DEFAULT_CONFIG)
+        self._load_failure: DocumentLoadError | None = None
+        try:
+            self.reload_config()
+        except DocumentLoadError as exc:
+            # Other host services can still start. The gateway stays disabled
+            # and no writer may persist this fallback over an unreadable file.
+            print(f"[gateway] config unavailable: {exc}", flush=True)
         self.adapters: dict[str, GatewayAdapter] = {}
         self.plugin_errors: list[dict] = []
         self.router = None
@@ -97,20 +111,29 @@ class MessagingGateway:
                        "errors": 0}
         self._register_builtins()
 
-    def _load(self) -> dict:
+    def reload_config(self) -> None:
+        """Enable writes only after installing a successfully loaded document."""
         try:
-            with open(self.config_path, "r", encoding="utf-8") as handle:
-                value = json.load(handle)
-            if isinstance(value, dict):
-                return value
-        except FileNotFoundError:
-            pass
-        except Exception as exc:
-            print(f"[gateway] config load failed: {exc}", flush=True)
-        return {"enabled": False, "adapters": {}, "sessions": {},
-                "pairing": {"pending": [], "approved": []}}
+            config = load_document(
+                self.config_path, _DEFAULT_CONFIG,
+                valid=lambda value: (
+                    isinstance(value.get("enabled", False), bool)
+                    and all(isinstance(row, dict) for row in value.get("adapters", {}).values())
+                    and all(isinstance(value.get("pairing", {}).get(key, []), list)
+                            for key in ("pending", "approved"))
+                ),
+            )
+        except DocumentLoadError as exc:
+            self._load_failure = exc
+            raise
+        self.config = config
+        self._load_failure = None
 
     def save(self, config: dict | None = None) -> None:
+        if self._load_failure is not None:
+            raise DocumentLoadError(
+                "Reload the messaging configuration successfully before saving."
+            ) from self._load_failure
         directory = os.path.dirname(self.config_path)
         if directory:
             os.makedirs(directory, exist_ok=True)
@@ -206,6 +229,11 @@ class MessagingGateway:
                 }]
 
     def set_router(self, callback) -> None:
+        """Register a router that honors reconciliation-only ticket lookups.
+
+        After dispatch starts, report an uncertain outcome with
+        MessagingIngressOutcomeUnknown. Other failures signal no dispatch.
+        """
         self.router = callback
 
     def set_state_sink(self, callback) -> None:
@@ -421,16 +449,20 @@ class MessagingGateway:
                         "_variant1_ingress_reconcile_only": True,
                     },
                 )
-            else:
-                await asyncio.to_thread(self.ingress.mark_routing, envelope)
             adapter = self.adapters.get(envelope.adapter)
-            if adapter:
+            if adapter and not admission.needs_reconciliation:
                 try:
                     await adapter.send_typing(routed_envelope)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
                     adapter.last_error = str(exc)
+            if not admission.needs_reconciliation:
+                # Claim immediately before dispatch. Another process may have won
+                # between admission and this point, even with a local route lock.
+                claim = await asyncio.to_thread(self.ingress.mark_routing, envelope)
+                if claim.duplicate:
+                    return claim.terminal
             try:
                 reply = await self.router(routed_envelope, text)
             except MessagingIngressOutcomeUnknown as exc:
@@ -439,6 +471,7 @@ class MessagingGateway:
                     self.ingress.release_routing,
                     envelope,
                     error=str(exc),
+                    uncertain=True,
                 )
                 return False
             except asyncio.CancelledError:
@@ -448,7 +481,8 @@ class MessagingGateway:
                 if adapter:
                     adapter.last_error = str(exc)
                 await asyncio.to_thread(
-                    self.ingress.release_routing, envelope, error=str(exc)
+                    self.ingress.release_routing, envelope, error=str(exc),
+                    uncertain=admission.needs_reconciliation,
                 )
                 print(f"[gateway] route failed for {envelope.route_key}: {exc}", flush=True)
                 return False
@@ -569,6 +603,10 @@ class MessagingGateway:
         while self._accepting:
             if await self.receive(envelope):
                 return True
+            if await asyncio.to_thread(self.ingress.awaiting_reconciliation, envelope):
+                # Leave the lookup to the durable inbox. A missing transcript
+                # must not monopolize one of the limited dispatch slots.
+                return False
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 2.0)
         return False
@@ -704,8 +742,9 @@ class MessagingGateway:
         return str((self.config.setdefault("sessions", {}) or {}).get(route_key) or "")
 
     def bind_session(self, route_key: str, session_id: str) -> None:
-        self.config.setdefault("sessions", {})[route_key] = session_id
-        self.save()
+        config = {**self.config, "sessions": {**self.config.get("sessions", {}), route_key: session_id}}
+        self.save(config)
+        self.config = config
 
     async def start(self) -> None:
         self._accepting = True
@@ -794,6 +833,8 @@ class MessagingGateway:
 
     async def restart(self) -> None:
         await self.stop()
+        if self._load_failure is not None:
+            self.reload_config()
         await self.start()
 
     def public_state(self) -> dict:
@@ -864,6 +905,10 @@ class MessagingGateway:
                     "config": self.adapter_config(name)})
         return {
             "type": "messaging:gateway", "enabled": bool(self.config.get("enabled")),
+            "config_error": (
+                "Messaging settings are unreadable. Reload before saving."
+                if self._load_failure is not None else ""
+            ),
             "adapters": adapter_rows,
             "stats": dict(self._stats), "session_count": len(self.config.get("sessions") or {}),
             "plugin_errors": list(self.plugin_errors), "pairing": self.pairing_state(),

@@ -114,6 +114,8 @@ def execution_handle_envelope(
                 record.capabilities.get("backend_restart_survival")
             ),
         }
+        if record.initial_input:
+            metadata["initial_input"] = dict(record.initial_input)
         kind, identity = "terminal", record.terminal_id
     elif isinstance(record, ProcessRecord):
         metadata = {

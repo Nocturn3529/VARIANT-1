@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+import json
 from typing import TYPE_CHECKING
 import uuid
 
@@ -77,6 +78,75 @@ class WorkflowService:
                 )
         automation_runner.release_claim_tracking(claim_id)
 
+    async def _run_or_publish(self, execution, task, payload):
+        """Finish a job's pending publication without invoking its worker again."""
+        job = execution.job
+        progress = job.progress
+        if progress.get("automation_finished"):
+            return {"status": progress["automation_finished"]}
+        if progress.get("notification_started"):
+            raise UnknownJobEffect("The worker finished but notification delivery is uncertain.")
+
+        ports = self.host.automation_ports()
+        scope = f"automation-job:{job.job_id}"
+
+        async def publish(result):
+            if result.get("job_id") != job.job_id or result.get("automation_id") != job.owner_id:
+                raise UnknownJobEffect("The completion belongs to a different automation job.")
+            if execution.cancellation_requested():
+                raise asyncio.CancelledError
+            reply = result["reply"]
+            summary = reply or "Finished (no message)."
+            ports.history.add(job.owner_id, result["started_at"], result["finished_at"],
+                              "ok", summary, job_id=job.job_id)
+            await ports.emit("task:done", status="ok", text=summary[:300])
+            await ports.hub.broadcast({
+                "type": "automations:history", "items": ports.history.list(limit=100),
+                "count": ports.history.count(),
+            })
+            if reply:
+                # A lost acknowledgement must never cause a second delivery.
+                execution.progress({"notification_started": True})
+                await ports.notify_proactive(
+                    result["mood"], reply, source="automation",
+                    title=task.get("name", "automation"), meta={"automation_id": job.owner_id},
+                )
+            execution.progress({"automation_finished": result["status"]})
+
+        async def complete(result):
+            try:
+                artifact = self.host.require_runtime().session_artifacts.put_json(
+                    result, kind="automation_completion", scope=scope,
+                )
+                execution.progress({"automation_completion_ref": artifact.ref})
+            except Exception as exc:
+                raise UnknownJobEffect("Worker finished but its completion could not be saved.") from exc
+            await publish(result)
+
+        ref = progress.get("automation_completion_ref")
+        if ref:
+            store = self.host.require_runtime().session_artifacts
+            result = json.loads(store.read_bytes_scoped(ref, scope))
+            await publish(result)
+            return {"status": result["status"]}
+
+        if isinstance(ports, automation_runner.AutomationPorts):
+            if job.attempt > 1:
+                snapshots = ports.agent.snapshot_store
+                if snapshots is None:
+                    from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
+                    snapshots = SQLiteRunSnapshotStore()
+                head = await snapshots.load_head(scope)
+                if head and head.state.get("status") in {"completed", "ok"}:
+                    raise UnknownJobEffect(
+                        "Worker checkpoint is complete but its publication outcome is unknown."
+                    )
+            ports = replace(ports, complete_job=complete)
+        return await automation_runner.execute_automation(
+            ports, task, payload=payload, job_id=job.job_id,
+            cancellation_requested=execution.cancellation_requested,
+        )
+
     async def _automation_job(
         self, execution: JobExecutionContext,
     ) -> JobResult:
@@ -134,12 +204,8 @@ class WorkflowService:
                     )
                 # A queued pre-upgrade job can start safely and keep its own checkpoint on retry.
                 execution.progress({"checkpoint_scope": "job"})
-            raw_result = await automation_runner.execute_automation(
-                self.host.automation_ports(),
-                task,
-                payload=str(manifest.get("payload") or ""),
-                job_id=execution.job.job_id,
-                cancellation_requested=execution.cancellation_requested,
+            raw_result = await self._run_or_publish(
+                execution, task, str(manifest.get("payload") or ""),
             )
         result = dict(raw_result or {})
         status = str(result.get("status") or "").strip().lower()
@@ -159,6 +225,8 @@ class WorkflowService:
             raise UnknownJobEffect(detail)
         if status not in {"completed", "ok", "skipped"}:
             raise RuntimeError(detail)
+        if not execution.job.progress.get("automation_finished"):
+            execution.progress({"automation_finished": status})
         return JobResult(progress={
             "phase": "complete",
             "status": status,
@@ -184,11 +252,21 @@ class WorkflowService:
             "meta": dict(meta or {}),
         })
 
+    def manual_automation_job(self, automation_id: str, request_id: str):
+        """Look up an admitted manual run without re-submitting it."""
+        if not self._work or not automation_id or not request_id:
+            return None
+        return self._work.jobs.get_by_idempotency(
+            owner_kind="automation", owner_id=automation_id, kind=AUTOMATION_EXECUTION_JOB,
+            idempotency_key=f"automation:{automation_id}:manual:{request_id}",
+        )
+
     async def run_automation(
         self,
         task: dict,
         payload: str = "",
         trigger_source: str = "trigger",
+        *, request_id: str = "",
     ) -> str:
         if self._work is None:
             raise RuntimeError("automation execution requires Work Fabric")
@@ -202,11 +280,13 @@ class WorkflowService:
         ):
             automation_runner.release_claim_tracking(claim_id)
             return ""
-        request_key = claim_id or f"manual:{uuid.uuid4().hex}"
+        if request_id and (trigger_source != "manual" or claim_id):
+            raise ValueError("A request ID is valid only for a manual run.")
+        request_key = claim_id or f"manual:{request_id or uuid.uuid4().hex}"
         idempotency_key = f"automation:{automation_id}:{request_key}"
         live_task = self.host.automations.get(automation_id)
         accepted_cancellation_epoch = cancellation_epoch(live_task)
-        if claim_id:
+        if claim_id or request_id:
             existing = self._work.jobs.get_by_idempotency(
                 owner_kind="automation", owner_id=automation_id,
                 kind=AUTOMATION_EXECUTION_JOB, idempotency_key=idempotency_key,
@@ -222,6 +302,8 @@ class WorkflowService:
                     manifest.get(key) != value for key, value in expected.items()
                 ):
                     raise WorkConflict("automation occurrence identity conflict")
+                if request_id:
+                    return existing.job_id
                 if existing.terminal:
                     self._finalize_automation_claim(existing)
                 elif not self._work.started:

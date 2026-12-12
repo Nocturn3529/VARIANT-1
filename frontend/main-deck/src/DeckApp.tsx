@@ -7,13 +7,13 @@ import {ActionPalette} from "./ui/ActionPalette";
 import {openPalette} from "./state/paletteStore";
 import {Icon} from "./ui/Icon";
 import {Tip} from "./ui/Tip";
-import {openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
-import {lazy, Suspense, useEffect} from "react";
+import {closeUpdatesModal, openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
+import {lazy, useEffect} from "react";
 import {cancelChatTurn, notifyChat, shallowChatSelection, useChatSelection} from "./chatStore";
 import {LazySurface} from "./ui/LazySurface";
 import {focusMainComposer} from "./ui/SurfaceDocument";
 import {Overlay, OverlayHeader} from "./ui/Overlay";
-import {closeSettings, collapseHistory, isPrimaryView, navigateTo, revealHistory, useAppState} from "./state/appStore";
+import {closeSettings, collapseHistory, desktopSettingsCategory, isPrimaryView, navigateTo, revealHistory, selectSettingsCategory, useAppState} from "./state/appStore";
 import type {RuntimeApi} from "./types";
 import {ToastHost} from "./ui/ToastHost";
 import {requestNewSession} from "./state/sessionStore";
@@ -94,7 +94,7 @@ function WorkbenchTitlebarTools() {
       <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
     </Tip>
     <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
-      <button type="button" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/></button>
+      <button type="button" className="titlebar-search" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/><kbd aria-hidden="true">{macKeyboard() ? "⌘ K" : "Ctrl K"}</kbd></button>
     </Tip>
   </div>;
 }
@@ -130,7 +130,11 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     if (detachedChatId()) return;
     if (new URLSearchParams(window.location.search).get("view") === "updates") openUpdatesModal();
     return api?.onNavigate?.(view => {
-      if (view === "updates") openUpdatesModal();
+      const category = desktopSettingsCategory(view);
+      if (category) {
+        selectSettingsCategory(category);
+        navigateTo("settings");
+      } else if (view === "updates") openUpdatesModal();
       else if (isPrimaryView(view)) navigateTo(view);
     });
   }, [api]);
@@ -164,7 +168,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
   }, [app.view, chat.turnActive, nativeWindows]);
 
   const settingsOpen = app.view === "settings";
-  const settings = settingsOpen && <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>;
+  const settings = settingsOpen && <LazySurface label="Settings" onDismiss={closeSettings} fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></LazySurface>;
   const nativeControls = api?.nativeWindowControls || undefined;
   if(detachedChatId())return <div className="app-shell chat-shell chat-active compact-chat">
     {!isDockedChat() ? <header className="titlebar" data-native-controls={nativeControls}><div className="titlebar__drag"><span className="titlebar__name">{chat.title || "Chat"}</span></div><WindowControls api={api}/></header>:null}
@@ -179,7 +183,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     <UtilitySurface kind="overview" api={api}/>
     <UtilitySurface kind="automations" api={api}/>
     {settings}
-    {updatesModalOpen ? <Suspense fallback={null}><UpdatesOverlay/></Suspense> : null}
+    {updatesModalOpen ? <LazySurface label="Updates" onDismiss={closeUpdatesModal} fallback={null}><UpdatesOverlay/></LazySurface> : null}
     <ActionPalette/>
     <ToastHost/><StartupCover/>
   </div>;

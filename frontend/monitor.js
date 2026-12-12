@@ -299,14 +299,43 @@
     }
   });
 
-  btnClear?.addEventListener('click', async () => {
-    try {
-      const next = api.clearLogs ? await api.clearLogs() : [];
-      replaceAll(next);
-      flashStatus('Cleared');
-    } catch (_) {
-      flashStatus('Clear failed');
+  let sequence = 0;
+  let pending = [];
+  function receiveLine(line, id) {
+    if (pending) {
+      pending.push({line, id});
+      if (pending.length > MAX_LINES) pending.shift();
+      return;
     }
+    if (Number.isSafeInteger(id)) {
+      if (id <= sequence) return;
+      sequence = id;
+    }
+    appendLine(line);
+  }
+
+  async function loadSnapshot(clear) {
+    if (btnClear) btnClear.disabled = true;
+    try {
+      const snapshot = await (clear ? api.clearLogs() : api.getLogHistory?.());
+      sequence = snapshot?.sequence ?? sequence;
+      replaceAll(snapshot?.lines ?? snapshot);
+      if (clear) flashStatus('Cleared');
+    } catch (_) {
+      if (clear) flashStatus('Clear failed');
+      else showEmpty(true);
+    } finally {
+      const buffered = pending;
+      pending = null;
+      for (const {line, id} of buffered) receiveLine(line, id);
+      if (btnClear) btnClear.disabled = false;
+    }
+  }
+
+  btnClear?.addEventListener('click', () => {
+    if (pending) return;
+    pending = [];
+    loadSnapshot(true);
   });
 
   btnFolder?.addEventListener('click', async () => {
@@ -315,17 +344,7 @@
     } catch (_) {  }
   });
 
-  async function bootstrap() {
-    try {
-      const history = api.getLogHistory ? await api.getLogHistory() : [];
-      replaceAll(history);
-    } catch (_) {
-      showEmpty(true);
-    }
-    if (api.onLogLine) {
-      api.onLogLine((line) => appendLine(line));
-    }
-  }
-
-  bootstrap();
+  // Subscribe first. A snapshot includes every line up to and including its sequence.
+  api.onLogLine?.(receiveLine);
+  loadSnapshot(false);
 })();

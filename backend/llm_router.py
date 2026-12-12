@@ -160,6 +160,8 @@ class LLMRouter:
                       ttft_ms=None, prefill_tps=None, generation_tps=None):
         provider = self._kn(provider or self.cloud_provider or "unknown")
         pricing = (self.cfg.get("cloud", {}) or {}).get("pricing", {})
+        if manifest_ref and hasattr(self, "_manifest_bus"):
+            raw_usage = self._manifest_bus.cumulative_usage(manifest_ref, raw_usage)
         event = self._cloud_usage.record(
             provider, model, prompt_tokens, completion_tokens, total_tokens,
             raw_usage=raw_usage, custom_pricing=pricing,
@@ -488,7 +490,8 @@ class LLMRouter:
             charge.settle()
 
     def _patch_model_request_manifest_partial_usage(self, manifest_ref, raw_usage):
-        normalized = normalize_manifest_usage('openrouter', raw_usage=raw_usage)
+        cumulative = self._manifest_bus.cumulative_usage(manifest_ref, raw_usage)
+        normalized = normalize_manifest_usage("", raw_usage=cumulative)
         for field in ('input_tokens', 'output_tokens', 'total_tokens', 'prompt_token_volume', 'uncached_input_tokens', 'token_volume'):
             basis = {'prompt_token_volume': 'input_tokens', 'uncached_input_tokens': 'input_tokens', 'token_volume': 'total_tokens'}.get(field, field)
             if basis not in normalized['reported_fields']:
@@ -658,8 +661,12 @@ class LLMRouter:
 
         return projection_budget_tokens(self, route or self.bound_model_route())
 
-    def save_config(self, *, strict: bool = False) -> bool:
-        return _cfg_save_config(self.config_path, self.cfg, strict=strict, baseline=self._config_baseline)
+    def save_config(self, *, strict: bool = False, staged: dict | None = None,
+                    explicit: dict | None = None) -> bool:
+        return _cfg_save_config(
+            self.config_path, self.cfg if staged is None else staged,
+            strict=strict, baseline=self._config_baseline, explicit=explicit,
+        )
 
     @property
     def inference_runtime_id(self) -> str:
@@ -686,6 +693,23 @@ class LLMRouter:
         self.engine = engine
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(self.cfg)
         self.save_config()
+
+    def commit_default_model_route(self, mode: str, *, provider: str = "", model: str = "") -> None:
+        """Publish a validated new-chat selection only after one durable write."""
+        with self.credential_pools.staged_configuration() as staged:
+            if not _cfg_apply_mode(staged.cfg, mode):
+                raise ValueError("Invalid model mode")
+            explicit = {"mode": mode}
+            cloud = staged.cfg.setdefault("cloud", {})
+            if provider:
+                selected = {"provider": provider}
+                if model:
+                    selected[f"{provider}_model"] = model
+                cloud.update(selected)
+                explicit["cloud"] = selected
+            if not self.save_config(strict=True, staged=staged.cfg, explicit=explicit):
+                raise RuntimeError("The default model was not saved.")
+        self.mode = mode
 
     def set_mode(self, mode: str):
         if not _cfg_apply_mode(self.cfg, mode):
@@ -947,6 +971,16 @@ class LLMRouter:
                 "message": str(exc)[:500],
             }
 
+    @contextmanager
+    def _custom_endpoint_update(self):
+        with self.credential_pools.staged_configuration() as staged:
+            registry = self.provider_registry.copy()
+            yield staged, registry
+            if not self.save_config(strict=True, staged=staged.cfg):
+                raise RuntimeError("Custom endpoint settings could not be saved.")
+            self.provider_registry = registry
+            self.mode = staged.cfg.get("mode", self.mode)
+
     def save_custom_endpoint(self, value: dict) -> dict:
         from model_providers.custom_endpoints import (
             endpoint_records,
@@ -978,30 +1012,29 @@ class LLMRouter:
                 raise ValueError("custom endpoint limit reached")
             next_rows.append(row)
 
-        cloud = self.cfg.setdefault("cloud", {})
-        cloud["custom_endpoints"] = next_rows
-        cloud[f"{row['id']}_model"] = row["model"]
-        context_windows = cloud.setdefault("context_windows", {})
-        for key in tuple(context_windows):
-            if key.startswith(f"{row['id']}/"):
-                context_windows.pop(key, None)
-        if row["context_length"]:
-            context_windows[f"{row['id']}/{row['model']}"] = row["context_length"]
-        self.provider_registry.register(
-            profile_for_endpoint(row),
-            origin={"kind": "custom_endpoint", "name": row["name"]},
-        )
-        if raw.get("make_default") is True:
-            cloud["provider"] = row["id"]
-            _cfg_apply_mode(self.cfg, "cloud")
-            self.mode = "cloud"
-        key = str(raw.get("api_key") or "").strip()
-        if key:
-            self.credential_pools.replace(
-                row["id"], key,
-                label=str(raw.get("credential_label") or "Endpoint key"),
+        with self._custom_endpoint_update() as (staged, registry):
+            cloud = staged.cfg.setdefault("cloud", {})
+            cloud["custom_endpoints"] = next_rows
+            cloud[f"{row['id']}_model"] = row["model"]
+            context_windows = cloud.setdefault("context_windows", {})
+            for key in tuple(context_windows):
+                if key.startswith(f"{row['id']}/"):
+                    context_windows.pop(key, None)
+            if row["context_length"]:
+                context_windows[f"{row['id']}/{row['model']}"] = row["context_length"]
+            registry.register(
+                profile_for_endpoint(row),
+                origin={"kind": "custom_endpoint", "name": row["name"]},
             )
-        self.save_config(strict=True)
+            if raw.get("make_default") is True:
+                cloud["provider"] = row["id"]
+                _cfg_apply_mode(staged.cfg, "cloud")
+            key = str(raw.get("api_key") or "").strip()
+            if key:
+                staged.replace(
+                    row["id"], key,
+                    label=str(raw.get("credential_label") or "Endpoint key"),
+                )
         return next(
             item for item in self.list_custom_endpoints()
             if item["id"] == row["id"]
@@ -1016,12 +1049,11 @@ class LLMRouter:
         )
         if row is None:
             raise ValueError("unknown custom endpoint")
-        cloud = self.cfg.setdefault("cloud", {})
-        cloud["provider"] = endpoint_id
-        cloud[f"{endpoint_id}_model"] = row["model"]
-        _cfg_apply_mode(self.cfg, "cloud")
-        self.mode = "cloud"
-        self.save_config(strict=True)
+        with self._custom_endpoint_update() as (staged, _registry):
+            cloud = staged.cfg.setdefault("cloud", {})
+            cloud["provider"] = endpoint_id
+            cloud[f"{endpoint_id}_model"] = row["model"]
+            _cfg_apply_mode(staged.cfg, "cloud")
         return {**row, "is_current": True}
 
     def remove_custom_endpoint(self, endpoint_id: str) -> bool:
@@ -1032,31 +1064,30 @@ class LLMRouter:
         kept = [row for row in rows if row["id"] != endpoint_id]
         if len(kept) == len(rows):
             return False
-        cloud = self.cfg.setdefault("cloud", {})
-        cloud["custom_endpoints"] = kept
-        cloud.pop(f"{endpoint_id}_model", None)
-        for key in tuple((cloud.get("context_windows") or {})):
-            if str(key).startswith(f"{endpoint_id}/"):
-                cloud["context_windows"].pop(key, None)
-        for section in (
-            "credential_pools", "pool_strategies", "pool_cursors",
-            "provider_options", "keys",
-        ):
-            block = cloud.get(section)
-            if isinstance(block, dict):
-                block.pop(endpoint_id, None)
-        fallbacks = cloud.get("fallback_chain")
-        if isinstance(fallbacks, list):
-            cloud["fallback_chain"] = [
-                item for item in fallbacks if self._kn(item) != endpoint_id
-            ]
-        if self.mode == "cloud" and self.cloud_provider == endpoint_id:
-            cloud["provider"] = "anthropic"
-            _cfg_apply_mode(self.cfg, "local")
-            self.mode = "local"
-        self.provider_registry.unregister(endpoint_id)
-        self.credential_pools.clear_runtime_status(endpoint_id)
-        self.save_config(strict=True)
+        with self._custom_endpoint_update() as (staged, registry):
+            cloud = staged.cfg.setdefault("cloud", {})
+            cloud["custom_endpoints"] = kept
+            cloud.pop(f"{endpoint_id}_model", None)
+            for key in tuple((cloud.get("context_windows") or {})):
+                if str(key).startswith(f"{endpoint_id}/"):
+                    cloud["context_windows"].pop(key, None)
+            for section in (
+                "credential_pools", "credential_revisions", "pool_strategies", "pool_cursors",
+                "provider_options", "keys",
+            ):
+                block = cloud.get(section)
+                if isinstance(block, dict):
+                    block.pop(endpoint_id, None)
+            fallbacks = cloud.get("fallback_chain")
+            if isinstance(fallbacks, list):
+                cloud["fallback_chain"] = [
+                    item for item in fallbacks if self._kn(item) != endpoint_id
+                ]
+            if self._kn(cloud.get("provider")) == endpoint_id:
+                cloud["provider"] = "anthropic"
+                _cfg_apply_mode(staged.cfg, "local")
+            registry.unregister(endpoint_id)
+            staged.clear_runtime_status(endpoint_id)
         return True
 
     def list_cloud_credentials(self, provider: str) -> list[dict]:
