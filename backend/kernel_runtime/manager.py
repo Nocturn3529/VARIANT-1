@@ -17,6 +17,8 @@ from typing import Any, Callable
 
 from capability_broker import CapabilityRef
 from core_invariants import canonical_digest
+from project_context import current_project_context
+from run_context import current_run_context
 from session_catalog.profiles import is_action_surface
 from work_fabric.scope import coerce_work_scope
 
@@ -29,6 +31,8 @@ from .contracts import (
     KernelExecutionResult,
     KernelLimits,
     KernelUnavailable,
+    explicit_workspace_requested,
+    workspace_binding_notice,
 )
 from .continuity import KernelContinuityCoordinator
 from .lease import KernelLease, _restrict_path, _safe_chat_dir
@@ -1455,6 +1459,15 @@ class KernelRuntimeManager:
         live = bool(lease is not None and not lease._closed and lease.process is not None and lease.process.poll() is None)
         state = (f'Live CPython generation {lease.generation}; state {lease.state}.' if live
                  else 'No live CPython worker is currently retained; inspect runtime state before claiming continuity.')
+        binding_note = ""
+        context = current_run_context()
+        if (
+            live and lease.state in {"ready", "busy"} and context is not None
+            and (context.metadata.get("chat_id") or context.work_scope.chat_id) == chat_id
+            and not explicit_workspace_requested(context.work_scope)
+        ):
+            requested_project = current_project_context(self.app_root)
+            binding_note = workspace_binding_notice(lease.workspace_root, requested_project.cwd)
         names = []
         requested = list(dict.fromkeys(
             token for token in re.findall(r'\w+', str(current_user_text)) if token.isidentifier()
@@ -1493,6 +1506,7 @@ class KernelRuntimeManager:
             )
         return ('[Host kernel continuation]\n'+state+
                 f' Last recorded cell: {latest.execution_id}, generation {latest.kernel_generation}, status {latest.status}.\n'+
+                (binding_note + "\n" if binding_note else "") +
                 outcome_context+
                 ('Recorded namespace names after the last cell (bounded, values omitted): '+', '.join(names)+'.\n' if names else '')+
                 'Existing state may belong to earlier tasks; use it only when relevant to this request. '

@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import tools
+from project_context import ProjectBindingError, current_project_context
 from run_context import current_run_context
 
 
@@ -123,14 +124,6 @@ DEFAULT_TIMEOUT_S = 120
 MAX_TIMEOUT_S = 600
 
 
-def _project_cwd() -> str:
-    try:
-        from project_context import current_project_context
-        return current_project_context().cwd
-    except Exception:
-        return ""
-
-
 def shell_cwd_candidates() -> list[str]:
     """Return preferred cwd candidates, current project first.
 
@@ -138,18 +131,14 @@ def shell_cwd_candidates() -> list[str]:
     boundary. ``run_command`` executes with the same filesystem authority as the
     VARIANT-1 backend process.
     """
+    project = current_project_context()
+    try:
+        active = project.relative_base()
+    except ProjectBindingError as exc:
+        raise tools.ToolError(str(exc), code=exc.code) from exc
+    if project.bound:
+        return [active]
     roots: list[str] = []
-
-    deps = _bound_deps()
-    active = _project_cwd()
-    if not active:
-        try:
-            ctx = current_run_context()
-            active = str(
-                ((ctx.metadata if ctx else {}) or {}).get("working_directory") or ""
-            ).strip()
-        except Exception:
-            active = ""
     if active:
         roots.append(active)
 
@@ -184,7 +173,7 @@ def _strip_redundant_root_name(rel: str, roots: list[str]) -> str:
     naive join becomes ``…\\SCRATCH\\SCRATCH\\out``. Strip one matching
     leading segment so relative paths stay under the selected directory.
     """
-    cleaned = str(rel or "").strip().replace("/", os.sep)
+    cleaned = str(rel or "").replace("/", os.sep)
     while cleaned.startswith("." + os.sep):
         cleaned = cleaned[2:]
     cleaned = cleaned.lstrip("\\/") if os.name == "nt" else cleaned.lstrip("/")
@@ -205,18 +194,25 @@ def _strip_redundant_root_name(rel: str, roots: list[str]) -> str:
 
 def resolve_cwd(cwd: str | None) -> str:
     """Resolve command cwd from the current project context."""
+    candidate = str(cwd or "")
+    if not os.path.isabs(candidate):
+        candidate = os.path.expandvars(os.path.expanduser(candidate))
+    if os.path.isabs(candidate):
+        resolved = os.path.realpath(os.path.abspath(candidate))
+        if not os.path.isdir(resolved):
+            raise tools.ToolError(f"cwd is not a directory: {resolved}")
+        return resolved
+
     roots = shell_cwd_candidates()
     if not roots:
         raise tools.ToolError("run_command could not find an existing working directory")
 
-    if cwd and str(cwd).strip():
-        candidate = os.path.expandvars(os.path.expanduser(str(cwd).strip()))
-        if not os.path.isabs(candidate):
-            relative = candidate.lstrip("\\/") if os.name == "nt" else candidate
-            literal = os.path.join(roots[0], relative)
-            candidate = literal if os.path.lexists(literal) else os.path.join(
-                roots[0], _strip_redundant_root_name(candidate, roots),
-            )
+    if candidate:
+        relative = candidate.lstrip("\\/") if os.name == "nt" else candidate
+        literal = os.path.join(roots[0], relative)
+        candidate = literal if os.path.lexists(literal) else os.path.join(
+            roots[0], _strip_redundant_root_name(candidate, roots),
+        )
         candidate = os.path.realpath(os.path.abspath(candidate))
     else:
         candidate = roots[0]
@@ -291,7 +287,6 @@ def _project_environment(args: dict, *, noninteractive: bool = False) -> tuple[d
     profile_id = ""
     terminal_profile = ""
     try:
-        from project_context import current_project_context
         profile = dict(current_project_context().environment)
         variables.update({
             str(key): str(value)
@@ -412,6 +407,7 @@ async def _run_execution_mode(mode: str, args: dict):
         argv = _exact_argv(args, command_required=False)
         command = str(args.get("command") or "").strip()
         launch_argv = argv if args.get("argv") else None
+        initial_input = command + os.linesep if command and launch_argv is None else ""
         record = await runtime.open_terminal(
             owner=owner,
             cwd=resolve_cwd(args.get("cwd")),
@@ -420,17 +416,12 @@ async def _run_execution_mode(mode: str, args: dict):
             rows=int(args.get("rows") or 30),
             environment=environment,
             argv=launch_argv,
+            initial_input=initial_input,
             terminal_id=_execution_process_id(
                 "terminal", args, invocation, owner,
             ),
             force_pipe_fallback=bool(args.get("force_pipe_fallback")),
         )
-        if command and launch_argv is None:
-            runtime.terminals.write(
-                record.terminal_id,
-                command + ("\r\n" if os.name == "nt" else "\n"),
-            )
-            record = runtime.terminals.get(record.terminal_id, scope=scope)
         return _execution_seed_result(
             _execution_handle(record, invocation), invocation,
         )
@@ -478,8 +469,7 @@ async def _run_once(args: dict):
         command = str(args.get("command") or "").strip()
         argv, shell_name = _shell_argv(command)
     workdir = resolve_cwd(args.get("cwd"))
-    project_cwd = _project_cwd()
-    cwd_within_project = Path(workdir).is_relative_to(project_cwd) if project_cwd else None
+    project_cwd = current_project_context().cwd
     timeout_s = _timeout_s(args.get("timeout"))
     environment, environment_profile_id, _terminal_profile = (
         _project_environment(args, noninteractive=True)
@@ -497,6 +487,8 @@ async def _run_once(args: dict):
         ),
     )
     record = result.process
+    workdir = record.recipe.cwd
+    cwd_within_project = Path(workdir).is_relative_to(project_cwd) if project_cwd else None
     stdout = result.stdout.decode("utf-8", errors="replace")
     stderr = result.stderr.decode("utf-8", errors="replace")
     artifact_refs = list(result.artifact_refs)

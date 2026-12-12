@@ -1556,15 +1556,26 @@ class KernelLease:
                 ),
             )
             live_context = current_run_context()
+            # The subprocess keeps its launch cwd for its entire generation.
+            # Bind host calls from this cell to the same roots, leaving the
+            # caller's (possibly newly selected) project metadata untouched.
+            cell_metadata = {
+                **(live_context.metadata if live_context is not None else {}),
+                "chat_id": admission.chat_id,
+                "working_directory": self.workspace_root,
+                "project_root": self.workspace_root,
+                "project_roots": list(self.workspace_roots),
+            }
             live_context = (
                 replace(live_context, run_id=admission.run_id,
                         work_scope=admission.work_scope,
-                        metadata={**live_context.metadata, "chat_id": admission.chat_id},
+                        metadata=cell_metadata,
                         cancellation=admission.cancellation)
                 if live_context is not None else
                 Variant1RunContext.create(
                     source="kernel", run_id=admission.run_id,
                     work_scope=admission.work_scope,
+                    metadata=cell_metadata,
                     cancellation=admission.cancellation,
                 )
             )

@@ -22,7 +22,12 @@ from session_catalog.profiles import (
 )
 from session_catalog.service import DIRECT_MUTATION_GUIDANCE, IPYTHON_PROVIDER_SPEC
 
-from .contracts import KernelAutoRestoreError, KernelExecutionError
+from .contracts import (
+    KernelAutoRestoreError,
+    KernelExecutionError,
+    explicit_workspace_requested,
+    workspace_binding_notice,
+)
 
 
 IPYTHON_TOOL_NAME = "ipython"
@@ -46,12 +51,7 @@ def preserve_persistent_kernel_workspace(
 
     roots = tuple(str(root) for root in requested_roots if str(root or "").strip())
     scope = dict(work_scope or {})
-    explicit_workspace = bool(
-        str(scope.get("workspace_id") or "").strip()
-        or str(scope.get("worktree_id") or "").strip()
-        or int(scope.get("workspace_revision") or 0) > 0
-    )
-    if explicit_workspace:
+    if explicit_workspace_requested(scope):
         return roots, scope
     status = kernel.status(str(chat_id or ""))
     if str(status.get("state") or "") not in {"ready", "busy"}:
@@ -301,12 +301,16 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
                 )
         from project_context import current_project_context
 
-        roots = current_project_context(runtime.kernel.app_root).roots
+        requested_roots = current_project_context(runtime.kernel.app_root).roots
         from chat_goals.binding import attributed_scope
         work_scope = attributed_scope(ctx, getattr(ctx, "work_scope", None)).to_dict()
         roots, work_scope = preserve_persistent_kernel_workspace(
-            runtime.kernel, chat_id, roots, work_scope,
+            runtime.kernel, chat_id, requested_roots, work_scope,
         )
+        binding_note = workspace_binding_notice(
+            roots[0] if roots else "", requested_roots[0] if requested_roots else "",
+        )
+
         def on_chunk(chunk: dict[str, Any]) -> None:
             sink = getattr(ctx, "activity_sink", None)
             if callable(sink):
@@ -334,17 +338,22 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
             )
         except KernelAutoRestoreError as exc:
             raise auto_restore_error(exc) from exc
+        context_note = "\n\n".join(part for part in (binding_note, mount_observation) if part)
         if not result.ok:
-            raise KernelExecutionError(result, context=mount_observation)
+            raise KernelExecutionError(result, context=context_note)
         model_observation = result.model_observation()
-        if mount_observation and not bool(result.terminate):
-            model_observation = mount_observation + "\n\n" + model_observation
+        if context_note and not bool(result.terminate):
+            model_observation = context_note + "\n\n" + model_observation
         receipt_metadata = {
             "projection": "kernel-execution-v2",
             "execution_id": result.execution_id,
             "kernel_generation": int(result.generation),
             "ledger_sequence": int(result.ledger_sequence),
         }
+        if binding_note:
+            receipt_metadata["workspace_binding"] = {
+                "pinned": roots[0], "requested": requested_roots[0],
+            }
         if result.cell_action:
             receipt_metadata["cell_action"] = result.cell_action
         if selection is not None:
