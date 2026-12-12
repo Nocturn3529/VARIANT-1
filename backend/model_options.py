@@ -328,6 +328,18 @@ async def model_options(
     ))
     local = _local_provider(host, current)
     if local:
+        matrix = getattr(host.router, "_support_matrix", None)
+        if matrix is not None:
+            from model_runtime.context import model_route_support_coordinates, session_support_profile
+            from session_catalog.support import UnsupportedModelRoute
+
+            profile = session_support_profile(host.require_runtime(), sid)
+            for row in local["models"]:
+                route = {"mode": "local", "model": row["id"]}
+                try:
+                    matrix.validate(profile=profile, **model_route_support_coordinates(host.router, route))
+                except UnsupportedModelRoute as exc:
+                    row.update(selectable=False, disabled_reason=str(exc))
         providers.insert(0, local)
     return {
         "type": "model:options",

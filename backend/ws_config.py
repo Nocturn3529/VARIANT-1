@@ -419,21 +419,11 @@ def register(on):
                     await websocket.send_json({"type": "error", "code": "unsupported_reasoning_toggle",
                         "error": "This model does not offer that reasoning switch."})
                     return
-            runtimes = srv.require_runtime().session_runtimes
             try:
-                from agent_engine.session_capabilities import (
-                    effective_action_surface,
-                )
                 from session_catalog.support import UnsupportedModelRoute
-                from model_runtime.context import (
-                    model_route_support_coordinates,
-                )
+                from model_runtime.context import model_route_support_coordinates, session_support_profile
 
-                record = runtimes.ensure_runtime(sid)
-                support_profile = effective_action_surface(
-                    record.identity.action_surface,
-                    record,
-                )
+                support_profile = session_support_profile(srv.require_runtime(), sid)
                 coordinates = model_route_support_coordinates(
                     srv.router, target
                 )

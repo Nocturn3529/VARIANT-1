@@ -305,6 +305,14 @@ def validate_local_model_route(router: Any, route: dict) -> None:
 # Kept for existing automation and child-worker callers.
 validate_worker_model_route = validate_local_model_route
 
+def session_support_profile(runtime: Any, session_id: str) -> str:
+    """Use the same effective surface for picker availability and route changes."""
+    from agent_engine.session_capabilities import effective_action_surface
+
+    record = runtime.session_runtimes.ensure_runtime(session_id)
+    return effective_action_surface(record.identity.action_surface, record)
+
+
 def model_route_support_coordinates(router: Any, route: dict | None = None) -> dict:
     """Translate a selected route into support-matrix coordinates."""
 

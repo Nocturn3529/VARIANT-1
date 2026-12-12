@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .model_download import model_source, remove_download, verify_withdrawal
+
 
 _ENGINE_LOCK = asyncio.Lock()
 _LOCAL_LIFECYCLE_OWNER: ContextVar[tuple[int, asyncio.Task] | None] = ContextVar(
@@ -239,6 +241,7 @@ def scan_models(data_dir: str):
     if not os.path.isdir(d):
         return out
     resolved_root = os.path.realpath(d)
+    library = Path(d).absolute() / 'huggingface'
     for folder, dirs, files in os.walk(d, followlinks=False):
         dirs[:] = sorted(
             name for name in dirs
@@ -269,10 +272,18 @@ def scan_models(data_dir: str):
             if identity in seen:
                 continue
             seen.add(identity)
-            mmproj = find_mmproj(folder, filename)
-            mmproj_path = os.path.join(folder, mmproj) if mmproj else ""
-            if mmproj_path and os.path.islink(mmproj_path):
-                mmproj_path = ""
+            source = model_source(Path(path), library)
+            if source:
+                root = library / Path(path).relative_to(library).parts[0]
+                projector = root / source.get("projector", "")
+                mmproj_path = str(projector) if (
+                    projector.is_file() and projector.resolve() == root.resolve() / source["projector"]
+                ) else ""
+            else:
+                mmproj = find_mmproj(folder, filename)
+                mmproj_path = os.path.join(folder, mmproj) if mmproj else ""
+                if mmproj_path and os.path.islink(mmproj_path):
+                    mmproj_path = ""
             try:
                 size_bytes = os.path.getsize(path)
             except OSError:
@@ -283,6 +294,7 @@ def scan_models(data_dir: str):
                 "mmproj": mmproj_path,
                 "vision": bool(mmproj_path),
                 "size_bytes": size_bytes,
+                **({"source": source} if source else {}),
             })
     return out
 
@@ -321,15 +333,15 @@ def _selection_in_directory(value, directory):
                for parent in (*path.parents, *path.resolve().parents))
 
 
-async def remove_local_model_directory(router, directory: str, *, library_root: str, staging_root: str) -> None:
+async def remove_local_model_directory(router, directory: str, *, library_root: str, staging_root: str, source: dict) -> None:
     """Withdraw an idle owned download atomically before clearing its selection."""
-    import shutil
     import uuid
     target, root = Path(directory).resolve(), Path(library_root).resolve()
     staging = Path(staging_root).resolve()
-    if target == root or not target.is_relative_to(root):
+    if target.parent != root or Path(directory).is_symlink():
         raise ValueError('Model deletion path changed.')
     async with local_model_files_slot(router):
+        verify_withdrawal(target, target.name, source)
         engine = router.engine
         old_model, old_projector = str(getattr(engine, 'model', '') or ''), str(getattr(engine, 'mmproj', '') or '')
         selected = any(_selection_in_directory(value, target) for value in (old_model, old_projector))
@@ -340,6 +352,7 @@ async def remove_local_model_directory(router, directory: str, *, library_root: 
         withdrawn = staging / ('delete_' + uuid.uuid4().hex)
         target.rename(withdrawn)
         try:
+            verify_withdrawal(withdrawn, target.name, source)
             if selected:
                 router.set_local_model('', '', strict=True)
                 engine.model, engine.mmproj = '', ''
@@ -350,7 +363,7 @@ async def remove_local_model_directory(router, directory: str, *, library_root: 
             raise
         if not withdrawn.resolve().is_relative_to(staging):
             raise ValueError('Model cleanup path changed.')
-        shutil.rmtree(withdrawn)
+        remove_download(withdrawn, source)
 
 
 async def restart_engine(
