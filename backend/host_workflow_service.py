@@ -184,11 +184,21 @@ class WorkflowService:
             "meta": dict(meta or {}),
         })
 
+    def manual_automation_job(self, automation_id: str, request_id: str):
+        """Look up an admitted manual run without re-submitting it."""
+        if not self._work or not automation_id or not request_id:
+            return None
+        return self._work.jobs.get_by_idempotency(
+            owner_kind="automation", owner_id=automation_id, kind=AUTOMATION_EXECUTION_JOB,
+            idempotency_key=f"automation:{automation_id}:manual:{request_id}",
+        )
+
     async def run_automation(
         self,
         task: dict,
         payload: str = "",
         trigger_source: str = "trigger",
+        *, request_id: str = "",
     ) -> str:
         if self._work is None:
             raise RuntimeError("automation execution requires Work Fabric")
@@ -202,11 +212,13 @@ class WorkflowService:
         ):
             automation_runner.release_claim_tracking(claim_id)
             return ""
-        request_key = claim_id or f"manual:{uuid.uuid4().hex}"
+        if request_id and (trigger_source != "manual" or claim_id):
+            raise ValueError("A request ID is valid only for a manual run.")
+        request_key = claim_id or f"manual:{request_id or uuid.uuid4().hex}"
         idempotency_key = f"automation:{automation_id}:{request_key}"
         live_task = self.host.automations.get(automation_id)
         accepted_cancellation_epoch = cancellation_epoch(live_task)
-        if claim_id:
+        if claim_id or request_id:
             existing = self._work.jobs.get_by_idempotency(
                 owner_kind="automation", owner_id=automation_id,
                 kind=AUTOMATION_EXECUTION_JOB, idempotency_key=idempotency_key,
@@ -222,6 +234,8 @@ class WorkflowService:
                     manifest.get(key) != value for key, value in expected.items()
                 ):
                     raise WorkConflict("automation occurrence identity conflict")
+                if request_id:
+                    return existing.job_id
                 if existing.terminal:
                     self._finalize_automation_claim(existing)
                 elif not self._work.started:

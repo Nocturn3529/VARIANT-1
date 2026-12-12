@@ -563,3 +563,38 @@ async def test_discord_resume_cursor_waits_for_durable_admission(tmp_path, monke
         poll.cancel()
         await asyncio.gather(poll, return_exceptions=True)
         await discord.client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_manual_ws_admission_is_correlated_and_lookup_never_launches(tmp_path):
+    import ws_automations
+
+    handlers = {}
+    def on(*names):
+        def bind(handler):
+            handlers.update(dict.fromkeys(names, handler))
+            return handler
+        return bind
+
+    ws_automations.register(on)
+    store, work, workflow, host = _workflow(tmp_path)
+    task = store.add("Manual", "Run", {"type": "webhook"})
+    socket = SimpleNamespace(send_json=AsyncMock())
+
+    async def send(kind, key="attempt-1", task_id=task["id"]):
+        await handlers[kind](host, socket, None, {"type": kind, "id": task_id, "request_id": key})
+        return socket.send_json.await_args.args[0]
+
+    assert (await send("automation:run:get"))["error"] == "automation_run_unknown"
+    assert (await send("automation:run", task_id="missing"))["error"] == "automation_not_found"
+    assert (await send("automation:remove", task_id="missing"))["error"] == "automation_not_found"
+    ack = await send("automation:run")
+    assert ack["type"] == "automation:accepted" and ack["status"] == "queued"
+    assert ack["action"] == "run" and ack["request_id"] == "attempt-1"
+    assert work.jobs.get(ack["job_id"]).owner_id == task["id"]
+    assert await send("automation:run") == ack
+    assert await send("automation:run:get") == ack
+    work.scheduler.run_once.assert_awaited_once()
+    _, _, _, host = _workflow(tmp_path)
+    assert await send("automation:run:get") == ack
+    assert (await send("automation:run", "attempt-2"))["job_id"] != ack["job_id"]

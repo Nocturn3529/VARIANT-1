@@ -1371,3 +1371,25 @@ async def test_real_cpython_broker_front_door_sends_replies_waits_and_breaks_mut
         await service.shutdown()
         await kernel.shutdown()
         await runtimes.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_discovery_search_precedes_limit_and_newest_inbox_pages(tmp_path):
+    service, runtimes, sessions, _chat, first, second = _stack(tmp_path)
+    try:
+        wanted = sessions.create_session("Zebra", make_active=False)
+        assert service.list_peers(query="ZeBr", limit=1)[0]["peer_id"] == f"chat:{wanted}"
+        assert service.list_peers(offset=1, limit=1) == service.list_peers()[1:2]
+        source, peer = f"chat:{first}", f"chat:{second}"
+        for i in range(4):
+            await service.send(source, peer, str(i), request_id=f"msg{i}", message_kind="notice")
+        page = service.inbox(peer, newest=True, limit=2)
+        assert [row["content"] for row in page["messages"]] == ["3", "2"]
+        assert page["has_more"] and page["peer_id"] == peer
+        await service.send(source, peer, "4", request_id="msg4", message_kind="notice")
+        older = service.inbox(peer, newest=True, before=page["next_before"], limit=2)
+        assert [row["content"] for row in older["messages"]] == ["1", "0"]
+        assert not older["has_more"] and older["next_before"] is None
+        assert service.inbox(peer, after=page["cursor"])["messages"][0]["content"] == "4"
+    finally:
+        await _settle_service(service, runtimes)

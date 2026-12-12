@@ -178,13 +178,15 @@ def register(on):
         except AutomationPersistenceError:
             await persistence_error(websocket, msg, "remove")
             return
-        if removed:
-            srv.require_runtime().workflows.cancel_automation(
-                automation_id, reason="automation_deleted",
-            )
-            delete_worker = srv.automation_ports().agent.delete_worker_runtime
-            if callable(delete_worker):
-                await delete_worker(source="automation", key=automation_id)
+        if not removed:
+            await persistence_error(websocket, msg, "remove", code="automation_not_found")
+            return
+        srv.require_runtime().workflows.cancel_automation(
+            automation_id, reason="automation_deleted",
+        )
+        delete_worker = srv.automation_ports().agent.delete_worker_runtime
+        if callable(delete_worker):
+            await delete_worker(source="automation", key=automation_id)
         await websocket.send_json({
             "type": "automation:accepted",
             "request_id": str(msg.get("request_id") or ""),
@@ -195,13 +197,42 @@ def register(on):
             "items": _automation_items(srv),
         })
 
-    @on("automation:run")
+    @on("automation:run", "automation:run:get")
     async def _automation_run(srv, websocket, session, msg):
-        task = srv.automations.get(msg.get("id", ""))
-        if task:
-            await srv.require_runtime().workflows.run_automation(
-                task, trigger_source="manual",
-            )
+        automation_id = str(msg.get("id") or "")
+        lookup = msg.get("type") == "automation:run:get"
+        key = msg.get("request_id", "")
+        if (not isinstance(key, str) or len(key) > 256
+                or ((lookup or "request_id" in msg) and not key.strip())):
+            await persistence_error(websocket, msg, "run", code="invalid_request_id")
+            return
+        workflows = srv.require_runtime().workflows
+        try:
+            job = workflows.manual_automation_job(automation_id, key) if key else None
+            if job is None and not lookup:
+                task = srv.automations.get(automation_id)
+                if not task:
+                    await persistence_error(websocket, msg, "run", code="automation_not_found")
+                    return
+                await workflows.run_automation(
+                    task, trigger_source="manual", **({"request_id": key} if key else {}),
+                )
+                if key:
+                    job = workflows.manual_automation_job(automation_id, key)
+        except Exception:
+            # Dispatch can have committed even if the caller has no receipt.
+            await persistence_error(websocket, msg, "run", code="automation_run_unknown")
+            return
+        if key:
+            if job is None:
+                await persistence_error(websocket, msg, "run", code="automation_run_unknown")
+                return
+            await websocket.send_json({
+                "type": "automation:accepted", "action": "run", "id": automation_id,
+                "request_id": key, "job_id": job.job_id, "status": job.status,
+            })
+            return
+        # Older clients expect a refreshed list and send no request ID.
         await websocket.send_json({
             "type": "automations",
             "items": _automation_items(srv),
