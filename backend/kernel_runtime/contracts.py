@@ -196,8 +196,10 @@ class KernelExecutionResult:
         )
         if (
             not self.hard_restarted
-            and self.status == "cancelled"
-            and self.error_code == "kernel_cell_cancelled"
+            and (self.status, self.error_code) in {
+                ("cancelled", "kernel_cell_cancelled"),
+                ("timed_out", "kernel_cell_timeout"),
+            }
             and self.generation > 0
         ):
             runtime_note = (

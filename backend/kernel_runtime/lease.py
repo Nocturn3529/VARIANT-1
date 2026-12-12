@@ -591,6 +591,7 @@ class KernelLease:
             receipt = await self.manager.broker.invoke(ref, args, context)
             admission.activity.observe(admission, nested_id, ref.capability_id, args, receipt)
             refreshed_document = None
+            refresh_error = None
             activation = receipt.result_metadata.get("mutation_activation")
             activated = (
                 ref.capability_id == "toolbelt" and isinstance(activation, dict)
@@ -632,9 +633,13 @@ class KernelLease:
                         self.identity = latest_identity
                         self._namespace_key = next_key
                         refreshed_document = document
-                except Exception:
-                    refreshed_document = None
+                except Exception as exc:
+                    # Never report the action itself as rejected after it committed.
+                    # Let the worker distinguish a failed remount from a pending one.
+                    refresh_error = f"{type(exc).__name__}: {str(exc)[:400]}"
             response = {"ok": receipt.ok, "receipt": receipt.to_dict()}
+            if refresh_error:
+                response["refresh_error"] = refresh_error
             if refreshed_document is not None:
                 response["namespace"] = refreshed_document
             if receipt.ok:
@@ -1620,7 +1625,6 @@ class KernelLease:
                     if admission.cancelled() or external_intent:
                         status = "cancelled"
                         error_code = "kernel_cell_cancelled"
-                        error_message = "Cell cancelled by the host; partial effects may already exist."
                         terminal, hard_restarted = await self._interrupt_repl_or_kill(
                             execution_id=admission.execution_id,
                             collector=collector,
@@ -1679,7 +1683,6 @@ class KernelLease:
                 ):
                     status = "cancelled"
                     error_code = "kernel_cell_cancelled"
-                    error_message = "Cell cancelled by the host."
                     terminal, hard_restarted = await self._interrupt_repl_or_kill(
                         execution_id=admission.execution_id,
                         collector=collector,
@@ -1694,6 +1697,13 @@ class KernelLease:
                         intent=self._external_interrupts.get(
                             admission.execution_id, "stop"
                         ),
+                    )
+                if error_code == "kernel_cell_cancelled":
+                    # A Stop can supersede Steer while the worker is settling.
+                    intent = self._external_interrupts.get(admission.execution_id)
+                    initiator = {"steer": "Steer", "stop": "Stop"}.get(intent, "the host")
+                    error_message = (
+                        f"Cell cancelled by {initiator}. Partial effects may already exist."
                     )
                 if terminal is not None:
                     execution_count = int(terminal.get("execution_count") or 0)

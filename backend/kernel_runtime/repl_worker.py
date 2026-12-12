@@ -25,7 +25,7 @@ from contextlib import suppress
 from itertools import count
 from typing import Any, Mapping
 
-from text_limits import utf8_prefix, utf8_suffix
+from text_limits import truncated_text, utf8_prefix, utf8_suffix
 
 from .capsule_contracts import CapsuleRestoreUnknownEffect
 from .repl_protocol import (
@@ -444,19 +444,29 @@ def _bounded_rich_bundle(
 
 
 def _mime_bundle(value: Any, *, max_bytes: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Render a completed expression. A broken display hook is a warning."""
     data: dict[str, Any] = {}
     metadata: dict[str, Any] = {}
-    mime_method = getattr(value, "_repr_mimebundle_", None)
-    if callable(mime_method):
-        rendered = mime_method()
-        if isinstance(rendered, tuple) and len(rendered) == 2:
-            raw_data, raw_metadata = rendered
-        else:
-            raw_data, raw_metadata = rendered, {}
-        if isinstance(raw_data, Mapping):
-            data.update(raw_data)
-        if isinstance(raw_metadata, Mapping):
-            metadata.update(raw_metadata)
+
+    def warn(hook: str, exc: Exception) -> None:
+        detail, _ = truncated_text(_safe_exception_text(exc), 256)
+        with suppress(Exception):
+            print(f"Display warning: {hook} failed ({type(exc).__name__}: {detail})", file=sys.stderr)
+
+    try:
+        mime_method = getattr(value, "_repr_mimebundle_", None)
+        if callable(mime_method):
+            rendered = mime_method()
+            if isinstance(rendered, tuple) and len(rendered) == 2:
+                raw_data, raw_metadata = rendered
+            else:
+                raw_data, raw_metadata = rendered, {}
+            if isinstance(raw_data, Mapping):
+                data.update(raw_data)
+            if isinstance(raw_metadata, Mapping):
+                metadata.update(raw_metadata)
+    except Exception as exc:
+        warn("_repr_mimebundle_", exc)
     method_types = (
         ("text/html", "_repr_html_"),
         ("text/markdown", "_repr_markdown_"),
@@ -468,20 +478,28 @@ def _mime_bundle(value: Any, *, max_bytes: int) -> tuple[dict[str, Any], dict[st
     for media_type, method_name in method_types:
         if media_type in data:
             continue
-        method = getattr(value, method_name, None)
-        if callable(method):
-            with suppress(Exception):
+        try:
+            method = getattr(value, method_name, None)
+            if callable(method):
                 rendered = method()
                 if rendered is not None:
                     data[media_type] = rendered
+        except Exception as exc:
+            warn(method_name, exc)
+    if "text/plain" not in data:
+        try:
+            data["text/plain"] = repr(value)
+        except Exception as exc:
+            warn("repr", exc)
+            data["text/plain"] = f"<{type(value).__name__} repr failed: {type(exc).__name__}>"
     try:
-        data.setdefault("text/plain", repr(value))
+        return _bounded_rich_bundle(data, metadata, max_bytes=max_bytes)
     except Exception as exc:
-        data.setdefault(
-            "text/plain",
-            f"<{type(value).__name__} repr failed: {type(exc).__name__}: {exc}>",
+        # A malformed mapping can also fail while normalizing its MIME keys.
+        warn("MIME bundle", exc)
+        return _bounded_rich_bundle(
+            {"text/plain": data["text/plain"]}, {}, max_bytes=max_bytes
         )
-    return _bounded_rich_bundle(data, metadata, max_bytes=max_bytes)
 
 
 def _safe_exception_text(exc: BaseException) -> str:
@@ -494,16 +512,70 @@ def _safe_exception_text(exc: BaseException) -> str:
 
 
 def _clean_traceback(exc: BaseException, filename: str) -> list[str]:
-    frames = []
-    for frame in traceback.extract_tb(exc.__traceback__):
-        normalized = os.path.normcase(os.path.abspath(frame.filename))
-        if normalized == os.path.normcase(os.path.abspath(__file__)):
-            continue
-        frames.append(frame)
+    """Keep the useful cell frames and causes within the 24-entry transport tail."""
+    worker_file = os.path.normcase(os.path.abspath(__file__))
+
+    def frames_for(error: BaseException) -> list[traceback.FrameSummary]:
+        return [
+            frame for frame in traceback.extract_tb(error.__traceback__, limit=-24)
+            if os.path.normcase(os.path.abspath(frame.filename)) != worker_file
+        ]
+
+    def bounded(text: str, cap: int = 1024) -> str:
+        return truncated_text(text.rstrip("\n"), cap, marker="…")[0]
+
+    frames = frames_for(exc)
     lines = ["Traceback (most recent call last):\n"] if frames else []
-    lines.extend(traceback.format_list(frames))
-    lines.extend(traceback.format_exception_only(type(exc), exc))
-    return [str(line).rstrip("\n") for line in lines[-24:]]
+    lines.extend(traceback.format_list(frames[-10:]))
+    if not isinstance(exc, BaseExceptionGroup) and exc.__cause__ is None and (
+        exc.__context__ is None or exc.__suppress_context__
+    ):
+        lines.extend(traceback.format_exception_only(type(exc), exc))
+    else:
+        lines.append(f"{type(exc).__name__}: {_safe_exception_text(exc)}")
+    lines = [bounded(line) for line in lines[-12:]]
+
+    # A plain format_exception_only hides causes and TaskGroup leaves. Follow
+    # only visible links and cap traversal itself, before formatting the tree.
+    seen = {id(exc)}
+    omitted = False
+
+    def related(error: BaseException, depth: int) -> None:
+        nonlocal omitted
+        links = []
+        if error.__cause__ is not None:
+            links.append(("Caused by", error.__cause__))
+        elif error.__context__ is not None and not error.__suppress_context__:
+            links.append(("While handling", error.__context__))
+        if isinstance(error, BaseExceptionGroup):
+            if len(error.exceptions) > 10:
+                omitted = True
+            links.extend(
+                (f"Exception {index}", child)
+                for index, child in enumerate(error.exceptions[:10], 1)
+            )
+        for label, child in links:
+            if depth > 5 or len(seen) >= 11:
+                omitted = True
+                break
+            if id(child) in seen:
+                continue
+            seen.add(id(child))
+            stack = frames_for(child)
+            frame = next(
+                (item for item in reversed(stack)
+                 if item.filename == filename or item.filename.startswith("<variant1-cell:")),
+                stack[-1] if stack else None,
+            )
+            detail = bounded(f"{type(child).__name__}: {_safe_exception_text(child)}", 480)
+            source = traceback.format_list([frame])[0] if frame else ""
+            lines.append(bounded(f"{'  ' * depth}{label}: {detail}\n{source}"))
+            related(child, depth + 1)
+
+    related(exc, 1)
+    if omitted:
+        lines.append("[Additional exceptions omitted]")
+    return lines
 
 
 def _compile_cell(source: str, filename: str, future_flags: int = 0) -> tuple[Any, bool]:
@@ -905,16 +977,11 @@ class ReplWorker:
                 wait=bool(wait),
             )
 
-        self.context.namespace.update({
-            "display": display,
-            "clear_output": clear_output,
-        })
-        self.context.protected_globals.update({
-            "display": display,
-            "clear_output": clear_output,
-        })
+        helpers = {"display": display, "clear_output": clear_output}
+        self.context.runtime_globals.update(helpers)
+        self.context.protected_globals.update(helpers)
+        self.context.namespace.update(helpers)
         signal.signal(signal.SIGINT, self._sigint_handler)
-        self.context._baseline_names = tuple(sorted(self.context.namespace))
         if self.context.capsule_runtime is not None:
             self.context.capsule_runtime.refresh_protected_names()
 
@@ -986,35 +1053,41 @@ class ReplWorker:
                     metadata=metadata,
                     execution_count=self.execution_count,
                 )
-        except (asyncio.CancelledError, KeyboardInterrupt) as exc:
-            status = "cancelled"
-            error = {
-                "code": "kernel_cell_cancelled",
-                "name": type(exc).__name__,
-                "message": "Cell cancelled by the host.",
-            }
         except BaseException as exc:
-            status = "error"
             name = type(exc).__name__
-            value = _safe_exception_text(exc)
-            trace = _clean_traceback(exc, filename)
-            self.stream_budget.flush()
-            self.emitter.emit(
-                "error",
-                request_id,
-                name=name,
-                message=value,
-                traceback=trace,
-            )
-            error = {
-                "code": (
-                    "capability_error"
-                    if name == "Variant1CapabilityError"
-                    else "python_exception"
-                ),
-                "name": name,
-                "message": value,
-            }
+            # Awaiting a cancelled Python task also raises CancelledError. Only
+            # a targeted interrupt or shutdown is evidence of host action.
+            if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)) and (
+                self._signal_target == request_id or self.stopping
+            ):
+                status = "cancelled"
+                error = {
+                    "code": "kernel_cell_cancelled",
+                    "name": name,
+                    "message": "Cell cancelled by the host.",
+                }
+            else:
+                status = "error"
+                message = _safe_exception_text(exc)
+                if isinstance(exc, asyncio.CancelledError) and not message:
+                    message = "Python task cancelled."
+                self.stream_budget.flush()
+                self.emitter.emit(
+                    "error",
+                    request_id,
+                    name=name,
+                    message=message,
+                    traceback=_clean_traceback(exc, filename),
+                )
+                error = {
+                    "code": (
+                        "capability_error"
+                        if name == "Variant1CapabilityError"
+                        else "python_exception"
+                    ),
+                    "name": name,
+                    "message": message,
+                }
         finally:
             if self.active_id == request_id:
                 self._active_phase = "finishing"
@@ -1232,6 +1305,7 @@ class ReplWorker:
                     and target == self.active_id
                 )
                 if matched:
+                    self._signal_target = target
                     self.active_task.cancel()
                 self._done(
                     request_id,

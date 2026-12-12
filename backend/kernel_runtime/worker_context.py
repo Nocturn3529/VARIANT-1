@@ -37,7 +37,12 @@ class WorkerContext:
         self.namespace = self.module.__dict__
         sys.modules["__main__"] = self.module
         self.document: dict[str, Any] = {}
+        self.runtime_globals: dict[str, Any] = {}
         self.protected_globals: dict[str, Any] = {}
+        # Keep the original objects, including aliases and None, while a mount
+        # temporarily owns their names. These maps belong to one generation.
+        self.shadowed_globals: dict[str, Any] = {}
+        self.shadowed_modules: dict[str, Any] = {}
         self.mounted_namespace_names: tuple[str, ...] = ()
         self.python_api_names: tuple[str, ...] = ()
         self.mounted_object_names: tuple[str, ...] = ()
@@ -49,7 +54,6 @@ class WorkerContext:
             )
         )
         self._namespace_before: dict[str, int] | None = None
-        self._baseline_names: tuple[str, ...] = tuple(sorted(self.namespace))
 
     def emit(self, frame_type: str, request_id: str | None = None, **fields: Any) -> None:
         self._emit_callback(str(frame_type), request_id, **fields)
@@ -90,9 +94,6 @@ class WorkerContext:
         repair_worker_namespace(self, self.bridge)
 
     def user_namespace_identity(self) -> dict[str, int]:
-        baseline = set(self._baseline_names)
-        protected = set(self.protected_globals)
-        excluded = baseline | protected | {"_"}
         return {
             str(name): id(value)
             for name, value in self.namespace.items()
@@ -100,7 +101,7 @@ class WorkerContext:
                 isinstance(name, str)
                 and name
                 and not name.startswith("_")
-                and name not in excluded
+                and name not in self.protected_globals
             )
         }
 
