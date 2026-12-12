@@ -15,7 +15,7 @@ const OVERLAY_OUT_MS = 280;
 const noSubscribe = () => () => {};
 const noStatus = () => null;
 
-export function StartupCover() {
+export function StartupCover({onReady}: {onReady?: (ready: true) => void} = {}) {
   const chat = useChatState(), sessions = useSessionState();
   const reduced = useReducedMotion();
   const skipBoot = !window.variant1Deck?.getBackendInfo || new URLSearchParams(window.location.search).has("fixture");
@@ -60,6 +60,8 @@ export function StartupCover() {
     const timer = window.setTimeout(() => setSlow(true), 30000);
     return () => window.clearTimeout(timer);
   }, [phase]);
+
+  useEffect(() => { if (phase === "gone") onReady?.(true); }, [phase, onReady]);
 
   if (phase === "gone") return null;
 

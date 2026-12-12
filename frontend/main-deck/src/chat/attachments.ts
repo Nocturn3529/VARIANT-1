@@ -198,6 +198,24 @@ export function clearChatAttachments() {
   patchChatState({attachments: []});
 }
 
+// A mention travels with the original draft through rejection and delivery recovery.
+// Peers are identified in the message text. Only the Peers dialog sends another chat a request.
+export function addPeerMention(chatId: string, peer: {peer_id: string; display_name: string}): boolean {
+  const state = getChatState();
+  if (!chatId || state.sessionId !== chatId || state.turnActive || sharedTurnActive() || state.goal.composing) return false;
+  const id = "peer:" + peer.peer_id;
+  if (state.attachments.some(item => item.id === id)) return true;
+  if (state.attachments.length >= MAX_ATTACHMENTS) {
+    notifyChat(`At most ${MAX_ATTACHMENTS} attachments per message`);
+    return false;
+  }
+  const name = "@" + peer.display_name.replace(/\s+/g, " ").trim();
+  patchChatState({attachments: [...state.attachments, {
+    id, name, kind: "peer", text: `${name} (${peer.peer_id})`, mime: "text/plain", size: 0,
+  }]});
+  return true;
+}
+
 export function addChatPathAttachment(path: string, directory = false): boolean {
   const value = String(path || "").trim();
   if (!value || sharedTurnActive()) return false;

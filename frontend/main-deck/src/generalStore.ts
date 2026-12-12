@@ -59,7 +59,7 @@ export function setGeneralConnection(status: string) {
     for(const timer of speechTimers.values())clearTimeout(timer);
     if(speechTimers.size)notifyGeneral("Speech changes are unconfirmed. Reconnect to check the saved settings.");
     speechTimers.clear();
-    store.setState({speechPending:{}});
+    store.setState({speechPending:{}, modelsLoaded:false});
   }
   store.setConnected(open);
 }
@@ -190,6 +190,7 @@ export function ingestGeneral(message: Record<string, unknown>) {
         message.folder || store.getState().modelsFolder || "models\\user"
       ),
       modelsScanning: false,
+      modelsLoaded: Array.isArray(message.items) && typeof message.current === "string",
       model: String(message.current || ""),
       modelsSwitching: !!message.switching,
     });

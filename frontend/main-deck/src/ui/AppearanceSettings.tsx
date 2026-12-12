@@ -1,4 +1,4 @@
-import {setAppearance, useAppearance} from "../state/appearanceStore";
+import {setAppearance, useAppearance, type ChatScene} from "../state/appearanceStore";
 import {SettingsSection} from "./Settings";
 
 export function AppearanceSettings() {
@@ -10,7 +10,13 @@ export function AppearanceSettings() {
           onClick={() => setAppearance({density})}>{density === "comfortable" ? "Comfortable" : "Compact"}</button>)}
       </div>
     </div>
-    <div className="appearance-row"><div><strong>Motion</strong><p>Reduced motion keeps the kernel symbol still.</p></div>
+    <div className="appearance-row"><div><strong>New chat canvas</strong><p>Sprout appears most often. Moth and Snail visit occasionally.</p></div>
+      <select aria-label="New chat canvas" value={value.scene} onChange={event => setAppearance({scene: event.target.value as ChatScene})}>
+        <option value="meadow">Meadow</option><option value="fireflies">Fireflies</option><option value="cells">Cells</option>
+        <option value="mascot">Mascot only</option><option value="logo">Logo only</option>
+      </select>
+    </div>
+    <div className="appearance-row"><div><strong>Motion</strong><p>Reduced motion keeps the canvas and kernel symbol still.</p></div>
       <select aria-label="Motion preference" value={value.motion} onChange={event => setAppearance({motion: event.target.value as "system" | "reduced"})}>
         <option value="system">Follow system</option><option value="reduced">Reduced motion</option>
       </select>

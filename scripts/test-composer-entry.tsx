@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {act} from "react";
 import {createRoot} from "react-dom/client";
+import {disposePeers,ingestPeers,setPeerConnection,setPeerContext} from "../frontend/main-deck/src/peers/peerStore";
+import {setModelSetup,useModelSetup} from "../frontend/main-deck/src/state/modelSetup";
 import {ChatComposer} from "../frontend/main-deck/src/chat/ChatComposer";
 import {__resetChatStoreForTests} from "../frontend/main-deck/src/chatStore";
 import {activateChatState,getCachedChatState,getChatState,initialChatState,retainChatDraft,setChatContext,setChatState} from "../frontend/main-deck/src/chat/stateCore";
@@ -24,6 +26,7 @@ async function input(node:HTMLInputElement|HTMLTextAreaElement,value:string) {
   await act(async()=>{Object.getOwnPropertyDescriptor(node.tagName==="TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,"value")!.set!.call(node,value);node.dispatchEvent(new Event("input",{bubbles:true}));});
 }
 
+function SetupProbe(){return <i data-setup-open={useModelSetup().open}/>;}
 export async function run() {
   const commands:Array<Record<string,unknown>>=[];
   let online=true;
@@ -58,8 +61,11 @@ export async function run() {
   setChatState({...getChatState(),draft:"",attachments:[]});
   const host=document.createElement("div");host.className="app-shell";document.body.appendChild(host);const root=createRoot(host);
   try {
-    await act(async()=>{root.render(<ChatComposer/>);await pause();});
+    await act(async()=>{root.render(<><ChatComposer/><SetupProbe/></>);await pause();});
     const textarea=host.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    const click=(selector:string)=>act(async()=>{host.querySelector<HTMLButtonElement>(selector)!.click();await pause();});
+    const action=(name:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(".composer-tools button")).find(button=>button.querySelector("span")?.textContent===name)!;
+    const choose=(name:string)=>act(async()=>{action(name).click();await pause();});
     await input(textarea,"こんにちは");
     await act(async()=>key(textarea,"Enter",{isComposing:true}));
     assert.equal(commands.filter(command=>command.type==="chat").length,0,"IME confirmation must never send a message");
@@ -101,6 +107,112 @@ export async function run() {
     await act(async()=>{for(const id of ["mention-a","mention-b","mention-foreign"])closePreview(id);setChatState({...getChatState(),messages:[],turnActive:false});});
     commands.length=0;
 
+
+    // The compact, expanded and setup states share one draft. Opening setup must never send it.
+    await input(textarea,"Keep this draft");
+    textarea.setSelectionRange(2, 5);
+    await click(".composer-expand");
+    assert.equal(host.querySelector("#composer")!.getAttribute("data-expanded"),"true");
+    assert.equal(document.activeElement,textarea);
+    assert.deepEqual([textarea.selectionStart,textarea.selectionEnd],[2,5]);
+    await act(async()=>key(textarea,"Escape"));
+    assert.equal(host.querySelector("#composer")!.getAttribute("data-expanded"),"false");
+    await act(async()=>setModelSetup({canResume:true,open:false}));
+    assert.match(host.querySelector("#composer-status")!.textContent!,/Choose a model to send/);
+    assert.match(host.querySelector("#send-button")!.getAttribute("aria-label")!,/setup without sending/);
+    await act(async()=>key(textarea,"Enter"));
+    assert.ok(host.querySelector("[data-setup-open=true]"));
+    await act(async()=>setModelSetup({open:false}));
+    await click("#send-button");
+    assert.ok(host.querySelector("[data-setup-open=true]"));
+    await act(async()=>setModelSetup({canResume:false,open:false}));
+    assert.equal(getChatState().draft,"Keep this draft");
+    assert.equal(commands.some(row=>row.type==="chat"),false);
+
+    await click("#attach-button");
+    assert.equal(document.activeElement,action("Attach files"));
+    await act(async()=>key(document.activeElement!,"ArrowUp"));
+    assert.equal(document.activeElement,action("Open Peers"));
+    await act(async()=>key(document.activeElement!,"Escape"));
+    assert.equal(document.activeElement,host.querySelector("#attach-button"));
+    assert.equal(document.querySelector(".composer-tools"),null);
+    await click("#attach-button");
+    await choose("Commands");
+    assert.equal(document.activeElement,action("/goal"));
+    await choose("/goal");
+    assert.deepEqual([getChatState().goal.composing,getChatState().draft],[true,"Keep this draft"]);
+    await click('[aria-label="Leave goal mode"]');
+
+    const bridge=window.variant1Deck;
+    let finishFolder:(value:string)=>void=()=>{};
+    try {
+      Object.assign(window,{variant1Deck:{...bridge,pickFolder:async()=>"/workspace/notes"}});
+      await click("#attach-button");await choose("Attach folder");
+      const folder=getChatState().attachments[0];
+      assert.deepEqual([folder.name,folder.kind,folder.path,folder.mime],["notes","path","/workspace/notes","inode/directory"]);
+      await click(".composer-slash");await choose("/system-status");
+      const status=commands.filter(row=>row.type==="chat").at(-1)!;
+      assert.deepEqual([status.text,status.attachments],["/system-status",undefined]);
+      assert.equal(getChatState().draft,"Keep this draft");
+      assert.deepEqual(getChatState().attachments,[folder]);
+      await act(async()=>ingestChat(parseChatWsMessage({type:"done",session_id:"A",text:"System status"})));
+      await input(textarea,"/workspace/review.ts");
+      await click(".composer-slash");await choose("/system-status");
+      const failed=commands.filter(row=>row.type==="chat").at(-1)!;
+      assert.notEqual(failed.request_id,status.request_id);
+      await act(async()=>ingestChat(parseChatWsMessage({...reject,client_id:getChatState().clientId,request_id:failed.request_id})));
+      assert.equal(getChatState().draft,"/workspace/review.ts","a failed toolbar command preserves a path draft");
+      assert.deepEqual(getChatState().attachments,[folder]);
+      await input(textarea,"");
+      await act(async()=>key(textarea,"Backspace"));
+      assert.equal(getChatState().attachments.length,0,"empty Backspace removes the last chip");
+      Object.assign(window,{variant1Deck:{...bridge,pickFolder:()=>new Promise<string>(resolve=>{finishFolder=resolve;})}});
+      await click("#attach-button");await choose("Attach folder");
+      await act(async()=>{activateChatState("B");setChatState({...getChatState(),connected:true});noteDisplayedSession("B");});
+      await act(async()=>{finishFolder("/workspace/private");await pause();});
+      assert.equal(getChatState().attachments.length,0,"a late folder cannot cross chats");
+      await act(async()=>{activateChatState("A");noteDisplayedSession("A");});
+    } finally {Object.assign(window,{variant1Deck:bridge});}
+
+    setPeerContext(context);
+    await act(async()=>setPeerConnection("connected"));
+    await input(textarea,"Ask @dismiss");
+    await act(async()=>key(textarea,"Escape"));
+    await act(async()=>pause(155));
+    assert.equal(commands.some(row=>row.type==="peers:list"),false,"Escape also dismisses a pending peer lookup");
+    await input(textarea,"Ask @be");
+    await act(async()=>pause(155));
+    const query=commands.filter(row=>row.type==="peers:list").at(-1)!;
+    assert.deepEqual([query.chat_id,query.query],["A","be"]);
+    await act(async()=>ingestPeers({type:"peers:result",chat_id:"A",request_id:query.request_id,operation:"list",ok:true,
+      result:{items:[{peer_id:"self",kind:"variant_chat",chat_id:"A",display_name:"Alpha",status:"idle"},
+        {peer_id:"peer-b",kind:"variant_chat",chat_id:"B",display_name:"Beta",status:"busy"}]}}));
+    assert.deepEqual(options(),["BetaPeer · peer-b"],"only peers other than this chat appear");
+    await act(async()=>key(textarea,"Enter"));
+    assert.equal(getChatState().draft,"Ask ");
+    assert.ok(host.querySelector('[aria-label="Remove mention @Beta"]'));
+    await act(async()=>key(textarea,"Enter"));
+    const withPeer=commands.filter(row=>row.type==="chat").at(-1)!;
+    assert.deepEqual([withPeer.text,withPeer.attachments],["Ask\n\n@Beta (peer-b)",undefined]);
+    assert.equal(commands.some(row=>row.type==="peers:send" || row.type==="peers:inbox"),false,"mention is visible context, no direct send or inbox read");
+    await act(async()=>ingestChat(parseChatWsMessage({...reject,client_id:getChatState().clientId,request_id:withPeer.request_id})));
+    assert.equal(getChatState().draft.trim(),"Ask");
+    assert.ok(host.querySelector('[aria-label="Remove mention @Beta"]'),"a rejected chat restores the removable peer");
+    await click('[aria-label="Remove mention @Beta"]');
+    await click(".composer-mention");
+    const search=document.querySelector<HTMLInputElement>('.composer-tools input')!;
+    assert.equal(document.activeElement,search);
+    await input(search,"be");
+    await choose("Beta");
+    assert.equal(getChatState().attachments[0]?.kind,"peer");
+    assert.equal(document.activeElement,textarea);
+    await click('[aria-label="Remove mention @Beta"]');
+    await click(".composer-mention");await choose("Open Peers");
+    assert.ok(document.querySelector(".peer-dialog[open]"),"the mention picker still reaches the independent peer inbox");
+    await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="Close peers"]')!.click());
+    await act(async()=>{disposePeers();setChatState({...getChatState(),messages:[],turnActive:false});});
+    commands.length=0;
+
     online=false;
     await act(async()=>setChatState({...getChatState(),connected:false,draft:"Offline draft"}));
     assert.equal(textarea.disabled,false,"drafts remain editable offline");
@@ -128,7 +240,7 @@ export async function run() {
       assert.equal(getChatState().attachments.length,0);
       await act(async()=>{preparation=addChatFiles([{name:"cancelled.txt",type:"text/plain",size:17} as File]);await pause();invalidatePendingChatAttachments();finishRead();await preparation;});
       assert.equal(getChatState().attachments.length,0);assert.equal(getChatState().attachmentsPreparing,0);
-      await act(async()=>host.querySelector<HTMLButtonElement>('#attach-button')!.click());
+      await click("#attach-button");await choose("Attach files");
       await act(async()=>{activateChatState("B");setChatState({...getChatState(),sessionId:"B",connected:true});noteDisplayedSession("B");});
       const picker=host.querySelector<HTMLInputElement>('input[type="file"]')!;
       Object.defineProperty(picker,"files",{configurable:true,value:[{name:"belongs-to-A.txt",type:"text/plain",size:17}]});
@@ -255,6 +367,18 @@ export async function run() {
     retainChatDraft("A","Retained voice text","A");
     assert.equal(getChatState().draft,"","retaining speech in A cannot mutate B");assert.match(getCachedChatState("A")!.draft,/Saved while offline\n\nRetained voice text/);
     await act(async()=>{activateChatState("A");setChatState({...getChatState(),connected:true,turnActive:true});noteDisplayedSession("A");turnController.begin({sessionId:"A",clientId:getChatState().clientId,admissionId:"run-A",runId:"task-A"});});
+    await act(async()=>ingestChat(parseChatWsMessage({type:"chat:queue_snapshot",schema:"variant1.input-queue.v1",session_id:"A",revision:1,
+      items:[{ticket_id:"ticket",chat_id:"A",text:"Run the checks",delivery:"follow_up",state:"queued",client_id:"client",source:"chat",created_at:"1",updated_at:"1"}]})));
+    assert.equal(host.querySelectorAll('[data-section="queue"]').length,1);
+    await click('.composer-queued [data-section="queue"]');
+    assert.match(host.querySelector(".activity-overlay[open]")!.textContent!,/Run the checks/);
+    await click('.activity-overlay[open] [data-queue-ticket="ticket"] button');
+    const removal=commands.filter(row=>row.type==="chat:queue:remove").at(-1)!;
+    assert.deepEqual([removal.ticket_id,removal.expected_revision],["ticket",1]);
+    await click(".activity-overlay__close");
+    await act(async()=>ingestChat(parseChatWsMessage({type:"chat:queue_result",operation:"remove",session_id:"A",request_id:removal.request_id,
+      accepted:true,queue:{type:"chat:queue_snapshot",schema:"variant1.input-queue.v1",session_id:"A",revision:2,items:[]}})));
+    assert.equal(host.querySelector('[data-section="queue"]'),null);
     const lastChat=()=>commands.filter(command=>command.type==="chat").at(-1)!;
     await act(async()=>setChatDelivery("steer","A"));
     await input(textarea,"ordinary enter");await act(async()=>key(textarea,"Enter"));
@@ -334,12 +458,13 @@ export async function run() {
     await act(async()=>resumeButton()!.click());
     assert.equal(commands.filter(command=>command.type==="chat:resume").at(-1)!.admission_id,"reattached-new");
     await act(async()=>pauseEvent({pause_revision:1000,state:"running"}));assert.equal(getChatState().pause?.state,"paused","old admission cannot overwrite reattached authority");
+    console.log("Composer tools passed for expansion, resumable setup, menus, folders, peer context, command drafts and live queue actions");
     console.log("Composer: IME confirmation, newline semantics, keyboard command selection, and editable offline drafts passed");
     console.log("Composer mentions: @ lists this chat's tabs, choosing keeps the tab and strips the query, and the send carries the exact title/URL reference passed");
     console.log("Composer: attachment preparation/cancellation, picker ownership, model identity/ack/reconnect fences, per-chat delivery, retained speech and Stop deduplication passed");
     console.log("Composer steering: ordinary Enter, Steer, voice and Queue never cancel; existing scoped Stop remains separate and deduplicated");
     console.log("Composer pause: boundary-only acknowledgement, Pause/Resume/paused-only Stop, queue/draft preservation, revision/scope/request guards, same-run resume, reconnect snapshots and session isolation passed");
   } finally {
-    await act(async()=>root.unmount());host.remove();resetWireStatus("chat");__resetChatStoreForTests();__resetSessionStoreForTests();__resetTurnStoreForTests();__resetSessionContextStoreForTests();
+    await act(async()=>root.unmount());disposePeers();setModelSetup({canResume:false,open:false});host.remove();resetWireStatus("chat");__resetChatStoreForTests();__resetSessionStoreForTests();__resetTurnStoreForTests();__resetSessionContextStoreForTests();
   }
 }

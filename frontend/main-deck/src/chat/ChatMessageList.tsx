@@ -2,6 +2,7 @@ import {PeerTranscriptMessage} from "../peers/PeerTranscriptMessage";
 import {CopyButton} from "../ui/CopyButton";
 import {Icon} from "../ui/Icon";
 import {formatGoalDuration} from "../protocol/goals";
+import {ChatGarden} from "../motion/WelcomeGarden";
 import {BrandMark} from "../ui/BrandMark";
 import {
   lazy,
@@ -426,7 +427,7 @@ function CompletionAnnouncement({active, runId, admissionId, optimisticId, messa
 export function ChatMessageList() {
   const {
     messages:liveMessages, streaming:liveStreaming, streamText, turnActive:liveTurnActive, speechKey, speechPhase, turnSteps,
-    lastError:liveError, activeTurnId, runtime, sessionId, connected, inputQueue,
+    lastError:liveError, activeTurnId, runtime, sessionId, connected, inputQueue, draft,
   } = useChatState();
   const match = useHistoryMatch();
   const historyWindow = match?.hit.id === sessionId ? match.window : undefined;
@@ -725,7 +726,8 @@ export function ChatMessageList() {
   {lastError ? <div className="chat-turn-error" role="alert">{lastError}</div> : null}
   <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>
-      {empty ? <div className="runtime-chat-empty">
+      {empty ? <div className="runtime-chat-empty" data-writing={!!draft || undefined}>
+        <ChatGarden sessionId={sessionId}/>
         <div className="chat-brand" role="img" aria-label="VARIANT-1">
           <BrandMark variant="wordmark" height={34} mutation={runtime?.mutationEffectiveEnabled}
             phase={!connected ? "offline" : runtime?.kernelState === "busy" ? "running" : "idle"}/>

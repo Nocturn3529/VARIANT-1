@@ -158,8 +158,10 @@ function createAppWindows(deps) {
       ...windowIconOption(),
       webPreferences: {
         preload: path.join(appRoot, 'deck-preload.js'),
-        additionalArguments: process.platform === 'darwin' && process.env.VARIANT1_E2E_SMOKE !== '1' && !app.commandLine.hasSwitch('headless')
-          ? ['--variant1-desktop-permission-onboarding'] : [],
+        additionalArguments: process.env.VARIANT1_E2E_SMOKE === '1' || app.commandLine.hasSwitch('headless') ? [] : [
+          '--variant1-model-setup',
+          ...(process.platform === 'darwin' ? ['--variant1-desktop-permission-onboarding'] : []),
+        ],
         contextIsolation: true,
         webviewTag: true,
         nodeIntegration: false,

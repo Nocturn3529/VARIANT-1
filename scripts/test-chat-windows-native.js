@@ -5,6 +5,7 @@ const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-chat-windows-'));
 const out = require('./native-test-artifacts')('chat-windows');
 fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{
+ tryChildPicker:()=>ipcRenderer.invoke('chat-window:pickFolder'),
  listChatWindows:()=>ipcRenderer.invoke('chat-window:list'),manageChatWindow:(id,action)=>ipcRenderer.invoke('chat-window:manage',id,action),
  onChatWindowsChanged:cb=>{const listener=(_e,value)=>cb(value);ipcRenderer.on('chat-window:changed',listener);return()=>ipcRenderer.removeListener('chat-window:changed',listener);},
  getBackendInfo:()=>ipcRenderer.invoke('test:backend'),openChatWindow:(id,title)=>ipcRenderer.invoke('chat-window:open',id,title),
@@ -96,12 +97,17 @@ app.whenReady().then(async()=>{
  console.log('Native layouts: four scoped presets, docked Review growth, and complete auxiliary panel hiding passed');
  console.log("CHAT_TEST_READY");
  const mainSocket=sockets.find(connection=>!connection.pinned).socket;
+ const painted = selector => '(()=>{const c=document.querySelector("'+selector+'"); return c && c.getContext("2d").getImageData(0,0,c.width,c.height).data.some(x=>x>0)})()';
+ await wait(main,painted(".chat-garden .garden-mascot"));
+ await wait(main,painted(".chat-garden .garden-scene"));
+ assert.equal(await main.webContents.executeJavaScript('document.querySelector(".messages-scroll").scrollHeight===document.querySelector(".messages-scroll").clientHeight'),true);
  function turnFrame(socket,chatId,frame) {
   socket.send(JSON.stringify({source:'chat',session_id:chatId,admission_id:'admission-'+chatId,run_id:'run-'+chatId,...frame}));
  }
  turnFrame(mainSocket,'main-a',{type:'start'});
  turnFrame(mainSocket,'main-a',{type:'token',token:'Main chat stream'});
  await wait(main,'document.querySelector(".chat-turn--live")?.textContent.includes("Main chat stream")');
+ assert.equal(await main.webContents.executeJavaScript('!!document.querySelector(".chat-garden")'),false,'the first message removes the garden');
  const response=await main.webContents.executeJavaScript('window.variant1Deck.openChatWindow("chat-b","Detached chat")');assert.equal(response.ok,true);
 
  await wait(main,'document.querySelector(".window-count")?.textContent==="1"');
@@ -114,6 +120,21 @@ app.whenReady().then(async()=>{
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  assert.ok(sockets.some(s=>s.role==='detached_chat'&&s.pinned==='chat-b'));
  await wait(child,'!!document.querySelector(".section-footer .footer-mutation")');
+ await wait(child,painted(".chat-garden .garden-mascot"));
+ const dialog=require('electron').dialog, originalPicker=dialog.showOpenDialog;
+ const picks=[];
+ dialog.showOpenDialog=async(owner,options)=>{
+   picks.push({owner,options});
+   return {canceled:picks.length!==1,filePaths:['/example/project']};
+ };
+ try {
+   assert.equal(await main.webContents.executeJavaScript('window.variant1Deck.tryChildPicker()'),null);
+   assert.equal(picks.length,0,'the main window cannot open the detached picker');
+   assert.equal(await child.webContents.executeJavaScript('window.variant1Deck.pickFolder()'),'/example/project');
+   assert.equal(picks[0].owner,child);
+   assert.deepEqual(picks[0].options.properties,['openDirectory']);
+   assert.equal(await child.webContents.executeJavaScript('window.variant1Deck.pickFolder()'),null,'cancel discards even a returned path');
+ } finally {dialog.showOpenDialog=originalPicker;}
  assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".window-actions")'), process.platform!=='darwin');
  const peer=sockets.find(s=>s.role==='detached_chat');peer.socket.send(JSON.stringify({type:'chat:session',session:{id:'foreign',title:'Wrong chat',messages:[]}}));await pause(100);
  assert.match(await child.webContents.executeJavaScript('document.querySelector(".titlebar__name").textContent'),/Detached chat/);

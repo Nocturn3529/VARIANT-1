@@ -15,6 +15,11 @@ const credentialRequestId = createRequestIdFactory("credential-list");
 const credentialRequests = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
 const providerChecks = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
 const providerCheckId = createRequestIdFactory("provider-check");
+const defaultModelListeners = new Set<(message: Record<string,unknown>) => void>();
+export function onDefaultModelResult(listener: (message: Record<string,unknown>) => void) {
+  defaultModelListeners.add(listener);
+  return () => { defaultModelListeners.delete(listener); };
+}
 const messagingWriteListeners = new Set<(message: Record<string,unknown>) => void>();
 export function onMessagingWriteResult(listener: (message: Record<string,unknown>) => void) {
   messagingWriteListeners.add(listener);
@@ -82,6 +87,7 @@ export function setPlatformConnection(status: string) {
     const {config, oauthFlow} = store.getState();
     const waiting = oauthFlow.phase === "starting" || oauthFlow.phase === "pending";
     store.setState({
+      configLoaded: false,
       config: {...config, credential_revision_by_provider: {}},
       oauthFlow: waiting ? {...oauthFlow, phase: "interrupted", verificationUrl: "", userCode: "",
         error: "Sign-in was interrupted. Check the account once VARIANT-1 reconnects."} : oauthFlow,
@@ -205,11 +211,17 @@ export function ingest(message: Record<string, unknown>) {
     const gateway = (message.messaging_gateway as GatewayState | undefined) || state.gateway;
     store.setState({
       config,
+      configLoaded: type === "config"
+        ? typeof message.model_ready === "boolean" && Array.isArray(message.providers) && typeof message.mode === "string"
+        : state.configLoaded,
       gateway,
       connected: true,
     });
+    if (type === "config") for (const listener of defaultModelListeners) listener(message);
   } else if (type === "tools") {
     store.setState({tools: message});
+  } else if (type === "mode:ack") {
+    for (const listener of defaultModelListeners) listener(message);
   } else if (type === "messaging:write_result") {
     for (const listener of messagingWriteListeners) listener(message);
   } else if (type === "messaging:gateway") {

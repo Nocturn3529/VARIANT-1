@@ -2,7 +2,7 @@
 const path = require('node:path');
 const {windowFrame} = require('./electron-app-windows');
 const {desktopSettings} = require('./deck-routes.json');
-const {BrowserWindow, ipcMain, shell} = require('electron');
+const {BrowserWindow, dialog, ipcMain, shell} = require('electron');
 const {isAllowedExternalUrl} = require('./electron-security');
 
 function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,getBackendStatus,isTrustedIpcSender,hardenAppWindow,show=true}) {
@@ -59,6 +59,14 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
     catch(error){if(!win.isDestroyed())win.destroy();return {ok:false,error:String(error)};}
   });
   ipcMain.handle('chat-window:backendInfo',event=>owned(event) ? getBackendInfo() : null);
+  ipcMain.handle('chat-window:pickFolder', async event => {
+    const owner = owned(event);
+    if (!owner) return null;
+    try {
+      const result = await dialog.showOpenDialog(owner, {title: 'Attach a folder to this chat', properties: ['openDirectory']});
+      return !result.canceled && owned(event) === owner ? result.filePaths[0] ?? null : null;
+    } catch { return null; }
+  });
   ipcMain.handle('chat-window:backendStatus', event => owned(event) ? getBackendStatus?.() : null);
   function handoff(event, view) {
     if (!owned(event) && !isTrustedIpcSender(event,getDeckWindow())) return {ok:false};

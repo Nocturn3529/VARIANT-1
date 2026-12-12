@@ -8,8 +8,8 @@ import {useSurfaceDocument} from "./ui/SurfaceDocument";
 const nextId = createRequestIdFactory("provider-keys");
 type Operation = "add" | "remove" | "enable" | "priority" | "strategy";
 
-export function ProviderKeyRow({provider, credentials, expanded, onToggle}: {
-  provider: ProviderInfo; credentials: CredentialInfo[]; expanded: boolean; onToggle: () => void;
+export function ProviderKeyRow({provider, credentials, expanded, onToggle, compact}: {
+  provider: ProviderInfo; credentials: CredentialInfo[]; expanded: boolean; onToggle: () => void; compact?: boolean;
 }) {
   const state = usePlatformState(), doc = useSurfaceDocument();
   const [draft, setDraft] = useState(""), [label, setLabel] = useState("");
@@ -49,12 +49,12 @@ export function ProviderKeyRow({provider, credentials, expanded, onToggle}: {
   }
   return <article className={`provider-key-row${expanded ? " provider-key-row--expanded" : ""}`}>
     <div className="provider-key-row__grid">
-      <button className="provider-key-row__label" type="button" aria-expanded={expanded} onClick={onToggle}>
+      {!compact && <button className="provider-key-row__label" type="button" aria-expanded={expanded} onClick={onToggle}>
         <i className={`provider-status${configured ? " provider-status--ready" : ""}`} aria-hidden="true"/><strong>{provider.display_name}</strong><span aria-hidden="true">⌄</span>
-      </button>
+      </button>}
       <form className="provider-key-row__field" onSubmit={event => {event.preventDefault(); if (draft.trim()) change("add", {key: draft.trim(), label: label.trim()});}}>
         <input aria-label={`${provider.display_name} API key`} type="password" autoComplete="off" value={draft} disabled={busy}
-          placeholder={credentials.length ? "Add another API key" : "Paste API key"} onFocus={() => {if (!expanded) onToggle();}} onChange={event => setDraft(event.target.value)}
+          placeholder={credentials.length ? "Add another API key" : "Paste API key"} onFocus={() => {if (!compact && !expanded) onToggle();}} onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {if (event.key === "Escape") {event.preventDefault(); event.stopPropagation(); setDraft(""); event.currentTarget.blur();}}}/>
         <Button type="submit" tone="quiet" disabled={busy || !draft.trim()}>{pending?.operation === "add" ? "Adding…" : "Add key"}</Button>
       </form>

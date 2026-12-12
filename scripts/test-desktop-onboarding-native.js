@@ -17,6 +17,7 @@ function launch() {
     ? [['new', 'smoke'], ['new', 'headless'], ['new', 'missing'], ['new', 'returning'],
       ['granted', 'granted'], ['granted', 'returning'], ['retry', 'rejected'], ['retry', 'retry']]
     : [['new', 'other-host']];
+  cases.push(['models', 'model-setup']);
   try {
     for (const [name, scenario] of cases) {
       const profile = path.join(temp, name);
@@ -58,11 +59,14 @@ async function runNative() {
   const desktop = [];
   const hydrated = new Set();
   let lookup = 0, online = false, primarySocket, permissionRequestId;
-  const granted = scenario === 'granted';
+  const models = scenario === 'model-setup' ? require('./native-model-setup')() : null;
+  const granted = scenario === 'granted' || !!models;
   server.on('connection', (socket, req) => {
     if (!new URL(req.url, 'http://localhost').searchParams.has('view_role')) primarySocket = socket;
     socket.on('message', data => {
-      const {type, request_id} = JSON.parse(data);
+      const command = JSON.parse(data);
+      const {type, request_id} = command;
+      models?.respond(socket, command);
       if (type === 'model:list') hydrated.add(socket);
       if (!type.startsWith('desktop:')) return;
       desktop.push(type);
@@ -84,6 +88,7 @@ async function runNative() {
   const windows = require('../electron-app-windows').createAppWindows({appRoot: root, hardenAppWindow: security.hardenAppWindow});
   require('../electron-backend').registerBackendIpc({ipcMain, getInfo, isTrustedIpcSender: event => security.isTrustedIpcSender(event, windows.getDeckWindow())});
   require('../electron-chat-windows').createChatWindows({appRoot: root, ...windows, ...security, getBackendInfo: getInfo, show: false});
+  ipcMain.handle('workbench:window:control', () => ({ok: true}));
   ipcMain.handle('workbench:browser:downloads', () => ({ok: true, downloads: []}));
   ipcMain.handle('update:getState', () => null);
   ipcMain.handle('settings:getStartupStatus', () => ({enabled: false}));
@@ -97,12 +102,17 @@ async function runNative() {
     assert.equal(!!(await marker()), scenario === 'returning', 'marker before the backend is reachable');
     assert.deepEqual(desktop, []);
     const canonical = win.webContents.getURL();
+    assert.equal(await run('window.variant1Deck.modelSetupOwner'), !['smoke', 'headless'].includes(scenario));
     if (scenario === 'missing') await win.loadURL(canonical + '&fixture=1');
     online = true;
     win.webContents.send('backend:status', {status: 'ready'});
     await ready(1);
     let beforeSettings;
-    if (scenario === 'missing') {
+    if (models) {
+      await models.check(win, run, until);
+      assert.deepEqual(desktop, process.platform === 'darwin' ? ['desktop:status'] : []);
+    } else if (scenario === 'missing') {
+      assert.equal(await run('window.variant1Deck.modelSetupOwner'), false);
       assert.equal(await run('!!window.variant1Deck.desktopPermissionOnboarding'), false);
       assert.equal((await run("window.variant1Deck.openChatWindow('separate', 'Separate chat')")).ok, true);
       await ready(2);

@@ -173,6 +173,7 @@ export type ToolsState = Record<string, unknown>;
 
 export type PlatformState = {
   connected: boolean;
+  configLoaded?: boolean;
   config: ConfigState;
   tools: ToolsState;
   gateway: GatewayState | null;
@@ -414,6 +415,7 @@ export type GeneralState = {
   installedModels: LocalModelInfo[];
   modelsFolder: string;
   modelsScanning: boolean;
+  modelsLoaded?: boolean;
   modelsSwitching: boolean;
   sttProvider: string;
   ttsProvider: string;
@@ -448,6 +450,7 @@ declare global {
 }
 
 export type RuntimeApi = {
+  modelSetupOwner?: boolean;
   onCloseFocusedPane?: (callback: () => void) => () => void;
   pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;

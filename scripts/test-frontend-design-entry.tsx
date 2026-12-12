@@ -14,6 +14,7 @@ import {createRoot} from "react-dom/client";
 import {TurnActivity} from "../frontend/main-deck/src/chat/TurnActivity";
 import {RunResults} from "../frontend/main-deck/src/chat/RunResults";
 import {traceRows, traceSummary} from "../frontend/main-deck/src/chat/traceModel";
+import {ChatGarden, mascotForChat, WelcomeGarden} from "../frontend/main-deck/src/motion/WelcomeGarden";
 import {kernelSamples, kernelSeed, MUTATION_INK} from "../frontend/main-deck/src/motion/kernelField";
 import {AppearanceBindings, getAppearance, setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
 import {AppearanceSettings} from "../frontend/main-deck/src/ui/AppearanceSettings";
@@ -182,7 +183,31 @@ export async function run() {
     await act(async()=>root.render(<TurnActivity key="blank" steps={[{...thought,detail:" "}]} live streamText="" turnStartedAt={Date.now()}/>));
     assert.equal(host.querySelector(".trace-entry--thought"),null);
     assert.equal(host.querySelectorAll(".execution-trace__waiting .trace-progress").length,1,"empty summaries leave one honest live status");
-    await act(async () => root.render(<><AppearanceBindings/><AppearanceSettings/></>));
+    const draws = Array.from({length: 1000}, (_, i) => mascotForChat(`chat-${i}`));
+    assert.ok(draws.filter(species => species === "sprout").length > 750);
+    for (const guest of ["moth", "snail"]) {
+      const visits = draws.filter(species => species === guest).length;
+      assert.ok(visits > 70 && visits < 130, `${guest} makes occasional visits`);
+    }
+    const id = "chat-" + draws.indexOf("moth");
+    await act(async () => root.render(<><AppearanceBindings/><AppearanceSettings/><WelcomeGarden/><ChatGarden sessionId={id}/></>));
+    const scene = host.querySelector<HTMLSelectElement>('[aria-label="New chat canvas"]')!;
+    assert.equal(scene.value, "meadow");
+    for (const name of ["cells", "fireflies", "mascot", "logo", "meadow"]) {
+      await act(async () => { scene.value = name; scene.dispatchEvent(new Event("change", {bubbles: true})); });
+      assert.equal(JSON.parse(window.localStorage.getItem("variant1.appearance.v1")!).scene, name);
+      assert.equal(host.querySelector(".welcome-garden .garden-mascot")?.getAttribute("data-mascot"), "sprout");
+      const visitor = host.querySelector(".chat-garden .garden-mascot");
+      if (name === "logo") assert.equal(visitor, null);
+      else assert.equal(visitor?.getAttribute("data-mascot"), "moth", "a scene change keeps the same visitor");
+    }
+    await act(async () => {
+      window.localStorage.setItem("variant1.appearance.v1", JSON.stringify({scene: "unknown", density: "compact"}));
+      window.dispatchEvent(new window.StorageEvent("storage", {key: "variant1.appearance.v1"}));
+    });
+    assert.equal(scene.value, "meadow", "an unknown scene from another window falls back safely");
+    assert.equal(getAppearance().density, "compact");
+    await act(async () => setAppearance({density: "comfortable"}));
     await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Compact')!.click());
     assert.equal(getAppearance().density, "compact"); assert.equal(document.documentElement.dataset.density, "compact");
     await act(async () => setAppearance({density: "comfortable", motion: "reduced"}));

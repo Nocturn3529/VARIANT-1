@@ -3,10 +3,14 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+function mainDeckFeature(flag) {
+  return typeof window !== 'undefined' && window === window.top && process.argv.includes(flag)
+    && location.protocol === 'variant1:' && location.host === 'app' && location.pathname === '/frontend/main-deck/index.html'
+    && Array.from(new URLSearchParams(location.search).keys()).every(key => key === 'view');
+}
+
 function desktopPermissionOnboarding() {
-  if (typeof window === 'undefined' || window !== window.top || !process.argv.includes('--variant1-desktop-permission-onboarding')) return;
-  if (location.protocol !== 'variant1:' || location.host !== 'app' || location.pathname !== '/frontend/main-deck/index.html') return;
-  if (Array.from(new URLSearchParams(location.search).keys()).some(key => key !== 'view')) return;
+  if (!mainDeckFeature('--variant1-desktop-permission-onboarding')) return;
   const key = 'variant1.desktop-permission-onboarding';
   return {
     pending() {
@@ -33,6 +37,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   supportsNativeWindows: true,
   nativeWindowControls: process.platform === 'darwin',
   desktopPermissionOnboarding: desktopPermissionOnboarding(),
+  modelSetupOwner: mainDeckFeature('--variant1-model-setup'),
   workbenchBrowser: command => ipcRenderer.invoke('workbench:browser:view', command),
   onWorkbenchBrowserEvent: callback => {
     const listener = (_event, value) => callback(value);

@@ -8,18 +8,21 @@ import {openPalette} from "./state/paletteStore";
 import {Icon} from "./ui/Icon";
 import {Tip} from "./ui/Tip";
 import {closeUpdatesModal, openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
-import {lazy, useEffect} from "react";
+import {lazy, useEffect, useState} from "react";
+import {usePlatformState} from "./store";
+import {useGeneralState} from "./generalStore";
+import {setModelSetup} from "./state/modelSetup";
 import {cancelChatTurn, notifyChat, shallowChatSelection, useChatSelection} from "./chatStore";
 import {LazySurface} from "./ui/LazySurface";
 import {focusMainComposer} from "./ui/SurfaceDocument";
 import {Overlay, OverlayHeader} from "./ui/Overlay";
-import {closeSettings, collapseHistory, desktopSettingsCategory, isPrimaryView, navigateTo, revealHistory, selectSettingsCategory, useAppState} from "./state/appStore";
+import {closeSettings, desktopSettingsCategory, isPrimaryView, navigateTo, selectSettingsCategory, useAppState} from "./state/appStore";
 import type {RuntimeApi} from "./types";
 import {ToastHost} from "./ui/ToastHost";
 import {requestNewSession} from "./state/sessionStore";
 import {toggleMic} from "./state/micStore";
 import {Workbench} from "./workbench/Workbench";
-import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
+import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, togglePane, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
 import {NativeSurface} from "./workbench/NativeSurface";
 import {installNativeWindowBridge, nativeUtilityKey, openNativeWindow, useNativeWindows} from "./workbench/nativeWindowStore";
 import {setOverviewDetached} from "./overviewStore";
@@ -30,7 +33,24 @@ const AutomationsDestination = lazy(() => import("./deferred/destinations").then
 const OverviewDestination = lazy(() => import("./deferred/destinations").then(module => ({default: module.OverviewDestination})));
 const SettingsOverlay = lazy(() => import("./deferred/settings").then(module => ({default: module.SettingsOverlay})));
 const UpdatesOverlay = lazy(() => import("./deferred/settings").then(module => ({default: module.UpdatesOverlay})));
+const ModelSetup = lazy(() => import("./deferred/settings").then(module => ({default: module.ModelSetup})));
 const closeUtility = () => navigateTo("chat");
+
+// Do not fetch the settings chunk on an already configured launch. Once the
+// flow starts, keep it mounted across pauses, reconnects and model changes.
+function ModelSetupGate() {
+  const {configLoaded, config} = usePlatformState();
+  const {modelsLoaded, model, modelsSwitching} = useGeneralState();
+  const [eligible, setEligible] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (eligible === null && configLoaded && modelsLoaded && !modelsSwitching)
+      setEligible(config.mode === "local" && config.model_ready === false && !model);
+  }, [eligible, configLoaded, modelsLoaded, modelsSwitching, config.mode, config.model_ready, model]);
+  return eligible && <LazySurface label="Model setup" fallback={null} onDismiss={() => {
+    setEligible(false);
+    setModelSetup({canResume: false, open: false});
+  }}><ModelSetup/></LazySurface>;
+}
 
 function UtilitySurface({kind, api}: {kind: "overview" | "automations"; api: RuntimeApi | null}) {
   const app = useAppState();
@@ -80,23 +100,28 @@ function WorkbenchTitlebarTools() {
   const historyVisible = isWorkbenchPaneVisible(PANE.history, workbench);
   const panelVisible=rightPanelsVisible();
   const filesLabel = panelVisible ? "Hide right panel" : "Show right panel";
-  return <div className="titlebar-workbench-tools" aria-label="Workbench layout">
-    <Tip label={historyVisible ? "Hide agent sessions" : "Show agent sessions"}>
-      <button type="button" aria-label={historyVisible ? "Hide agent sessions" : "Show agent sessions"} aria-pressed={historyVisible} onClick={() => historyVisible ? collapseHistory() : revealHistory()}><Icon name="history"/></button>
-    </Tip>
-    <Tip label="Edit layout · Shift-click resets">
-      <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
-    </Tip>
-    <Tip label={filesLabel}>
-      <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
-    </Tip>
-    <Tip label="Panels and windows">
-      <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
-    </Tip>
-    <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
-      <button type="button" className="titlebar-search" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/><kbd aria-hidden="true">{macKeyboard() ? "⌘ K" : "Ctrl K"}</kbd></button>
-    </Tip>
-  </div>;
+  const historyLabel = historyVisible ? "Hide agent sessions" : "Show agent sessions";
+  const history = <Tip label={historyLabel}>
+    <button type="button" aria-label={historyLabel} aria-expanded={historyVisible} onClick={() => togglePane(PANE.history, "left")}><Icon name="history"/></button>
+  </Tip>;
+  return <>
+    <div className="titlebar__history">{history}</div>
+    <div className="titlebar-workbench-tools" role="group" aria-label="Workbench layout">
+      {history}
+      <Tip label="Edit layout · Shift-click resets">
+        <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
+      </Tip>
+      <Tip label={filesLabel}>
+        <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
+      </Tip>
+      <Tip label="Panels and windows">
+        <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
+      </Tip>
+      <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
+        <button type="button" className="titlebar-search" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/><kbd aria-hidden="true">{macKeyboard() ? "⌘ K" : "Ctrl K"}</kbd></button>
+      </Tip>
+    </div>
+  </>;
 }
 
 function SectionFooter({api}: {api: RuntimeApi | null}) {
@@ -116,6 +141,7 @@ function SectionFooter({api}: {api: RuntimeApi | null}) {
 }
 
 export function DeckApp({api}: {api: RuntimeApi | null}) {
+  const [started, setStarted] = useState(false);
   const nativeWindows = useNativeWindows();
   const app = useAppState();
   const chat = useChatSelection(
@@ -177,7 +203,12 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     {settings}<StartupCover/><ToastHost/>
   </div>;
   return <div className={["app-shell chat-shell chat-active", settingsOpen ? "settings-open" : "", workbench.hidden[PANE.history] ? "history-collapsed" : "", workbench.overlayPaneId === PANE.history ? "history-open-mobile" : ""].filter(Boolean).join(" ")} id="app-shell">
-    <header className="titlebar" data-native-controls={nativeControls}><SessionsRailCap nativeControls={nativeControls}/><div className="titlebar__drag"/><WorkbenchTitlebarTools/><HeaderTools/><WindowControls api={api}/></header>
+    <header className="titlebar" data-native-controls={nativeControls}>
+      <SessionsRailCap nativeControls={nativeControls}/>
+      <div className="titlebar__drag"/>
+      <WorkbenchTitlebarTools/>
+      <div className="titlebar__end"><HeaderTools/><WindowControls api={api}/></div>
+    </header>
     <div className="workspace"><main className="workbench-view"><Workbench api={api}/></main></div>
     <SectionFooter api={api}/>
     <UtilitySurface kind="overview" api={api}/>
@@ -185,6 +216,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     {settings}
     {updatesModalOpen ? <LazySurface label="Updates" onDismiss={closeUpdatesModal} fallback={null}><UpdatesOverlay/></LazySurface> : null}
     <ActionPalette/>
-    <ToastHost/><StartupCover/>
+    <ToastHost/><StartupCover onReady={setStarted}/>
+    {started && api?.modelSetupOwner && <ModelSetupGate/>}
   </div>;
 }

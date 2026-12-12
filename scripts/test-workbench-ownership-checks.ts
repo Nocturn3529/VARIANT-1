@@ -7,7 +7,7 @@ import {runWorkbenchBrowserCommand, waitForWorkbenchBrowser} from "../frontend/m
 import {closePreview, getPreviewState, openBrowser, openFilePreview, openPreview, requestBrowserNavigation, setBrowserViewport} from "../frontend/main-deck/src/workbench/previewStore";
 import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
 import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
-import {chatPaneId, detachWorkbenchPane, getWorkbenchState, isWorkbenchPaneVisible, moveWorkbenchPane, reorderWorkbenchPane, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {chatPaneId, detachWorkbenchPane, getWorkbenchState, isWorkbenchPaneVisible, moveWorkbenchPane, noteHoveredGroup, reorderWorkbenchPane, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
 import {dockAllNativeWindows} from "../frontend/main-deck/src/workbench/nativeWindowStore";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -145,8 +145,14 @@ async function checkPreviewOrder(chatId:string, root:string) {
   first.click();
   first.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true,cancelable:true}));
   await until(()=>getPreviewState().selectedId===c && button(c)?.getAttribute("aria-selected")==="true","arrow selects moved tab");
-  document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",ctrlKey:true,bubbles:true,cancelable:true}));
-  await until(()=>getPreviewState().selectedId===a,"Control+Tab follows the reordered strip");
+  const hovered = getWorkbenchState().hoveredGroupId;
+  const workspace = findGroupOfPane(getWorkbenchState().layout, "workspace")!;
+  noteHoveredGroup(workspace.id);
+  try {
+    document.dispatchEvent(new KeyboardEvent("keydown",{key:"Tab",ctrlKey:true,bubbles:true,cancelable:true}));
+    await until(()=>getPreviewState().selectedId===a && document.activeElement===button(a),
+      "Control+Tab follows the focused reordered strip even when hovering a different pane");
+  } finally { noteHoveredGroup(hovered); }
   first.dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:80,clientY:100}));
   const closeRight=await until(()=>[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(el=>el.textContent==="Close to right" && !el.disabled),"Close to right");
   closeRight.click();

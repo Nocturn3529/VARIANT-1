@@ -268,7 +268,7 @@ export function rejectOptimisticTurn(error: string, allowRetry=false): boolean {
 
 export type UserInputBundle = {
   source: "composer"; text: string; sessionId: string | null; revision: number; attachments: ChatAttachment[];
-} | {source: "voice"; text: string; sessionId: string};
+} | {source: "voice" | "command"; text: string; sessionId: string};
 
 export function sendUserMessage(text: string, delivery: "steer" | "follow_up" = "steer"): boolean {
   const state = getChatState();
@@ -376,8 +376,11 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     return ok;
   }
   const now = Date.now() / 1000;
-  const displayText = value || (pending.length ? attachmentOnlyDisplayText(pending) : "");
-  const bubbleAtts = pending.map(a => ({
+  const files = pending.filter(item => item.kind !== "peer");
+  const mentions = pending.filter(item => item.kind === "peer").map(item => item.text).join(" ");
+  const messageText = [value, mentions].filter(Boolean).join("\n\n");
+  const displayText = messageText || (files.length ? attachmentOnlyDisplayText(files) : "");
+  const bubbleAtts = files.map(a => ({
     id: a.id,
     name: a.name,
     kind: a.kind,
@@ -396,13 +399,14 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     ts: now,
     localId: `u-${now}`,
     optimisticTurnId: turnId,
-    optimisticDraft: input.text,
+    // A toolbar command runs independently of the user’s draft, including on rejection.
+    optimisticDraft: input.source === "command" ? "" : input.text,
     optimisticOwnsComposer: ownsComposer,
     optimisticAttachmentRetry: pending.map(item => ({...item})),
     attachments: bubbleAtts.length ? bubbleAtts : undefined,
     references: references.length ? references : undefined,
   };
-  const wireAttachments = pending.map(a => ({
+  const wireAttachments = files.map(a => ({
     name: a.name,
     kind: a.kind,
     mime: a.mime,
@@ -411,7 +415,7 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     ...(a.path ? {path: a.path} : {}),
   }));
   const payload: ChatSendCommand = {
-    type: "chat", text: value, client_id: state.clientId, session_id: state.sessionId,
+    type: "chat", text: messageText, client_id: state.clientId, session_id: state.sessionId,
     request_id: requestId, ticket_id: turnId,
   };
   if (wireAttachments.length) payload.attachments = wireAttachments;

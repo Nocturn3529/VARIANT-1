@@ -541,6 +541,12 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         : paneOwner(nativePane) || getPreviewState().tabs.find(t=>previewPaneId(t.id)===nativePane)?.ownerChatId;
       if (actionChat === undefined) return;
       if (groupId) { noteHoveredGroup(""); noteActiveGroup(groupId); }
+      // A tab reached by keyboard owns tab shortcuts even when the pointer
+      // happens to be over a different pane. Preserve hover routing elsewhere.
+      const strip = ownerDocument.activeElement?.closest("[data-pane-tab]")?.closest<HTMLElement>("[data-group-id]");
+      const focusSelectedTab = (id: string | null) => {
+        if (strip && id) strip.querySelector<HTMLElement>(`[data-pane-tab="${CSS.escape(id)}"] [role="tab"]`)?.focus();
+      };
       if (command && event.key.toLowerCase() === "j") {
         event.preventDefault(); togglePane(chatPaneId(PANE.files,actionChat), "right");
       } else if (command && event.key.toLowerCase() === "g") {
@@ -565,13 +571,15 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         event.preventDefault(); killTerminal(actionChat);
       } else if (command && event.key.toLowerCase() === "w") {
         if ((event.target as HTMLElement | null)?.closest("input,textarea,[contenteditable=true]")) return;
-        event.preventDefault(); closeFocusedPane();
+        event.preventDefault(); closeFocusedPane(strip?.dataset.groupId);
       } else if (command && event.shiftKey && event.key.toLowerCase() === "t") {
         event.preventDefault(); reopenLastClosed();
       } else if (event.ctrlKey && event.key === "Tab") {
-        event.preventDefault(); cycleFocusedGroup(event.shiftKey ? -1 : 1);
+        event.preventDefault();
+        focusSelectedTab(cycleFocusedGroup(event.shiftKey ? -1 : 1, strip?.dataset.groupId));
       } else if (command && /^[1-9]$/.test(event.key)) {
-        if (activateFocusedSlot(Number(event.key))) event.preventDefault();
+        const selected = activateFocusedSlot(Number(event.key), strip?.dataset.groupId);
+        if (selected) { event.preventDefault(); focusSelectedTab(selected); }
       } else if (command && event.key === "\\") {
         event.preventDefault();
         if (event.shiftKey) setWorkbenchEditMode(!getWorkbenchState().editMode);

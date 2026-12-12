@@ -4,7 +4,7 @@ import type {ProviderThoughtSource} from "../protocol/chatEvents";
 export type ChatAttachment = {
   id: string;
   name: string;
-  kind: "image" | "text" | "path" | "folder";
+  kind: "image" | "text" | "path" | "folder" | "peer";
   mime: string;
   data?: string;
   text?: string;

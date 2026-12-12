@@ -35,6 +35,68 @@ async function launch() {
   }
 }
 
+async function checkTitlebar(win,run,wait,click) {
+  for (const native of [false,true]) {
+    await run(`readingFixture.windowControls(${native})`);
+    await wait(`!!document.querySelector('.titlebar[data-native-controls]')===${native}`);
+    for (const [width,badges] of [[1200,false],[1000,false],[981,false],[981,true],[980,true],[760,false]]) {
+      win.setContentSize(width,680);
+      await run(`readingFixture.badges(${badges})`);
+      await wait(`innerWidth===${width} && readingFixture.state().compact===${width<=830} && document.querySelectorAll('.titlebar-thread-tools button').length===${badges?7:5}`);
+      const report=await run(`(()=>{
+        const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+        const group=rect('.titlebar-workbench-tools'), history=rect('.titlebar__history button');
+        const end=rect('.titlebar__end'), controls=Array.from(document.querySelectorAll('.titlebar button'));
+        const visible=controls.filter(button=>button.getClientRects().length);
+        const blocked=visible.filter(button=>{
+          const r=button.getBoundingClientRect();
+          return r.left<0 || r.right>innerWidth || !button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+        }).map(button=>button.ariaLabel || button.textContent);
+        return {group:group.width,history:history.width,historyLeft:history.left,end:end.left,blocked,
+          center:group.x+group.width/2,right:group.right,search:rect('.titlebar-search').width,
+          windows:visible.filter(button=>button.closest('.window-actions')).length,
+          tools:visible.filter(button=>button.closest('.titlebar-thread-tools')).length,
+          visibleHistory:visible.filter(button=>button.ariaLabel?.endsWith('agent sessions')).length};
+      })()`);
+      assert.deepEqual(report.blocked,[],JSON.stringify({width,native,report}));
+      assert.equal(report.windows,native?0:3);
+      assert.equal(report.tools,badges?7:5);
+      assert.equal(report.visibleHistory,1);
+      if (width<=980) {
+        assert.equal(report.group,0);
+        assert.equal(report.search,0);
+        assert.ok(report.history>0 && report.historyLeft>=(native?80:0) && report.historyLeft<(native?100:24));
+        const history='document.querySelector(".titlebar__history button")';
+        await run(history+'.click()');
+        await wait(history+'.ariaExpanded==="true" && document.querySelector(".workbench-side-overlay #history-search-input")');
+        await run(history+'.click()');
+        await wait(history+'.ariaExpanded==="false" && !document.querySelector(".workbench-side-overlay")');
+        if (width===980) {
+          await run('readingFixture.compact(true)');
+          await wait('document.querySelector(".titlebar__rail:not([hidden])") && '+history+'.ariaExpanded==="true"');
+          const brand=await run('document.querySelector(".titlebar__rail .sessions-wordmark")?.getBoundingClientRect().left');
+          if (!native) assert.ok(brand>=report.historyLeft+report.history);
+          await run('readingFixture.compact(false)');
+          await wait('!document.querySelector(".history-panel")');
+        }
+      } else {
+        assert.equal(report.history,0);
+        assert.ok(report.group>0 && report.search>0 && report.right<=report.end);
+        const nearest=Math.min(width/2,report.end-8-report.group/2);
+        assert.ok(Math.abs(report.center-nearest)<1,JSON.stringify({width,native,report}));
+      }
+    }
+    await run(`document.dispatchEvent(new KeyboardEvent("keydown",{key:"k",${process.platform==='darwin'?'metaKey':'ctrlKey'}:true,bubbles:true,cancelable:true}))`);
+    await wait('document.querySelector(".command-palette [role=combobox]")');
+    await click('Close action palette');
+    await wait('!document.querySelector(".command-palette")');
+  }
+  await run("readingFixture.windowControls(false)");
+  win.setContentSize(1000,700);
+  await wait('innerWidth===1000 && !readingFixture.state().compact && !document.querySelector(".titlebar[data-native-controls]")');
+  console.log('Toolbar: narrow history and keyboard palette, centered controls and collision checks with both window layouts passed');
+}
+
 async function check() {
   const {app, BrowserWindow, protocol, net} = require('electron');
   const {createNativePopoutManager} = require('../electron-native-popouts');
@@ -109,7 +171,8 @@ async function check() {
       rows.push(report);
       fs.writeFileSync(path.join(out,`comfortable-${width}.png`),(await win.webContents.capturePage()).toPNG());
     }
-    await click('Show agent sessions');
+    await checkTitlebar(win,run,wait,click);
+    await run('document.querySelector(\'.titlebar-workbench-tools [aria-label="Show agent sessions"]\').click()');
     await wait('document.querySelector(".workbench-side-overlay .history-panel #history-search-input")');
     await click('Close Agent sessions panel');
     await wait('!document.querySelector(".workbench-side-overlay")');

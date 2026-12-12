@@ -23,20 +23,17 @@
 .workbench .history-panel { position: static; width: 100%; height: 100%; transform: none; visibility: visible; opacity: 1; }
 
 .titlebar-workbench-tools {
-  position: absolute;
-  z-index: 3;
-  top: 4px;
-  left: 50%;
+  grid-area: 1 / 2;
   display: flex;
   height: 28px;
   border: 0;
   border-radius: 6px;
   overflow: hidden;
-  transform: translateX(-50%);
   -webkit-app-region: no-drag;
 }
-.titlebar-workbench-tools button { display: grid; place-items: center; width: 30px; padding: 0; border: 0; border-right: 0; background: transparent; color: var(--deck-text-muted); font: var(--deck-text-compact)/1 var(--font-mono, monospace); }
-.titlebar-workbench-tools button:last-child { border-right: 0; }
+:is(.titlebar-workbench-tools, .titlebar__history) button { display: grid; place-items: center; width: 30px; padding: 0; border: 0; border-right: 0; background: transparent; color: var(--deck-text-muted); font: var(--deck-text-compact)/1 var(--font-mono, monospace); }
+.titlebar__history button { height: 28px; border-radius: var(--deck-radius-sm); }
+.titlebar__history button:is(:hover, [aria-expanded="true"]),
 .titlebar-workbench-tools button:hover,
 .titlebar-workbench-tools button.is-active { background: #ffffff10; color: var(--deck-text-primary); }
 
@@ -756,7 +753,7 @@ body:has(.settings-overlay) .workbench-terminal-surface { visibility: hidden; po
 body[data-startup="loading"] .titlebar-workbench-tools{visibility:hidden;pointer-events:none;}
 
 body[data-startup="loading"] .titlebar {position:relative;z-index:calc(var(--z-boot) + 1);background:var(--deck-canvas);border-bottom-color:transparent;box-shadow:none;}
-body[data-startup="loading"] :is(.titlebar__name,.titlebar-workbench-tools,.titlebar-thread-tools,.titlebar__rail){visibility:hidden;pointer-events:none;}
+body[data-startup="loading"] :is(.titlebar__name,.titlebar__history,.titlebar-workbench-tools,.titlebar-thread-tools,.titlebar__rail){visibility:hidden;pointer-events:none;}
 .startup-cover > .kernel-glyph {margin-bottom:4px;}
 
 .startup-cells{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:1;}
@@ -765,7 +762,6 @@ body[data-startup="loading"] :is(.titlebar__name,.titlebar-workbench-tools,.titl
 .workbench-chat-slot{width:100%;height:100%;min-width:0;min-height:0;}
 .workbench-chat-frame{position:fixed;z-index:30;display:block;border:0;background:var(--deck-canvas);min-width:0;min-height:0;}
 
-.compact-chat .runtime-chat-empty{min-height:min(360px,max(0px,calc(100vh - 190px)));}
 
 .deck-overlay.grok-peer-dialog{width:min(560px,calc(100vw - 32px));max-height:calc(100vh - 40px);}
 .grok-peer-dialog__body{padding:16px;overflow:auto;}

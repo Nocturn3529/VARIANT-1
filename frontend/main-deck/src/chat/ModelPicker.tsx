@@ -4,6 +4,7 @@ import {AnchoredPopover} from "../ui/AnchoredPopover";
 import {Icon} from "../ui/Icon";
 import {shortModelName} from "./receipt";
 import {openLocalEngine, useLocalEngine} from "../localEngine";
+import {openModelSetup, useModelSetup} from "../state/modelSetup";
 
 const EFFORT_LABELS: Readonly<Record<string,string>> = {none:"None",minimal:"Minimal",low:"Low",medium:"Medium",high:"High",xhigh:"XHigh",max:"Max",ultra:"Ultra"};
 const DEFAULT_VISIBLE_MODELS = 3;
@@ -22,6 +23,7 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
   onChooseReasoning:(effort:string)=>void;
 }) {
   const context=useSessionContextState();
+  const {canResume, open: setupOpen} = useModelSetup();
   const [query,setQuery]=useState("");
   const [expanded,setExpanded]=useState<Set<string>>(new Set());
   const [collapsed,setCollapsed]=useState<Set<string>>(new Set());
@@ -35,7 +37,7 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
   const effort = !ownsContext ? "" : selected?.selectable === false ? "Unavailable"
     : selected?.reasoningToggle && effectiveToggle !== undefined ? (effectiveToggle ? "Reasoning on" : "Reasoning off")
     : reasoningEffortLabel(selectedEffort || "");
-  const label=pendingLabel || (effort ? `${model} · ${effort}` : model);
+  const label=pendingLabel || (canResume ? "Continue setup" : effort ? `${model} · ${effort}` : model);
   const groups=useMemo(()=>{
     const search=query.trim().toLowerCase();
     if(!ownsContext) return [];
@@ -59,10 +61,13 @@ export function ModelPickerControl({sessionId,open,disabled,pendingLabel,buttonR
 
   return <div className="composer__model-control">
     <button type="button" className="model-button" id="model-button" ref={buttonRef}
-      aria-haspopup="dialog" aria-expanded={open} aria-controls="model-menu" aria-label="Choose model"
-      aria-busy={!!pendingLabel} title={pendingLabel || (ownsContext && context.model ? `${context.provider} · ${context.model}` : "Choose model")}
-      disabled={disabled} onClick={onToggle}>
-      {pendingLabel ? <i className="composer-spinner" aria-hidden="true"/> : <span className="model-spark" aria-hidden="true"><Icon name="sparkle"/></span>}
+      aria-haspopup="dialog" aria-expanded={canResume ? setupOpen : open} aria-controls={canResume ? undefined : "model-menu"} aria-label={canResume ? "Continue model setup" : "Choose model"}
+      aria-busy={!!pendingLabel} title={pendingLabel || (canResume ? "Continue model setup" : ownsContext && context.model ? `${context.provider} · ${context.model}` : "Choose model")}
+      disabled={disabled} onClick={canResume ? openModelSetup : onToggle}>
+      {pendingLabel ? <i className="composer-spinner" aria-hidden="true"/> : <svg className="model-spark" aria-hidden="true" viewBox="0 0 16 16" fill="currentColor">
+        <path d="M8 1 14.5 4.5 8 8 1.5 4.5Z"/><path opacity=".65" d="M1.5 7 8 10.5 14.5 7v2L8 12.5 1.5 9Z"/>
+        <path opacity=".36" d="M1.5 11 8 14.5 14.5 11v1.5L8 16l-6.5-3.5Z"/>
+      </svg>}
       <span className="model-button__label">{label}</span><Icon name="down"/>
     </button>
     {open ? <AnchoredPopover anchor={buttonRef} className="model-picker" id="model-menu" label="Choose model" onClose={onClose} focusSelector="input" width={350}>

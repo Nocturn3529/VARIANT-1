@@ -14,7 +14,7 @@ export const REACT_MODULE_MESSAGE_TYPES = {
   "react-runtime-platform": [
     "hello", "config", "engine", "tools", "messaging:gateway", "messaging:error", "messaging:write_result",
     "cloud:usage",
-    "cloud:provider:checked",
+    "cloud:provider:checked", "mode:ack",
     "cloud:oauth:disconnect:error",
     "cloud:oauth:pending", "cloud:oauth:complete", "cloud:oauth:error",
     "cloud:oauth:busy",

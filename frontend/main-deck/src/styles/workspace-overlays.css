@@ -132,7 +132,7 @@
 .section-footer .footer-runtime { width: auto; flex: none; padding: 0 8px; gap: 7px; }
 .section-footer .footer-runtime > span { display: inline; }
 .footer-runtime small { font-size: 11px; color: var(--deck-text-faint); }
-.titlebar-workbench-tools { top: 4px; height: 28px; border: 1px solid var(--deck-line-soft); border-radius: var(--deck-radius-md); background: var(--deck-surface-panel); }
+.titlebar-workbench-tools { height: 28px; border: 1px solid var(--deck-line-soft); border-radius: var(--deck-radius-md); background: var(--deck-surface-panel); }
 .titlebar-workbench-tools button { width: 27px; border: 0; background: transparent; }
 .workbench { --wb-strip: 30px; }
 .workbench-tabs__detach { flex: none; width: 26px; padding: 0; border: 0; background: transparent; color: var(--deck-text-muted); }

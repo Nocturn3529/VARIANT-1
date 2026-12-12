@@ -61,8 +61,20 @@ svg {
 
 .titlebar__name { color: var(--deck-text-secondary); font-size: var(--deck-text-sm); font-weight: 600; }
 
+/* Equal side tracks center the layout controls. When updates or window
+   buttons need extra room, only the right track grows. */
+.titlebar:has(> .titlebar__end) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content minmax(max-content, 1fr);
+  column-gap: 8px;
+}
+.titlebar__drag:empty { grid-area: 1 / 1 / 2 / -1; }
+.titlebar__end { grid-area: 1 / 3; justify-self: end; display: flex; height: 100%; }
+.titlebar__history { display: none; }
 .titlebar__rail {
+  grid-area: 1 / 1;
   width: var(--rail-width);
+  max-width: 100%;
   height: 100%;
   display: flex;
   flex: none;
@@ -74,14 +86,12 @@ svg {
 }
 .history-panel__brand-slot:empty { display: none; }
 .history-panel__brand-slot:not(:empty) { display: flex; flex: none; padding: 2px 16px 5px; }
-.titlebar[data-native-controls]:not(:has(> .titlebar__rail:not([hidden]))) { padding-inline-start: 82px; }
-.app-shell .titlebar[data-native-controls] .titlebar-workbench-tools { top: 0; bottom: 0; margin-block: auto; }
+.compact-chat .titlebar[data-native-controls] { padding-inline-start: 82px; }
 .sessions-wordmark {
   opacity: .9;
 }
 .app-shell:has(.titlebar__rail:not([hidden])) .workbench .workbench-group:not(.is-floating) .history-panel__header { display: none; }
 .app-shell:has(.titlebar__rail:not([hidden])) .workbench .workbench-group:not(.is-floating) .history-panel { padding-top: 4px; }
-.app-shell .titlebar:has(> .titlebar__rail:not([hidden])) .titlebar-workbench-tools { left: max(50%, calc(var(--rail-width) + 96px)); }
 
 .titlebar-thread-tools {
   height: 100%;
@@ -294,26 +304,24 @@ dialog.deck-overlay[open] > .toast { position: absolute; bottom: 12px; }
   .section-footer__button { width: 32px; justify-content: center; padding: 0; }
   .section-footer__button span { display: none; }
   .window-actions button { width: 38px; }
-  .app-shell .titlebar-workbench-tools { position: static; order: -1; margin-left: 6px; transform: none; }
   .titlebar-thread-tools { padding-right: 4px; }
   .titlebar-thread-tools button { width: 28px; }
 }
 
 .app-shell > .titlebar { container: titlebar / inline-size; }
-@container titlebar (max-width: 1120px) {
-  .app-shell .titlebar__rail { order: 0; }
-  .app-shell .titlebar .titlebar-workbench-tools { position: static; order: 1; flex: none; margin-left: 8px; transform: none; }
-  .app-shell .titlebar__drag { order: 2; }
-  .app-shell .titlebar-thread-tools { order: 3; }
-  .app-shell .window-actions { order: 4; }
+@media (max-width: 980px) {
+  .app-shell .titlebar-workbench-tools { display: none; }
+  .titlebar__history { grid-area: 1 / 1; justify-self: start; display: flex; margin-inline-start: 8px; -webkit-app-region: no-drag; }
+  .titlebar[data-native-controls] .titlebar__history { margin-inline-start: 82px; }
+  .titlebar__rail { padding-inline-start: 48px; }
 }
 @container titlebar (max-width: 960px) {
   .titlebar-thread-tools { padding-right: 4px; }
   .titlebar-thread-tools button { width: 28px; }
 }
 @container titlebar (max-width: 460px) {
-  .titlebar-workbench-tools__windows, .titlebar-thread-tools__divider { display: none !important; }
-  .app-shell .titlebar-workbench-tools button, .titlebar-thread-tools button { width: 26px; }
+  .titlebar-thread-tools__divider { display: none; }
+  .titlebar-thread-tools button { width: 26px; }
   .titlebar-thread-tools { padding: 0; }
   .window-actions button { width: 34px; }
 }

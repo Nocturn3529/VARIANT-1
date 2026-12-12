@@ -41,7 +41,7 @@ const accountHelp:Record<string,string>={
   "google-antigravity":"Connect a Google AI subscription.",
 };
 
-function providerMethods(provider: ProviderInfo): string[] {
+export function providerMethods(provider: ProviderInfo): string[] {
   if (Array.isArray(provider.auth_methods)) {
     return provider.auth_methods;
   }
@@ -52,7 +52,7 @@ function providerMethods(provider: ProviderInfo): string[] {
   return ["api_key"];
 }
 
-function providerOAuthStatus(provider: ProviderInfo, config: ReturnType<typeof usePlatformState>["config"]) {
+export function providerOAuthStatus(provider: ProviderInfo, config: ReturnType<typeof usePlatformState>["config"]) {
   if (config.oauth_by_provider?.[provider.name]) return config.oauth_by_provider[provider.name];
   if (provider.name === "xai") return config.oauth?.xai_detail;
   if (provider.name === "openai-codex") return config.oauth?.openai_codex_detail;
@@ -69,7 +69,7 @@ const retiredGoogleAccounts = new Map([
   ["gemini-oauth", "Gemini project"],
 ]);
 
-function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
+export function OAuthDialog({providers}: {providers: ProviderInfo[]}) {
   const {oauthFlow} = usePlatformState();
   const [copied, setCopied] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);

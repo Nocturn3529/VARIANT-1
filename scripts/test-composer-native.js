@@ -38,7 +38,7 @@ async function native(){
       if(crop)rect=await run(`(()=>{const r=document.querySelector('.composer-zone').getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),width:Math.ceil(r.width),height:Math.ceil(r.height)}})()`);
       fs.writeFileSync(path.join(output,name+'.png'),(await win.webContents.capturePage(rect)).toPNG());
     };
-    const within=`(()=>{const c=document.querySelector('#composer').getBoundingClientRect();return ['#attach-button','#composer-voice','#model-button','.composer__send-group'].every(selector=>{const e=document.querySelector(selector),r=e.getBoundingClientRect();return r.width>0&&r.left>=c.left&&r.right<=c.right+1&&r.bottom<=c.bottom+1})})()`;
+    const within=`(()=>{const root=document.querySelector('#composer'),c=root.getBoundingClientRect();const actions=root.dataset.running==='true'?['.composer-delivery-choice','.composer-pause','.composer-delivery-send']:['#attach-button','#send-button'];return [...actions,'#composer-voice','#model-button','.composer__send-group','.composer-expand','#context-meter-button'].every(selector=>{const e=document.querySelector(selector),r=e.getBoundingClientRect();return r.width>0&&r.left>=c.left&&r.right<=c.right+1&&r.bottom<=c.bottom+1})})()`;
     await win.loadURL('variant1://app/frontend/main-deck/index.html');win.show();win.focus();await until(`!!document.querySelector('#model-button')&&document.hasFocus()`,'mounted and focused');await delay(150);
     const footerFits = `(()=>{const f=document.querySelector('.section-footer').getBoundingClientRect();const items=[...document.querySelectorAll('.footer-cache,.footer-mutation,.footer-version')].map(e=>e.getBoundingClientRect());return f.height===24 && items.length===3 && items.every(r=>r.width>0&&r.top>=f.top&&r.bottom<=f.bottom+1) && items[0].left>f.width/2 && items[0].right<=items[1].left && items[1].right<=items[2].left && items[2].right<=f.right})()`;
     const alignedRail = `(()=>{const cap=document.querySelector('.titlebar__rail:not([hidden])'),panel=document.querySelector('.history-panel'),sash=document.querySelector('.workbench-sash--row');if(!cap||!panel||!sash)return false;const r=cap.getBoundingClientRect(),p=panel.getBoundingClientRect();return r.top===0 && Math.abs(r.bottom-p.top)<1 && Math.abs(r.right-sash.getBoundingClientRect().left)<1 && getComputedStyle(cap).boxShadow!=='none'})()`;
@@ -78,7 +78,11 @@ async function native(){
     await check("document.activeElement===document.querySelector('.footer-version')",'closing Updates returns keyboard focus to the build version');
     await check(within,'all existing controls fit the wide composer');await capture('composer-wide');await capture('composer-detail',true);
     await check(`!document.querySelector('.composer__footer,.composer-hint,.composer-disclaimer')&&!document.querySelector('#composer-input').hasAttribute('aria-describedby')`,'marked helper text and disclaimer are removed without a dangling description');
-    await check(`!!document.querySelector('.composer__send-group #context-meter-button')`,'context meter is in the toolbar beside Send');
+    await check(`!!document.querySelector('.composer__send-group #context-meter-button')`,'context meter is in the delivery toolbar');
+    await click('.composer-expand');
+    await check("document.querySelector('#composer').dataset.expanded==='true' && document.activeElement.id==='composer-input'",'expanded editor receives focus');
+    pressKey('Escape');
+    await until("document.querySelector('#composer').dataset.expanded==='false'",'Escape returns to the compact editor');
     await run('window.composerFixture.setMutation(false)');await delay(60);await click('.footer-mutation');
     await check(`(()=>{const b=document.querySelector('.footer-mutation');return b.disabled && b.getAttribute('aria-pressed')==='false' && b.textContent.includes('Turning on')})()`,'Mutation keeps the confirmed state while the request is pending');
     await run('window.composerFixture.acknowledgeMutation()');

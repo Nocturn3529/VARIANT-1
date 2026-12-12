@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {runModelSetupCases} from "./test-model-setup-entry";
 import {act} from "react";
 import {createRoot} from "react-dom/client";
 import {BackendClient, type BackendStatus} from "../frontend/main-deck/src/runtime/BackendClient";
@@ -52,6 +53,7 @@ async function testStatusReplay() {
 
 export async function run() {
   await testStatusReplay();
+  await runModelSetupCases();
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);

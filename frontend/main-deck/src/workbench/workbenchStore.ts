@@ -701,9 +701,9 @@ function keyboardPanes(group: NonNullable<ReturnType<typeof findGroupOfPane>>, s
   });
 }
 
-export function cycleFocusedGroup(direction: 1 | -1): string | null {
+export function cycleFocusedGroup(direction: 1 | -1, focusedGroup?: string): string | null {
   const state = store.getState();
-  const groupId = state.hoveredGroupId || state.activeGroupId;
+  const groupId = focusedGroup || state.hoveredGroupId || state.activeGroupId;
   const groupValue = findGroupById(state.layout, groupId);
   if (!groupValue || groupValue.panes.length < 2) return null;
   const visible = keyboardPanes(groupValue, state);
@@ -714,9 +714,9 @@ export function cycleFocusedGroup(direction: 1 | -1): string | null {
   return paneId;
 }
 
-export function activateFocusedSlot(slot: number): string | null {
+export function activateFocusedSlot(slot: number, focusedGroup?: string): string | null {
   const state = store.getState();
-  const groupId = state.hoveredGroupId || state.activeGroupId;
+  const groupId = focusedGroup || state.hoveredGroupId || state.activeGroupId;
   const groupValue = findGroupById(state.layout, groupId);
   const panes = groupValue ? keyboardPanes(groupValue, state) : [];
   const paneId = panes[slot - 1];

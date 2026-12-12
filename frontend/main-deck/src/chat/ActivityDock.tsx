@@ -1,14 +1,17 @@
-import {useEffect, useId, useState} from "react";
+import {lazy, useEffect, useId, useState} from "react";
+import {createPortal} from "react-dom";
 import {useChatSelection, shallowChatSelection} from "../chatStore";
 import {useTerminalState} from "../context/terminalStore";
 import {Icon} from "../ui/Icon";
 import {Overlay} from "../ui/Overlay";
 import {ActivityMark, type MarkState} from "../motion/ActivityMark";
-import {AgentTeamPanel} from "./AgentTeamPanel";
+import {LazySurface} from "../ui/LazySurface";
 import {InputQueuePanel} from "./InputQueuePanel";
 import {BackgroundProcesses, processCounts, processMark, useProcessRefresh} from "./BackgroundProcesses";
 import {queueAdmissionPending} from "./inputQueue";
 import {closeTeamAgent} from "./agentTeam";
+
+const AgentTeamPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.AgentTeamPanel})));
 
 type Section = "agents" | "queue" | "processes";
 type Chip = {section: Section; title: string; mark: MarkState; text: string; label: string};
@@ -16,7 +19,7 @@ type Chip = {section: Section; title: string; mark: MarkState; text: string; lab
 const openByChat = new Map<string, Section | null>();
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-export function ActivityDock() {
+export function ActivityDock({queueTarget}: {queueTarget?: HTMLElement | null}) {
   const {sessionId, connected, agentTeam: team, inputQueue: queue} = useChatSelection(state => ({
     sessionId: state.sessionId, connected: state.connected, agentTeam: state.agentTeam, inputQueue: state.inputQueue,
   }), shallowChatSelection);
@@ -56,15 +59,19 @@ export function ActivityDock() {
   if (!chips.length) return null;
   const present = new Set(chips.map(chip => chip.section));
   const shown = open && present.has(open) ? open : null;
+  const inline = queueTarget && chips.find(chip => chip.section === "queue");
+  const others = chips.filter(chip => chip !== inline);
+  const control = (chip: Chip) => <button key={chip.section} type="button" className="activity-chip" data-section={chip.section} data-mark={chip.mark}
+    aria-haspopup="dialog" aria-expanded={shown === chip.section} aria-label={chip.label}
+    onClick={() => setOpen(shown === chip.section ? null : chip.section)}>
+    {chip === inline ? <Icon name="queue"/> : <ActivityMark state={chip.mark}/>}
+    <span key={chip.text} className="activity-chip__text">{chip.text}</span>
+  </button>;
   return <div className="activity-dock">
-    <div className="activity-dock__bar" role="toolbar" aria-label="Activity">
-      {chips.map(chip => <button key={chip.section} type="button" className="activity-chip" data-section={chip.section} data-mark={chip.mark}
-        aria-haspopup="dialog" aria-expanded={shown === chip.section} aria-label={chip.label}
-        onClick={() => setOpen(shown === chip.section ? null : chip.section)}>
-        <ActivityMark state={chip.mark}/>
-        <span key={chip.text} className="activity-chip__text">{chip.text}</span>
-      </button>)}
-    </div>
+    {inline && createPortal(control(inline), queueTarget)}
+    {others.length > 0 && <div className="activity-dock__bar" role="toolbar" aria-label="Activity">
+      {others.map(control)}
+    </div>}
     <Overlay open={!!shown} onClose={() => setOpen(null)} labelledBy={titleId} className="activity-overlay">
       <header className="activity-overlay__header">
         <h1 id={titleId} className="activity-overlay__title">{chips.find(chip => chip.section === shown)?.title || "Activity"}</h1>
@@ -76,7 +83,7 @@ export function ActivityDock() {
         <button type="button" className="activity-overlay__close" aria-label="Close activity" onClick={() => setOpen(null)}><Icon name="close"/></button>
       </header>
       <div className="activity-overlay__body">
-        <div hidden={shown !== "agents"}><AgentTeamPanel/></div>
+        {shown === "agents" && <LazySurface label="Agents"><AgentTeamPanel/></LazySurface>}
         <div hidden={shown !== "queue"}><InputQueuePanel/></div>
         <div hidden={shown !== "processes"}>{shown === "processes" ? <BackgroundProcesses chatId={chatId} processes={processes}/> : null}</div>
       </div>
