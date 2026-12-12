@@ -162,22 +162,22 @@ jobs:
         run: npm run test:kernel:frozen
       - name: Check native runtime inputs
         run: node scripts/check-native-runtime.js
-      - name: Unsigned dmg and zip
+      - name: Build DMG and ZIP with ad-hoc app signing
         env:
+          CSC_FOR_PULL_REQUEST: "true"
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npx electron-builder --mac --publish never
       - name: Package artifacts exist
         run: |
           ls -lh dist
           find dist -name '*.dmg' -o -name '*.zip' | grep -q .
-      - name: Frozen backend is in the packaged app
+      - name: Verify the packaged macOS app signature and frozen backend
         run: |
           set -eu
-          # The frozen backend has to be inside the bundle, not just built on
-          # the runner, or the packaged app has no way to start a backend.
-          app="$(find dist -name '*.app' -maxdepth 3 -print -quit)"
-          test -n "$app"
-          find "$app/Contents/Resources" -name 'Variant1Backend*' -print -quit | grep -q .
+          for app in dist/mac*/VARIANT-1.app; do
+            /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+            test -x "$app/Contents/Resources/backend/Variant1Backend"
+          done
       - name: Package size report
         if: ${{ always() && !cancelled() }}
         run: node scripts/package-size-report.js
