@@ -207,7 +207,11 @@ export function setSessionConnection(status: string): void {
 export function refreshSessions(): void {
   const state = store.getState();
   if (!state.connected && !store.getContext()?.isOpen?.()) return;
-  store.setState({loading: true, error: ""});
+  // Settings also requests this list. Keep visible history and search results
+  // in place while waiting for the new snapshot.
+  if (!state.items.length && !state.searchQuery.trim()) {
+    store.setState({loading: true, error: ""});
+  }
   send({type: "chat:sessions"});
 }
 
