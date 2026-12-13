@@ -40,6 +40,12 @@ def _mutation_route(srv, sid: str) -> dict[str, str]:
     return model_route_support_coordinates(srv.router, route)
 
 
+def _refresh_request(msg: dict) -> dict:
+    """Distinguish an explicit refresh from an unsolicited runtime or context event."""
+    request_id = msg.get("request_id")
+    return {"request_id": request_id[:200]} if isinstance(request_id, str) and request_id else {}
+
+
 def _context_payload(srv, sid: str) -> dict:
     from model_runtime.context import model_route_configured, session_model_route
     from session_context import context_limit_for_router, latest_session_context
@@ -206,7 +212,7 @@ def register(on):
     @on("chat:context")
     async def _chat_context(srv, websocket, session, msg):
         sid = str(msg.get("id") or "") or _chat_runtime(srv).viewed_session_id(session)
-        await websocket.send_json(_context_payload(srv, sid))
+        await websocket.send_json({**_context_payload(srv, sid), **_refresh_request(msg)})
 
     @on("chat:project:set")
     async def _chat_project_set(srv, websocket, session, msg):
@@ -500,6 +506,7 @@ def register(on):
             "type": "chat:runtime",
             "id": sid,
             "runtime": runtime,
+            **_refresh_request(msg),
         })
 
     @on("chat:execution:get")

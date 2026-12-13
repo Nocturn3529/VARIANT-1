@@ -205,6 +205,14 @@ Provider-reported cost, including zero, takes precedence over catalog estimates
 through telemetry, request manifests and durable usage accounting. Estimates
 remain distinct from billed cost; absent cost remains unknown.
 
+The composer measures the input to the latest model request in the selected
+chat and route. During a turn that input can include interim Python calls,
+their results and images. An ordinary next turn starts with the saved conversation
+and fresh instructions. Earlier cell results stay available through
+`session.context()`. The measured input can therefore fall sharply between turns
+even when every user message and reply is still present. If there is no matching
+request receipt, the backend labels the projected conversation as an estimate.
+
 Some providers send the same display text as both reasoning and a summary.
 The first channel streams immediately. The backend waits to show a matching
 second channel until the text diverges or the call ends with two different
@@ -738,7 +746,11 @@ another chat requires an explicit action in **Peers**. At widths of 980 px
 or less, the toolbar hides the center layout controls and keeps history
 and right-side tools available.
 The Mutation button in the window footer controls tool authoring for the focused chat.
-Activated overlays stay available when authoring is off.
+Activated overlays stay available when authoring is off. An active turn blocks
+changes. After `run:settled` the client fetches the current state again, since
+another turn may already have started. Direct `chat:runtime:get` and `chat:context`
+replies echo an optional `request_id` of up to 200 characters. A lost mutation
+acknowledgement triggers a read of the current setting before any further change.
 
 Production renderer builds strip fixture event ingress. The separate development
 entry and fixture payloads are excluded from packages. Runtime stop hooks dispose
