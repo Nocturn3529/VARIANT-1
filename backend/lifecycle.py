@@ -20,8 +20,6 @@ import psutil
 
 
 class _DesktopLogPipe(io.FileIO):
-    """The desktop log reader can disappear before backend teardown completes."""
-
     _disconnected = False
 
     def write(self, data):
@@ -34,7 +32,6 @@ class _DesktopLogPipe(io.FileIO):
 
 
 def protect_desktop_log_pipes() -> None:
-    """Keep a lost log reader from aborting requests or interpreter shutdown."""
     if not os.environ.get("VARIANT1_UI_PID"):
         return
     for name in ("stdout", "stderr"):
@@ -45,8 +42,6 @@ def protect_desktop_log_pipes() -> None:
         mode = os.fstat(fd).st_mode
         if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
             continue
-        # Handle disconnection below the buffer, including on automatic flush.
-        # The interpreter retains ownership of the original file descriptor.
         raw = _DesktopLogPipe(fd, "wb", closefd=False)
         buffer = io.BufferedWriter(raw) if isinstance(stream.buffer, io.BufferedIOBase) else raw
         setattr(sys, name, io.TextIOWrapper(
@@ -79,7 +74,6 @@ def desktop_ui_pid(env) -> int | None:
 
 
 def _ui_alive(pid: int, backend_started_at: float | None) -> bool | None:
-    """The launching UI must predate this backend, even after PID reuse."""
     try:
         owner = psutil.Process(pid)
         if backend_started_at is not None and owner.create_time() > backend_started_at:
@@ -88,12 +82,10 @@ def _ui_alive(pid: int, backend_started_at: float | None) -> bool | None:
     except psutil.NoSuchProcess:
         return False
     except (psutil.Error, OSError):
-        # A transient inspection failure is not evidence of an exit.
         return None
 
 
 def backend_owner_info(arguments: list[str]) -> dict | None:
-    """Report only the UI identity after verifying the saved backend identity."""
     if len(arguments) != 4:
         return None
     pid, started_at, instance_id, port_file = arguments
@@ -127,12 +119,7 @@ def backend_owner_info(arguments: list[str]) -> dict | None:
         return None
 
 
-def owns_backend_process(arguments: list[str]) -> bool:
-    return backend_owner_info(arguments) is not None
-
-
 def owns_backend_group(arguments: list[str]) -> bool:
-    """Verify a surviving member of a detached POSIX backend's original session."""
     if os.name != "posix" or len(arguments) != 3:
         return False
     group, instance_id, ui_pid = arguments
@@ -177,7 +164,6 @@ def write_port_file(path: str, payload: dict) -> None:
 
 
 def _remove_own_port_file(path: str, runtime: dict) -> None:
-    """A later launch may already have published a replacement handshake."""
     try:
         with open(path, encoding="utf-8") as stream:
             record = json.load(stream)
@@ -189,9 +175,7 @@ def _remove_own_port_file(path: str, runtime: dict) -> None:
 
 
 async def _watch_desktop(server: Any, pid: int, started_at: float | None) -> None:
-    """Request the same lifespan shutdown as Quit if Electron disappears."""
     while not server.should_exit:
-        # Uvicorn skips its shutdown phase if should_exit is set during startup.
         if server.started and _ui_alive(pid, started_at) is False:
             server.should_exit = True
             return
@@ -212,7 +196,6 @@ def make_lifespan(
     version: str,
     start_workers: Callable[[], list | Awaitable[list]],
     shutdown: Callable[[], Awaitable[None]],
-    activity_token: Callable[[], str] | None = None,
 ):
     """Build a FastAPI lifespan context for the composition root.
 
@@ -236,8 +219,6 @@ def make_lifespan(
                 "version": version,
                 "instance_id": runtime.get("instance_id"),
             }
-            if activity_token is not None:
-                payload["activity_token"] = activity_token()
             if started_at is not None:
                 payload["process_started_at"] = started_at
             if ui_pid:

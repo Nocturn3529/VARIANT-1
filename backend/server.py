@@ -85,7 +85,6 @@ DATA_DIR = os.path.abspath(os.environ.get("VARIANT1_DATA_DIR") or APP_ROOT)
 CONFIG_DIR = os.path.join(DATA_DIR, "config")
 
 AUTH_TOKEN = secrets.token_hex(24)
-ACTIVITY_TOKEN = secrets.token_hex(24)
 INSTANCE_ID = (
     os.environ.get("VARIANT1_BACKEND_INSTANCE_ID", "").strip()
     or secrets.token_hex(16)
@@ -128,7 +127,6 @@ lifespan = lifecycle.make_lifespan(
     version=APP.version,
     start_workers=APP.require_runtime().lifecycle.start_workers,
     shutdown=APP.require_runtime().lifecycle.shutdown,
-    activity_token=lambda: ACTIVITY_TOKEN,
 )
 
 app = FastAPI(title="VARIANT-1 Backend", version=APP.version, lifespan=lifespan)
@@ -233,15 +231,6 @@ async def ws_endpoint(websocket: WebSocket):
     )
 
 
-@app.websocket("/ws/activity")
-async def activity_ws_endpoint(websocket: WebSocket):
-    return await server_http.activity_websocket_endpoint(
-        APP,
-        websocket,
-        activity_token=ACTIVITY_TOKEN,
-    )
-
-
 from peers.bridge_api import publish_bridge, register_bridge_routes
 register_bridge_routes(app, APP)
 
@@ -275,7 +264,6 @@ def main() -> int:
     _RUNTIME["ui_pid"] = lifecycle.desktop_ui_pid(os.environ)
     config = uvicorn.Config(
         app, host=BACKEND_HOST, port=args.port, log_level="warning", access_log=False,
-        # Reserve time for lifespan cleanup before Electron's shutdown deadline.
         timeout_graceful_shutdown=3 if _RUNTIME["ui_pid"] else None,
     )
     server_socket = _bind_server_socket(args.port)

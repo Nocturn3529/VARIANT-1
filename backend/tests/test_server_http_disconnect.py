@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from fastapi import WebSocketDisconnect
+
 import server_http
 from chat_session import ConnectionSession
 from tests.support.conversation_sessions import open_sessions
@@ -40,7 +42,7 @@ async def test_disconnect_finishes_active_command_drops_queue_and_preserves_shut
                 await asyncio.Event().wait()
             self.closed = True
             asyncio.get_running_loop().call_later(0.01, release.set)
-            raise server_http.WebSocketDisconnect()
+            raise WebSocketDisconnect()
     class Hub:
         active = set()
         def add(self, ws): self.active.add(ws)
@@ -99,7 +101,7 @@ async def test_disconnect_fails_a_browser_wait_without_waiting_out_the_grace(mon
             if self.reads == 1:
                 return json.dumps({'type':'browse','request_id':'active'})
             await sent.wait()
-            raise server_http.WebSocketDisconnect()
+            raise WebSocketDisconnect()
     class Hub:
         active = set()
         def add(self, ws): self.active.add(ws)
@@ -357,7 +359,7 @@ async def test_detached_chat_disconnect_keeps_run_and_durable_output(
             runtimes.bind_admission_task(admission, task)
             turn_holder["task"] = task
             self.disconnected = True
-            raise server_http.WebSocketDisconnect()
+            raise WebSocketDisconnect()
 
     class Hub:
         def __init__(self):

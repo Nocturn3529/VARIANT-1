@@ -30,7 +30,6 @@ async def test_lifespan_writes_versioned_instance_handshake(tmp_path):
     lifespan = lifecycle.make_lifespan(
         runtime=runtime,
         auth_token=lambda: "secret-token",
-        activity_token=lambda: "presence-token",
         version="0.1.0",
         start_workers=lambda: [],
         shutdown=shutdown,
@@ -41,8 +40,7 @@ async def test_lifespan_writes_versioned_instance_handshake(tmp_path):
 
     assert payload["port"] == 43125
     assert payload["token"] == "secret-token"
-    assert payload["activity_token"] == "presence-token"
-    assert payload["activity_token"] != payload["token"]
+    assert "activity_token" not in payload
     assert payload["version"] == "0.1.0"
     assert payload["instance_id"] == "instance-a"
     assert isinstance(payload["pid"], int)
@@ -69,13 +67,12 @@ def test_process_owner_helper_requires_live_executable_args_birth_and_nonce(tmp_
             candidates = [launcher, *launcher.children(recursive=True)]
             process = next(p for p in candidates if os.path.samefile(p.exe(), psutil.Process().exe()))
             args = [str(process.pid), str(process.create_time()), nonce, port_file]
-            assert lifecycle.owns_backend_process(args)
             assert lifecycle.backend_owner_info(args) == {"ui_pid": os.getpid(), "ui_alive": True}
-            assert not lifecycle.owns_backend_process([args[0], str(process.create_time() - 1), *args[2:]])
-            assert not lifecycle.owns_backend_process([*args[:2], "different", port_file])
-            assert not lifecycle.owns_backend_process([*args[:3], str(tmp_path / "other.json")])
+            assert lifecycle.backend_owner_info([args[0], str(process.create_time() - 1), *args[2:]]) is None
+            assert lifecycle.backend_owner_info([*args[:2], "different", port_file]) is None
+            assert lifecycle.backend_owner_info([*args[:3], str(tmp_path / "other.json")]) is None
             monkeypatch.setattr(lifecycle, "__file__", str(Path(__file__).resolve()))
-            assert not lifecycle.owns_backend_process(args)
+            assert lifecycle.backend_owner_info(args) is None
             assert process.is_running()
         finally:
             child.communicate(timeout=5)

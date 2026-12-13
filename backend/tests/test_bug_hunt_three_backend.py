@@ -29,15 +29,17 @@ def test_trace_credentials_are_redacted_at_both_envelope_levels():
         assert attributes[f"variant1.attributes.{key}.redacted"] is True
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("token", ["", "x", "x" * 100, "wrong-token", "非ASCII"])
-async def test_activity_bad_tokens_close_cleanly(token):
-    import server_http
-    from tests.test_activity_websocket import FakeWebSocket, host
-    socket = FakeWebSocket(token)
-    await server_http.activity_websocket_endpoint(host(), socket, activity_token="presence-token")
-    assert socket.closed == [1008]
-    assert not socket.accepted
+@pytest.mark.parametrize("credential", ["absent", "retired", "deck"])
+def test_retired_overlay_websocket_cannot_subscribe(server, credential):
+    from fastapi.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    suffix = {"absent": "", "retired": "?token=presence-token", "deck": f"?token={server.AUTH_TOKEN}"}
+    client = TestClient(server.app)
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws/activity" + suffix[credential]):
+            pytest.fail("retired overlay accepted a connection")
+    assert not any(getattr(route, "path", "") == "/ws/activity" for route in server.app.routes)
 
 
 def test_oldest_question_survives_global_and_same_chat_flood(tmp_path):

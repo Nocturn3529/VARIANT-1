@@ -6,14 +6,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 import server_http
-from observability.activity import WSHub
 from peers.bridge_api import register_bridge_routes
 
 
 class FakeWebSocket:
-    def __init__(self, token: str, events=None):
+    def __init__(self, token: str):
         self.query_params = {"token": token}
-        self.events = list(events or [{"type": "websocket.disconnect"}])
         self.accepted = False
         self.closed = []
         self.sent = []
@@ -26,31 +24,6 @@ class FakeWebSocket:
 
     async def send_json(self, message):
         self.sent.append(message)
-
-    async def receive(self):
-        return self.events.pop(0)
-
-
-def host():
-    return SimpleNamespace(
-        hub=WSHub(),
-        router=SimpleNamespace(engine_ready=True),
-    )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("token", ["main-deck-token", "", "invalid-\u00e9"])
-async def test_activity_socket_requires_its_scoped_token(token):
-    srv = host()
-    websocket = FakeWebSocket(token)
-
-    await server_http.activity_websocket_endpoint(
-        srv, websocket, activity_token="presence-token"
-    )
-
-    assert websocket.accepted is False
-    assert websocket.closed == [1008]
-    assert not srv.hub.presence_subscribers
 
 
 @pytest.mark.parametrize("host,header,expected", [
@@ -68,7 +41,7 @@ def test_local_http_auth_rejects_bad_encoding_after_loopback_check(host, header,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("token", ["", "invalid", "invalid-\u00e9"])
+@pytest.mark.parametrize("token", ["", "x", "x" * 100, "wrong-token", "非ASCII", "invalid", "invalid-\u00e9", "presence-token"])
 async def test_command_socket_rejects_invalid_token_before_dispatch(token):
     websocket = FakeWebSocket(token)
     await server_http.websocket_endpoint(
@@ -108,29 +81,3 @@ async def test_peer_bridge_checks_bearer_before_reading_request_body(host, heade
     else:
         request.body.assert_not_awaited()
         assert response.status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_activity_socket_is_subscribe_only_and_never_dispatches(monkeypatch):
-    srv = host()
-    websocket = FakeWebSocket("presence-token", [{
-        "type": "websocket.receive",
-        "text": '{"type":"apikey:set","key":"secret"}',
-    }])
-
-    called = False
-
-    async def unexpected_dispatch(*_args, **_kwargs):
-        nonlocal called
-        called = True
-
-    monkeypatch.setattr(server_http.ws_dispatch, "dispatch", unexpected_dispatch)
-    await server_http.activity_websocket_endpoint(
-        srv, websocket, activity_token="presence-token"
-    )
-
-    assert websocket.accepted is True
-    assert websocket.sent == [{"type": "hello", "engine_ready": True}]
-    assert websocket.closed == [1008]
-    assert called is False
-    assert not srv.hub.presence_subscribers

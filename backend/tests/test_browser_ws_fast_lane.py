@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import WebSocketDisconnect
+
 import server_http
 import ws_browser
 from browser_fabric import create_browser_fabric, interactive
@@ -36,7 +38,7 @@ async def test_refresh_reads_its_own_ack_without_reordering_commands(tmp_path, m
         async def accept(self): pass
         async def receive_text(self):
             value = await incoming.get()
-            if value is None: raise server_http.WebSocketDisconnect()
+            if value is None: raise WebSocketDisconnect()
             return json.dumps(value)
         async def send_json(self, value):
             sent.append(value)

@@ -83,7 +83,7 @@ def test_ui_identity_distinguishes_pid_reuse_from_inspection_failures(monkeypatc
     assert lifecycle.desktop_ui_pid({"VARIANT1_UI_PID": "-1"}) is None
 
 
-def test_closed_log_reader_cannot_abort_chat_or_activity_greetings(server, monkeypatch):
+def test_closed_log_reader_cannot_abort_chat_greeting_or_session_list(server, monkeypatch):
     read_fd, write_fd = os.pipe()
     with os.fdopen(read_fd, "rb") as reader, os.fdopen(write_fd, "w", encoding="utf-8") as original:
         with monkeypatch.context() as patch:
@@ -101,8 +101,6 @@ def test_closed_log_reader_cannot_abort_chat_or_activity_greetings(server, monke
                     receive_until(ws, "hello")
                     ws.send_json({"type": "chat:sessions"})
                     receive_until(ws, "chat:sessions")
-                with client.websocket_connect(f"/ws/activity?token={server.ACTIVITY_TOKEN}") as ws:
-                    receive_until(ws, "hello")
                 assert not server.APP.hub.active
 
 
