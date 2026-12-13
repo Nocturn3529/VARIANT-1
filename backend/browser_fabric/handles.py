@@ -66,7 +66,10 @@ def _wait_method(adapter_kind: str) -> dict[str, Any]:
 _SESSION_METHODS = [
     _method(
         "pages",
-        "Return a mapping. Use pages()['current'] for the selected page and pages()['items'] for the list of page handles.",
+        "Return this session's tab inventory. Use pages()['current'] for your bound page and pages()['items'] "
+        "for the list of page handles. For built-in tabs, ['active'] is the owning chat's selection, or None "
+        "if unclear. Check page.owner_chat_id, opened_by, opened_run_id, active, shown, kept and storage_scope. "
+        "These are snapshots. A retained page can be hidden.",
     ),
     _method("new_page", "Open a tab and return a BrowserPage handle. Call page.observe()/navigate() directly; page.page is the same handle and page.session is its parent session.", [{
         "name": "url", "type": "str", "required": False, "default": "",
@@ -81,7 +84,7 @@ _SESSION_METHODS = [
         {"name": "name", "type": "str", "required": False, "default": "Browser trace"},
         {"name": "options", "type": "dict", "required": False, "default": None},
     ]),
-    _method("close", "Close the browser session."),
+    _method("close", "Close the browser session. Check the owner and other tabs first."),
 ]
 _PAGE_METHODS = [
     _method('set_viewport', 'Set this page viewport in CSS pixels, or mode=auto to restore automatic sizing.', [
@@ -114,7 +117,7 @@ _PAGE_METHODS = [
         {"name": "arg", "type": "any", "required": False, "default": None},
         _INCLUDE_SCREENSHOT,
     ], variadic_kwargs=True),
-    _method("close", "Close this page."),
+    _method("close", "Close this exact page. Check its owner and preserve user tabs unless asked to close them."),
     _method("show", "Request visibility for this tab in the Deck. Check the returned shown flag before reporting that it is visible."),
     _method("mark", "Keep a temporary tab when this task ends. Use deliverable for a result or handoff to continue later. Check the returned applied flag. The Deck also keeps tabs it presented to the user.", [
         {"name": "kind", "type": "str", "required": True},

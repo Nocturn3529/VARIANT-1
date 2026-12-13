@@ -282,16 +282,41 @@ class BrowserFabric:
         *,
         owner_kind: str,
         owner_id: str,
+        kind: str = "",
         scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> SessionRecord | None:
         return self.store.find_session_for_owner(
             owner_kind=str(owner_kind or ""),
             owner_id=str(owner_id or ""),
+            kind=kind,
             scope=_optional_scope(scope),
         )
 
     def targets(self, session_id: str, *, include_closed: bool = False) -> tuple[TargetRecord, ...]:
         return self.store.list_targets(session_id, include_closed=include_closed)
+
+    def tab_status(self, session: SessionRecord, target: TargetRecord) -> dict[str, Any]:
+        """Project live Deck details without persisting focus or visibility in SQLite."""
+        if session.session_id != target.session_id or session.kind != "embedded":
+            return {}
+        adapter = self._adapters.get(session.session_id)
+        if isinstance(adapter, EmbeddedBrowserAdapter) and adapter.owner_chat_id == session.scope.chat_id:
+            return adapter.tab_status(target.backend_target_id)
+        return {}
+
+    async def mentioned_tab(self, tab_id: str, *, scope: WorkScope) -> PageRef:
+        """Resolve an owner-scoped Deck ID without opening, restoring or selecting a tab."""
+        if not scope.chat_id:
+            raise BrowserScopeMismatch("a built-in browser tab requires its owning chat")
+        selection = self.preferences.effective(scope.chat_id)["selection"]
+        metadata = {"browser_settings": selection} if selection["mode"] == "embedded" else {}
+        session = await self.open_session(
+            kind="embedded", scope=scope, metadata=metadata, _inventory_only=True,
+        )
+        for target in self.targets(session.session_id):
+            if target.backend_target_id == tab_id and target.state == "active":
+                return target.page_ref(session.generation)
+        raise BrowserNotFound("The requested tab is unavailable in this chat. Do not substitute another tab.")
 
     def page_ref(self, session_id: str, target_id: str = "") -> PageRef:
         session = self.store.get_session(session_id)
@@ -396,6 +421,7 @@ class BrowserFabric:
         scope: WorkScope | Mapping[str, Any] | None = None,
         metadata: Mapping[str, Any] | None = None,
         _shared_lock_held: bool = False,
+        _inventory_only: bool = False,
     ) -> SessionRecord:
         clean_kind = clean_identifier(kind, "browser kind")
         if clean_kind not in BROWSER_KINDS:
@@ -448,6 +474,10 @@ class BrowserFabric:
                     if row.kind == "embedded" and row.scope.chat_id == resolved.chat_id
                 ), None)
                 if existing is not None:
+                    if _inventory_only:
+                        return await self.reconcile_current_page(
+                            existing.session_id, scope=resolved, create_if_empty=False,
+                        )
                     await self._retire_duplicate_embedded_sessions(
                         existing.session_id
                     )
@@ -477,6 +507,7 @@ class BrowserFabric:
                     metadata={**dict(metadata or {}), "owner_kind": "chat" if resolved.chat_id else "host",
                               "owner_id": resolved.chat_id, "shared_embedded": not bool(resolved.chat_id)},
                     _shared_lock_held=True,
+                    _inventory_only=_inventory_only,
                 )
         capabilities = tuple(self.capability_matrix()[clean_kind]["capabilities"])
         session_id = new_id("browser")
@@ -502,7 +533,7 @@ class BrowserFabric:
         async with lock:
             try:
                 await self._own_adapter(session_id, adapter)
-                live_targets = await adapter.launch((target,))
+                live_targets = await adapter.targets() if _inventory_only else await adapter.launch((target,))
                 if initial_url and clean_kind == "embedded":
                     # The Deck may already have pages owned by this chat. A
                     # placeholder ID does not identify an adopted page.
@@ -1224,7 +1255,7 @@ class BrowserFabric:
                 )
                 await self._sync_targets(
                     session.session_id, adapter_result.targets,
-                    navigation_target="",
+                    preserve_current=session.kind == "embedded",
                 )
                 session = self.store.get_session(session.session_id)
                 target = self.store.get_target(target.target_id)
@@ -1356,6 +1387,10 @@ class BrowserFabric:
         scope: WorkScope | Mapping[str, Any] | None = None,
         _only_if_empty: bool = False,
     ) -> PageRef:
+        # Recovery can recreate a saved URL. Check ownership before the first
+        # adapter lookup, even when the session is currently dormant.
+        resolved = _scope(scope)
+        self._assert_scope(self.session(session_id, scope=resolved).scope, resolved, mutation=True)
         await self._adapter(session_id)
         lock = self._session_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
@@ -1363,8 +1398,6 @@ class BrowserFabric:
             adapter = self._adapters.get(session_id)
             if adapter is None or session.state != "active":
                 raise BrowserUnavailable("browser session stopped before the tab command")
-            resolved = _scope(scope)
-            self._assert_scope(session.scope, resolved, mutation=True)
             if _only_if_empty and self.store.list_targets(session_id):
                 return self.page_ref(session_id)
             authority_scope = session.scope if not session.scope.empty else resolved
@@ -1483,12 +1516,13 @@ class BrowserFabric:
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)
         _session, adapter = await self._adapter(session.session_id)
+        _, target = self._resolve_page(page)
         marker = getattr(adapter, "mark_page", None)
         if not callable(marker):
             return {"target_id": target.target_id, "mark": clean, "applied": False,
                     "reason": "only built-in browser tabs support task marks"}
         result = await marker(target.backend_target_id, clean)
-        applied = not isinstance(result, Mapping) or bool(result.get("marked", True))
+        applied = isinstance(result, Mapping) and result.get("marked") is True
         return {"target_id": target.target_id, "mark": clean, "applied": applied}
 
     async def show_page(
@@ -1499,12 +1533,13 @@ class BrowserFabric:
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)
         _session, adapter = await self._adapter(session.session_id)
+        _, target = self._resolve_page(page)
         show = getattr(adapter, "show_page", None)
         if not callable(show):
             return {"target_id": target.target_id, "shown": False,
                     "reason": "only the built-in browser tabs can be shown in the Deck"}
         result = await show(target.backend_target_id)
-        shown = not isinstance(result, Mapping) or bool(result.get("shown", True))
+        shown = isinstance(result, Mapping) and result.get("shown") is True
         return {"target_id": target.target_id, "shown": shown}
 
     async def close_page(
@@ -1564,9 +1599,9 @@ class BrowserFabric:
         options: Mapping[str, Any] | None = None,
         scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> TraceRecord:
-        session, adapter = await self._adapter(session_id)
         resolved = _scope(scope)
-        self._assert_scope(session.scope, resolved, mutation=True)
+        self._assert_scope(self.session(session_id, scope=resolved).scope, resolved, mutation=True)
+        session, adapter = await self._adapter(session_id)
         authority_scope = session.scope if not session.scope.empty else resolved
         adapter.require("trace")
         if session_id in self._active_traces.values():

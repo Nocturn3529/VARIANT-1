@@ -92,17 +92,25 @@ async def resolve_tab_references(
         result = await (request or _request())(
             {"action": "tabs", "owner_chat_id": owner_chat_id}, timeout=5.0,
         )
-        for tab in (result or {}).get("tabs") or ():
-            if isinstance(tab, Mapping):
-                live[str(tab.get("id") or tab.get("tab_id") or "")] = tab
+        if result.get("ok", True) is not True:
+            raise ValueError("tab inventory failed")
+        for tab in result.get("tabs") or ():
+            if not isinstance(tab, Mapping) or tab.get("owner_chat_id") != owner_chat_id:
+                raise ValueError("tab owner mismatch")
+            identity = tab.get("id") or tab.get("tab_id")
+            if not identity or identity in live or tab.get("tab_id", identity) != identity:
+                raise ValueError("ambiguous tab identity")
+            live[identity] = tab
     except Exception:
         live = {}
     notes = []
     for row in rows:
+        if row["owner_chat_id"] and row["owner_chat_id"] != owner_chat_id:
+            notes.append("[Mentioned browser tab is unavailable in this chat. Do not substitute another tab.]")
+            continue
         tab = live.get(row["tab_id"])
         same = bool(
             tab is not None
-            and row["owner_chat_id"] in {"", owner_chat_id}
             and str(tab.get("title") or "") == row["title"]
             and str(tab.get("url") or "") == row["url"]
         )

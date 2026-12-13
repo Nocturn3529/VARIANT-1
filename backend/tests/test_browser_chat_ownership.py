@@ -557,3 +557,164 @@ async def test_two_windows_checking_same_selection_use_latest_host_result(tmp_pa
         assert first["revision"] == second["revision"] == 0
     finally:
         await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["new_page", "start_trace"])
+async def test_wrong_chat_cannot_wake_a_dormant_browser(tmp_path, method):
+    deck = Deck()
+    first, binding = setup(tmp_path, deck)
+    try:
+        saved = await first.open_session(kind="embedded", scope=binding.scope)
+    finally:
+        await first.shutdown()
+    deck.tabs.clear()
+    deck.commands.clear()
+    second, _ = setup(tmp_path, deck)
+    try:
+        with pytest.raises(BrowserScopeMismatch):
+            await getattr(second, method)(saved.session_id, scope=WorkScope(chat_id="chat-b"))
+        assert not deck.commands and not deck.tabs
+        assert second.session(saved.session_id) == saved
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_inventory_cannot_adopt_another_chats_tab_or_replace_a_valid_target(tmp_path):
+    deck = Deck()
+    deck.add("chat-a", "mine")
+    deck.add("chat-b", "theirs")
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        session = await fabric.open_session(kind="embedded", scope=binding.scope)
+        original = fabric.targets(session.session_id)
+        adapter = fabric._adapters[session.session_id]
+
+        async def mixed_inventory(command):
+            assert command["owner_chat_id"] == "chat-a" and command["action"] == "tabs"
+            return {"ok": True, "tabs": [dict(deck.tabs["mine"], title="changed"), deck.tabs["theirs"]]}
+
+        adapter._request = mixed_inventory
+        with pytest.raises(BrowserUnavailable, match="owner"):
+            await fabric.reconcile_current_page(session.session_id, scope=binding.scope)
+        assert fabric.targets(session.session_id) == original
+        assert fabric.session(session.session_id) == session
+        assert adapter._states["mine"]["title"] == "mine" and "theirs" not in adapter._states
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_receipt_cannot_confirm_input_observation_or_visibility(tmp_path):
+    deck = Deck()
+    deck.add("chat-a", "mine")
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        session = await fabric.open_session(kind="embedded", scope=binding.scope)
+        page = fabric.page_ref(session.session_id)
+
+        async def wrong_tab(command):
+            if command["action"] == "read":
+                return {"ok": True, "state": {"tab_id": "other"}, "text": "not mine"}
+            if command["action"] == "activate_page":
+                return {"ok": True, "shown": True, "target": {"id": "mine", "owner_chat_id": "chat-b"}}
+            return {"ok": True}
+
+        fabric._adapters[session.session_id]._request = wrong_tab
+        with pytest.raises(BrowserUnavailable, match="tab"):
+            await fabric.observe(page, scope=binding.scope)
+        assert fabric.store.latest_observation(page.target_id) is None
+        with pytest.raises(BrowserUnavailable, match="owner"):
+            await fabric.show_page(page, scope=binding.scope)
+        assert not (await fabric.mark_page(page, "handoff", scope=binding.scope))["applied"]
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_exact_mention_is_read_only_and_cannot_restore_switch_or_substitute_a_tab(tmp_path):
+    deck = Deck()
+    deck.add("chat-b", "url:theirs")
+    deck.add("chat-a", "url:current")
+    deck.add("chat-a", "url:requested", active=False)
+    first, binding = setup(tmp_path, deck)
+    try:
+        await first.preferences.set_selection("chat", "chat-a", {"mode": "managed"}, 0)
+        with chat_context(first, binding):
+            before = first.preferences.state("chat-a")
+            await tools.browser_read({"tab_id": "url:requested"})
+            read, = [c for c in deck.commands if c["action"] == "read"]
+            assert read["tab_id"] == "url:requested" and read["owner_chat_id"] == "chat-a"
+            assert not binding.fabric_session_id and first.preferences.state("chat-a") == before
+            assert all(c["action"] in {"tabs", "drain_downloads", "downloads", "read"} for c in deck.commands)
+            assert all(c.get("tab_id", "url:requested") == "url:requested" for c in deck.commands)
+            with pytest.raises(tools.ToolError, match="without session_id"):
+                await tools.browser_read({"tab_id": "url:requested", "target_id": "other"})
+    finally:
+        await first.shutdown()
+    del deck.tabs["url:requested"]
+    deck.commands.clear()
+    second, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(second, binding):
+            for tab_id in ("url:requested", "url:theirs"):
+                with pytest.raises(tools.ToolError, match="unavailable in this chat"):
+                    await tools.browser_read({"tab_id": tab_id})
+            del deck.tabs["url:current"]
+            with pytest.raises(tools.ToolError, match="unavailable in this chat"):
+                await tools.browser_read({"tab_id": "url:current"})
+        assert [c["action"] for c in deck.commands] == ["tabs"] * 3
+        assert set(deck.tabs) == {"url:theirs"}
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_embedded_profile_record_is_not_a_request_for_a_persistent_login(tmp_path):
+    deck = Deck()
+    deck.add("chat-a", "url:mine")
+    deck.tabs["url:mine"]["storage_scope"] = "chat_until_quit"
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(fabric, binding):
+            options = {"kind": "embedded", "persistent_profile": False}
+            _, session = await tools._ensure_session(options)
+            assert (await tools._ensure_session(options))[1].session_id == session.session_id
+            with pytest.raises(tools.ToolError, match="temporary site data"):
+                await tools._ensure_session({**options, "persistent_profile": True})
+            with pytest.raises(tools.ToolError, match="conflicts"):
+                await tools._ensure_session({"session_id": session.session_id, "persistent_profile": True})
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_external_selection_after_mention_preserves_tabs_and_chat_binding(tmp_path):
+    from test_browser_fabric_phase4 import FakeBrowserAdapter
+
+    deck = Deck()
+    deck.add("chat-a", "url:mine")
+    deck.add("chat-b", "url:theirs")
+    fabric, binding = setup(tmp_path, deck)
+    real_factory = fabric._adapter_factory
+    fabric._adapter_factory = lambda kind, *rest: (
+        FakeBrowserAdapter() if kind == "managed" else real_factory(kind, *rest)
+    )
+    try:
+        prefs = fabric.preferences
+        await prefs.set_selection("chat", "chat-a", {"mode": "managed"}, 0)
+        with chat_context(fabric, binding):
+            await tools.browser_read({"tab_id": "url:mine"})
+            _, external = await tools._ensure_session({})
+            assert external.kind == "managed" and set(deck.tabs) == {"url:mine", "url:theirs"}
+            await prefs.set_selection("chat", "chat-a", {"mode": "embedded"}, 1)
+            state = await prefs.refresh_state("chat-a")
+            assert state["state"] == "ready"
+            foreign = await fabric.open_session(kind="embedded", scope=WorkScope(chat_id="chat-b"))
+            binding.fabric_session_id = foreign.session_id
+            _, own = await tools._ensure_session({})
+            assert own.session_id == state["browser_session_id"] != foreign.session_id
+            assert not any(c["action"] in {"close_page", "new_page", "navigate"} for c in deck.commands)
+    finally:
+        await fabric.shutdown()

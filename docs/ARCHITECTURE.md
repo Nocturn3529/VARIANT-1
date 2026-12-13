@@ -668,19 +668,47 @@ actions retain sender, path, and recoverable-discard protections. Commit, push,
 and pull-request operations can be requested through the agent rather than a
 Review footer.
 
+### Chat ownership and browser handles
+
+Files, Review, Terminal and browser panels follow their owning chat, including
+in detached windows. The current prompt names that chat. Agents can compare
+`session.status()['chat_id']` with `page.owner_chat_id` or an execution
+handle's `metadata['owner']['scope']['chat_id']`. Two chats in the same
+checkout can modify the same files. A Git diff alone cannot identify who
+made an edit. Restoring a docked Terminal panel after Quit does not restart
+its process.
+
 When a model opens a new built-in browser tab in the displayed chat, the Deck
-opens the right panel and selects that tab even if the panel was hidden.
+selects that tab in the chat's browser. A visible detached browser can receive
+its owner's new tabs while the main window displays a different chat.
 The same rule applies to the first real navigation of an implicit blank tab.
 The backend tags bootstrap and recovery requests with `internal: true`. These
-requests, reads, screenshots and work in another chat leave the panel alone.
+requests, reads and screenshots leave the panel alone.
 A saved URL is only used to restore an empty browser. The Deck keeps tabs
 shown to the user through panel toggles and end-of-turn cleanup. Unseen
 temporary tabs can still be cleaned up unless marked for handoff or delivery.
 
+The built-in browser's durable `main-deck` profile ID identifies the host.
+Electron reports `page.storage_scope == 'chat_until_quit'` when it confirms
+temporary site data for the owning chat. Tabs in that chat can share a sign-in.
+Other chats have separate site data. Restoring a URL after Quit does not
+restore a login or an unsent form. Check the live page before assuming an
+account is signed in. Explicit external profiles keep their own settings.
+
+Use `browser.read(tab_id=...)` for an exact tab mentioned by the user. The
+Deck ID in `page.tab_id` can differ from the backend handle's `page.id`.
+The lookup checks the owning chat's live inventory. Missing or ambiguous
+targets fail without opening a replacement or changing the browser selection.
+For built-in tabs, `result.session.pages()['active']` is the owning chat's
+selected page, or `None` when unclear. Inspect `page.shown` on fresh inventory
+for visibility. `page.kept` describes retention. A tab retained as `shown`
+can subsequently be hidden. `opened_by` and the optional `opened_run_id`
+describe provenance. A later run in the same chat may use a retained tab.
+
 Browser observations are snapshots. `result.page.text` refers to the same
-captured text as `result.text`. If the observed page was selected,
+captured text as `result.text`. If the observed page was bound to the agent,
 `result.session.current` returns that page without another host call.
-Use `result.session.pages()['current']` for a live selection and
+Use `result.session.pages()['current']` for the agent's latest bound page and
 `page.observe()` for fresh text and controls. Read, navigate and screenshot
 accept a page handle or its string ID. An element supplied to
 `page.fill(element, text)` must belong to that tab and its current document.

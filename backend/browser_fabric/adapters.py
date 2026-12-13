@@ -1064,6 +1064,7 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         self._target_ids: set[str] = set()
         self._active_id = ""
         self._states: dict[str, dict[str, Any]] = {}
+        self._presentation: dict[str, dict[str, Any]] = {}
         self._download_sink: Callable[..., Awaitable[Any]] | None = None
         self._download_progress: dict[str, list[dict[str, Any]]] = {}
 
@@ -1084,6 +1085,49 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
     def _state(result: Mapping[str, Any]) -> dict[str, Any]:
         nested = result.get("state")
         return dict(nested) if isinstance(nested, Mapping) else dict(result)
+
+    def _owned_id(self, row: Any) -> str:
+        if not isinstance(row, Mapping) or row.get("owner_chat_id", "") != self.owner_chat_id:
+            raise BrowserUnavailable("embedded tab owner does not match this browser session")
+        tab_id = row.get("id") or row.get("tab_id")
+        if not isinstance(tab_id, str) or not tab_id or row.get("tab_id", tab_id) != tab_id:
+            raise BrowserUnavailable("embedded browser returned an invalid tab identity")
+        return tab_id
+
+    def tab_status(self, target_id: str) -> dict[str, Any]:
+        """Return only the last host-confirmed presentation fields for a tab."""
+        return dict(self._presentation.get(target_id, {}))
+
+    def _tab_status(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        origin = row.get("opened_by")
+        kept = row.get("kept") if origin == "agent" else None
+        run = row.get("opened_run_id") if origin == "agent" else None
+        return {
+            "active": row.get("active") if isinstance(row.get("active"), bool) else None,
+            "shown": row.get("shown") if isinstance(row.get("shown"), bool) else None,
+            "opened_by": origin if origin in ("user", "agent") else None,
+            "opened_run_id": run if isinstance(run, str) and 0 < len(run) <= 256 else None,
+            "kept": kept if kept in ("shown", "handoff", "deliverable") else None,
+            "storage_scope": "chat_until_quit" if self.owner_chat_id and
+                row.get("storage_scope") == "chat_until_quit" else None,
+        }
+
+    def _record_presentation(self, result: Mapping[str, Any], requested: str) -> None:
+        # Validate the entire receipt before changing *any* cached tabs. The
+        # run which last touched a page may differ from the one which opened it.
+        rows = result.get("tabs")
+        target = result.get("target")
+        if target is not None and self._owned_id(target) != requested:
+            raise BrowserUnavailable("embedded browser replied for another tab")
+        if rows is not None:
+            if not isinstance(rows, list):
+                raise BrowserUnavailable("embedded browser did not return an authoritative tab inventory")
+            snapshot = {self._owned_id(row): self._tab_status(row) for row in rows}
+            if len(snapshot) != len(rows):
+                raise BrowserUnavailable("embedded browser returned duplicate tab identities")
+            self._presentation = snapshot
+        elif target is not None:
+            self._presentation[requested] = self._tab_status(target)
 
     async def _call(self, action: str, **params: Any) -> dict[str, Any]:
         try:
@@ -1122,15 +1166,21 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         if not isinstance(result, Mapping):
             raise BrowserUnavailable("embedded browser returned a malformed response")
         current = self._state(result)
-        target_id = str(
-            current.get("tab_id") or params.get("tab_id")
-            or params.get("target_id") or self._active_id or ""
-        )
+        requested = str(params.get("tab_id") or params.get("target_id") or "")
+        if requested and current.get("tab_id", requested) != requested:
+            raise BrowserUnavailable("embedded browser replied for another tab")
+        if current.get("owner_chat_id", self.owner_chat_id) != self.owner_chat_id:
+            raise BrowserUnavailable("embedded tab owner does not match this browser session")
+        if action in {"tabs", "new_page", "activate_page", "mark_page", "close_page"}:
+            self._record_presentation(result, requested)
+            if isinstance(result.get("target"), Mapping):
+                current = result["target"]
+        target_id = requested or str(current.get("tab_id") or self._active_id or "")
         if target_id and action != "tabs":
-            self._states.setdefault(target_id, {}).update(current)
+            self._states.setdefault(target_id, {}).update({
+                key: current[key] for key in ("title", "url", "document_ready", "viewport") if key in current
+            })
             self._target_ids.add(target_id)
-            if bool(current.get("active", True)):
-                self._active_id = target_id
         return dict(result)
 
     async def launch(self, targets: Sequence[TargetRecord]) -> tuple[AdapterTarget, ...]:
@@ -1155,20 +1205,16 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         live_ids = set()
         self._active_id = ""
         for raw in rows:
-            if not isinstance(raw, Mapping):
-                continue
-            target_id = str(raw.get("id") or raw.get("tab_id") or "")
-            if not target_id:
-                continue
+            target_id = self._owned_id(raw)
             live_ids.add(target_id)
-            self._states.setdefault(target_id, {}).update(dict(raw))
-            if bool(raw.get("active")):
+            self._states[target_id] = dict(raw)
+            if raw.get("active") is True:
                 self._active_id = target_id
             targets.append(AdapterTarget(
                 backend_target_id=target_id,
                 title=str(raw.get("title") or ""),
                 url=str(raw.get("url") or ""),
-                active=bool(raw.get("active")),
+                active=raw.get("active") is True,
                 viewport=dict(raw.get('viewport') or {}),
             ))
         self._target_ids = live_ids
@@ -1209,6 +1255,7 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         await self._call("close_page", tab_id=target_id)
         self._target_ids.discard(target_id)
         self._states.pop(target_id, None)
+        self._presentation.pop(target_id, None)
         if self._active_id == target_id:
             self._active_id = next(iter(self._target_ids), "")
 
@@ -1451,6 +1498,7 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
     async def close(self) -> None:
         self._target_ids.clear()
         self._states.clear()
+        self._presentation.clear()
         self._active_id = ""
 
 

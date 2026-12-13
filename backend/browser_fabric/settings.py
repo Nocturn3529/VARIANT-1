@@ -31,7 +31,8 @@ def browser_surface(session) -> dict:
         surface = 'external browser attached through CDP'
     elif mode == 'cloud':
         surface = str(settings.get('cloud_provider') or 'remote') + ' cloud browser'
-    return {'browser_kind': session.kind, 'browser_mode': mode, 'surface': surface}
+    return {'browser_kind': session.kind, 'browser_mode': mode, 'surface': surface,
+            'owner_chat_id': session.scope.chat_id}
 
 
 def connection_url(value: object) -> str:

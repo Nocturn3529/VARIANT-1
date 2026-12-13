@@ -836,6 +836,9 @@ def test_explore_mount_advertises_one_compact_browser_object(catalog_stack):
     assert "result.session.pages()['items']" in document["mount_card"]
     assert "page.mark('handoff')" in document["mount_card"]
     assert "page.show()['shown']" in document["mount_card"]
+    for hint in ("owner_chat_id", "session.status()['chat_id']", "['active']", "opened_run_id",
+                 "page.shown", "page.kept", "chat_until_quit", "detached browser"):
+        assert hint in document["mount_card"]
     assert "stay open after the turn" in document["mount_card"]
     for hint in ("page.observe().text", "element.fill(text)", "page.wait(selector=", "arg=value",
                  "Verify the edit", "requested site and tab", "['current']"):
@@ -1293,6 +1296,9 @@ def test_runtime_prompt_projection_keeps_live_mount_and_query_out_of_stable_tier
     )
 
     assert before.stable == after.stable
+    assert chat_id not in before.stable and chat_id in before.current and chat_id in after.current
+    assert "share files on disk and Git changes" in before.current
+    assert "metadata['owner']['scope']" in after.current
     assert before.current != after.current
     assert "Current capability mount:" not in before.stable
     assert "Current capability mount:" in after.current

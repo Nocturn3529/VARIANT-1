@@ -168,8 +168,12 @@ def _page_handle(
         capabilities=session.capabilities, adapter_kind=session.kind,
         broker=host.require_runtime().broker, context=context,
     )
-    envelope["$variant1_handle"]["metadata"].update(_surface(session))
-    envelope["$variant1_handle"]["metadata"]["session"] = _session_handle(host, context, session)
+    metadata = envelope["$variant1_handle"]["metadata"]
+    metadata.update(_surface(session))
+    if session.kind == "embedded":
+        metadata["tab_id"] = target.backend_target_id
+        metadata.update(_runtime(host).tab_status(session, target))
+    metadata["session"] = _session_handle(host, context, session)
     return envelope
 
 
@@ -426,7 +430,11 @@ async def _handle_router(
                 ),
                 None,
             )
-            return {"current": current, "items": pages}
+            inventory = {"current": current, "items": pages}
+            if session.kind == "embedded":
+                selected = [page for page in pages if page["$variant1_handle"]["metadata"].get("active") is True]
+                inventory["active"] = selected[0] if len(selected) == 1 else None
+            return inventory
         if method == "new_page":
             page = await runtime.new_page(
                 session.session_id, url=str(arguments.get("url") or ""),

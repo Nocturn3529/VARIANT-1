@@ -857,6 +857,13 @@ class Variant1RemoteHandle:
         state = metadata.get("state") or metadata.get("status")
         if state:
             attributes.append(f"state={str(state)[:80]!r}")
+        if self.service == "browser" and metadata.get("owner_chat_id"):
+            attributes.append(f"owner_chat_id={metadata['owner_chat_id']!r}")
+        if self.service == "execution":
+            owner = metadata.get("owner")
+            scope = owner.get("scope") if isinstance(owner, Mapping) else None
+            if isinstance(scope, Mapping) and scope.get("chat_id"):
+                attributes.append(f"owner_chat_id={scope['chat_id']!r}")
         if self.service == "execution" and metadata.get("signal_receipt"):
             attributes.append(f"signal_receipt={metadata['signal_receipt']!r}")
         if self.service == 'execution' and self.kind == 'process':
@@ -952,9 +959,14 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
             metadata = self.metadata
             methods = ", ".join(item["name"] for item in self.methods)
             parent_hint = ".session is its parent; " if "session" in metadata else ""
+            tab_info = "".join(
+                f"{key}={metadata[key]!r} " for key in (
+                    "owner_chat_id", "tab_id", "opened_by", "opened_run_id", "active", "shown", "kept", "storage_scope",
+                ) if metadata.get(key) is not None
+            )
             return (f"<BrowserPage id={self.id!r} title={str(metadata.get('title') or '')[:160]!r} "
                     f"url={str(metadata.get('url') or '')[:300]!r} "
-                    f"state={metadata.get('state')!r} methods=[{methods}]; "
+                    f"{tab_info}state={metadata.get('state')!r} methods=[{methods}]; "
                     f".page is this handle; {parent_hint}describe(name) gives exact arguments>")
         return super().__repr__()
 
@@ -1007,6 +1019,7 @@ class Variant1BrowserResult(dict):
     def __repr__(self) -> str:
         lines = [
             f"BrowserAction(action={self.get('action')!r}, surface={self.get('surface')!r}, "
+            f"owner_chat_id={self.get('owner_chat_id')!r}, "
             f"url={str(self.get('url') or '')[:500]!r}, operation_id={self.get('operation_id')!r})",
             "Continue with .page and .session. Fresh elements: .page.observe(). "
             "Action fields: dict(result) or .keys(); indexing and get() are supported.",
@@ -1112,6 +1125,7 @@ class Variant1BrowserObservation(Variant1BrowserResult):
         lines = [
             "BrowserObservation("
             f"surface={str(self.get('surface') or self.get('browser_kind') or 'unknown')!r}, "
+            f"owner_chat_id={self.get('owner_chat_id')!r}, "
             f"title={str(snapshot.get('title') or '')[:160]!r}, "
             f"url={str(snapshot.get('url') or '')[:500]!r}, "
             f"observation_id={snapshot.get('observation_id')!r}, elements={len(elements)})"

@@ -660,7 +660,9 @@ def _session_constraint_conflicts(fabric, session, args: dict) -> list[str]:
         if args.get("profile_name") and str(args["profile_name"]) != profile.name:
             conflicts.append("profile_name")
         if args.get("persistent_profile") is not None:
-            if bool(args["persistent_profile"]) != bool(profile.persistent):
+            # The durable Deck routing record outlives its Electron site data.
+            persistent = session.kind != "embedded" and profile.persistent
+            if bool(args["persistent_profile"]) != bool(persistent):
                 conflicts.append("persistent_profile")
     return conflicts
 
@@ -729,15 +731,18 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
     profile = fabric.profile(profile_id, scope=scope) if profile_id else None
     kind = str(args.get("kind") or (profile.kind if profile else _default_browser_kind()))
     if kind == "embedded" and (
-        args.get("headless") is True or args.get("persistent_profile") is False
+        args.get("headless") is True or args.get("persistent_profile") is True
         or (profile_name and profile_name != "main-deck")
     ):
-        raise ToolError("The built-in browser is visible and uses its persistent main-deck profile. Use kind='managed' for headless or disposable profiles.")
+        raise ToolError(
+            "The built-in browser is visible through this chat's panel and uses temporary site data until Quit. "
+            "Use kind='managed' for headless browsing or a persistent profile."
+        )
     if profile is None and profile_name:
         profile = fabric.store.find_profile(profile_name, kind, scope=scope)
     if profile is not None:
         if (profile.kind != kind or (profile_name and profile.name != profile_name)
-                or (args.get("persistent_profile") is not None
+                or (kind != "embedded" and args.get("persistent_profile") is not None
                     and bool(args["persistent_profile"]) != profile.persistent)):
             raise ToolError("The selected browser profile conflicts with the creation options. Select a matching profile or a new profile name.")
     session = await fabric.open_session(
@@ -770,7 +775,8 @@ async def _observe(fabric, session, args: dict, *, max_chars: int | None = None,
         scope=_browser_scope(),
         idempotency_key=key,
     )
-    await _attach_browser_binding(fabric, session)
+    if not args.get("tab_id"):
+        await _attach_browser_binding(fabric, session)
     return observation
 
 
@@ -1035,6 +1041,18 @@ async def browser_navigate(args: dict):
 
 async def browser_read(args: dict):
     try:
+        if args.get("tab_id") is not None:
+            from tab_mentions import clean_tab_id
+            tab_id = clean_tab_id(args["tab_id"])
+            if not tab_id or args.get("session_id") is not None or args.get("target_id") is not None:
+                raise ToolError("Use one exact built-in tab_id without session_id or target_id.")
+            fabric = _require_fabric()
+            page = await fabric.mentioned_tab(tab_id, scope=_browser_scope())
+            session = fabric.session(page.session_id, scope=_browser_scope())
+            observation = await _observe(
+                fabric, session, {**args, "target_id": page.target_id}, max_chars=_max_chars(args),
+            )
+            return _browser_observation_value(fabric, observation, _max_chars(args))
         return await _run_browser_seed("read", args)
     except ToolError:
         raise

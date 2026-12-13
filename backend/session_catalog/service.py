@@ -905,6 +905,7 @@ class CatalogService:
         ]
         if selected_category_id == "build":
             lines.append(
+                "Check the owning chat in terminal or process handle metadata['owner']['scope'] before sending input or stopping it. "
                 "For code changes, verify the requested behavior and run the "
                 "project's relevant checks before finishing."
             )
@@ -1058,6 +1059,7 @@ class CatalogService:
         ]
         if category_id == "build":
             lines.append(
+                "Check the owning chat in terminal or process handle metadata['owner']['scope'] before sending input or stopping it. "
                 "For code changes, verify the requested behavior and run the "
                 "project's relevant checks before finishing."
             )
@@ -1105,9 +1107,15 @@ class CatalogService:
                 "result = browser.navigate(url) navigates the current tab. "
                 "kind='embedded' explicitly selects the in-app browser. Check result.surface and result.browser_kind. "
                 "result.session.new_page(url) opens another tab. result.session.pages()['items'] lists handles "
-                "and ['current'] gives the live selection. The global session manages Python. "
-                "New tabs in the displayed chat open the panel and stay open after the turn. "
-                "For background work use page.mark('handoff') to keep a tab. Check page.show()['shown'] before claiming visibility. "
+                "and ['current'] gives your bound page. The global session manages Python. "
+                "For built-in tabs, ['active'] is the owning chat's selection if known. Match page.owner_chat_id "
+                "to session.status()['chat_id']. For a mentioned tab use browser.read(tab_id=...) and check page.tab_id. "
+                "page.opened_by and page.opened_run_id describe origin. Preserve user tabs. "
+                "New tabs presented in this chat or its detached browser stay open after the turn. "
+                "Check page.shown on a fresh inventory for visibility. page.kept describes retention. "
+                "Use page.mark('handoff') to keep a background tab and page.show()['shown'] to request and check display. "
+                "page.storage_scope='chat_until_quit' means temporary site data shared within this chat until app Quit. "
+                "Verify sign-in after reopening a URL. "
                 "Read result.text or page.observe().text. Use fresh result.elements or result.find_elements(role='textbox') "
                 "and check the target before element.click() or element.fill(text). Verify the edit before submitting. "
                 "Use page.keys('Enter') for a key or chord only. Use page.evaluate('(x) => x.length', arg=value) "
@@ -1931,7 +1939,12 @@ class CatalogService:
             "and relevant errors instead of reprinting whole files.\n"
              "Selectable categories:\n" + "\n".join(category_lines),
         ]
-        current_parts: list[str] = []
+        current_parts: list[str] = [
+            f"Your chat_id is {chat_id!r}. Files, Review, Terminal and built-in browser panels stay with "
+            "their chat even when detached. Check the owning chat before acting. "
+            "Chats in one checkout share files on disk and Git changes. A diff alone cannot identify the author. "
+            "Preserve other sessions' work."
+        ]
         if any(word in query_text for word in ("peer", "swarm", "coordinator", "collaborat")):
             current_parts.append(
                 "Peer communication is in Operate: select `ipython(category='operate')`, "

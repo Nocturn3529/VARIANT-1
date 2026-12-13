@@ -24,6 +24,7 @@ async def test_viewport_uses_the_existing_host_and_survives_reconstruction(tmp_p
             return {'ok': True, 'tabs': list(tabs.values())}
         if action == 'new_page':
             tabs.setdefault(tab, {'id': tab, 'tab_id': tab, 'title': 'Fixture', 'url': command.get('url') or 'about:blank', 'active': True,
+                                  'owner_chat_id': command['owner_chat_id'],
                                   'viewport': {'width': 800, 'height': 480, 'mode': 'auto', 'visible_width': 182, 'visible_height': 400, 'device_scale_factor': 1}})
         state = tabs[tab]
         result = {'ok': True, 'state': dict(state), 'target': dict(state)}

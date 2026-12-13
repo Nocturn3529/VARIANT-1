@@ -29,7 +29,7 @@ def _ref(**overrides):
 
 @pytest.mark.asyncio
 async def test_a_mentioned_tab_resolves_only_to_that_unchanged_tab():
-    live = {"id": "t1", "title": "Docs", "url": "https://example.test/docs"}
+    live = {"id": "t1", "title": "Docs", "url": "https://example.test/docs", "owner_chat_id": "chat-a"}
     note = await resolve_tab_references([_ref()], "chat-a", request=_tabs(live))
     assert note.startswith("[Mentioned browser tab t1: Docs]\nURL: https://example.test/docs\n")
     assert "https://example.test/docs" in note and "unavailable" not in note
@@ -43,7 +43,23 @@ async def test_a_mentioned_tab_resolves_only_to_that_unchanged_tab():
     assert "is unavailable" in closed
     foreign = await resolve_tab_references([_ref(owner_chat_id="chat-b")], "chat-a",
                                            request=_tabs(live))
-    assert "is unavailable" in foreign
+    assert "is unavailable" in foreign and "example.test" not in foreign
+    for inventory in ([{**live, "owner_chat_id": "chat-b"}], [live, live], [{**live, "tab_id": "other"}]):
+        note = await resolve_tab_references([_ref()], "chat-a", request=_tabs(*inventory))
+        assert "is unavailable" in note and "browser.read(" not in note
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["url:4175c7cc-ade1-47dc-b15a-cbdc42fe1283", "popup:example", "page_123"])
+async def test_native_tab_ids_round_trip_from_mention_to_action_and_transcript(identity):
+    from tab_mentions import clean_tab_id, tab_mention_chips
+
+    row = _ref(tab_id=identity)
+    note = await resolve_tab_references([row], "chat-a", request=_tabs({**row, "id": identity}))
+    assert f"browser.read(tab_id={identity!r})" in note
+    assert tab_mention_chips(note)[0]["tab_id"] == identity
+    for invalid in ("url:", "url:a:b", "url:a\nURL: b", "file:/private", "url:" + "a" * 197):
+        assert not clean_tab_id(invalid)
 
 
 @pytest.mark.asyncio

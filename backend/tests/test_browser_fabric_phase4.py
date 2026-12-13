@@ -357,7 +357,7 @@ async def test_implicit_embedded_profile_is_host_scoped_across_chats(
 
 
 @pytest.mark.asyncio
-async def test_named_embedded_profiles_share_partition_but_not_chat_sessions(browser_runtime):
+async def test_named_embedded_profiles_share_host_record_but_not_chat_sessions(browser_runtime):
     fabric, _adapters = browser_runtime
     alias = fabric.create_profile(
         "Main Deck profile", kind="embedded",
@@ -1467,7 +1467,8 @@ async def test_embedded_bad_evaluation_does_not_report_connection_failure(tmp_pa
     class DeckSocket:
         async def send_json(self, payload):
             command = payload["command"]
-            result = {"ok": True, "tabs": [{"tab_id": "test-tab", "url": "about:blank", "active": True}]}
+            result = {"ok": True, "tabs": [{"tab_id": "test-tab", "url": "about:blank", "active": True,
+                                            "owner_chat_id": command["owner_chat_id"]}]}
             if command["action"] == "evaluate":
                 evaluate_requests.append(command["expression"])
                 if command["expression"] == "document.body":

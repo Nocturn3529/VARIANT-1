@@ -57,6 +57,46 @@ async def editor(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_owner_view_is_distinct_from_agent_current_and_is_refreshed_per_tab(editor):
+    e = editor
+    own, = e.deck.tabs.values()
+    own.update(active=False, opened_by="agent", opened_run_id="first-run", kept="shown",
+               shown=False, storage_scope="chat_until_quit")
+    e.deck.add("chat-a", "visible", "https://same.test/")
+    e.deck.tabs["visible"].update(opened_by="user", shown=True, storage_scope="chat_until_quit")
+    e.deck.add("chat-b", "foreign", "https://same.test/")
+    session = e.identity["metadata"]["session"]["$variant1_handle"]
+    bridge = RecordingBridge()
+
+    async def inventory():
+        return _decode_host_result(await e.route(e.ctx, session, "pages", {}), bridge)
+
+    pages = await inventory()
+    current, active = pages["current"], pages["active"]
+    assert len(pages["items"]) == 2 and current.id == e.page.target_id != active.id
+    assert current.owner_chat_id == active.owner_chat_id == current.session.owner_chat_id == "chat-a"
+    assert current.active is False and current.shown is False and current.kept == "shown"
+    assert current.opened_run_id == "first-run" and current.opened_by == "agent"
+    assert active.active is True and active.shown is True and active.opened_by == "user"
+    assert active.kept is None and active.opened_run_id is None
+    assert active.storage_scope == "chat_until_quit"
+    assert "owner_chat_id='chat-a'" in repr(current) and "opened_by='agent'" in repr(current)
+    assert "foreign" not in repr(pages) and "chat-b" not in repr(pages)
+    assert _encode_host_argument(current) == current.identity and "active" not in current.identity
+    await e.route(e.ctx, active.identity, "evaluate", {"expression": "document.title"})
+    own.clear()
+    own.update(id=e.page.target_id, owner_chat_id="chat-a", opened_by="user", active=False,
+               kept="shown", shown="false", opened_run_id="wrong", storage_scope="unverified")
+    e.deck.tabs["visible"]["active"] = False
+    updated = await inventory()
+    assert updated["active"] is None and updated["current"].id == current.id
+    latest = updated["current"]
+    assert latest.opened_by == "user" and latest.kept is None and latest.opened_run_id is None
+    assert latest.storage_scope is None and latest.shown is None
+    assert current.opened_by == "agent" and current.kept == "shown"
+
+
+@pytest.mark.asyncio
 async def test_observed_handle_shortcuts_keep_original_identity(editor):
     e = editor
     wire = await e.route(e.ctx, e.identity, "observe", {})
@@ -183,6 +223,9 @@ async def test_kernel_browser_call_shapes_and_redacted_errors(kernel_stack, tmp_
 
     manager, runtimes, _ = kernel_stack
     deck = EditorDeck()
+    deck.add("chat-b", "other-chat")
+    deck.add("chat-a", "url:mine", "about:blank")
+    deck.tabs["url:mine"].update(opened_by="user", shown=True, storage_scope="chat_until_quit")
     fabric, binding = setup(tmp_path / "browser", deck)
     service = WorkService.open(str(tmp_path / "work.sqlite3"), worker_id="input-test")
     runtime = SimpleNamespace(
@@ -209,7 +252,13 @@ async def test_kernel_browser_call_shapes_and_redacted_errors(kernel_stack, tmp_
         with chat_context(fabric, binding), bind_browser_fabric(fabric, host):
             result = await run("open", """
 r = browser.navigate("https://fixture.test/", kind="embedded")
-p = r.session.pages()['items'][0]
+tabs = r.session.pages()
+p, = tabs['items']
+assert r.owner_chat_id == p.owner_chat_id == p.session.owner_chat_id == session.status()['chat_id']
+assert tabs['active'].id == tabs['current'].id == p.id
+assert p.active and p.shown and p.opened_by == "user" and p.storage_scope == "chat_until_quit"
+assert "owner_chat_id=" in repr(p) and "owner_chat_id=" in repr(r)
+assert p.tab_id == 'url:mine' and browser.read(tab_id=p.tab_id).page.id == p.id
 read = browser.read(target_id=p)
 assert read.page.text == read.text == "Visible owned page"
 assert read.session.current.id == p.id

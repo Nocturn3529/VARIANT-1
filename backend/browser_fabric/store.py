@@ -648,6 +648,7 @@ class BrowserFabricStore:
         *,
         owner_kind: str,
         owner_id: str,
+        kind: str = "",
         scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> SessionRecord | None:
         clauses = [
@@ -656,6 +657,9 @@ class BrowserFabricStore:
             "COALESCE(json_extract(metadata_json, '$.owner_id'),'')=?",
         ]
         values: list[Any] = [str(owner_kind), str(owner_id)]
+        if kind:
+            clauses.append("kind=?")
+            values.append(kind)
         self._append_scope_filter(clauses, values, "scope_json", scope)
         query = (
             "SELECT * FROM browser_session WHERE "

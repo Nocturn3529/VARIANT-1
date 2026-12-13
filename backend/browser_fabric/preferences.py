@@ -8,7 +8,7 @@ from typing import Any, Callable
 import uuid
 
 from core_invariants import canonical_json
-from .models import BrowserConflict, BrowserUnavailable, BrowserNotFound, BrowserValidationError
+from .models import BrowserConflict, BrowserUnavailable, BrowserNotFound, BrowserScopeMismatch, BrowserValidationError
 from .personal_profiles import BrowserProfileRequired, discover_browsers, selected_source
 from .settings import MODES, normalize_options, settings_catalog
 
@@ -132,7 +132,7 @@ class BrowserPreferences:
         if row['selection']['mode'] != 'embedded':
             return self.state(chat_id)
         scope = WorkScope(chat_id=chat_id)
-        session = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, scope=scope)
+        session = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, kind='embedded', scope=scope)
         if session is None or not self.matches(session, row['selection'], chat_id):
             await self._state(chat_id, 'idle', 'No browser session is open for this chat.')
             return self.state(chat_id)
@@ -254,14 +254,15 @@ class BrowserPreferences:
                         source = selected_source(await asyncio.to_thread(self.discover), selection) if selection['mode'] == 'personal' else None
                         saved = self.store.browser_preference(chat_id)['state']
                         candidates = [current_session_id, saved.get('browser_session_id')]
-                        prior = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, scope=scope)
+                        kind = 'embedded' if selection['mode'] == 'embedded' else 'managed'
+                        prior = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, kind=kind, scope=scope)
                         if prior is not None:
                             candidates.append(prior.session_id)
                         mismatched = []
                         for candidate in dict.fromkeys(filter(None, candidates)):
                             try:
-                                session = self.fabric.session(candidate)
-                            except BrowserNotFound:
+                                session = self.fabric.session(candidate, scope=scope)
+                            except (BrowserNotFound, BrowserScopeMismatch):
                                 continue
                             if session.state == 'closed':
                                 continue
@@ -278,14 +279,17 @@ class BrowserPreferences:
                                         adapter.capabilities = caps
                                 await self._state(chat_id, **self._live_state(session, saved))
                                 return session
-                            mismatched.append(session)
+                            # A profile switch must not close the chat's live
+                            # Deck tabs, including pages mentioned by the user.
+                            if session.kind != 'embedded':
+                                mismatched.append(session)
                         if not open_if_needed:
                             raise BrowserUnavailable('No browser session is open for the selected profile.')
                         for old in mismatched:
                             if old.state != 'closed':
                                 await self.fabric.close_session(old.session_id, scope=scope)
                         await self._state(chat_id, 'connecting', 'Opening the selected browser profile.')
-                        options = {'kind': 'embedded' if selection['mode'] == 'embedded' else 'managed',
+                        options = {'kind': kind,
                                    'scope': scope, 'headless': not selection.get('headed', True),
                                    'metadata': {**metadata, 'selection_key': self.selection_key(selection),
                                                 'browser_settings': selection}}
