@@ -1,0 +1,291 @@
+use super::*;
+
+fn session(id: &str) -> Value {
+    json!({"type":"chat:session","session":{
+        "id":id, "messages":[], "model_route":{"provider":"test","model":"small"},
+        "runtime":{"active_run_id":""}
+    }})
+}
+
+fn ready() -> (Deck, Vec<Value>) {
+    let mut deck = Deck::default();
+    assert_eq!(deck.online(1)["type"], "chat:sessions");
+    let commands = deck.ingest(json!({"type":"chat:sessions", "active_id":"a",
+        "items":[{"id":"a","title":"First"},{"id":"b","title":"Second"}]}));
+    assert_eq!(commands, [json!({"type":"chat:session:get","id":"a"})]);
+    let requests = deck.ingest(session("a"));
+    assert!(deck.ready());
+    (deck, requests)
+}
+
+fn send(deck: &mut Deck, text: &str) -> Value {
+    deck.chats.get_mut(&deck.active).unwrap().draft = text.into();
+    let cmd = deck.submit().unwrap();
+    assert_eq!(cmd["session_id"], deck.active);
+    assert!(!cmd["ticket_id"].as_str().unwrap().is_empty());
+    assert!(deck.submit().is_none());
+    cmd
+}
+
+fn start(deck: &mut Deck, cmd: &Value) {
+    deck.ingest(json!({"type":"start","session_id":cmd["session_id"],
+        "run_id":"r","admission_id":"m","ticket_id":cmd["ticket_id"]}));
+}
+
+fn navigate(deck: &mut Deck, id: &str) {
+    let cmd = deck.navigate(Some(id)).unwrap();
+    let mut msg = session(id);
+    msg["navigation"] = json!({"request_id":cmd["request_id"],"effective_id":id});
+    deck.ingest(msg);
+    assert_eq!(deck.active, id);
+}
+
+#[test]
+fn stale_navigation_and_global_session_changes_leave_the_view_alone() {
+    let (mut d, _) = ready();
+    d.chats.get_mut("a").unwrap().draft = "first draft".to_owned();
+    let list = json!({"type":"chat:sessions","items":[{"id":"b"},{"id":"a"}],"active_id":"b"});
+    assert!(d.ingest(list).is_empty());
+    assert_eq!(d.active, "a");
+    assert!(d.navigate(Some("a")).is_none());
+    let request = d.navigate(Some("b")).unwrap();
+    assert!(d.navigate(None).is_none());
+    let mut reply = session("b");
+    reply["navigation"] = json!({"request_id":"old","effective_id":"b"});
+    d.ingest(reply.clone());
+    assert!(!d.ready());
+    assert_eq!(d.active, "a");
+    reply["navigation"]["request_id"] = request["request_id"].clone();
+    d.ingest(reply);
+    assert_eq!(d.active, "b");
+    assert!(d.current().unwrap().draft.is_empty());
+    navigate(&mut d, "a");
+    assert_eq!(d.current().unwrap().draft, "first draft");
+}
+
+#[test]
+fn background_turn_keeps_its_owner_and_does_not_request_a_view_switch() {
+    let (mut d, _) = ready();
+    let request = send(&mut d, "hello");
+    start(&mut d, &request);
+    navigate(&mut d, "b");
+    send(&mut d, "second");
+    for extra in [
+        json!({"run_id":"other"}),
+        json!({"ticket_id":"wrong"}),
+        json!({"admission_id":"wrong"}),
+    ] {
+        let mut frame = json!({"type":"token","session_id":"a","run_id":"r","token":"bad"});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        d.ingest(frame);
+    }
+    d.ingest(json!({"type":"token","session_id":"a","run_id":"r","token":"नमस्ते"}));
+    assert_eq!(d.chats["a"].pending.as_ref().unwrap().reply, "नमस्ते");
+    d.ingest(json!({"type":"done","session_id":"a","run_id":"r"}));
+    assert_eq!(d.chats["a"].lines.len(), 2);
+    assert_eq!(d.chats["a"].lines[1].text, "नमस्ते");
+    assert_eq!(
+        d.ingest(json!({"type":"run:settled","session_id":"a","run_id":"r"})),
+        [json!({"type":"chat:sessions"})]
+    );
+    assert_eq!(d.chats["b"].pending.as_ref().unwrap().text, "second");
+    assert!(d.chats["b"].lines.is_empty());
+}
+
+#[test]
+fn unmatched_settlement_and_rejection_do_not_consume_a_new_input() {
+    let (mut d, _) = ready();
+    let request = send(&mut d, "first");
+    assert!(
+        d.ingest(json!({"type":"run:settled","session_id":"a","run_id":"old"}))
+            .is_empty()
+    );
+    d.ingest(json!({"type":"chat:rejected","session_id":"a","ticket_id":"old"}));
+    d.chats.get_mut("a").unwrap().draft = "second".into();
+    d.ingest(json!({"type":"chat:rejected","session_id":"a","ticket_id":request["ticket_id"],"text":"Unavailable."}));
+    assert_eq!(d.chats["a"].draft, "first\n\nsecond");
+    assert!(d.chats["a"].pending.is_none());
+    assert!(d.chats["a"].notice.starts_with("Unavailable."));
+}
+
+#[test]
+fn cancellation_needs_a_current_run_and_admission_and_cannot_be_duplicated() {
+    let (mut d, _) = ready();
+    let request = send(&mut d, "go");
+    assert!(d.cancel().is_none());
+    start(&mut d, &request);
+    let stop = d.cancel().unwrap();
+    assert_eq!(
+        stop,
+        json!({"type":"cancel","session_id":"a","run_id":"r","admission_id":"m"})
+    );
+    assert!(d.cancel().is_none());
+    d.ingest(json!({"type":"cancelling","session_id":"a","run_id":"r","accepted":false}));
+    assert!(d.cancel().is_some());
+    d.offline();
+    assert!(d.cancel().is_none());
+}
+
+#[test]
+fn reconnect_only_restores_unconfirmed_text_and_never_replays_commands() {
+    for delivered in [true, false] {
+        let (mut d, _) = ready();
+        let cmd = send(&mut d, "one copy");
+        d.offline();
+        assert!(!d.ready());
+        assert_eq!(d.online(2), json!({"type":"chat:sessions"}));
+        let mut reply = session("a");
+        if delivered {
+            reply["session"]["messages"] =
+                json!([{"role":"user","ticket_id":cmd["ticket_id"],"text":"one copy"}]);
+        }
+        let requests = d.ingest(reply);
+        assert!(
+            requests
+                .iter()
+                .all(|v| matches!(v["type"].as_str(), Some("model:options" | "chat:context")))
+        );
+        assert_eq!(d.chats["a"].draft.is_empty(), delivered);
+        assert!(d.chats["a"].pending.is_none());
+        assert_eq!(d.chats["a"].lines.len(), usize::from(delivered));
+    }
+}
+
+#[test]
+fn reconnect_to_running_turn_preserves_reply_without_duplicating_input() {
+    let (mut d, _) = ready();
+    let request = send(&mut d, "first");
+    start(&mut d, &request);
+    d.ingest(json!({"type":"token","session_id":"a","run_id":"r","token":"working"}));
+    d.offline();
+    d.online(2);
+    let mut snapshot = session("a");
+    snapshot["session"]["messages"] =
+        json!([{"role":"user","ticket_id":request["ticket_id"],"text":"first"}]);
+    snapshot["session"]["runtime"] = json!({"active_run_id":"r","active_admission_id":"m"});
+    d.ingest(snapshot);
+    let turn = d.chats["a"].pending.as_ref().unwrap();
+    assert!(turn.text.is_empty());
+    assert_eq!(turn.reply, "working");
+    d.ingest(json!({"type":"done","session_id":"a","run_id":"r","text":"done"}));
+    assert_eq!(d.chats["a"].lines.len(), 2);
+    assert_eq!(d.chats["a"].lines[1].text, "done");
+}
+
+#[test]
+fn model_and_context_state_match_the_request_and_session() {
+    let (mut d, req) = ready();
+    let mut options = json!({"type":"model:options","session_id":"a","request_id":req[0]["request_id"],
+    "current":{"provider":"test","model":"small"},"providers":[{
+        "id":"test","name":"Test provider","mode":"cloud","configured":true,
+        "models":[{"id":"large","reasoning_efforts":["low","high"]},{"id":"retired","selectable":false}]
+    }]});
+    d.ingest(options.clone());
+    let model = d.catalog[0].clone();
+    assert!(model.matches("large  test"));
+    assert!(!model.matches("large retired"));
+    assert!(d.select(&d.catalog[1].clone(), None).is_none());
+    assert!(d.select(&model, Some("unsupported")).is_none());
+    let choice = d.select(&model, Some("high")).unwrap();
+    assert_eq!(choice["scope"], "session");
+    assert_eq!(choice["reasoning_effort"], "high");
+    let mut ack = json!({"type":"session:settings:ack","operation":"mode:set","status":"applied",
+        "request_id":choice["request_id"],"session_id":"b","route":{"model":"large","reasoning_effort":"high"}});
+    d.ingest(ack.clone());
+    assert!(!d.ready());
+    ack["session_id"] = json!("a");
+    let refresh = d.ingest(ack);
+    assert_eq!(d.chats["a"].model_label(), "large · high");
+    options["current"]["model"] = json!("stale");
+    d.ingest(options);
+    assert_eq!(d.chats["a"].route["model"], "large");
+    let mut context = json!({"type":"chat:context","session_id":"a","request_id":req[1]["request_id"],
+        "used_tokens":39,"context_limit_tokens":4096});
+    d.ingest(context.clone());
+    assert_eq!(d.chats["a"].context, None);
+    context["request_id"] = refresh[1]["request_id"].clone();
+    d.ingest(context);
+    assert_eq!(d.chats["a"].context, Some((39, 4096)));
+}
+
+#[test]
+fn failed_enqueue_and_expiry_release_only_the_pending_operation() {
+    let (mut d, _) = ready();
+    let cmd = send(&mut d, "unsent");
+    d.failed_send(&cmd);
+    assert_eq!(d.current().unwrap().draft, "unsent");
+    let next = send(&mut d, "next");
+    d.failed_send(&cmd);
+    assert_eq!(
+        d.current().unwrap().pending.as_ref().unwrap().ticket,
+        next["ticket_id"]
+    );
+    d.failed_send(&next);
+    d.navigate(None);
+    d.switching.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(20);
+    assert_eq!(d.expire().unwrap()["type"], "chat:sessions");
+    assert!(d.ready());
+}
+
+#[test]
+fn tool_activity_is_scoped_and_merged_by_execution_across_repeated_frames() {
+    let (mut d, _) = ready();
+    let cmd = send(&mut d, "calculate");
+    start(&mut d, &cmd);
+    let mut event = json!({"type":"activity","event":"tool:start","tool":"ipython","call_id":"e",
+        "run_id":"wrong","session_id":"a","status":"running"});
+    d.ingest(event.clone());
+    assert!(d.chats["a"].pending.as_ref().unwrap().steps.is_empty());
+    event["run_id"] = json!("r");
+    d.ingest(event.clone());
+    let mut result = event.clone();
+    result["event"] = json!("tool:result");
+    result["status"] = json!("ok");
+    d.ingest(result.clone());
+    d.ingest(result);
+    d.ingest(event);
+    d.ingest(json!({"type":"done","session_id":"a","run_id":"r","text":"response"}));
+    let steps = &d.chats["a"].lines[1].steps;
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].outcome, Outcome::Completed);
+    assert_eq!(steps[0].name, "Python");
+    let mut stored = session("a");
+    stored["session"]["messages"] = json!([
+    {"role":"user","text":"calculate"},{"role":"assistant","text":"response","steps":[
+        {"kind":"tool","tool":"ipython","callId":"e","status":"ok"},
+        {"kind":"tool","tool":"ipython","execution_id":"e","status":"ok"},
+        {"kind":"tool","tool":"ipython","callId":"other","status":"error"}
+    ]}]);
+    d.ingest(stored);
+    let steps = &d.chats["a"].lines[1].steps;
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].outcome, Outcome::Completed);
+    assert_eq!(steps[1].outcome, Outcome::Failed);
+}
+
+#[test]
+fn inventory_reports_the_current_request_only_and_clears_at_disconnect() {
+    let (mut d, _) = ready();
+    let old = d.inventory().unwrap();
+    let current = d.inventory().unwrap();
+    let frame = |key: &Value| {
+        json!({"type":"kernel:inventory:result","request_id":key["request_id"],
+        "items":[
+            {"chat_id":"b","resources":{"process":{"pid":234}},"generation":3},
+            {"chat_id":"a","resources":{"process":{"pid":123}},"generation":1},
+            {"chat_id":"no-process","generation":1}
+        ]})
+    };
+    d.ingest(frame(&old));
+    assert!(d.workers.is_empty());
+    d.ingest(frame(&current));
+    assert_eq!(d.workers.len(), 2);
+    assert_eq!(d.workers[&d.active], (123, 1));
+    d.offline();
+    d.ingest(frame(&current));
+    assert!(d.workers.is_empty());
+    assert!(d.inventory().is_none());
+}

@@ -1,0 +1,420 @@
+use serde::Deserialize;
+use std::{
+    env, fs, io,
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+use tungstenite::WebSocket;
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Runtime {
+    Python,
+    Adapter,
+    Native,
+}
+
+impl Runtime {
+    fn select(rust: bool, mode: &str) -> Result<Self, String> {
+        match (rust, mode) {
+            (false, "") => Ok(Self::Python),
+            (true, "" | "adapter") => Ok(Self::Adapter),
+            (true, "native") => Ok(Self::Native),
+            (false, _) => Err("Set VARIANT1_RUST_HOST to select a Rust host mode".into()),
+            _ => Err("Set VARIANT1_RUST_HOST_MODE to adapter or native".into()),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Python => "Python host",
+            Self::Adapter => "Rust host with Python adapter",
+            Self::Native => "Rust host with native services",
+        }
+    }
+
+    fn matches(self, state: &serde_json::Value) -> bool {
+        let rust = state["host_runtime"] == "rust";
+        match self {
+            Self::Python => !rust,
+            Self::Adapter => rust && state["service_runtime"] == "adapter",
+            Self::Native => rust && state["service_runtime"] == "native",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Config {
+    pub root: PathBuf,
+    pub data: PathBuf,
+    pub runtime: Runtime,
+    executable: Option<PathBuf>,
+}
+
+impl Config {
+    pub fn load() -> Result<Self, String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .map_err(|_| "Could not locate the source checkout")?;
+        #[cfg(feature = "smoke")]
+        let root = if env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
+            env::current_dir().map_err(|_| "Cannot access isolated checkout")?
+        } else {
+            root
+        };
+        let data = if let Some(dir) = env::var_os("VARIANT1_NATIVE_DATA_DIR") {
+            PathBuf::from(dir)
+        } else {
+            let home = PathBuf::from(
+                env::var_os(if cfg!(windows) {
+                    "LOCALAPPDATA"
+                } else {
+                    "HOME"
+                })
+                .ok_or("Set VARIANT1_NATIVE_DATA_DIR to a private absolute directory")?,
+            );
+            if cfg!(target_os = "macos") {
+                home.join("Library/Application Support/VARIANT-1 Native")
+            } else if cfg!(windows) {
+                home.join("VARIANT-1 Native")
+            } else {
+                home.join(".local/share/variant1-native")
+            }
+        };
+        let executable = env::var_os("VARIANT1_RUST_HOST").map(PathBuf::from);
+        let runtime = Runtime::select(
+            executable.is_some(),
+            &env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default(),
+        )?;
+        if !data.is_absolute()
+            || executable
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute() || !p.is_file())
+        {
+            return Err(
+                "Use an absolute data directory and an absolute path to the Rust host".into(),
+            );
+        }
+        Ok(Self {
+            root,
+            data,
+            runtime,
+            executable,
+        })
+    }
+
+    pub fn is_rust(&self) -> bool {
+        self.executable.is_some()
+    }
+}
+
+#[derive(Deserialize)]
+struct Record {
+    pid: u32,
+    ui_pid: u32,
+    process_started_at: f64,
+    port: u16,
+    token: String,
+    version: String,
+    instance_id: String,
+}
+
+impl Record {
+    fn belongs_to(&self, pid: u32, instance: &str, version: &str) -> bool {
+        self.pid == pid
+            && self.pid > 1
+            && self.ui_pid == std::process::id()
+            && self.process_started_at.is_finite()
+            && self.process_started_at > 0.0
+            && self.port > 0
+            && self.instance_id == instance
+            && self.version == version
+            && (16..=512).contains(&self.token.len())
+            && self
+                .token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+    }
+
+    fn healthy(&self, agent: &ureq::Agent, runtime: Runtime) -> bool {
+        let url = format!("http://127.0.0.1:{}/health", self.port);
+        let Ok(mut response) = agent.get(url).call() else {
+            return false;
+        };
+        if response.status() != 200 {
+            return false;
+        }
+        let Ok(body) = response
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024)
+            .read_to_string()
+        else {
+            return false;
+        };
+        let Ok(state) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return false;
+        };
+        state["status"] == "ok"
+            && state["ready"] != false
+            && state["version"] == self.version
+            && state["instance_id"] == self.instance_id
+            && runtime.matches(&state)
+    }
+}
+
+pub struct Host {
+    child: Child,
+    instance: String,
+    path: PathBuf,
+    version: String,
+    runtime: Runtime,
+    agent: ureq::Agent,
+    record: Option<Record>,
+    _lock: fs::File,
+}
+
+impl Host {
+    pub fn launch(config: &Config, stopped: &AtomicBool) -> Result<Self, String> {
+        let data = &config.data;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .recursive(true)
+            .create(data)
+            .map_err(|e| format!("Could not create the native profile. {e}"))?;
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(data.join("desktop.lock"))
+            .map_err(|_| "Could not access the native profile")?;
+        lock.try_lock()
+            .map_err(|_| "Another native window already owns this profile")?;
+        let path = data.join("backend.json");
+        if path
+            .try_exists()
+            .map_err(|_| "Could not inspect the native profile")?
+        {
+            return Err(
+                "A host already has a record in this profile. Wait for it to quit, then retry."
+                    .into(),
+            );
+        }
+        let instance = Uuid::new_v4().simple().to_string();
+        let version = serde_json::from_slice::<serde_json::Value>(
+            &fs::read(config.root.join("package.json"))
+                .map_err(|_| "Missing application metadata")?,
+        )
+        .ok()
+        .and_then(|v| v["version"].as_str().map(str::to_owned))
+        .ok_or("Missing application version")?;
+        let mut command = if let Some(executable) = &config.executable {
+            let mut host = Command::new(executable);
+            host.arg("--app-root").arg(&config.root);
+            host
+        } else {
+            let interpreter = if cfg!(windows) {
+                "backend/.venv/Scripts/python.exe"
+            } else {
+                "backend/.venv/bin/python"
+            };
+            let mut python = Command::new(config.root.join(interpreter));
+            python.arg(config.root.join("backend/server.py"));
+            python
+        };
+        let node = config.root.join(if cfg!(windows) {
+            "runtimes/node/node.exe"
+        } else {
+            "runtimes/node/bin/node"
+        });
+        if node.is_file() {
+            command.env("VARIANT1_NODE_EXECUTABLE", node);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let child = command
+            .arg("--port-file")
+            .arg(&path)
+            .current_dir(&config.root)
+            .env("VARIANT1_DATA_DIR", data)
+            .env("VARIANT1_UI_PID", std::process::id().to_string())
+            .env("VARIANT1_BACKEND_INSTANCE_ID", &instance)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env_remove("VARIANT1_LLM_CONFIG")
+            .env_remove("VARIANT1_RUST_HOST")
+            .env_remove("VARIANT1_NATIVE_DATA_DIR")
+            .env_remove("VARIANT1_NATIVE_SMOKE")
+            .env_remove("VARIANT1_NATIVE_RESTORE")
+            .env_remove("VARIANT1_NATIVE_WEB_PROBE")
+            .env_remove("VARIANT1_NATIVE_TOOL_PROBE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not launch the selected host. {e}"))?;
+        let agent = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(2)))
+            .build()
+            .into();
+        let mut host = Host {
+            child,
+            instance,
+            path,
+            version,
+            runtime: config.runtime,
+            agent,
+            record: None,
+            _lock: lock,
+        };
+        let start = Instant::now();
+        while !stopped.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(45) {
+            if !host.running() {
+                return Err("The host exited during startup".into());
+            }
+            if let Some(record) = host.read_record()
+                && record.healthy(&host.agent, host.runtime)
+            {
+                host.record = Some(record);
+                return Ok(host);
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+        Err("Host startup could not be confirmed".into())
+    }
+
+    fn read_record(&self) -> Option<Record> {
+        let data = fs::read(&self.path).ok()?;
+        let record: Record = serde_json::from_slice(&data).ok()?;
+        record
+            .belongs_to(self.child.id(), &self.instance, &self.version)
+            .then_some(record)
+    }
+
+    pub fn running(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn verified(&self) -> Option<&Record> {
+        let record = self.record.as_ref()?;
+        let disk = self.read_record()?;
+        (disk.port == record.port
+            && disk.token == record.token
+            && disk.process_started_at == record.process_started_at
+            && record.healthy(&self.agent, self.runtime))
+        .then_some(record)
+    }
+
+    pub fn connect(&self) -> Option<WebSocket<TcpStream>> {
+        let record = self.verified()?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, record.port));
+        let timeout = Some(Duration::from_secs(3));
+        let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+        stream.set_nodelay(true).ok()?;
+        stream.set_write_timeout(timeout).ok()?;
+        stream.set_read_timeout(timeout).ok()?;
+        let url = format!("ws://{addr}/ws?token={}", record.token);
+        let (socket, _) = tungstenite::client(url.as_str(), stream).ok()?;
+        socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(32)))
+            .ok()?;
+        Some(socket)
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if self.running() {
+            if self.record.is_none() {
+                self.record = self.read_record();
+            }
+            if let Some(record) = self.verified() {
+                let _ = self
+                    .agent
+                    .post(format!("http://127.0.0.1:{}/shutdown", record.port))
+                    .header("Authorization", format!("Bearer {}", record.token))
+                    .send_empty();
+                let start = Instant::now();
+                while self.running() && start.elapsed() < Duration::from_secs(9) {
+                    thread::sleep(Duration::from_millis(45));
+                }
+            }
+            if self.running() {
+                let _ = self.child.kill();
+            }
+        }
+        if self.child.wait().is_ok() && self.read_record().is_some() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn timed_out(e: &tungstenite::Error) -> bool {
+    matches!(e,tungstenite::Error::Io(err) if matches!(err.kind(),io::ErrorKind::WouldBlock|io::ErrorKind::TimedOut))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_service_mode_must_match_the_health_response() {
+        let python = serde_json::json!({"status":"ok"});
+        let native = serde_json::json!({"host_runtime":"rust","service_runtime":"native"});
+        let adapter = serde_json::json!({"host_runtime":"rust","service_runtime":"adapter"});
+        assert!(Runtime::select(false, "native").is_err());
+        assert!(Runtime::select(true, "unknown").is_err());
+        for (mode, expected, other) in [
+            ("native", &native, &adapter),
+            ("adapter", &adapter, &native),
+            ("", &adapter, &native),
+        ] {
+            let selected = Runtime::select(true, mode).unwrap();
+            assert!(selected.matches(expected));
+            assert!(!selected.matches(other));
+            assert!(!selected.matches(&python));
+        }
+    }
+    #[test]
+    fn rejects_foreign_owner_and_invalid_credentials() {
+        let mut r = Record {
+            pid: 123,
+            ui_pid: std::process::id(),
+            process_started_at: 123.0,
+            instance_id: "launch".into(),
+            version: "1".into(),
+            port: 1337,
+            token: "abcde12345abcde12345".into(),
+        };
+        assert!(r.belongs_to(123, "launch", "1"));
+        assert!(!r.belongs_to(124, "launch", "1"));
+        assert!(!r.belongs_to(123, "old", "1"));
+        assert!(!r.belongs_to(123, "launch", "2"));
+        r.ui_pid = 1;
+        assert!(!r.belongs_to(123, "launch", "1"));
+        r.ui_pid = std::process::id();
+        r.token.push('&');
+        assert!(!r.belongs_to(123, "launch", "1"));
+    }
+}

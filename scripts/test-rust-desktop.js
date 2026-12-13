@@ -1,0 +1,437 @@
+'use strict';
+
+// Build rust/desktop with --features smoke. This exercises a real native window and
+// local custom endpoint. All launcher state and provider credentials are disposable.
+const assert = require('node:assert/strict');
+const {execFile, spawn} = require('node:child_process');
+const {createHash, randomUUID} = require('node:crypto');
+const {once} = require('node:events');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const {setTimeout: delay} = require('node:timers/promises');
+const {parseArgs, promisify} = require('node:util');
+const {startChatFixture, scenarios} = require('./packaged-chat-fixture');
+const {createSmokeProfile} = require('./deck-smoke-launch');
+const root = path.resolve(__dirname, '..');
+const {values} = parseArgs({
+  options: {
+    abrupt: {type: 'boolean'},
+    relaunch: {type: 'boolean'},
+    browser: {type: 'boolean'},
+    tools: {type: 'boolean'},
+    capabilities: {type: 'boolean'},
+    captures: {type: 'string'},
+  },
+});
+const binary =
+  process.env.VARIANT1_NATIVE_BINARY ||
+  path.join(
+    root,
+    'rust',
+    'desktop',
+    'target',
+    'debug',
+    process.platform === 'win32' ? 'variant1-desktop.exe' : 'variant1-desktop'
+  );
+
+async function exists(file) {
+  try {
+    await fs.stat(file);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function capabilityChecks(out) {
+  const pathName = path.join(out, 'नमस्ते-Ω.txt');
+  const prefix = randomUUID() + '\r\nनमस्ते 🪴\r';
+  const content = prefix + '東京 e\u0301\n' + randomUUID();
+  const command = 'rust-command-東京-' + randomUUID();
+  const digest = (text) => JSON.stringify(createHash('sha256').update(text).digest('hex'));
+  await fs.writeFile(pathName, content, {flag: 'wx', mode: 0o600});
+  return [
+    [
+      'import hashlib',
+      'first = tools.read_file(path=' + JSON.stringify(pathName) + ', offset=1, limit=2)',
+      'assert type(first).__name__ == "Variant1FileReadResult"',
+      'assert first.schema == "variant1.file-read-result.v2"',
+      'assert (first.offset,first.end,first.total_lines,first.next_offset) == (1,2,4,3)',
+      'assert first.selected_sha256 == hashlib.sha256(first.text.encode()).hexdigest() == ' + digest(prefix),
+    ],
+    [
+      'import hashlib',
+      'assert "first" not in globals()',
+      'cmd = await tools.run_command.async_(argv=["/usr/bin/printf","%s",' +
+        JSON.stringify(command) +
+        '],timeout=10)',
+      'assert cmd["exit_code"] == 0',
+      'assert hashlib.sha256(cmd["stdout"].encode()).hexdigest() == ' + digest(command),
+    ],
+    [
+      'assert "cmd" not in globals()',
+      'last = tools.read_file(path=first.path, offset=first.next_offset, limit=2)',
+      'assert type(last) is type(first) and last.schema == first.schema',
+      'assert (last.offset,last.end,last.total_lines,last.next_offset) == (3,4,4,None)',
+      'assert hashlib.sha256((first.text+last.text).encode()).hexdigest() == ' + digest(content),
+    ],
+  ];
+}
+
+function notebookProbe(cells) {
+  const turns = [
+    ...scenarios,
+    {
+      model: scenarios[0].model,
+      message: 'Check the amber notebook again.',
+      answer: 'The amber notebook has two entries.',
+    },
+  ].map((scenario, index) => ({
+    ...scenario,
+    id: 'native_' + index,
+    index,
+    requests: 0,
+    result: null,
+  }));
+  let failure;
+  const completionFor = (body) => {
+    const user = body.messages.findLastIndex((row) => row.role === 'user');
+    const prompt = JSON.stringify(body.messages[user]?.content || '');
+    const turn = turns.find((item) => prompt.includes(item.message));
+    if (!turn) return;
+    try {
+      assert.equal(body.model, turn.model);
+      const results = body.messages.slice(user + 1).filter((row) => row.role === 'tool');
+      turn.requests++;
+      if (turn.requests === 1) {
+        assert.equal(results.length, 0);
+        assert.ok(body.tools.some((tool) => tool.function?.name === 'ipython'));
+        const code = [
+          'import os',
+          'if "native_notebook" not in globals(): native_notebook = []',
+          'native_notebook.append(' + turn.index + ')',
+          ...(cells?.[turn.index] || []),
+          'print("native-notebook", len(native_notebook), os.getpid())',
+        ].join('\n');
+        return {
+          content: null,
+          tool_calls: [
+            {
+              id: turn.id,
+              type: 'function',
+              function: {name: 'ipython', arguments: JSON.stringify(cells ? {category: 'build', code} : {code})},
+            },
+          ],
+        };
+      }
+      assert.equal(turn.requests, 2, 'Duplicate tool turn');
+      assert.equal(results.length, 1);
+      assert.equal(results[0].tool_call_id, turn.id);
+      const result = JSON.parse(results[0].content);
+      assert.equal(result.status, 'ok', 'Expected a successful kernel reply for ' + turn.id);
+      const marker = /^native-notebook (\d+) (\d+)$/.exec(result.text.trim());
+      assert.ok(marker, 'Expected exactly one notebook marker');
+      assert.equal(Number(marker[1]), turn.index === 2 ? 2 : 1);
+      assert.ok(result.execution_id && result.chat_id && Number.isSafeInteger(result.kernel_generation));
+      turn.result = {
+        chat: result.chat_id,
+        generation: result.kernel_generation,
+        pid: Number(marker[2]),
+        id: result.execution_id,
+      };
+    } catch (error) {
+      failure ||= error;
+    }
+    return {content: turn.answer};
+  };
+  return {
+    completionFor,
+    check(owners, inventory, steps) {
+      if (failure) throw failure;
+      assert.ok(
+        turns.every((t) => t.result && t.requests === 2),
+        'Expected three tool replies'
+      );
+      const [first, second, last] = turns.map((t) => t.result);
+      assert.deepEqual([first.chat, second.chat, last.chat], [...owners, owners[0]]);
+      assert.equal(first.pid, last.pid);
+      assert.equal(first.generation, last.generation);
+      assert.notEqual(first.pid, second.pid);
+      assert.equal(new Set(turns.map((t) => t.result.id)).size, 3);
+      if (inventory)
+        assert.deepEqual(
+          inventory,
+          [first, second].map((receipt) => [receipt.pid, receipt.generation])
+        );
+      if (steps)
+        assert.deepEqual(
+          steps,
+          turns.map((t) => t.result.id)
+        );
+      return [first.pid, second.pid];
+    },
+  };
+}
+
+async function checkHost(record, env, workers) {
+  assert.equal(record.host_runtime === 'rust', !!env.VARIANT1_RUST_HOST);
+  const interpreter = path.join(
+    root,
+    'backend',
+    '.venv',
+    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+  );
+  const {stdout} = await promisify(execFile)(
+    interpreter,
+    [
+      '-I',
+      '-B',
+      '-c',
+      `
+import json,os,sys,psutil
+host=psutil.Process(int(sys.argv[1]))
+assert host.ppid()==int(sys.argv[2])
+assert host.create_time()==float(sys.argv[3])
+rust=os.environ.get("VARIANT1_RUST_HOST")
+if rust:
+    assert os.path.samefile(host.exe(),rust)
+adapter=os.path.realpath("backend/host_adapter.py")
+services=[p for p in host.children() if any(os.path.realpath(arg)==adapter for arg in p.cmdline()[1:])]
+assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
+descendants={p.pid:p for p in host.children(recursive=True)}
+for pid in sys.argv[4:]:
+    worker=descendants[int(pid)]
+    assert any(arg.endswith("worker_main.py") for arg in worker.cmdline())
+print(json.dumps([[p.pid,p.create_time()] for p in services]))
+`,
+      String(record.pid),
+      String(record.ui_pid),
+      String(record.process_started_at),
+      ...workers.map(String),
+    ],
+    {env, cwd: root, timeout: 5000, windowsHide: true}
+  );
+  return JSON.parse(stdout);
+}
+
+async function main() {
+  assert.ok(
+    path.isAbsolute(binary) && (await exists(binary)),
+    'Build the native desktop with --features smoke first'
+  );
+  if (values.capabilities) assert.ok(await exists('/usr/bin/printf'), 'Command probe requires /usr/bin/printf');
+  if (values.tools || values.capabilities)
+    assert.ok(
+      process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native',
+      'The structured tool fixture requires the native Rust host'
+    );
+  const profile = createSmokeProfile({});
+  const home = path.dirname(profile.dataDir);
+  const out = path.join(profile.dataDir, 'native-smoke');
+  const env = {
+    HOME: home,
+    USERPROFILE: home,
+    APPDATA: profile.env.APPDATA,
+    LOCALAPPDATA: profile.env.LOCALAPPDATA,
+    XDG_CONFIG_HOME: path.join(home, 'config'),
+    XDG_DATA_HOME: path.join(home, 'data'),
+    XDG_CACHE_HOME: path.join(home, 'cache'),
+    VARIANT1_NATIVE_SMOKE: '1',
+    VARIANT1_NATIVE_DATA_DIR: profile.dataDir,
+    PYTHONDONTWRITEBYTECODE: '1',
+  };
+  for (const key of [
+    'PATH',
+    'PATHEXT',
+    'SYSTEMROOT',
+    'COMSPEC',
+    'WINDIR',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
+    'LANG',
+    'LC_ALL',
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'XAUTHORITY',
+    'XDG_RUNTIME_DIR',
+    'DBUS_SESSION_BUS_ADDRESS',
+    'VARIANT1_RUST_HOST',
+    'VARIANT1_RUST_HOST_SERVICES',
+    'VARIANT1_RUST_KERNEL_SUPERVISOR',
+    'VARIANT1_RUST_EXECUTION_HOSTS',
+  ]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  if (env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE) {
+    env.VARIANT1_RUST_HOST_MODE = process.env.VARIANT1_RUST_HOST_MODE;
+  }
+  let provider, child, exit;
+  const calls = [];
+  const pages = [];
+  const probe = http.createServer((request, response) => {
+    if (!['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
+    const first = request.url === '/one';
+    const cookie = request.headers.cookie === 'fixture=first';
+    pages.push([request.url, cookie]);
+    const title = first ? 'first' : cookie ? 'shared' : 'isolated';
+    if (first) response.setHeader('Set-Cookie', 'fixture=first; Path=/; SameSite=Lax');
+    response.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'});
+    response.end('<!doctype html><title>' + title + '</title><p>Local browser fixture</p>');
+  });
+  try {
+    if (values.browser) {
+      assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
+    }
+    await fs.mkdir(out, {recursive: true});
+    const cells = values.capabilities ? await capabilityChecks(out) : null;
+    const tools = values.tools || cells ? notebookProbe(cells) : null;
+    if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = cells ? 'capabilities' : '1';
+    await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
+    provider = await startChatFixture(profile.dataDir, {
+      completionFor(body) {
+        if (tools) return tools.completionFor(body);
+        const message = body.messages.findLast((row) => row.role === 'user');
+        if (scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
+      },
+    });
+    async function run(restore) {
+      const abrupt = values.abrupt && !restore;
+      if (restore) {
+        await fs.rm(path.join(out, 'ready'));
+        await fs.rm(path.join(out, 'close'), {force: true});
+        env.VARIANT1_NATIVE_RESTORE = '1';
+      }
+      child = spawn(binary, [], {cwd: root, env, stdio: ['ignore', 'ignore', 'pipe']});
+      let step = '';
+      child.stderr.on('data', (chunk) => {
+        const latest = chunk
+          .toString()
+          .match(/Native smoke step \d+/g)
+          ?.at(-1);
+        if (latest) step = latest;
+      });
+      exit = once(child, 'exit');
+      const ready = path.join(out, 'ready');
+      const recordFile = path.join(profile.dataDir, 'backend.json');
+      const deadline = Date.now() + 80000;
+      while (!(await exists(ready))) {
+        assert.ok(
+          child.exitCode === null && !child.signalCode && Date.now() < deadline,
+          'Native smoke stopped before completion. ' + step
+        );
+        await delay(80);
+      }
+      const record = JSON.parse(await fs.readFile(recordFile, 'utf8'));
+      assert.equal(record.ui_pid, child.pid);
+      assert.ok(Number.isSafeInteger(record.pid) && record.pid > 1 && record.pid !== child.pid);
+      const readFixture = async (name) => JSON.parse(await fs.readFile(path.join(out, name + '.json'), 'utf8'));
+      const initial = tools
+        ? tools.check(
+            await readFixture('owners'),
+            cells && (await readFixture('workers')),
+            cells && restore && (await readFixture('steps'))
+          )
+        : [];
+      const workers = restore ? [] : initial;
+      const adapters = await checkHost(record, env, workers);
+      const response = await fetch('http://127.0.0.1:' + record.port + '/health', {
+        redirect: 'error',
+        signal: AbortSignal.timeout(3000),
+      });
+      assert.equal(response.status, 200);
+      const health = await response.json();
+      assert.equal(health.instance_id, record.instance_id);
+      assert.equal(health.host_runtime === 'rust', !!env.VARIANT1_RUST_HOST);
+      if (env.VARIANT1_RUST_HOST) {
+        assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
+      }
+      if (!tools)
+        assert.deepEqual(
+          calls,
+          scenarios.map((row) => row.model),
+          'Expected one prompt in each model route'
+        );
+      if (values.browser) {
+        const expected = [
+          ['/one', false],
+          ['/two', true],
+          ['/other', false],
+        ];
+        if (restore) expected.push(['/two', false]);
+        assert.deepEqual(pages, expected);
+      }
+      if (!restore)
+        for (const name of ['welcome.png', 'models.png', 'conversation.png']) {
+          const capture = path.join(out, name);
+          assert.ok((await fs.stat(capture)).size > 4000, 'Empty native screenshot');
+          if (values.captures) {
+            await fs.mkdir(values.captures, {recursive: true});
+            await fs.copyFile(capture, path.join(values.captures, name));
+          }
+        }
+      if (abrupt) assert.ok(child.kill('SIGKILL'));
+      else await fs.writeFile(path.join(out, 'close'), 'quit');
+      const [code, signal] = await Promise.race([exit, delay(18000, [], {ref: false})]);
+      if (abrupt && process.platform !== 'win32') assert.equal(signal, 'SIGKILL');
+      else if (!abrupt) assert.equal(code, 0);
+      const stop = Date.now() + 16000;
+      while (Date.now() < stop) {
+        try {
+          process.kill(record.pid, 0);
+        } catch (error) {
+          if (error.code === 'ESRCH' && !(await exists(recordFile))) break;
+          if (error.code !== 'ESRCH') throw error;
+        }
+        await delay(90);
+      }
+      assert.ok(!(await exists(recordFile)), 'Desktop host port record survived');
+      assert.throws(() => process.kill(record.pid, 0), {code: 'ESRCH'});
+      for (const [pid] of adapters) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+      for (const pid of workers) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+      return {health, adapters, workers};
+    }
+    const {health, adapters, workers} = await run(false);
+    if (values.relaunch) await run(true);
+    console.log(
+      JSON.stringify({
+        host: health.host_runtime || 'python',
+        service: health.service_runtime,
+        adapters: adapters.length,
+        chats: 2,
+        turns: tools ? 3 : calls.length,
+        workers: workers.length,
+        webPages: pages.length,
+        capabilities: !!cells,
+        relaunched: !!values.relaunch,
+        captures: 3,
+        exit: values.abrupt ? 'abrupt' : 'quit',
+      })
+    );
+  } finally {
+    if (probe.listening) {
+      probe.close();
+      probe.closeAllConnections();
+    }
+    if (child?.pid && child.exitCode === null && !child.signalCode) {
+      child.kill('SIGTERM');
+      await Promise.race([exit, delay(12000, null, {ref: false})]);
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+    }
+    try {
+      await provider?.close();
+    } finally {
+      await profile.remove();
+    }
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

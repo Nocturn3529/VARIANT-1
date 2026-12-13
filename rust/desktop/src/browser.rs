@@ -1,0 +1,472 @@
+use crate::{art::*, widgets::*};
+mod store;
+use self::store::Saved;
+use eframe::egui::*;
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+use url::Url;
+use wry::{
+    NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtMacos,
+    dpi::{PhysicalPosition, PhysicalSize},
+};
+
+fn permitted(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+fn target(address: &str) -> Option<String> {
+    let input = address.trim();
+    if input.is_empty() {
+        return None;
+    }
+    let value = if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("https://{input}")
+    };
+    permitted(&value).then_some(value)
+}
+
+#[derive(Default)]
+struct Tab {
+    address: String,
+    title: Rc<RefCell<String>>,
+    loaded: String,
+    view: Option<WebView>,
+    visible: bool,
+    bounds: Option<wry::Rect>,
+}
+
+impl Tab {
+    fn show(&mut self, bounds: Option<wry::Rect>) {
+        let Some(view) = self.view.as_ref() else {
+            return;
+        };
+        if let Some(bounds) = bounds
+            && self.bounds != Some(bounds)
+        {
+            if view.set_bounds(bounds).is_err() {
+                let _ = view.set_visible(false);
+                self.visible = false;
+                return;
+            }
+            self.bounds = Some(bounds);
+        }
+        let visible = bounds.is_some();
+        if self.visible != visible && view.set_visible(visible).is_ok() {
+            self.visible = visible;
+            if !visible {
+                let _ = view.focus_parent();
+            }
+        }
+    }
+
+    fn build(
+        &mut self,
+        frame: &eframe::Frame,
+        ctx: &Context,
+        bounds: wry::Rect,
+        storage: &WKWebsiteDataStore,
+        url: &str,
+    ) -> wry::Result<()> {
+        let main = MainThreadMarker::new().expect("WebKit views run on the app thread");
+        let config = unsafe {
+            let config = WKWebViewConfiguration::new(main);
+            config.setWebsiteDataStore(storage);
+            config
+        };
+        let title = self.title.clone();
+        let update = ctx.clone();
+        let refresh = ctx.clone();
+        let view = WebViewBuilder::new()
+            .with_webview_configuration(config)
+            .with_focused(false)
+            .with_visible(false)
+            .with_bounds(bounds)
+            .with_devtools(false)
+            .with_autoplay(false)
+            .with_background_color((10, 11, 11, 255))
+            .with_navigation_handler(|value| value == "about:blank" || permitted(&value))
+            .with_download_started_handler(|_, _| false)
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_document_title_changed_handler(move |text| {
+                *title.borrow_mut() = text.chars().filter(|c| !c.is_control()).take(160).collect();
+                update.request_repaint();
+            })
+            .with_on_page_load_handler(move |_, _| refresh.request_repaint())
+            .with_url(url)
+            .build_as_child(frame)?;
+        self.view = Some(view);
+        Ok(())
+    }
+}
+
+struct Group {
+    tabs: Vec<Tab>,
+    current: usize,
+    storage: Retained<WKWebsiteDataStore>,
+    error: String,
+    focus: bool,
+    dirty: bool,
+    save_failed: bool,
+}
+
+impl Group {
+    fn new(profile: &Path, owner: &str) -> Self {
+        let main = MainThreadMarker::new().expect("The browser is created on the app thread");
+        let storage = unsafe { WKWebsiteDataStore::nonPersistentDataStore(main) };
+        let (current, tabs) = if let Some(saved) = Saved::load(profile, owner) {
+            let tabs = saved
+                .addresses
+                .into_iter()
+                .map(|address| {
+                    let title = Url::parse(&address)
+                        .ok()
+                        .and_then(|url| url.host_str().map(String::from))
+                        .unwrap_or_default();
+                    Tab {
+                        loaded: address.clone(),
+                        address,
+                        title: Rc::new(RefCell::new(title)),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+            (saved.current, tabs)
+        } else {
+            (0, vec![Tab::default()])
+        };
+        Self {
+            tabs,
+            current,
+            storage,
+            error: String::new(),
+            focus: true,
+            dirty: false,
+            save_failed: false,
+        }
+    }
+    fn add(&mut self) {
+        self.tabs.push(Tab::default());
+        self.current = self.tabs.len() - 1;
+        self.focus = true;
+        self.dirty = true;
+        self.error.clear();
+    }
+    fn close(&mut self) {
+        self.tabs.remove(self.current);
+        if self.tabs.is_empty() {
+            self.add();
+        }
+        self.current = self.current.min(self.tabs.len() - 1);
+        self.dirty = true;
+        self.error.clear();
+    }
+}
+
+#[derive(Default)]
+pub struct Browser {
+    groups: HashMap<String, Group>,
+    profile: PathBuf,
+    pub open: bool,
+    #[cfg(feature = "smoke")]
+    pending: Option<(String, String)>,
+    #[cfg(feature = "smoke")]
+    pub go_button: Option<Pos2>,
+}
+
+impl Browser {
+    pub fn new(data: &Path) -> Self {
+        Self {
+            profile: data.join("browser-tabs"),
+            ..Default::default()
+        }
+    }
+
+    pub fn hide(&mut self) {
+        for group in self.groups.values_mut() {
+            for tab in &mut group.tabs {
+                if tab.visible {
+                    tab.show(None);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn probe(&mut self, owner: String, url: String) {
+        self.open = true;
+        self.pending = Some((owner, url));
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn restored(&self, owner: &str, port: u16, names: &[&str]) -> bool {
+        self.groups.get(owner).is_some_and(|group| {
+            group.tabs.len() == names.len()
+                && group.current == names.len() - 1
+                && group.tabs.iter().zip(names).all(|(tab, name)| {
+                    tab.view.is_none()
+                        && tab.loaded == format!("http://127.0.0.1:{port}/{name}")
+                        && tab.address == tab.loaded
+                })
+        })
+    }
+
+    #[cfg(feature = "smoke")]
+    pub fn loaded(&self, owner: &str, title: &str, count: usize) -> bool {
+        self.groups.get(owner).is_some_and(|group| {
+            group.tabs.len() == count
+                && group.tabs[group.current].visible
+                && *group.tabs[group.current].title.borrow() == title
+                && self
+                    .groups
+                    .values()
+                    .flat_map(|g| &g.tabs)
+                    .filter(|t| t.visible)
+                    .count()
+                    == 1
+        })
+    }
+
+    pub fn panel(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        area: Rect,
+        owner: &str,
+        name: &str,
+        covered: bool,
+    ) {
+        if owner.is_empty() || area.width() < 260. || !self.open {
+            self.hide();
+            return;
+        }
+        let p = ui.painter().clone();
+        let header = Rect::from_min_size(area.min, vec2(area.width(), 33.));
+        let right = |n: f32| {
+            Rect::from_center_size(
+                header.right_center() - vec2(17. + n * 30., 0.),
+                Vec2::splat(25.),
+            )
+        };
+        symbol(&p, header.left_center() + vec2(17., 0.), Icon::Globe, MUTED);
+        fit(
+            &p,
+            Rect::from_min_max(header.min + vec2(32., 0.), header.max - vec2(70., 0.)),
+            name,
+            12.,
+            PAPER,
+        );
+        if tool(ui, "Hide browser", right(0.), Icon::Close, false).clicked() {
+            self.open = false;
+            self.hide();
+            return;
+        }
+        let group = self
+            .groups
+            .entry(owner.into())
+            .or_insert_with(|| Group::new(&self.profile, owner));
+        if group.save_failed {
+            ui.interact(header, Id::unique("save-status"), Sense::hover())
+                .on_hover_text("Could not save tabs for this chat.");
+            p.circle_filled(
+                header.right_center() - vec2(65., 0.),
+                3.,
+                Color32::LIGHT_RED,
+            );
+        }
+        if tool(ui, "New browser tab", right(1.), Icon::Plus, false).clicked() {
+            group.add();
+        }
+        let mut navigate = false;
+        #[cfg(feature = "smoke")]
+        if let Some((id, url)) = self.pending.take() {
+            assert_eq!(owner, id);
+            if group.tabs[group.current].view.is_some() {
+                group.add()
+            }
+            group.tabs[group.current].address = url;
+            group.focus = false;
+            navigate = true;
+        }
+        let tabs = Rect::from_min_size(
+            header.left_bottom() + vec2(4., 0.),
+            vec2(area.width() - 8., 31.),
+        );
+        let mut bar = sub(ui, tabs, ("browser-tabs", owner));
+        ScrollArea::horizontal()
+            .id_salt(("tabs", owner))
+            .show(&mut bar, |ui| {
+                ui.horizontal(|ui| {
+                    let mut close = false;
+                    for (idx, tab) in group.tabs.iter().enumerate() {
+                        let selected = idx == group.current;
+                        let title = tab.title.borrow();
+                        let text = if title.is_empty() { "Browser" } else { &title };
+                        let hit = ui
+                            .add_sized([116., 24.], Button::selectable(selected, text).truncate());
+                        if selected && group.dirty {
+                            hit.scroll_to_me(None);
+                        }
+                        if hit.on_hover_text(&tab.loaded).clicked() && !selected {
+                            group.current = idx;
+                            group.error.clear();
+                            group.dirty = true;
+                        }
+                        if selected && ui.small_button("×").on_hover_text("Close tab").clicked() {
+                            close = true
+                        }
+                    }
+                    if close {
+                        group.close()
+                    }
+                })
+            });
+        let tab = &mut group.tabs[group.current];
+        let address = Rect::from_min_size(
+            tabs.left_bottom() + vec2(4., 2.),
+            vec2(area.width() - 16., 28.),
+        );
+        let mut controls = sub(ui, address, ("web-address", owner, group.current));
+        let editor = Id::unique(("address", owner, group.current));
+        let before = ui.memory(|m| m.has_focus(editor));
+        if let Some(view) = &tab.view
+            && !before
+            && let Ok(url) = view.url()
+            && permitted(&url)
+            && url != tab.loaded
+        {
+            tab.address = url.clone();
+            tab.loaded = url;
+            group.dirty = true;
+        }
+        controls.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            if ui.small_button("←").on_hover_text("Back").clicked()
+                && let Some(view) = &tab.view
+            {
+                let _ = view.go_back();
+            }
+            if ui.small_button("→").on_hover_text("Forward").clicked()
+                && let Some(view) = &tab.view
+            {
+                let _ = view.go_forward();
+            }
+            if ui.small_button("↻").on_hover_text("Reload").clicked()
+                && let Some(view) = &tab.view
+            {
+                let _ = view.reload();
+            }
+            let field = ui.add(
+                TextEdit::singleline(&mut tab.address)
+                    .font(FontId::proportional(12.))
+                    .id(editor)
+                    .desired_width((ui.available_width() - 39.).max(40.))
+                    .hint_text("Enter a web address"),
+            );
+            if group.focus {
+                field.request_focus();
+                group.focus = false;
+            }
+            let go = ui.small_button("Go");
+            #[cfg(feature = "smoke")]
+            {
+                self.go_button = Some(go.rect.center());
+            }
+            navigate |=
+                (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) || go.clicked();
+        });
+        let guest = Rect::from_min_max(pos2(area.left() + 1., address.bottom() + 5.), area.max);
+        let scale = ui.ctx().pixels_per_point();
+        let bounds = wry::Rect {
+            position: PhysicalPosition::new(
+                (guest.left() * scale).ceil() as i32,
+                (guest.top() * scale).ceil() as i32,
+            )
+            .into(),
+            size: PhysicalSize::new(
+                (guest.width() * scale).floor() as u32,
+                (guest.height() * scale).floor() as u32,
+            )
+            .into(),
+        };
+        if navigate {
+            group.error.clear();
+            if let Some(url) = target(&tab.address) {
+                let outcome = if let Some(view) = &tab.view {
+                    view.load_url(&url)
+                } else {
+                    tab.build(frame, ui.ctx(), bounds, &group.storage, &url)
+                };
+                if outcome.is_err() {
+                    group.error = "Could not open this page.".into()
+                } else {
+                    tab.address = url.clone();
+                    tab.loaded = url;
+                    group.dirty = true;
+                }
+            } else {
+                group.error = "Enter an HTTP or HTTPS address.".into()
+            }
+        }
+        if tab.view.is_none() || !group.error.is_empty() {
+            let empty = if group.error.is_empty() && !tab.loaded.is_empty() {
+                "Press Go to reopen this page."
+            } else if group.error.is_empty() {
+                "Enter an address above to open a page."
+            } else {
+                group.error.as_str()
+            };
+            p.text(
+                guest.center(),
+                Align2::CENTER_CENTER,
+                empty,
+                FontId::proportional(12.),
+                MUTED,
+            );
+        }
+        if group.dirty {
+            group.save_failed =
+                Saved::write(&self.profile, owner, group.current, &group.tabs).is_err();
+            group.dirty = false;
+        }
+        for (chat, group) in &mut self.groups {
+            for (index, tab) in group.tabs.iter_mut().enumerate() {
+                tab.show(
+                    (!covered && chat == owner && index == group.current && group.error.is_empty())
+                        .then_some(bounds),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn navigation_policy() {
+        for url in [
+            "file:///etc/profile",
+            "javascript:alert(1)",
+            "data:text/html,X",
+            "https://a:b@localhost/",
+            "variant1://app/",
+        ] {
+            assert!(!permitted(url));
+        }
+        assert_eq!(target("localhost:8100").unwrap(), "https://localhost:8100");
+        assert!(permitted("http://127.0.0.1:8080/"));
+    }
+}

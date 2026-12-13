@@ -1,0 +1,687 @@
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+pub fn string(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}
+fn list(v: &Value) -> impl Iterator<Item = &Value> {
+    v.as_array().into_iter().flatten()
+}
+fn nonce() -> String {
+    Uuid::new_v4().to_string()
+}
+
+#[derive(Default, Clone)]
+pub struct Summary {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub pinned: bool,
+}
+#[derive(Default, Clone)]
+pub struct Line {
+    pub user: bool,
+    pub text: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    Running,
+    Completed,
+    Cancelled,
+    Failed,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct Step {
+    pub id: String,
+    pub name: String,
+    pub outcome: Outcome,
+    pub duration: Option<u64>,
+    pub preview: String,
+}
+
+fn record_step(steps: &mut Vec<Step>, item: &Value) {
+    let Some(id) = ["call_id", "callId", "execution_id"]
+        .iter()
+        .find_map(|key| item[*key].as_str().filter(|value| !value.is_empty()))
+    else {
+        return;
+    };
+    let outcome = match item["status"].as_str().unwrap_or("") {
+        _ if item["event"] == "tool:start" => Outcome::Running,
+        "ok" | "done" | "completed" | "success" => Outcome::Completed,
+        "cancelled" | "canceled" | "interrupted" => Outcome::Cancelled,
+        "running" => Outcome::Running,
+        "failed" | "error" | "timeout" | "timed_out" => Outcome::Failed,
+        _ => Outcome::Unknown,
+    };
+    let duration = item["duration_ms"].as_u64();
+    let preview = item["result_preview"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(800)
+        .collect::<String>();
+    if let Some(step) = steps.iter_mut().find(|s| s.id == id) {
+        step.duration = duration.or(step.duration);
+        if !preview.is_empty() {
+            step.preview = preview;
+        }
+        if step.outcome == Outcome::Running || step.outcome == Outcome::Unknown {
+            step.outcome = outcome;
+        }
+        return;
+    }
+    let name = if item["tool"] == "ipython" {
+        "Python".into()
+    } else {
+        item["title"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| item["label"].as_str())
+            .or_else(|| item["tool"].as_str())
+            .unwrap_or("Tool")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(80)
+            .collect()
+    };
+    steps.push(Step {
+        id: id.to_owned(),
+        name,
+        outcome,
+        duration,
+        preview,
+    });
+}
+
+#[derive(Default)]
+pub struct PendingTurn {
+    pub text: String,
+    pub ticket: String,
+    pub run: String,
+    pub admission: String,
+    pub reply: String,
+    pub steps: Vec<Step>,
+    pub stopping: bool,
+}
+
+#[derive(Default)]
+pub struct Chat {
+    pub lines: Vec<Line>,
+    pub pending: Option<PendingTurn>,
+    pub draft: String,
+    pub route: Value,
+    pub context: Option<(u64, u64)>,
+    pub notice: String,
+    pub runtime: Value,
+    pub loaded: bool,
+    context_id: String,
+}
+
+impl Chat {
+    pub fn model_label(&self) -> String {
+        let model = string(&self.route["model"]);
+        if model.is_empty() {
+            return "Choose model".into();
+        }
+        let label = model.rsplit('/').next().unwrap_or(&model);
+        match self.route["reasoning_effort"].as_str() {
+            Some(e) if !e.is_empty() => format!("{label} · {e}"),
+            _ => label.into(),
+        }
+    }
+
+    fn recover(&mut self, reason: &str) {
+        if let Some(turn) = self.pending.take() {
+            self.notice = reason.to_owned();
+            if !turn.text.is_empty() {
+                if self.draft.is_empty() {
+                    self.draft = turn.text
+                } else if self.draft != turn.text {
+                    self.draft.insert_str(0, "\n\n");
+                    self.draft.insert_str(0, &turn.text);
+                    self.notice
+                        .push_str(" Restored the message above your new draft.");
+                }
+            }
+        }
+    }
+
+    fn hydrate(&mut self, s: &Value) {
+        let lines = list(&s["messages"])
+            .filter(|row| matches!(row["role"].as_str(), Some("user" | "assistant")))
+            .map(|row| {
+                let mut steps = Vec::new();
+                if row["role"] == "assistant" {
+                    for step in list(&row["steps"]).filter(|s| s["kind"] == "tool") {
+                        record_step(&mut steps, step);
+                    }
+                }
+                Line {
+                    user: row["role"] == "user",
+                    text: string(&row["text"]),
+                    steps,
+                }
+            })
+            .collect();
+        let current = string(&s["runtime"]["active_run_id"]);
+        if let Some(turn) = self.pending.as_mut() {
+            let admitted = !turn.ticket.is_empty()
+                && list(&s["messages"])
+                    .any(|r| r["role"] == "user" && r["ticket_id"] == turn.ticket);
+            let answered = !turn.run.is_empty()
+                && list(&s["messages"])
+                    .any(|r| r["role"] == "assistant" && r["run_id"] == turn.run);
+            if admitted {
+                turn.text.clear();
+            }
+            if answered || (!self.loaded && admitted && current.is_empty()) {
+                self.pending = None;
+            } else if !self.loaded && !admitted && (current.is_empty() || turn.run != current) {
+                self.recover(
+                    "Delivery could not be confirmed. Check your draft before sending again.",
+                );
+            } else if !current.is_empty()
+                && (turn.run == current || (turn.run.is_empty() && admitted))
+            {
+                turn.run = current.clone();
+                turn.admission = string(&s["runtime"]["active_admission_id"]);
+                if !self.loaded {
+                    turn.stopping = false;
+                }
+            }
+        }
+        if !current.is_empty() && self.pending.is_none() {
+            self.pending = Some(PendingTurn {
+                run: current,
+                admission: string(&s["runtime"]["active_admission_id"]),
+                ..Default::default()
+            });
+        }
+        self.lines = lines;
+        self.loaded = true;
+        self.route = s["model_route"].clone();
+        self.runtime = s["runtime"].clone();
+    }
+}
+
+#[derive(Clone)]
+pub struct Choice {
+    pub provider: String,
+    pub provider_name: String,
+    pub mode: String,
+    pub model: String,
+    pub label: String,
+    pub efforts: Vec<String>,
+    pub disabled_reason: Option<String>,
+    search: String,
+}
+
+impl Choice {
+    pub fn matches(&self, query: &str) -> bool {
+        query
+            .split_whitespace()
+            .all(|word| self.search.contains(word))
+    }
+}
+
+fn catalog(frame: &Value) -> Vec<Choice> {
+    let mut entries = Vec::new();
+    for provider in list(&frame["providers"]) {
+        for model in list(&provider["models"]) {
+            let label = string(&model["label"]);
+            let id = string(&model["id"]);
+            if id.is_empty() {
+                continue;
+            }
+            entries.push(Choice {
+                search: format!(
+                    "{} {} {label} {id}",
+                    string(&provider["name"]),
+                    string(&provider["id"])
+                )
+                .to_lowercase(),
+                provider: string(&provider["id"]),
+                provider_name: string(&provider["name"]),
+                mode: string(&provider["mode"]),
+                label: if label.is_empty() { id.clone() } else { label },
+                model: id,
+                efforts: list(&model["reasoning_efforts"])
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                disabled_reason: (model["selectable"] == false || provider["configured"] == false)
+                    .then(|| {
+                        model["disabled_reason"]
+                            .as_str()
+                            .unwrap_or("Provider unavailable")
+                            .to_owned()
+                    }),
+            });
+        }
+    }
+    entries
+}
+
+#[derive(Default)]
+pub struct Deck {
+    pub sessions: Vec<Summary>,
+    pub chats: HashMap<String, Chat>,
+    pub active: String,
+    pub catalog: Vec<Choice>,
+    pub notice: String,
+    pub epoch: u64,
+    client: String,
+    catalog_id: String,
+    pub switching: Option<(String, Instant)>,
+    pub setting: Option<(String, String, Instant)>,
+    pub workers: HashMap<String, (u64, u64)>,
+    inventory_request: Option<String>,
+}
+
+impl Deck {
+    pub fn current(&self) -> Option<&Chat> {
+        self.chats.get(&self.active)
+    }
+    pub fn title(&self) -> &str {
+        self.sessions
+            .iter()
+            .find(|s| s.id == self.active)
+            .map_or("New chat", |s| &s.title)
+    }
+    pub fn ready(&self) -> bool {
+        self.epoch > 0
+            && self.switching.is_none()
+            && self.setting.is_none()
+            && self.current().is_some_and(|c| c.loaded)
+    }
+    pub fn online(&mut self, epoch: u64) -> Value {
+        self.epoch = epoch;
+        if self.client.is_empty() {
+            self.client = nonce()
+        }
+        json!({"type":"chat:sessions"})
+    }
+    pub fn offline(&mut self) {
+        self.epoch = 0;
+        self.switching = None;
+        self.setting = None;
+        for c in self.chats.values_mut() {
+            c.loaded = false;
+        }
+        self.catalog.clear();
+        self.inventory_request = None;
+        self.workers.clear();
+    }
+    pub fn inventory(&mut self) -> Option<Value> {
+        if self.epoch == 0 {
+            return None;
+        }
+        let id = nonce();
+        self.inventory_request = Some(id.clone());
+        Some(json!({"type":"kernel:inventory:get","request_id":id}))
+    }
+    pub fn navigate(&mut self, id: Option<&str>) -> Option<Value> {
+        if self.epoch == 0
+            || self.switching.is_some()
+            || self.setting.is_some()
+            || id == Some(self.active.as_str())
+        {
+            return None;
+        }
+        let key = nonce();
+        self.switching = Some((key.clone(), Instant::now()));
+        Some(match id {
+            Some(id) => json!({"type":"chat:session:switch","id":id,"request_id":key}),
+            None => json!({"type":"chat:session:new","request_id":key}),
+        })
+    }
+    pub fn submit(&mut self) -> Option<Value> {
+        if !self.ready() {
+            return None;
+        }
+        let chat = self.chats.get_mut(&self.active)?;
+        if chat.pending.is_some() || chat.draft.trim().is_empty() {
+            return None;
+        }
+        if chat.draft.len() > 16 * 1024 * 1024 {
+            chat.notice = "Shorten this message before sending.".into();
+            return None;
+        }
+        let text = std::mem::take(&mut chat.draft);
+        let ticket = nonce();
+        let cmd = json!({"type":"chat","session_id":self.active,"client_id":self.client,"text":text,"ticket_id":ticket,"request_id":ticket});
+        chat.pending = Some(PendingTurn {
+            text,
+            ticket,
+            ..Default::default()
+        });
+        chat.notice.clear();
+        Some(cmd)
+    }
+    pub fn cancel(&mut self) -> Option<Value> {
+        if !self.ready() {
+            return None;
+        }
+        let turn = self.chats.get_mut(&self.active)?.pending.as_mut()?;
+        if turn.run.is_empty() || turn.admission.is_empty() || turn.stopping {
+            return None;
+        }
+        turn.stopping = true;
+        Some(
+            json!({"type":"cancel","session_id":self.active,"run_id":turn.run,"admission_id":turn.admission}),
+        )
+    }
+    pub fn select(&mut self, choice: &Choice, effort: Option<&str>) -> Option<Value> {
+        if !self.ready() || self.current()?.pending.is_some() || choice.disabled_reason.is_some() {
+            return None;
+        }
+        let request = nonce();
+        let mut cmd = json!({"type":"mode:set","scope":"session","id":self.active,"provider":choice.provider,
+            "mode":choice.mode,"model":choice.model,"request_id":request});
+        if let Some(value) = effort {
+            if !choice.efforts.iter().any(|e| e == value) {
+                return None;
+            }
+            cmd["reasoning_effort"] = json!(value);
+        }
+        self.setting = Some((self.active.clone(), request, Instant::now()));
+        Some(cmd)
+    }
+    pub fn failed_send(&mut self, cmd: &Value) {
+        match cmd["type"].as_str() {
+            Some("chat") => {
+                if let Some(c) = self.chats.get_mut(&string(&cmd["session_id"]))
+                    && c.pending
+                        .as_ref()
+                        .is_some_and(|p| cmd["ticket_id"] == p.ticket)
+                {
+                    c.recover("Could not send this message.")
+                }
+            }
+            Some("chat:session:new" | "chat:session:switch") => self.switching = None,
+            Some("mode:set") => self.setting = None,
+            Some("cancel") => {
+                if let Some(t) = self
+                    .chats
+                    .get_mut(&self.active)
+                    .and_then(|c| c.pending.as_mut())
+                {
+                    t.stopping = false
+                }
+            }
+            _ => {}
+        }
+        self.notice = "The connection is busy. Please retry.".into();
+    }
+    pub fn expire(&mut self) -> Option<Value> {
+        if self
+            .switching
+            .as_ref()
+            .is_some_and(|(_, start)| start.elapsed() > Duration::from_secs(15))
+        {
+            self.switching = None;
+            self.notice = "Chat change was not confirmed. Refreshing the list.".into();
+            return Some(json!({"type":"chat:sessions"}));
+        }
+        if self
+            .setting
+            .as_ref()
+            .is_some_and(|(_, _, start)| start.elapsed() > Duration::from_secs(15))
+        {
+            self.setting = None;
+            self.notice = "Model change was not confirmed. Checking the saved route.".into();
+            return Some(json!({"type":"chat:session:get","id":self.active}));
+        }
+        None
+    }
+    fn refresh(&mut self) -> Vec<Value> {
+        self.catalog_id = nonce();
+        let chat = self.chats.entry(self.active.clone()).or_default();
+        chat.context_id = nonce();
+        vec![
+            json!({"type":"model:options","id":self.active,"request_id":self.catalog_id}),
+            json!({"type":"chat:context","id":self.active,"request_id":chat.context_id}),
+        ]
+    }
+    pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
+        let kind = msg["type"].as_str().unwrap_or("");
+        let id = string(&msg["session_id"]);
+        match kind {
+            "kernel:inventory:result"
+                if self
+                    .inventory_request
+                    .as_ref()
+                    .is_some_and(|key| msg["request_id"] == *key) =>
+            {
+                self.inventory_request = None;
+                self.workers = list(&msg["items"])
+                    .filter_map(|item| {
+                        let owner = item["chat_id"].as_str()?;
+                        let pid = item["resources"]["process"]["pid"].as_u64()?;
+                        let generation = item["generation"].as_u64()?;
+                        (!owner.is_empty() && pid > 1 && generation > 0)
+                            .then_some((owner.into(), (pid, generation)))
+                    })
+                    .collect();
+            }
+            "chat:sessions" => {
+                self.sessions = list(&msg["items"])
+                    .filter(|s| s["id"].is_string() && s["archived"] != true)
+                    .map(|s| Summary {
+                        id: string(&s["id"]),
+                        title: string(&s["title"]),
+                        pinned: s["pinned"] == true,
+                        project: string(&s["project"]["name"]),
+                    })
+                    .collect();
+                if self.switching.is_none()
+                    && (!self.sessions.iter().any(|s| s.id == self.active)
+                        || !self.current().is_some_and(|c| c.loaded))
+                {
+                    let target = if self.sessions.iter().any(|s| s.id == self.active) {
+                        self.active.clone()
+                    } else {
+                        string(&msg["active_id"])
+                    };
+                    if !target.is_empty() {
+                        self.active = target;
+                        return vec![json!({"type":"chat:session:get","id":self.active})];
+                    }
+                }
+            }
+            "chat:session" => {
+                let s = &msg["session"];
+                let session_id = string(&s["id"]);
+                if session_id.is_empty() {
+                    return vec![];
+                }
+                if !msg["navigation"].is_null() {
+                    if !self.switching.as_ref().is_some_and(|(key, _)| {
+                        msg["navigation"]["request_id"] == *key
+                            && msg["navigation"]["effective_id"] == session_id
+                    }) {
+                        return vec![];
+                    }
+                    self.switching = None;
+                    self.active = session_id.clone();
+                    self.catalog.clear();
+                    self.notice.clear();
+                }
+                if self.active == session_id || self.chats.contains_key(&session_id) {
+                    self.chats.entry(session_id.clone()).or_default().hydrate(s);
+                    if self.active == session_id {
+                        return self.refresh();
+                    }
+                }
+            }
+            "chat:new:result" | "chat:switch:result" if msg["status"] == "rejected" => {
+                if self
+                    .switching
+                    .as_ref()
+                    .is_some_and(|(key, _)| msg["request_id"] == *key)
+                {
+                    self.notice = string(&msg["error"]);
+                    self.switching = None;
+                }
+            }
+            "model:options" | "model:options:error"
+                if id == self.active && msg["request_id"] == self.catalog_id =>
+            {
+                if kind == "model:options:error" {
+                    self.notice = string(&msg["error"])
+                } else {
+                    self.catalog = catalog(&msg);
+                    self.chats.entry(id).or_default().route = msg["current"].clone();
+                }
+            }
+            "session:settings:ack"
+                if self.setting.as_ref().is_some_and(|(owner, key, _)| {
+                    owner == &id && msg["request_id"] == *key && msg["operation"] == "mode:set"
+                }) =>
+            {
+                self.setting = None;
+                if msg["status"] == "applied" {
+                    self.chats.entry(id).or_default().route = msg["route"].clone()
+                } else {
+                    self.notice = string(&msg["error"])
+                }
+                return self.refresh();
+            }
+            "chat:context" if !id.is_empty() => {
+                if let Some(chat) = self.chats.get_mut(&id)
+                    && msg["request_id"] == chat.context_id
+                    && let (Some(used), Some(limit)) = (
+                        msg["used_tokens"].as_u64(),
+                        msg["context_limit_tokens"].as_u64(),
+                    )
+                    && limit > 0
+                {
+                    chat.context = Some((used, limit))
+                }
+            }
+            "error" | "chat:session:error" if id.is_empty() => {
+                self.notice = string(&msg["error"]);
+            }
+            "chat:session:error" if id == self.active => {
+                self.notice = string(&msg["error"]);
+                if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.loaded = false;
+                }
+            }
+            _ if !id.is_empty() => {
+                let Some(chat) = self.chats.get_mut(&id) else {
+                    return vec![];
+                };
+                if kind == "run:settled" {
+                    if let Some(t) = &chat.pending
+                        && (t.run.is_empty() || msg["run_id"] != t.run)
+                    {
+                        return vec![];
+                    }
+                    if id != self.active || self.switching.is_some() {
+                        return vec![json!({"type":"chat:sessions"})];
+                    }
+                    return vec![
+                        json!({"type":"chat:session:get","id":id}),
+                        json!({"type":"chat:sessions"}),
+                    ];
+                }
+                let Some(turn) = chat.pending.as_mut() else {
+                    return vec![];
+                };
+                if let Some(ticket) = msg["ticket_id"].as_str()
+                    && !ticket.is_empty()
+                    && !turn.ticket.is_empty()
+                    && ticket != turn.ticket
+                {
+                    return vec![];
+                }
+                if !turn.run.is_empty() && msg["run_id"].as_str().is_some_and(|run| run != turn.run)
+                {
+                    return vec![];
+                }
+                if !turn.admission.is_empty()
+                    && msg["admission_id"]
+                        .as_str()
+                        .is_some_and(|admission| admission != turn.admission)
+                {
+                    return vec![];
+                }
+                match kind {
+                    "start" => {
+                        turn.run = string(&msg["run_id"]);
+                        turn.admission = string(&msg["admission_id"]);
+                    }
+                    "activity"
+                        if !turn.run.is_empty()
+                            && msg["run_id"] == turn.run
+                            && matches!(
+                                msg["event"].as_str(),
+                                Some("tool:start" | "tool:result")
+                            ) =>
+                    {
+                        record_step(&mut turn.steps, &msg);
+                    }
+                    "token" if !turn.run.is_empty() && msg["run_id"] == turn.run => turn
+                        .reply
+                        .push_str(msg["token"].as_str().unwrap_or_default()),
+                    "done" if !turn.run.is_empty() && msg["run_id"] == turn.run => {
+                        let reply = msg["text"].as_str().unwrap_or(&turn.reply);
+                        if !turn.text.is_empty() {
+                            chat.lines.push(Line {
+                                user: true,
+                                text: turn.text.clone(),
+                                steps: Vec::new(),
+                            });
+                        }
+                        if !reply.is_empty() || !turn.steps.is_empty() {
+                            for step in &mut turn.steps {
+                                if step.outcome == Outcome::Running {
+                                    step.outcome = Outcome::Unknown
+                                }
+                            }
+                            chat.lines.push(Line {
+                                user: false,
+                                text: reply.into(),
+                                steps: std::mem::take(&mut turn.steps),
+                            });
+                        }
+                        chat.pending = None;
+                    }
+                    "cancelling" if msg["accepted"] == false => {
+                        turn.stopping = false;
+                        chat.notice = "Stop was not accepted.".into()
+                    }
+                    "chat:rejected" | "chat:queue_rejected" | "error"
+                        if (!turn.ticket.is_empty() && msg["ticket_id"] == turn.ticket)
+                            || (!turn.run.is_empty() && msg["run_id"] == turn.run) =>
+                    {
+                        chat.recover(
+                            msg["text"]
+                                .as_str()
+                                .or_else(|| msg["error"].as_str())
+                                .unwrap_or("Message was not accepted."),
+                        )
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        vec![]
+    }
+}
+
+#[cfg(test)]
+#[path = "deck_tests.rs"]
+mod tests;
