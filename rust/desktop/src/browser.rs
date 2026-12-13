@@ -1,11 +1,12 @@
 use crate::{art::*, widgets::*};
+mod bridge;
 mod store;
 use self::store::Saved;
 use eframe::egui::*;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
 use std::{
-    cell::RefCell,
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
@@ -15,6 +16,8 @@ use wry::{
     NewWindowResponse, WebView, WebViewBuilder, WebViewBuilderExtMacos,
     dpi::{PhysicalPosition, PhysicalSize},
 };
+
+type Storage = OnceCell<Retained<WKWebsiteDataStore>>;
 
 fn permitted(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| {
@@ -40,6 +43,9 @@ fn target(address: &str) -> Option<String> {
 
 #[derive(Default)]
 struct Tab {
+    meta: bridge::Meta,
+    loading: Rc<Cell<bool>>,
+    document: Rc<Cell<u64>>,
     address: String,
     title: Rc<RefCell<String>>,
     loaded: String,
@@ -77,18 +83,22 @@ impl Tab {
         frame: &eframe::Frame,
         ctx: &Context,
         bounds: wry::Rect,
-        storage: &WKWebsiteDataStore,
+        storage: &Storage,
         url: &str,
     ) -> wry::Result<()> {
         let main = MainThreadMarker::new().expect("WebKit views run on the app thread");
         let config = unsafe {
             let config = WKWebViewConfiguration::new(main);
-            config.setWebsiteDataStore(storage);
+            config.setWebsiteDataStore(
+                storage.get_or_init(|| WKWebsiteDataStore::nonPersistentDataStore(main)),
+            );
             config
         };
         let title = self.title.clone();
         let update = ctx.clone();
         let refresh = ctx.clone();
+        let loading = self.loading.clone();
+        let document = self.document.clone();
         let view = WebViewBuilder::new()
             .with_webview_configuration(config)
             .with_focused(false)
@@ -104,7 +114,16 @@ impl Tab {
                 *title.borrow_mut() = text.chars().filter(|c| !c.is_control()).take(160).collect();
                 update.request_repaint();
             })
-            .with_on_page_load_handler(move |_, _| refresh.request_repaint())
+            .with_on_page_load_handler(move |event, _| {
+                match event {
+                    wry::PageLoadEvent::Started => {
+                        document.set(document.get().wrapping_add(1));
+                        loading.set(true);
+                    }
+                    wry::PageLoadEvent::Finished => loading.set(false),
+                }
+                refresh.request_repaint()
+            })
             .with_url(url)
             .build_as_child(frame)?;
         self.view = Some(view);
@@ -115,17 +134,16 @@ impl Tab {
 struct Group {
     tabs: Vec<Tab>,
     current: usize,
-    storage: Retained<WKWebsiteDataStore>,
+    storage: Storage,
     error: String,
     focus: bool,
     dirty: bool,
     save_failed: bool,
+    bound: String,
 }
 
 impl Group {
     fn new(profile: &Path, owner: &str) -> Self {
-        let main = MainThreadMarker::new().expect("The browser is created on the app thread");
-        let storage = unsafe { WKWebsiteDataStore::nonPersistentDataStore(main) };
         let (current, tabs) = if let Some(saved) = Saved::load(profile, owner) {
             let tabs = saved
                 .addresses
@@ -145,19 +163,24 @@ impl Group {
                 .collect();
             (saved.current, tabs)
         } else {
-            (0, vec![Tab::default()])
+            (0, Vec::new())
         };
         Self {
             tabs,
             current,
-            storage,
+            storage: Storage::new(),
             error: String::new(),
             focus: true,
             dirty: false,
             save_failed: false,
+            bound: String::new(),
         }
     }
     fn add(&mut self) {
+        if self.tabs.len() >= store::LIMIT {
+            self.error = "Close a tab before opening another page.".into();
+            return;
+        }
         self.tabs.push(Tab::default());
         self.current = self.tabs.len() - 1;
         self.focus = true;
@@ -165,6 +188,9 @@ impl Group {
         self.error.clear();
     }
     fn close(&mut self) {
+        if self.bound == self.tabs[self.current].meta.id {
+            self.bound.clear();
+        }
         self.tabs.remove(self.current);
         if self.tabs.is_empty() {
             self.add();
@@ -177,6 +203,7 @@ impl Group {
 
 #[derive(Default)]
 pub struct Browser {
+    bridge: bridge::Bridge,
     groups: HashMap<String, Group>,
     profile: PathBuf,
     pub open: bool,
@@ -197,6 +224,7 @@ impl Browser {
     pub fn hide(&mut self) {
         for group in self.groups.values_mut() {
             for tab in &mut group.tabs {
+                tab.meta.presented = false;
                 if tab.visible {
                     tab.show(None);
                 }
@@ -277,6 +305,9 @@ impl Browser {
             .groups
             .entry(owner.into())
             .or_insert_with(|| Group::new(&self.profile, owner));
+        if group.tabs.is_empty() {
+            group.add();
+        }
         if group.save_failed {
             ui.interact(header, Id::unique("save-status"), Sense::hover())
                 .on_hover_text("Could not save tabs for this chat.");
@@ -343,6 +374,7 @@ impl Browser {
         let before = ui.memory(|m| m.has_focus(editor));
         if let Some(view) = &tab.view
             && !before
+            && !tab.loading.get()
             && let Ok(url) = view.url()
             && permitted(&url)
             && url != tab.loaded
@@ -404,16 +436,11 @@ impl Browser {
         if navigate {
             group.error.clear();
             if let Some(url) = target(&tab.address) {
-                let outcome = if let Some(view) = &tab.view {
-                    view.load_url(&url)
-                } else {
-                    tab.build(frame, ui.ctx(), bounds, &group.storage, &url)
-                };
+                let outcome = tab.navigate(&url, &group.storage, ui.ctx(), frame);
                 if outcome.is_err() {
                     group.error = "Could not open this page.".into()
                 } else {
-                    tab.address = url.clone();
-                    tab.loaded = url;
+                    tab.meta.internal = false;
                     group.dirty = true;
                 }
             } else {
@@ -436,17 +463,21 @@ impl Browser {
                 MUTED,
             );
         }
-        if group.dirty {
-            group.save_failed =
-                Saved::write(&self.profile, owner, group.current, &group.tabs).is_err();
-            group.dirty = false;
-        }
         for (chat, group) in &mut self.groups {
             for (index, tab) in group.tabs.iter_mut().enumerate() {
-                tab.show(
-                    (!covered && chat == owner && index == group.current && group.error.is_empty())
-                        .then_some(bounds),
-                );
+                let visible =
+                    !covered && chat == owner && index == group.current && group.error.is_empty();
+                tab.meta.presented = visible;
+                tab.show(visible.then_some(bounds));
+                if visible
+                    && (tab.visible || tab.view.is_none())
+                    && tab.meta.agent
+                    && !tab.meta.shown
+                    && !tab.meta.internal
+                {
+                    tab.meta.shown = true;
+                    group.dirty = true;
+                }
             }
         }
     }

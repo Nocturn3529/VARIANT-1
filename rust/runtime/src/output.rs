@@ -353,6 +353,10 @@ impl Output {
         Ok(json!({"type":"error", "ename":ename, "evalue":evalue, "traceback":traceback}))
     }
 
+    pub(crate) fn artifact_bytes(&self) -> u64 {
+        self.bounds.artifact as u64
+    }
+
     pub fn evidence(&self) -> Value {
         let events: Vec<_> = self
             .events

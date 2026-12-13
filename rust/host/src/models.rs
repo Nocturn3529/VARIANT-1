@@ -1,5 +1,9 @@
+mod builtin;
+mod catalog;
 mod client;
+mod efforts;
 mod ffi;
+mod identity;
 mod messages;
 mod profiles;
 mod providers;
@@ -8,6 +12,7 @@ mod response;
 mod tests;
 mod tools;
 
+pub use catalog::{CatalogModel, ModelCatalog};
 pub use client::{ChatClient, ChatOptions, ChatProfile, PreparedChatRequest};
 pub use response::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError, Usage};
 use serde::Serialize;

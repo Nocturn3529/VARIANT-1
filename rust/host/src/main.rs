@@ -167,7 +167,7 @@ async fn run(config: Config) -> Result<()> {
                     data.is_absolute() && data.canonicalize()? != config.root,
                     "native mode requires its own absolute VARIANT1_DATA_DIR"
                 );
-                let native = Native::open(&config.root, &data, &instance).await?;
+                let native = Native::open(&config.root, &data, &instance, &version).await?;
                 Ok((Runtime::Native(Arc::new(native)), None))
             }
             _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),

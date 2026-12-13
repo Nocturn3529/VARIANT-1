@@ -17,6 +17,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(registry: ToolRegistry) -> Result<Option<Self>> {
+        Self::with_fanout(registry, 8)
+    }
+
+    fn with_fanout(registry: ToolRegistry, fanout: usize) -> Result<Option<Self>> {
         let app = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -36,7 +40,9 @@ impl Fixture {
         let temp = tempfile::tempdir()?;
         let cwd = temp.path().join("project Δ");
         fs::create_dir(&cwd)?;
-        let manager = KernelManager::open(KernelConfig::source(app, temp.path(), "broker")?)?;
+        let mut config = KernelConfig::source(app, temp.path(), "broker")?;
+        config.fanout = fanout;
+        let manager = KernelManager::open(config)?;
         let tools = ToolRuntime::with_registry(temp.path(), "broker", &manager, registry)?;
         Ok(Some(Self {
             manager,
@@ -256,4 +262,126 @@ async fn second_owner_cannot_reconcile_live_admissions() -> Result<()> {
     assert_eq!(status, "unknown_effect");
     fixture.manager.shutdown().await?;
     recovered.shutdown()
+}
+
+#[tokio::test]
+async fn artifact_handles_read_binary_and_save_only_scoped_grants_across_mounts() -> Result<()> {
+    let Some(fixture) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    let store = fixture.manager.artifacts()?;
+    let data: Vec<u8> = (0..=255).cycle().take(830_000).collect();
+    let granted = store.put_bytes(&data, "application/octet-stream", "binary", "alpha")?;
+    let foreign = store.put_text("other chat", "private", "beta")?;
+    let code = format!(
+        r#"
+import hashlib
+blob = artifacts.blob(ref="{granted}")
+assert blob.read_bytes() == bytes(range(256))*3242 + bytes(range(48))
+assert hashlib.sha256(blob.read_bytes()).hexdigest() == "{granted}".split("/")[-1]
+try:
+    artifacts.read_bytes(ref="{foreign}")
+except Exception:
+    print("denied")
+else:
+    raise AssertionError("foreign artifact")
+"#
+    );
+    assert_eq!(
+        fixture.invoke("build", "art", &code).await?.text.trim(),
+        "denied"
+    );
+    fixture
+        .invoke(
+            "operate",
+            "second",
+            r#"
+result = blob.save("copied.bin")
+assert result["verified"] and result["bytes"] == 830000
+assert b'export-receipt' in result['receipt'].read_bytes()
+try:
+    blob.save("copied.bin")
+except Exception as exc:
+    assert "exists" in str(exc).lower()
+else:
+    raise AssertionError("silently overwrote target")
+"#,
+        )
+        .await?;
+    assert_eq!(fs::read(fixture.cwd.join("copied.bin"))?, data);
+    fixture.close().await
+}
+
+#[tokio::test]
+async fn a_scoped_handle_can_cancel_when_the_only_normal_slot_is_busy() -> Result<()> {
+    let mut registry = ToolRegistry::default();
+    registry.register(
+        json!({"alias":"ask_user","category_id":"operate","signature":"ask_user(question)",
+            "params":{"question":{"type":"string","required":true}}}),
+        |call, _| {
+            Box::pin(async move {
+                call.set_receipt_metadata(json!({"phase":"offered"}))?;
+                Ok(
+                    json!({"$variant1_handle":{"service":"scoped","kind":"request","id":"fixture",
+                    "generation":1,"revision":1,"metadata":{},"_dispatch":call.dispatch,
+                    "methods":{"schema":"variant1.remote-handle-methods.v1","items":[
+                        {"name":"wait","params":[],"returns":"str"},
+                        {"name":"cancel","control":true,"params":[],"returns":"str"}
+                    ]}}}),
+                )
+            })
+        },
+    )?;
+    let signal = std::sync::Arc::new(tokio::sync::Notify::new());
+    registry.register_handles(
+        "scoped",
+        move |call, _| {
+            let signal = signal.clone();
+            Box::pin(async move {
+                ensure!(
+                    call.chat_id == "alpha" && call.args["handle"]["id"] == "fixture",
+                    "bad identity"
+                );
+                call.set_receipt_metadata(json!({"phase":call.args["method"]}))?;
+                if call.args["method"] == "cancel" {
+                    signal.notify_one();
+                    Ok(json!("cancelled"))
+                } else {
+                    tokio::time::timeout(Duration::from_secs(3), signal.notified()).await?;
+                    Ok(json!("finished"))
+                }
+            })
+        },
+        |call| {
+            call.chat_id == "alpha"
+                && call.args["handle"]["id"] == "fixture"
+                && call.args["method"] == "cancel"
+        },
+    )?;
+    let Some(fixture) = Fixture::with_fanout(registry, 1)? else {
+        return Ok(());
+    };
+    fixture
+        .invoke(
+            "operate",
+            "waiting",
+            r#"
+import asyncio
+ticket = tools.ask_user(question="test")
+waiting = asyncio.create_task(ticket.wait.async_())
+await asyncio.sleep(.1)
+assert await ticket.cancel.async_() == 'cancelled'
+assert await waiting == 'finished'
+"#,
+        )
+        .await?;
+    let db = Connection::open(
+        fixture
+            .temp
+            .path()
+            .join("data/astb/kernel-tool-receipts.sqlite3"),
+    )?;
+    let count:i64=db.query_row("SELECT count(DISTINCT json_extract(metadata,'$.phase')) FROM kernel_tool_outcome WHERE status='ok'",[],|r|r.get(0))?;
+    assert_eq!(count, 3);
+    fixture.close().await
 }

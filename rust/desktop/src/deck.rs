@@ -274,6 +274,7 @@ fn catalog(frame: &Value) -> Vec<Choice> {
 
 #[derive(Default)]
 pub struct Deck {
+    pub questions: crate::questions::Questions,
     pub sessions: Vec<Summary>,
     pub chats: HashMap<String, Chat>,
     pub active: String,
@@ -312,6 +313,7 @@ impl Deck {
         json!({"type":"chat:sessions"})
     }
     pub fn offline(&mut self) {
+        self.questions.offline();
         self.epoch = 0;
         self.switching = None;
         self.setting = None;
@@ -346,7 +348,7 @@ impl Deck {
         })
     }
     pub fn submit(&mut self) -> Option<Value> {
-        if !self.ready() {
+        if !self.ready() || self.questions.pending(&self.active) {
             return None;
         }
         let chat = self.chats.get_mut(&self.active)?;
@@ -398,6 +400,7 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        self.questions.failed(cmd);
         match cmd["type"].as_str() {
             Some("chat") => {
                 if let Some(c) = self.chats.get_mut(&string(&cmd["session_id"]))
@@ -424,6 +427,9 @@ impl Deck {
         self.notice = "The connection is busy. Please retry.".into();
     }
     pub fn expire(&mut self) -> Option<Value> {
+        if let Some(refresh) = self.questions.expire() {
+            return Some(refresh);
+        }
         if self
             .switching
             .as_ref()
@@ -448,15 +454,30 @@ impl Deck {
         self.catalog_id = nonce();
         let chat = self.chats.entry(self.active.clone()).or_default();
         chat.context_id = nonce();
-        vec![
+        let mut requests = vec![
             json!({"type":"model:options","id":self.active,"request_id":self.catalog_id}),
             json!({"type":"chat:context","id":self.active,"request_id":chat.context_id}),
-        ]
+        ];
+        requests.extend(self.questions.refresh(&self.active));
+        requests
     }
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
         match kind {
+            "error" if self.questions.list_unavailable(&msg) => {}
+            "clarification:request"
+            | "clarification:closed"
+            | "clarification:snapshot"
+            | "clarification:response:ack" => {
+                return self.questions.ingest(&msg).into_iter().collect();
+            }
+            "work:event"
+                if msg["event"]["aggregate"]["kind"] == "interaction"
+                    || msg["event"]["aggregate_kind"] == "interaction" =>
+            {
+                return self.questions.refresh(&self.active).into_iter().collect();
+            }
             "kernel:inventory:result"
                 if self
                     .inventory_request

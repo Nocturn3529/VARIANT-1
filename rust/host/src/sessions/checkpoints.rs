@@ -1,4 +1,7 @@
-use super::{open_read_only, SessionHead};
+mod commit;
+mod persist;
+
+use super::{open_read_only, SessionHead, SessionStore};
 use anyhow::{ensure, Context, Result};
 use flate2::{Decompress, FlushDecompress, Status};
 use rusqlite::{params, OptionalExtension};
@@ -9,6 +12,67 @@ use std::time::Duration;
 
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const SUMMARY: &str = "[Earlier steps in this task, summarized]";
+const HASH_PREFIX: &[u8] = br#"{"codec_version":"json.zlib.v1","completed_node":"finalize","next_node":"end","privacy_revision":1,"state":"#;
+
+fn state_limit() -> Result<usize> {
+    let Some(raw) = std::env::var_os("VARIANT1_MAX_SNAPSHOT_STATE_BYTES").filter(|s| !s.is_empty())
+    else {
+        return Ok(MAX_BYTES);
+    };
+    let amount: i64 = raw
+        .to_str()
+        .context("invalid checkpoint limit")?
+        .trim()
+        .parse()?;
+    Ok(amount.clamp(1024, MAX_BYTES as i64) as usize)
+}
+
+fn selected_route(route: &Value) -> Value {
+    let mut selected = json!({});
+    for key in ["mode", "provider", "model", "wire_identity"] {
+        selected[key] = route[key].as_str().unwrap_or_default().into();
+    }
+    selected
+}
+
+fn ascii_json_string(value: &str) -> String {
+    let mut encoded = String::new();
+    for ch in json!(value).to_string().chars() {
+        if ch <= '~' {
+            encoded.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                encoded.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    encoded
+}
+
+impl SessionStore {
+    pub fn wire_identity(
+        api_style: &str,
+        adapter: &str,
+        endpoint: &str,
+        account: &str,
+        wire_transport: &str,
+    ) -> String {
+        let mut fields = vec![("adapter", adapter), ("endpoint", endpoint)];
+        if !api_style.is_empty() {
+            fields.extend([("api_style", api_style), ("account", account)]);
+            if !wire_transport.is_empty() {
+                fields.push(("wire_transport", wire_transport));
+            }
+        }
+        fields.sort_unstable_by_key(|(key, _)| *key);
+        let body = fields
+            .into_iter()
+            .map(|(key, value)| format!("\"{key}\": {}", ascii_json_string(value)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{:x}", Sha256::digest(format!("{{{body}}}").as_bytes()))
+    }
+}
 
 pub(super) fn path(profile: &Path) -> PathBuf {
     let configured = |key: &str| {
@@ -103,7 +167,12 @@ fn valid_scope(head: &SessionHead, scope: &Value) -> bool {
     })
 }
 
-fn load_cursor(path: &Path, head: &SessionHead, reference: &Value) -> Result<(Value, String)> {
+fn load_cursor(
+    path: &Path,
+    head: &SessionHead,
+    reference: &Value,
+    stopped_evidence: bool,
+) -> Result<(Value, String)> {
     let key = |name: &str| {
         reference[name]
             .as_str()
@@ -117,11 +186,7 @@ fn load_cursor(path: &Path, head: &SessionHead, reference: &Value) -> Result<(Va
         .as_i64()
         .filter(|n| *n > 0)
         .context("invalid checkpoint sequence")?;
-    let limit = std::env::var("VARIANT1_MAX_SNAPSHOT_STATE_BYTES")
-        .ok()
-        .and_then(|text| text.parse::<usize>().ok())
-        .unwrap_or(MAX_BYTES)
-        .clamp(1024, MAX_BYTES);
+    let limit = state_limit()?;
     let db = open_read_only(path)?;
     db.busy_timeout(Duration::ZERO)?;
     let (blob, checksum, parent) = db
@@ -130,6 +195,11 @@ fn load_cursor(path: &Path, head: &SessionHead, reference: &Value) -> Result<(Va
          FROM agent_threads t JOIN agent_snapshots s ON s.thread_id=t.thread_id
          WHERE t.thread_id=? AND s.seq=? AND s.snapshot_id=? AND s.run_id=?
            AND t.tombstoned_at IS NULL AND t.chat_id=? AND t.source='chat'
+           AND t.head_seq >= s.seq AND (s.seq <> t.head_seq OR t.head_snapshot_id=s.snapshot_id)
+           AND ((s.seq=1 AND s.parent_snapshot_id='') OR EXISTS (
+               SELECT 1 FROM agent_snapshots p WHERE p.thread_id=s.thread_id
+                   AND p.seq=s.seq-1 AND p.snapshot_id=s.parent_snapshot_id
+                   AND (NOT ? OR p.run_id=s.run_id)))
            AND s.codec_version='json.zlib.v1' AND s.privacy_revision=1
            AND s.completed_node='finalize' AND s.next_node='end' AND length(s.state_blob)<=?",
             params![
@@ -138,6 +208,7 @@ fn load_cursor(path: &Path, head: &SessionHead, reference: &Value) -> Result<(Va
                 id,
                 run,
                 head.session_id,
+                stopped_evidence,
                 limit + limit / 1000 + 1024
             ],
             |row| {
@@ -153,7 +224,7 @@ fn load_cursor(path: &Path, head: &SessionHead, reference: &Value) -> Result<(Va
     drop(db);
     let raw = decode(&blob, limit)?;
     let mut hash = Sha256::new();
-    hash.update(br#"{"codec_version":"json.zlib.v1","completed_node":"finalize","next_node":"end","privacy_revision":1,"state":"#);
+    hash.update(HASH_PREFIX);
     hash.update(&raw);
     hash.update(b"}");
     ensure!(
@@ -246,32 +317,53 @@ fn stopped(saved: &Value, graph: &Value, parent: &str) -> Result<()> {
         "invalid settlement digest"
     );
     for item in rows {
-        let role = item["role"].as_str().context("missing stopped role")?;
-        ensure!(
-            matches!(role, "user" | "assistant" | "tool") && item["content"].is_string(),
-            "invalid portable message"
-        );
-        let mut portable = json!({"role":role,"content":item["content"]});
-        if item["variant1_compaction"] == true {
-            portable["variant1_compaction"] = true.into();
-            if item["variant1_compaction_revision"] == 2 {
-                portable["variant1_compaction_revision"] = 2.into();
-            }
+        ensure!(portable(item)? == *item, "nonportable stopped projection");
+    }
+    Ok(())
+}
+
+fn portable(item: &Value) -> Result<Value> {
+    let role = item["role"].as_str().context("missing stopped role")?;
+    ensure!(
+        matches!(role, "user" | "assistant" | "tool"),
+        "invalid portable message"
+    );
+    let content = match &item["content"] {
+        Value::Null => String::new(),
+        Value::String(value) => value.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| {
+                matches!(
+                    part["type"].as_str(),
+                    Some("text" | "input_text" | "output_text")
+                )
+            })
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => anyhow::bail!("invalid stopped content"),
+    };
+    let mut portable = json!({"role":role});
+    portable["content"] = content.into();
+    if item["variant1_compaction"] == true {
+        portable["variant1_compaction"] = true.into();
+        if item["variant1_compaction_revision"] == 2 {
+            portable["variant1_compaction_revision"] = 2.into();
         }
-        if role == "assistant" {
-            if let Some(calls) = item["tool_calls"].as_array().filter(|c| !c.is_empty()) {
-                portable["tool_calls"]=calls.iter().map(|call|json!({
+    }
+    if role == "assistant" {
+        if let Some(calls) = item["tool_calls"].as_array().filter(|c| !c.is_empty()) {
+            portable["tool_calls"]=calls.iter().map(|call|json!({
                     "id":call["id"], "type":"function", "function":{
                         "name":call["function"]["name"], "arguments":call["function"]["arguments"]
                     }
                 })).collect();
-            }
-        } else if role == "tool" {
-            portable["tool_call_id"] = item["tool_call_id"].clone();
         }
-        ensure!(portable == *item, "nonportable stopped projection");
+    } else if role == "tool" {
+        portable["tool_call_id"] = item["tool_call_id"].clone();
     }
-    Ok(())
+    Ok(portable)
 }
 
 pub(super) fn load(
@@ -282,20 +374,26 @@ pub(super) fn load(
 ) -> Result<Option<(&'static str, Vec<Value>)>> {
     let stopped_evidence = saved["purpose"] == "stopped_evidence";
     if !stopped_evidence {
-        let mut selected = json!({});
-        for key in ["mode", "provider", "model", "wire_identity"] {
-            selected[key] = route[key].as_str().unwrap_or_default().into();
-        }
+        let selected = selected_route(route);
         if selected != saved["model_route"] || selected["mode"] == "" || selected["model"] == "" {
             return Ok(None);
         }
     }
     let revision = &saved["host_context_extents_revision"];
-    let (mut graph, parent) = load_cursor(path, head, &saved["snapshot"])?;
+    let (mut graph, parent) = load_cursor(path, head, &saved["snapshot"], stopped_evidence)?;
     ensure!(
         (revision.is_null() || *revision == 1)
+            && saved["snapshot"]
+                .get("host_context_extents_revision")
+                .is_none_or(|v| v == revision)
             && graph["host_context_extents_revision"] == *revision,
         "unknown context extents"
+    );
+    ensure!(
+        graph
+            .get("canonical_coverage")
+            .is_none_or(|v| *v == saved["coverage"]),
+        "checkpoint coverage mismatch"
     );
     let kind = if stopped_evidence {
         stopped(saved, &graph, &parent)?;
@@ -303,6 +401,9 @@ pub(super) fn load(
     } else {
         ensure!(
             saved["schema"] == "variant1.context-projection.native.v1"
+                && graph
+                    .get("projection_model_route")
+                    .is_none_or(|v| *v == saved["model_route"])
                 && graph["status"] == "completed",
             "invalid terminal context"
         );
@@ -331,6 +432,14 @@ pub(super) fn load(
             ensure!(
                 matches!(row["role"].as_str(), Some("assistant" | "user" | "tool")),
                 "invalid projected role"
+            );
+            let identified = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
+            ensure!(
+                (row["role"] != "tool" || identified(&row["tool_call_id"]))
+                    && row["tool_calls"]
+                        .as_array()
+                        .is_none_or(|calls| calls.iter().all(|c| identified(&c["id"]))),
+                "missing projected tool identity"
             );
             messages.push(row);
         }

@@ -1,4 +1,4 @@
-use super::{open_read_only, trimmed, Snapshot};
+use super::Snapshot;
 use anyhow::Result;
 use rusqlite::Row;
 use unicode_casefold::UnicodeCaseFold;
@@ -8,6 +8,13 @@ pub(super) const DISPLAY: &str = "
     json_extract(n.metadata_json,'$.origin.event') AS origin_event,
     json_extract(n.metadata_json,'$.origin.peer_id') AS origin_peer,
     json_extract(n.metadata_json,'$.origin.message_id') AS origin_message,
+    CASE WHEN json_extract(n.metadata_json,'$.origin.kind')='peer' THEN
+        (SELECT source.runtime_chat_id FROM conversation_turn original
+         JOIN conversation_branch source ON source.branch_id=original.branch_id
+         WHERE original.turn_id=n.turn_id AND source.conversation_id=n.conversation_id)
+    END AS origin_owner,
+    CASE WHEN json_extract(n.metadata_json,'$.origin.kind')='peer'
+      AND substr(n.content_text,1,14)='[Peer message]' THEN n.content_text END AS origin_wire,
     json_type(n.metadata_json,'$.peer_display') IS 'object' AS peer_recorded,
     json_extract(n.metadata_json,'$.peer_display.content') AS peer_content";
 
@@ -62,20 +69,6 @@ pub(super) fn excerpt(text: &str, query: &str, limit: usize, words: &[&str]) -> 
 }
 
 impl Snapshot<'_> {
-    fn peer_message(&self, row: &Row<'_>) -> Option<String> {
-        let sender = row.get_ref("origin_peer").ok()?.as_str().ok()?;
-        let id = row.get_ref("origin_message").ok()?.as_str().ok()?;
-        let db = self
-            .peers
-            .get_or_init(|| open_read_only(self.peer_path).ok())
-            .as_ref()?;
-        let (target, text): (String, String) = db.query_row(
-            "SELECT target_peer_id,content FROM peer_message WHERE message_id=? AND sender_peer_id=?",
-            [id, sender], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).ok()?;
-        (!trimmed(&target).strip_prefix("chat:")?.is_empty()).then_some(text)
-    }
-
     pub(super) fn display(
         &self,
         row: &Row<'_>,
@@ -95,7 +88,8 @@ impl Snapshot<'_> {
                         .ok()
                         .map(str::to_owned)
                 } else {
-                    self.peer_message(row)
+                    self.received_display(row)
+                        .and_then(|record| record["content"].as_str().map(str::to_owned))
                 };
                 Some((
                     "peer",

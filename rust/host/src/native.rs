@@ -1,6 +1,10 @@
+mod browser;
 mod catalog;
+mod clarification;
 mod controls;
 mod execution;
+mod integrations;
+mod jobs;
 mod receipts;
 mod settings;
 mod turn;
@@ -8,8 +12,11 @@ mod turn;
 use super::{secret, Host};
 use anyhow::{ensure, Context, Result};
 use axum::extract::ws::{Message, WebSocket};
+use browser::Browser;
 use catalog::Catalog;
+use clarification::Questions;
 use futures_util::{SinkExt, StreamExt};
+use integrations::Integrations;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,8 +43,19 @@ fn busy_chats(runs: &ActiveRuns) -> Vec<String> {
         .collect()
 }
 
-fn registry(peers: PeerService, active: ActiveRuns) -> Result<ToolRegistry> {
+fn registry(
+    peers: PeerService,
+    active: ActiveRuns,
+    work: WorkService,
+    questions: &Questions,
+    browser: &Browser,
+    integrations: &Integrations,
+) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::default();
+    jobs::register(&mut tools, work)?;
+    integrations.register(&mut tools)?;
+    questions.register(&mut tools)?;
+    browser.register(&mut tools)?;
     tools.register(
         variant1_host::peers::read_descriptor(),
         move |call, cancel| {
@@ -59,6 +77,9 @@ pub struct Native {
     store: SessionStore,
     work: WorkService,
     peers: PeerService,
+    questions: Questions,
+    browser: Browser,
+    integrations: Integrations,
     kernels: KernelManager,
     tools: ToolRuntime,
     waiters: Arc<tokio::sync::Semaphore>,
@@ -88,7 +109,8 @@ async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<()> {
 }
 
 impl Native {
-    pub async fn open(root: &Path, data: &Path, instance: &str) -> Result<Self> {
+    pub async fn open(root: &Path, data: &Path, instance: &str, version: &str) -> Result<Self> {
+        let version = version.to_owned();
         let profile = data.to_owned();
         let kernel = KernelConfig::source(root, data, instance)?;
         let home = std::env::var_os("VARIANT1_PROJECT_ROOT")
@@ -99,21 +121,49 @@ impl Native {
         let owner = instance.to_owned();
         let active = ActiveRuns::default();
         let runs = active.clone();
-        let (store, catalog, kernels, work, tools, peers) =
+        let browser = Browser::new(active.clone());
+        let bridge = browser.clone();
+        let (store, catalog, kernels, work, tools, peers, questions, integrations) =
             tokio::task::spawn_blocking(move || {
                 let catalog = Catalog::load(&profile)?;
                 let store = SessionStore::open(&profile)?;
                 let work = WorkService::open(&profile, &owner, 4)?;
+                let integrations = Integrations::open(
+                    &profile,
+                    &version,
+                    kernel
+                        .command
+                        .first()
+                        .context("missing worker executable")?,
+                )?;
                 let kernels = KernelManager::open(kernel)?;
+                jobs::start(&work, &kernels)?;
                 let peers = PeerService::open(&profile, &store)?;
+                let questions = Questions::new(work.clone(), runs.clone())?;
                 let tools = ToolRuntime::with_registry(
                     &profile,
                     &owner,
                     &kernels,
-                    registry(peers.clone(), runs)?,
+                    registry(
+                        peers.clone(),
+                        runs,
+                        work.clone(),
+                        &questions,
+                        &bridge,
+                        &integrations,
+                    )?,
                 )?;
                 store.active()?;
-                Ok::<_, anyhow::Error>((store, catalog, kernels, work, tools, peers))
+                Ok::<_, anyhow::Error>((
+                    store,
+                    catalog,
+                    kernels,
+                    work,
+                    tools,
+                    peers,
+                    questions,
+                    integrations,
+                ))
             })
             .await??;
         work.start().await?;
@@ -121,6 +171,9 @@ impl Native {
             store,
             work,
             peers,
+            questions,
+            browser,
+            integrations,
             kernels,
             tools,
             waiters: Arc::new(tokio::sync::Semaphore::new(16)),
@@ -163,10 +216,12 @@ impl Native {
         .await
         .context("turn shutdown exceeded the deadline");
         let kernels = self.kernels.shutdown().await;
+        let integrations = self.integrations.shutdown().await;
         let tools = self.tools.clone();
         let cleanup = tokio::task::spawn_blocking(move || tools.shutdown()).await;
         self.work.shutdown().await?;
         cleanup??;
+        integrations?;
         kernels?;
         drain
     }
@@ -247,6 +302,7 @@ impl Native {
             _=writer=>{},
             _=stop.wait_for(|v|*v)=>{},
         }
+        self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
     }
 
@@ -312,7 +368,12 @@ impl Native {
                 )
                 .await;
             }
-            if [sid, id, field(msg, "chat_id")]
+            let target = if kind == "clarification:response" {
+                ""
+            } else {
+                id
+            };
+            if [sid, target, field(msg, "chat_id")]
                 .iter()
                 .any(|s| !s.is_empty() && *s != owner)
             {
@@ -322,6 +383,12 @@ impl Native {
                 )
                 .await;
             }
+        }
+        if matches!(kind, "browser:host:register" | "browser:host:result") {
+            return self.browser.receive(peer, msg).await;
+        }
+        if matches!(kind, "clarification:list" | "clarification:response") {
+            return self.questions.handle(peer, msg).await;
         }
         if variant1_runtime::execution_ws::handles(kind) {
             return self.execution(peer, msg).await;
@@ -344,6 +411,14 @@ impl Native {
                 send(out, json!({"type":"pong","t":now})).await
             }
             "chat:sessions" => self.list(peer).await,
+            "tools:get" => {
+                let mut reply = self
+                    .integrations
+                    .settings(&self.tools, &peer.viewed, self.browser.connected())
+                    .await?;
+                reply["request_id"] = request.into();
+                send(out, reply).await
+            }
             "chat:session:rename" | "chat:session:archive" | "chat:session:pin" => {
                 self.edit_session(peer, msg).await
             }
@@ -352,7 +427,9 @@ impl Native {
             "kernel:get" | "kernel:history" | "kernel:namespace" => {
                 self.inspect_kernel(peer, msg).await
             }
-            "kernel:restart" | "kernel:interrupt" => self.kernel_command(peer, msg).await,
+            "kernel:restart" | "kernel:interrupt" | "kernel:notebook:export" => {
+                self.kernel_command(peer, msg).await
+            }
             "kernel:inventory:get" => self.inventory(peer, msg).await,
             "kernel:release" => self.release(peer, msg).await,
             "chat:session:get" => self.session(peer, id, None).await,

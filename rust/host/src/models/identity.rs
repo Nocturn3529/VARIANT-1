@@ -1,0 +1,64 @@
+use super::{ChatProfile, Endpoint};
+use crate::sessions::SessionStore;
+use serde_json::{json, Value};
+
+impl ChatProfile {
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn api_style(&self) -> &'static str {
+        match self.endpoint() {
+            Endpoint::Local => "",
+            Endpoint::Cloud | Endpoint::Responses => "openai",
+            Endpoint::Anthropic => "anthropic",
+            Endpoint::Gemini => "gemini",
+        }
+    }
+
+    pub fn adapter(&self) -> &'static str {
+        match self.endpoint() {
+            Endpoint::Local => self.local_adapter,
+            Endpoint::Cloud => "openai.chat_completions",
+            Endpoint::Responses => "openai.responses",
+            Endpoint::Anthropic => "anthropic.messages",
+            Endpoint::Gemini => "gemini.generate_content",
+        }
+    }
+
+    pub fn wire_transport(&self) -> &'static str {
+        if self.endpoint() == Endpoint::Responses {
+            "responses"
+        } else {
+            ""
+        }
+    }
+
+    pub fn wire_identity(&self, provider: &str, account_id: &str) -> String {
+        let adapter = match (provider, self.endpoint()) {
+            ("anthropic", Endpoint::Anthropic)
+            | ("gemini", Endpoint::Gemini)
+            | ("hermes", Endpoint::Cloud)
+            | (_, Endpoint::Local) => self.adapter(),
+            (_, Endpoint::Anthropic) => "anthropic.*",
+            (_, Endpoint::Gemini) => "gemini.*",
+            (_, Endpoint::Cloud | Endpoint::Responses) => "openai.*",
+        };
+        SessionStore::wire_identity(
+            self.api_style(),
+            adapter,
+            self.base_url(),
+            account_id.trim(),
+            self.wire_transport(),
+        )
+    }
+
+    pub fn projection_route(&self, provider: &str, account_id: &str) -> Value {
+        json!({
+            "mode":if self.endpoint()==Endpoint::Local {"local"} else {"cloud"},
+            "provider":provider,
+            "model":self.model(),
+            "wire_identity":self.wire_identity(provider, account_id),
+        })
+    }
+}

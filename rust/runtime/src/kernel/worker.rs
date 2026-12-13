@@ -1,4 +1,4 @@
-use super::{digest, random, CellRequest, KernelConfig, PROTOCOL};
+use super::{digest, random, CellRequest, KernelConfig, Monitor, PROTOCOL};
 use crate::bridge::{BridgeConfig, BridgeServer, Cancellation, InvokeFuture, InvokeHandler};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{
@@ -23,6 +23,14 @@ use variant1_kernel_supervisor::repl::{parse_frame, Direction, DEFAULT_MAX_FRAME
 struct Dispatch(Mutex<Option<Arc<dyn InvokeHandler>>>);
 
 impl InvokeHandler for Dispatch {
+    fn control_candidate(&self, request: &Value) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|handler| handler.control_candidate(request))
+    }
+
     fn invoke(&self, request: Value, cancel: Cancellation) -> InvokeFuture {
         let handler = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match handler {
@@ -129,6 +137,7 @@ async fn receive_loop(
     child: &Process,
     sender: &mpsc::Sender<Result<Value>>,
     diagnostics: &Mutex<Vec<u8>>,
+    monitor: &Monitor,
 ) -> Result<()> {
     let mut buffer = vec![0; 65536];
     let mut frame = Vec::new();
@@ -159,11 +168,12 @@ async fn receive_loop(
                     continue;
                 }
                 let parsed = parse_frame(&frame, Direction::Event, DEFAULT_MAX_FRAME_BYTES)?;
-                if !parsed.id.is_empty() || parsed.kind == "ready" {
-                    let event = parse_payload(&frame)?;
-                    if sender.send(Ok(event)).await.is_err() {
-                        return Ok(());
-                    }
+                let event = parse_payload(&frame)?;
+                if !monitor.accept(&event)
+                    && (!parsed.id.is_empty() || parsed.kind == "ready")
+                    && sender.send(Ok(event)).await.is_err()
+                {
+                    return Ok(());
                 }
                 if frame.capacity() > 1024 * 1024 {
                     frame = Vec::new();
@@ -183,6 +193,7 @@ async fn receive_loop(
 }
 
 pub(super) struct Worker {
+    pub monitor: Arc<Monitor>,
     child: Arc<Process>,
     events: mpsc::Receiver<Result<Value>>,
     diagnostics: Arc<Mutex<Vec<u8>>>,
@@ -291,19 +302,25 @@ impl Worker {
             cols: 0,
             rows: 0,
         };
-        let child = Arc::new(tokio::task::spawn_blocking(move || Process::spawn(spec)).await??);
+        let limits = config.job_limits;
+        let child = Arc::new(
+            tokio::task::spawn_blocking(move || Process::spawn_with_limits(spec, limits)).await??,
+        );
         write_private(&gate, token.as_bytes())?;
         let pid = child.pid();
         let (sender, events) = mpsc::channel(4);
         let diagnostics = Arc::<Mutex<Vec<u8>>>::default();
         let log = diagnostics.clone();
+        let monitor = Monitor::new(&child, req)?;
+        let observer = monitor.clone();
         let pipe = child.clone();
         let reader = tokio::spawn(async move {
-            if let Err(error) = receive_loop(&pipe, &sender, &log).await {
+            if let Err(error) = receive_loop(&pipe, &sender, &log, &observer).await {
                 let _ = sender.send(Err(error)).await;
             }
         });
         let mut worker = Self {
+            monitor,
             child,
             events,
             reader,
@@ -378,10 +395,12 @@ impl Worker {
     ) -> Result<()> {
         let document = namespace(request, &self.profile)?;
         let hash = digest(&document)?;
-        if self.document_hash != hash {
+        let changed = self.document_hash != hash;
+        if changed {
             self.control("mount", json!({"document":document})).await?;
             self.document_hash = hash;
         }
+        self.monitor.sync(changed);
         self.bridge
             .register_execution(&request.execution_id, &request.outer_tool_call_id)
             .await?;

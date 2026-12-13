@@ -117,11 +117,32 @@ struct Registry {
     closing: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AdmissionLimits {
+    pub total: Option<usize>,
+    pub per_chat: Option<usize>,
+}
+
+impl AdmissionLimits {
+    fn allows(&self, registry: &Registry, chat: &str) -> bool {
+        self.total.is_none_or(|limit| registry.jobs.len() < limit)
+            && self.per_chat.is_none_or(|limit| {
+                registry
+                    .jobs
+                    .values()
+                    .filter(|job| job.chat == chat)
+                    .count()
+                    < limit
+            })
+    }
+}
+
 pub struct ExecutionService {
     store: Arc<ExecutionStore>,
     backend: String,
     registry: Arc<Mutex<Registry>>,
     recovery_report: Value,
+    limits: AdmissionLimits,
 }
 
 impl ExecutionService {
@@ -133,11 +154,17 @@ impl ExecutionService {
             backend,
             registry: Arc::new(Mutex::new(Registry::default())),
             recovery_report: json!({"terminals":[], "processes":[]}),
+            limits: AdmissionLimits::default(),
         })
     }
 
     pub fn store(&self) -> &ExecutionStore {
         &self.store
+    }
+
+    pub fn with_admission_limits(mut self, limits: AdmissionLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     pub fn with_recovery_report(mut self, report: Value) -> Self {
@@ -196,12 +223,23 @@ impl ExecutionService {
                 "execution chat is retired"
             );
             let id = &plan.key.id;
+            let allow_new = self.limits.allows(&registry, &chat);
             let reservation = if let Some(terminal) = &plan.terminal {
-                self.store
-                    .reserve_terminal(id, &plan.owner, terminal, &self.backend)?
+                self.store.reserve_terminal_if(
+                    id,
+                    &plan.owner,
+                    terminal,
+                    &self.backend,
+                    allow_new,
+                )?
             } else {
-                self.store
-                    .reserve_process(id, &plan.owner, &plan.recipe, &self.backend)?
+                self.store.reserve_process_if(
+                    id,
+                    &plan.owner,
+                    &plan.recipe,
+                    &self.backend,
+                    allow_new,
+                )?
             };
             if !reservation.fresh {
                 let mut record = reservation.record;

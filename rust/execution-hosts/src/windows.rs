@@ -1,4 +1,4 @@
-use crate::{invalid, SpawnSpec, Stream, Transport};
+use crate::{invalid, JobLimits, SpawnSpec, Stream, Transport};
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, size_of_val, transmute};
@@ -9,16 +9,21 @@ use std::thread::{self, JoinHandle};
 use windows_sys::core::{s, w};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED, HANDLE,
-    HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_NO_DATA,
+    ERROR_PIPE_NOT_CONNECTED, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, COORD, HPCON};
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    CreateJobObjectW, JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList,
+    JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST,
+    JOBOBJECT_CPU_RATE_CONTROL_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+    JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Pipes::{CreatePipe, SetNamedPipeHandleState, PIPE_NOWAIT};
@@ -120,7 +125,7 @@ fn command_line(spec: &SpawnSpec) -> io::Result<Vec<u16>> {
     Ok(wide(&line))
 }
 
-fn owned_job() -> io::Result<OwnedHandle> {
+fn owned_job(request: JobLimits) -> io::Result<OwnedHandle> {
     let raw = unsafe { CreateJobObjectW(null(), null()) };
     if raw.is_null() {
         return Err(io::Error::last_os_error());
@@ -128,6 +133,20 @@ fn owned_job() -> io::Result<OwnedHandle> {
     let job = unsafe { OwnedHandle::from_raw_handle(raw) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if request.max_processes > 0 {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+        limits.BasicLimitInformation.ActiveProcessLimit = request.max_processes;
+    }
+    if request.process_memory_bytes > 0 {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = usize::try_from(request.process_memory_bytes)
+            .map_err(|_| invalid("process memory limit exceeds address space"))?;
+    }
+    if request.job_memory_bytes > 0 {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+        limits.JobMemoryLimit = usize::try_from(request.job_memory_bytes)
+            .map_err(|_| invalid("job memory limit exceeds address space"))?;
+    }
     check(unsafe {
         SetInformationJobObject(
             raw,
@@ -136,6 +155,22 @@ fn owned_job() -> io::Result<OwnedHandle> {
             size_of_val(&limits) as u32,
         )
     })?;
+    if request.cpu_percent > 0 {
+        let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+            ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                CpuRate: request.cpu_percent.min(100) * 100,
+            },
+        };
+        check(unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectCpuRateControlInformation,
+                addr_of!(cpu).cast(),
+                size_of_val(&cpu) as u32,
+            )
+        })?;
+    }
     Ok(job)
 }
 
@@ -331,7 +366,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Self> {
+    pub(crate) fn spawn(spec: &SpawnSpec, limits: JobLimits) -> io::Result<Self> {
         let mut command = command_line(spec)?;
         let cwd = wide(&spec.cwd);
         let env = environment(spec);
@@ -360,7 +395,7 @@ impl Child {
             error,
             console: console.map(Mutex::new),
         };
-        let job = owned_job()?;
+        let job = owned_job(limits)?;
         let job_handle = job.as_raw_handle();
         let mut attributes = Attributes::new()?;
         attributes.set(
@@ -475,6 +510,43 @@ impl Child {
         Ok(info.ActiveProcesses)
     }
 
+    pub(crate) fn active_process_ids(&self) -> io::Result<Vec<u32>> {
+        const HEADER: usize = std::mem::offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList)
+            / size_of::<usize>();
+        let mut capacity = 16;
+        while capacity <= 1 << 20 {
+            let mut buffer = vec![0usize; HEADER + capacity];
+            let success = unsafe {
+                QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    JobObjectBasicProcessIdList,
+                    buffer.as_mut_ptr().cast(),
+                    size_of_val(buffer.as_slice()) as u32,
+                    null_mut(),
+                )
+            };
+            if success == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                    return Err(error);
+                }
+            } else {
+                let info = unsafe { &*buffer.as_ptr().cast::<JOBOBJECT_BASIC_PROCESS_ID_LIST>() };
+                let count = info.NumberOfProcessIdsInList as usize;
+                if count <= capacity && info.NumberOfAssignedProcesses as usize <= count {
+                    return buffer[HEADER..HEADER + count]
+                        .iter()
+                        .map(|&pid| {
+                            u32::try_from(pid).map_err(|_| invalid("invalid Job process ID"))
+                        })
+                        .collect();
+                }
+            }
+            capacity *= 2;
+        }
+        Err(invalid("Job process list did not stabilize"))
+    }
+
     pub(crate) fn read(&self, stream: Stream, buf: &mut [u8]) -> io::Result<usize> {
         let handle = match stream {
             Stream::Stdout | Stream::Terminal => &self.channels.output,
@@ -576,5 +648,78 @@ impl Child {
 
     pub(crate) fn terminate(&self, _force: bool) -> io::Result<()> {
         check(unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_caps_are_opt_in_and_kill_on_close_is_always_set() -> io::Result<()> {
+        let enforced = JobLimits {
+            process_memory_bytes: 512 * 1024 * 1024,
+            job_memory_bytes: 1024 * 1024 * 1024,
+            max_processes: 3,
+            cpu_percent: 37,
+        };
+        for limits in [
+            JobLimits::default(),
+            enforced,
+            JobLimits {
+                cpu_percent: u32::MAX,
+                ..Default::default()
+            },
+        ] {
+            let job = owned_job(limits)?;
+            let mut actual = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            check(unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectExtendedLimitInformation,
+                    (&raw mut actual).cast(),
+                    size_of_val(&actual) as u32,
+                    null_mut(),
+                )
+            })?;
+            let info = actual.BasicLimitInformation;
+            let cap_flags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+                | JOB_OBJECT_LIMIT_PROCESS_MEMORY
+                | JOB_OBJECT_LIMIT_JOB_MEMORY;
+            assert_ne!(info.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0);
+            assert_eq!(
+                info.LimitFlags & cap_flags,
+                if limits == enforced { cap_flags } else { 0 }
+            );
+            assert_eq!(info.ActiveProcessLimit, limits.max_processes);
+            assert_eq!(
+                actual.ProcessMemoryLimit as u64,
+                limits.process_memory_bytes
+            );
+            assert_eq!(actual.JobMemoryLimit as u64, limits.job_memory_bytes);
+            let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+            check(unsafe {
+                QueryInformationJobObject(
+                    job.as_raw_handle(),
+                    JobObjectCpuRateControlInformation,
+                    (&raw mut cpu).cast(),
+                    size_of_val(&cpu) as u32,
+                    null_mut(),
+                )
+            })?;
+            if limits.cpu_percent == 0 {
+                assert_eq!(cpu.ControlFlags & JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, 0);
+            } else {
+                assert_eq!(
+                    cpu.ControlFlags,
+                    JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP
+                );
+                assert_eq!(
+                    unsafe { cpu.Anonymous.CpuRate },
+                    limits.cpu_percent.min(100) * 100
+                );
+            }
+        }
+        Ok(())
     }
 }

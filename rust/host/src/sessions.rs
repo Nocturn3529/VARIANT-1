@@ -5,6 +5,7 @@ mod context;
 mod display;
 mod history;
 mod metadata;
+mod peer;
 mod project;
 mod projection;
 mod receipts;
@@ -42,7 +43,7 @@ pub struct SessionReader {
 struct Snapshot<'a> {
     db: &'a Connection,
     peer_path: &'a Path,
-    peers: OnceCell<Option<Connection>>,
+    peers: OnceCell<Result<Option<Connection>>>,
     fts: bool,
 }
 
@@ -106,7 +107,11 @@ impl SessionReader {
             .unwrap_or_else(|| root.join("conversations/conversations.sqlite3"));
         Self {
             conversations,
-            peers: root.join("astb/astb.sqlite3"),
+            peers: profile
+                .as_ref()
+                .canonicalize()
+                .unwrap_or_else(|_| profile.as_ref().to_owned())
+                .join("data/astb/astb.sqlite3"),
             owner: None,
         }
     }

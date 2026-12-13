@@ -19,6 +19,7 @@ pub(super) struct Run {
     pub admission: String,
     pub ticket: String,
     pub owner: String,
+    pub out: mpsc::Sender<Value>,
     pub finalizing: bool,
     pub cancel: watch::Sender<bool>,
 }
@@ -38,6 +39,7 @@ impl Admission {
             finalizing: false,
             admission: secret()?,
             owner: peer.id.clone(),
+            out: peer.out.clone(),
             ticket: ticket.into(),
             cancel: watch::channel(false).0,
         };
@@ -79,18 +81,15 @@ impl Admission {
                         native.catalog.default.clone()
                     }
                 };
-                ensure!(
-                    native.catalog.resolve(&route).is_some(),
-                    "route unavailable"
-                );
-                let mut projection = s.provider_projection(&head, &route)?;
+                let profile = native
+                    .catalog
+                    .profile_for(&route)
+                    .context("route unavailable")?;
+                let projection_route = profile.projection_route(field(&route, "provider"), "");
+                let mut projection = s.provider_projection(&head, &projection_route)?;
                 let Value::Array(mut history) = projection["messages"].take() else {
                     anyhow::bail!("invalid session projection");
                 };
-                ensure!(
-                    !history.iter().any(|v| v.get("origin").is_some()),
-                    "unsupported peer projection"
-                );
                 history.push(json!({"role":"user","content":user["text"]}));
                 let head = s.append(&head, &[user])?;
                 Ok((head, route, history))
@@ -252,25 +251,15 @@ impl Admission {
     async fn generate(
         &self,
         route: &Value,
-        mut history: Vec<Value>,
+        history: &mut Vec<Value>,
         steps: &mut Vec<Value>,
         totals: &mut Totals,
     ) -> Result<String> {
-        let model = self
+        let profile = self
             .native
             .catalog
-            .resolve(route)
+            .profile_for(route)
             .context("unavailable route")?;
-        let effort = field(route, "reasoning_effort");
-        let profile = if effort.is_empty() {
-            model.profile.clone()
-        } else {
-            model
-                .profile
-                .clone()
-                .with_reasoning_effort(effort)
-                .map_err(|_| anyhow::anyhow!("unsupported reasoning effort"))?
-        };
         let mut calls = HashSet::new();
         let options = ChatOptions {
             ipython: true,
@@ -279,7 +268,7 @@ impl Admission {
         for _ in 0..64 {
             ensure!(!*self.run.cancel.borrow(), "request cancelled");
             let request = profile
-                .prepare(&history, &options)
+                .prepare(history, &options)
                 .map_err(|_| anyhow::anyhow!("invalid request"))?;
             totals.attempts += 1;
             let tick = Instant::now();
@@ -319,7 +308,7 @@ impl Admission {
     }
 
     async fn run(self, text: String) {
-        let Ok((head, route, history)) = self.begin(text).await else {
+        let Ok((head, route, mut history)) = self.begin(text).await else {
             let mut rejected = self.event("chat:rejected");
             rejected["error"] =
                 "Chat, model or ticket unavailable. Refresh the chat before retrying.".into();
@@ -333,7 +322,7 @@ impl Admission {
         let start = Instant::now();
         let mut totals = Totals::default();
         let result = self
-            .generate(&route, history, &mut steps, &mut totals)
+            .generate(&route, &mut history, &mut steps, &mut totals)
             .await;
         let cancelled = {
             let mut active = self.native.active.lock().unwrap();
@@ -358,9 +347,28 @@ impl Admission {
         let assistant = json!({"role":"assistant","text":text,"run_id":self.run.id,"steps":steps,"receipt":receipt});
         let ticket = self.run.ticket.clone();
         let saved_receipt = receipt.clone();
+        let complete = status == "ok"
+            || (status == "cancelled"
+                && !steps.is_empty()
+                && history.last().is_some_and(|item| item["role"] == "tool"));
+        let snapshot_route = self
+            .native
+            .catalog
+            .profile_for(&route)
+            .filter(|_| complete)
+            .map(|profile| profile.projection_route(field(&route, "provider"), ""));
         let durable = self
             .native
-            .db(move |s| s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt))
+            .db(move |s| {
+                let head =
+                    s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt)?;
+                if let Some(route) = snapshot_route {
+                    if s.checkpoint_turn(&head, &route, &history).is_err() {
+                        eprintln!("[op] level=warn source=run event=checkpoint_unavailable");
+                    }
+                }
+                Ok(())
+            })
             .await
             .is_ok();
         let mut done = self.event("done");
@@ -384,6 +392,7 @@ impl Admission {
 impl Drop for Admission {
     fn drop(&mut self) {
         self.native.active.lock().unwrap().remove(&self.sid);
+        self.native.browser.finish(&self.sid, &self.run.id);
         self.native.drained.notify_one();
     }
 }

@@ -116,9 +116,7 @@ impl KernelManager {
                 reply["status"] = json!("absent");
                 return Ok(reply);
             }
-            slot.generation += 1;
-            slot.workspace = None;
-            slot.pid = None;
+            slot.advance(op);
         }
         let prior = worker.take().context("kernel disappeared")?;
         prior.close(true, self.0.config.shutdown_grace).await?;

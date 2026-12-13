@@ -331,27 +331,20 @@ impl Journal {
         save(&self.root, &format!("{}.json", wal.transaction_id), wal)
     }
 
-    fn retain(&self, path: &Path) -> Result<()> {
+    fn retain(&self, path: &Path) -> Result<PathBuf> {
         let retained = path.with_extension(format!("json.{}.needs-review", nonce()?));
-        publish(path, &retained, false)
+        publish(path, &retained, false)?;
+        Ok(retained)
     }
 
-    fn settle(&self, wal: &Wal, path: &Path) -> Result<()> {
-        match wal.state.as_str() {
-            "committing" => wal.restore()?,
-            "committed" | "preparing" => (),
-            _ => bail!("unknown patch transaction state"),
-        }
-        self.receipt(wal)?;
+    fn cleanup(wal: &Wal, path: &Path) -> Result<()> {
         for item in &wal.operations {
             for (stage, expected) in [
                 (&item.candidate, &item.published_sha256),
                 (&item.backup, &item.original_sha256),
                 (&item.deleted, &item.original_sha256),
             ] {
-                if remove(stage, expected).is_err() {
-                    return self.retain(path);
-                }
+                remove(stage, expected)?;
             }
         }
         if wal.state != "committed" {
@@ -362,12 +355,57 @@ impl Journal {
         remove(path, "")
     }
 
-    fn recover_one(&self, path: &Path) -> Result<()> {
-        let wal: Wal = serde_json::from_reader(self.root.read(name(path)?)?)?;
-        if wal.validate(path).is_err() {
-            return self.retain(path);
+    fn settle(&self, wal: &mut Wal, path: &Path) -> Result<()> {
+        match wal.state.as_str() {
+            "committing" => wal.restore()?,
+            "committed" | "preparing" => (),
+            _ => bail!("unknown patch transaction state"),
         }
-        self.settle(&wal, path)
+        self.receipt(wal)?;
+        let committed = wal.state == "committed";
+        let mut retried = false;
+        let note = loop {
+            match Self::cleanup(wal, path) {
+                Ok(()) if retried => break "Staging cleanup completed during recovery.".to_owned(),
+                Ok(()) => return Ok(()),
+                Err(e) if super::error_code(&e) == "unverified_patch_staging" => {
+                    let retained = self.retain(path)?;
+                    break format!(
+                        "Staging evidence was retained for review at {}.",
+                        retained.display()
+                    );
+                }
+                Err(e) if !committed => return Err(e),
+                Err(_) if retried => {
+                    break format!(
+                        "Publication is committed. Staging cleanup is pending at {}.",
+                        path.display()
+                    )
+                }
+                Err(_) => retried = true,
+            }
+        };
+        if committed && wal.reply.is_object() {
+            for key in ["display", "result"] {
+                if let Some(text) = wal.reply[key].as_str() {
+                    wal.reply[key] = format!("{text}\n{note}").into();
+                }
+            }
+            self.receipt(wal)?;
+        }
+        Ok(())
+    }
+
+    fn recover_one(&self, path: &Path) -> Result<()> {
+        let mut wal: Wal = match serde_json::from_reader(self.root.read(name(path)?)?) {
+            Ok(value) => value,
+            Err(e) if e.is_io() => return Err(e.into()),
+            Err(_) => return self.retain(path).map(drop),
+        };
+        if wal.validate(path).is_err() {
+            return self.retain(path).map(drop);
+        }
+        self.settle(&mut wal, path)
     }
 
     pub fn recover(&self) -> Result<usize> {
@@ -379,7 +417,7 @@ impl Journal {
         for path in paths {
             if path.extension().is_some_and(|e| e == "json") {
                 self.recover_one(&path)?;
-                count += 1;
+                count += usize::from(!path.try_exists()?);
             }
         }
         Ok(count)
@@ -461,7 +499,7 @@ impl Journal {
             }
             return Err(cause);
         }
-        self.settle(&wal, &path)
+        self.settle(&mut wal, &path)
             .context("patch committed but durable cleanup remains pending")?;
         Ok(wal.reply)
     }

@@ -685,3 +685,71 @@ print(json.dumps({"read":read, "wrote":db.get_terminal("python").to_dict(),
     assert_eq!(replay.record["initial_input"]["state"], "written");
     Ok(())
 }
+
+#[test]
+fn reconciliation_settles_undelivered_input_receipts_once_without_changing_completed_writes(
+) -> Result<()> {
+    let tmp = Database::new()?;
+    let db = tmp.open()?;
+    terminal(&db, "t")?;
+    process(&db, "p")?;
+    for (kind, id) in [("process", "p"), ("terminal", "t")] {
+        for (write, state) in [
+            ("input_unique", "queued"),
+            ("input_unique", "writing"),
+            ("next", "queued"),
+            ("done", "written"),
+        ] {
+            db.record_action(kind,id,&format!("{kind}.input_{state}"), &json!({
+                "state":state,"write_id":write,"accepted_bytes":4,"written_bytes":if state=="written"{4}else{0}
+            }))?;
+        }
+    }
+    db.reconcile_stale_backends_with(
+        "b",
+        |_, _| json!({"identity_matches":false}),
+        |_, _| panic!("unsafe termination"),
+    )?;
+    for (kind, id) in [("process", "p"), ("terminal", "t")] {
+        let receipts = db.input_receipts(kind, id)?;
+        assert_eq!(receipts.len(), 3);
+        for receipt in receipts {
+            if receipt["write_id"] == "done" {
+                assert_eq!(receipt["state"], "written");
+                assert_eq!(receipt["written_bytes"], 4);
+            } else {
+                assert_eq!(receipt["state"], "unknown_effect");
+                assert!(receipt["written_bytes"].is_null());
+            }
+        }
+    }
+    assert_eq!(db.terminal_launch("t")?.1["state"], "unknown_effect");
+    let events = db.list_events("", "", 0, None, 100)?;
+    db.reconcile_stale_backends("c")?;
+    assert_eq!(db.list_events("", "", 0, None, 100)?, events);
+    Ok(())
+}
+
+#[test]
+fn unproven_or_mismatched_recovery_observations_never_authorize_termination() -> Result<()> {
+    for observation in [
+        json!({"exists":true,"identity_matches":true}),
+        json!({"pid":223,"exists":true,"identity_matches":true}),
+        json!({"pid":222,"exists":false,"identity_matches":true}),
+        json!({"pid":222,"exists":true,"identity_matches":true,"observed_started_at":33.654329}),
+        json!({"pid":222,"exists":true,"identity_matches":false,"observed_started_at":33.654321}),
+    ] {
+        let tmp = Database::new()?;
+        let db = tmp.open()?;
+        process(&db, "p")?;
+        db.reconcile_stale_backends_with(
+            "new",
+            |_, _| observation.clone(),
+            |_, _| panic!("unproven ownership"),
+        )?;
+        let prior = db.get("process", "p", None)?;
+        assert_eq!(prior["state"], "unknown_effect");
+        assert_eq!(prior["recovery"]["terminated"], false);
+    }
+    Ok(())
+}

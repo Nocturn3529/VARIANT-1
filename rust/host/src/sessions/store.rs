@@ -334,7 +334,7 @@ impl SessionStore {
         reply: &Value,
     ) -> Result<SessionHead> {
         self.change_head(expected, |tx| {
-            append::complete(tx, expected, ticket, reply, self.fts)
+            append::complete(tx, expected, ticket, reply, None, self.fts)
         })
     }
 

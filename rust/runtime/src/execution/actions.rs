@@ -117,6 +117,9 @@ impl ExecutionService {
         if stop {
             return self.stop(key, flag(args, "force", true)?);
         }
+        if terminal && action == "detach" && !live(&record) {
+            return self.store.adjust_attachments_if(id, -1, Some(revision));
+        }
         ensure!(
             record["backend_instance_id"] == self.backend,
             "execution belongs to a different backend"

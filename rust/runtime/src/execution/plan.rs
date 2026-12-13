@@ -110,6 +110,20 @@ pub(super) fn dimensions(args: &Value, default: Option<(u16, u16)>) -> Result<(u
     Ok((cols, rows))
 }
 
+fn runnable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
+}
+
 fn executable(name: &str) -> Option<String> {
     let name = if cfg!(windows) && !name.ends_with(".exe") {
         format!("{name}.exe")
@@ -120,13 +134,71 @@ fn executable(name: &str) -> Option<String> {
     env::split_paths(&path)
         .filter(|p| p.is_absolute())
         .map(|dir| dir.join(&name))
-        .find(|p| p.is_file())
+        .find(|p| runnable(p))
         .and_then(|p| p.to_str().map(str::to_owned))
 }
 
 fn login_shell() -> Option<PathBuf> {
     let p = PathBuf::from(env::var_os("SHELL")?);
-    (p.is_absolute() && p.is_file() && cfg!(unix)).then_some(p)
+    (p.is_absolute() && cfg!(unix) && runnable(&p)).then_some(p)
+}
+
+fn named(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case(std::ffi::OsStr::new(name)))
+}
+
+fn find_git_bash(
+    mut roots: Vec<PathBuf>,
+    git: Option<&Path>,
+    bash: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = git.and_then(Path::parent).and_then(Path::parent) {
+        let root = if ["mingw32", "mingw64", "usr"]
+            .iter()
+            .any(|name| named(dir, name))
+        {
+            dir.parent().unwrap_or(dir)
+        } else {
+            dir
+        };
+        roots.push(root.to_owned());
+    }
+    for root in roots.into_iter().filter(|p| p.is_absolute()) {
+        for relative in ["bin/bash.exe", "usr/bin/bash.exe"] {
+            let candidate = root.join(relative);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let candidate = bash?;
+    let bin = candidate.parent()?;
+    if !named(bin, "bin") {
+        return None;
+    }
+    let mut root = bin.parent()?;
+    if named(root, "usr") {
+        root = root.parent()?;
+    }
+    (candidate.is_file() && root.join("cmd/git.exe").is_file()).then(|| candidate.to_owned())
+}
+
+fn git_bash() -> Result<String> {
+    let mut roots = ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(|base| PathBuf::from(base).join("Git"))
+        .collect::<Vec<_>>();
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs/Git"));
+    }
+    let resolve = |name| executable(name).and_then(|p| std::fs::canonicalize(p).ok());
+    let git = resolve("git.exe");
+    let bash = resolve("bash.exe");
+    find_git_bash(roots, git.as_deref(), bash.as_deref())
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .context("Git Bash is not installed")
 }
 
 fn powershell() -> Result<String> {
@@ -204,15 +276,7 @@ fn resolve(args: &Value) -> Result<(String, &'static str, Vec<String>)> {
             "-NoLogo".into(),
         ],
         "cmd" => vec![executable("cmd.exe").context("cmd.exe is unavailable")?],
-        "git-bash" => {
-            let bash = env::var_os("ProgramFiles")
-                .map(|root| PathBuf::from(root).join("Git/bin/bash.exe"))
-                .filter(|p| p.is_file())
-                .and_then(|p| p.to_str().map(String::from))
-                .or_else(|| executable("bash.exe"))
-                .context("Git Bash is unavailable")?;
-            vec![bash, "--login".into(), "-i".into()]
-        }
+        "git-bash" => vec![git_bash()?, "--login".into(), "-i".into()],
         n if n == "wsl" || n.starts_with("wsl:") => {
             host = "wsl";
             let mut argv = vec![executable("wsl.exe").context("WSL is unavailable")?];
@@ -393,5 +457,44 @@ impl Plan {
             initial: initial.as_bytes().to_vec(),
             close_input: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn git_bash_never_selects_the_system_wsl_launcher() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = |name: &str| -> Result<PathBuf> {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, b"")?;
+            Ok(path)
+        };
+        let system = file("Windows/System32/bash.exe")?;
+        assert!(find_git_bash(Vec::new(), None, Some(&system)).is_none());
+        let installed = file("Program Files/Git/bin/bash.exe")?;
+        assert_eq!(
+            find_git_bash(
+                vec![dir.path().join("Program Files/Git")],
+                None,
+                Some(&system)
+            ),
+            Some(installed)
+        );
+        let portable = file("portable/Git/usr/bin/bash.exe")?;
+        let git = file("portable/Git/cmd/git.exe")?;
+        assert_eq!(
+            find_git_bash(Vec::new(), Some(&git), Some(&system)),
+            Some(portable.clone())
+        );
+        assert_eq!(
+            find_git_bash(Vec::new(), None, Some(&portable)),
+            Some(portable)
+        );
+        Ok(())
     }
 }

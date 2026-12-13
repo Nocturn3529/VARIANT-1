@@ -1,4 +1,6 @@
-use super::{directory, missing, name, open, signature, Directory, Signature};
+#[cfg(unix)]
+use super::name;
+use super::{directory, error, missing, open, signature, Directory, Signature};
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -213,19 +215,65 @@ pub(super) fn publish(from: &Path, to: &Path, overwrite: bool) -> Result<()> {
     sync(&dir)
 }
 
+fn unverified(path: &Path) -> anyhow::Error {
+    error(
+        "unverified_patch_staging",
+        format!("patch staging identity changed: {}", path.display()),
+    )
+}
+
+#[cfg(windows)]
+fn unlink(path: &Path, expected: &str, before: Signature) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_INFO_EX, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+    };
+    let file = File::options()
+        .access_mode(FILE_GENERIC_READ | DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let info = identity(&file)?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || signature(&file)? != before {
+        return Err(unverified(path));
+    }
+    let mut disposition = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE,
+    };
+    if file.metadata()?.permissions().readonly() {
+        if expected.is_empty() || info.nNumberOfLinks != 1 {
+            return Err(unverified(path));
+        }
+        disposition.Flags |= FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+    }
+    if unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfoEx,
+            std::ptr::from_ref(&disposition).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 pub(super) fn remove(path: &Path, expected: &str) -> Result<()> {
     if path.as_os_str().is_empty() {
         return Ok(());
     }
-    let (signature, hash) = inspect(path)?;
-    if !signature.0 {
+    if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) {
+        return Err(unverified(path));
+    }
+    let (before, hash) = inspect(path)?;
+    if !before.0 {
         return Ok(());
     }
-    ensure!(
-        expected.is_empty() || hash == expected,
-        "patch staging identity changed: {}",
-        path.display()
-    );
+    if !expected.is_empty() && hash != expected {
+        return Err(unverified(path));
+    }
     let dir = directory(path, false)?;
     #[cfg(unix)]
     {
@@ -233,18 +281,6 @@ pub(super) fn remove(path: &Path, expected: &str) -> Result<()> {
         checked(unsafe { libc::unlinkat(dir.fd.as_raw_fd(), name.as_ptr(), 0) })?;
     }
     #[cfg(windows)]
-    {
-        let file = open(path)?;
-        let mut permissions = file.metadata()?.permissions();
-        if permissions.readonly() {
-            ensure!(
-                !expected.is_empty() && identity(&file)?.nNumberOfLinks == 1,
-                "cannot confirm read-only staging identity"
-            );
-            permissions.set_readonly(false);
-            file.set_permissions(permissions)?;
-        }
-        fs::remove_file(path)?;
-    }
+    unlink(path, expected, before)?;
     sync(&dir)
 }

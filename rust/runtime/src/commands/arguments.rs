@@ -144,7 +144,7 @@ pub(super) fn validate(args: &Value) -> Result<Value> {
     Ok(result)
 }
 
-pub(super) fn environment(args: &Value, noninteractive: bool) -> Value {
+pub(super) fn environment(args: &Value, project: &Value, noninteractive: bool) -> Value {
     let mut vars = if noninteractive {
         json!({
             "NO_COLOR": "1", "TERM": "dumb", "CLICOLOR": "0", "FORCE_COLOR": "0",
@@ -155,7 +155,10 @@ pub(super) fn environment(args: &Value, noninteractive: bool) -> Value {
     } else {
         json!({})
     };
-    if let Some(delta) = args["environment"].as_object() {
+    for delta in [&project["variables"], &args["environment"]]
+        .into_iter()
+        .filter_map(Value::as_object)
+    {
         for (key, value) in delta {
             vars[key] = stringify(value, false).into();
         }

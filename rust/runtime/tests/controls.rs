@@ -204,3 +204,235 @@ async fn recover_interrupted_admission_without_invoking_a_worker() -> Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn notebook_is_scoped_paginated_and_matches_python_export_byte_for_byte() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Some(config) = config(root.path())? else {
+        return Ok(());
+    };
+    let python = config.command[0].clone();
+    let base = config.root.clone();
+    let manager = KernelManager::open(config)?;
+    let (_send, cancel) = watch::channel(false);
+    let (progress, _events) = mpsc::channel(4);
+    let inputs=[
+        "print('removed')\nclear_output(wait=True)\nprint('retained\\r\\nこんにちは\\u2028next')\n",
+        r#"handle=display({"text/plain":"old"},raw=True,display_id="same")
+handle.update({"application/json":{"n":2},"text/html":"<b>new</b>"},raw=True,metadata={"phase":"after"})
+42"#,
+        "print('before')\nraise ValueError('expected')",
+        "display({'image/png':'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='},raw=True)\nprint('Z'*280000)",
+    ];
+    for (i, code) in inputs.into_iter().enumerate() {
+        let result = manager
+            .execute(
+                request(root.path(), &format!("event{i}"), 1, code),
+                reject(),
+                cancel.clone(),
+                progress.clone(),
+            )
+            .await?;
+        assert_eq!(
+            result.status,
+            if i == 2 { "error" } else { "ok" },
+            "{}",
+            result.text
+        );
+    }
+    let store = manager.artifacts()?;
+    let first = manager.export_notebook("demo", 0, 0)?;
+    assert_eq!(first["cells"], 4);
+    assert_eq!(first["last_sequence"], 4);
+    let id = first["artifact_ref"].as_str().unwrap();
+    assert!(store.read_bytes_scoped(id, "other").is_err());
+    let meta = store.stat_semantic(id, "demo", "application/json", "kernel_notebook")?;
+    assert_eq!(first["bytes"], meta.bytes);
+    let notebook: Value = serde_json::from_slice(&store.read_bytes_scoped(id, "demo")?)?;
+    let cells = &notebook["cells"];
+    assert_eq!(cells[0]["outputs"].as_array().unwrap().len(), 1);
+    assert!(!cells[0]["outputs"].to_string().contains("removed"));
+    assert_eq!(cells[1]["outputs"][0]["data"]["application/json"]["n"], 2);
+    assert_eq!(
+        cells[1]["outputs"][0]["metadata"]["variant1"]["display_id"],
+        "same"
+    );
+    assert_eq!(
+        cells[2]["outputs"].as_array().unwrap().last().unwrap()["ename"],
+        "ValueError"
+    );
+    assert!(cells[3]["outputs"][0]["data"]["image/png"]
+        .as_str()
+        .unwrap()
+        .starts_with("iVBOR"));
+    assert_eq!(manager.export_notebook("other", 0, 500)?["cells"], 0);
+    let page = manager.export_notebook("demo", 1, 2)?;
+    assert_eq!(page["cells"], 2);
+    assert_eq!(page["last_sequence"], 3);
+    let empty = manager.export_notebook("demo", 4, 2)?;
+    assert_eq!(empty["last_sequence"], 0);
+    manager.shutdown().await?;
+    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
+    let py = r#"
+import json,sys,os
+sys.path.insert(0, sys.argv[1])
+from kernel_runtime.manager import KernelRuntimeManager
+from kernel_runtime.cell_ledger import KernelCellLedgerStore
+from artifacts.store import ContentAddressedArtifactStore
+manager=object.__new__(KernelRuntimeManager)
+manager.cell_ledger=KernelCellLedgerStore(os.path.join(sys.argv[2],"kernel-cells.sqlite3"))
+manager.artifact_store=ContentAddressedArtifactStore(os.path.join(sys.argv[2],"artifacts"))
+print(json.dumps([manager.export_notebook("demo",after_sequence=i,limit=j) for i,j in ((0,0),(1,2),(4,2))]))
+"#;
+    let result = std::process::Command::new(python)
+        .args(["-I", "-B", "-c", py])
+        .arg(backend)
+        .arg(base)
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let reference: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(reference, json!([first, page, empty]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn monitor_tracks_scoped_resources_and_separates_late_background_output() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Some(mut config) = config(root.path())? else {
+        return Ok(());
+    };
+    let limit = 1024 * 1024 * 1024;
+    config.job_limits.process_memory_bytes = limit;
+    let manager = KernelManager::open(config)?;
+    let (_send, token) = watch::channel(false);
+    let (progress, _rx) = mpsc::channel(4);
+    let mut cell = request(
+        root.path(),
+        "resource",
+        1,
+        r#"
+import os, time, threading, subprocess, sys
+ledger_value = 'large'*25000
+sub = subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'])
+def late():
+    time.sleep(0.12)
+    print("late-background-marker")
+threading.Thread(target=late,daemon=True).start()
+os.write(1,b'raw-unattributed\n')
+print("active")
+"#,
+    );
+    let roots = json!([root.path(), root.path().join("second")]);
+    let namespace =
+        json!({"capabilities":[],"work_scope":{"workspace_revision":8},"workspace_root_ids":roots});
+    cell.namespace = namespace.clone();
+    let first = manager
+        .execute(cell, reject(), token.clone(), progress.clone())
+        .await?;
+    assert_eq!(first.text, "active");
+    let rows = manager.live_inventory()?;
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row["chat_id"], "demo");
+    assert_eq!(row["last_cell"]["execution_id"], "resource");
+    assert_eq!(row["workspace_revision"], 8);
+    assert_eq!(row["workspace_roots"], roots);
+    let history = manager.history("demo", 0, 1, None, false)?;
+    assert_eq!(
+        row["workspace_fingerprint"],
+        history["items"][0]["workspace_fingerprint"]
+    );
+    let info = &row["resources"];
+    assert_eq!(info["measurement_source"], "live_interpreter");
+    assert_eq!(info["process"]["pid"], first.pid);
+    let rss = info["process"]["rss_bytes"].as_u64().unwrap();
+    assert!(rss > 0);
+    assert_eq!(info["pressure"]["process_memory_limit_bytes"], limit);
+    assert_eq!(
+        info["pressure"]["process_memory_ratio"],
+        (rss.min(limit) as f64 / limit as f64 * 1e6).round() / 1e6
+    );
+    assert!(info["tree"]["rss_bytes"].as_u64().unwrap() >= rss);
+    assert!(info["tree"]["processes"].as_u64().unwrap() >= 2);
+    assert_eq!(info["output"]["execution_id"], "resource");
+    assert!(
+        info["namespace"]["contributors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "ledger_value"),
+        "{info}"
+    );
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let output = &manager.status("demo").unwrap()["background_output"];
+            if output["tail"]
+                .to_string()
+                .contains("late-background-marker")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let mut second = request(
+        root.path(),
+        "next",
+        1,
+        "sub.terminate()\n_ = sub.wait()\nprint('new-cell')",
+    );
+    second.namespace = namespace;
+    let follow = manager.execute(second, reject(), token, progress).await?;
+    assert_eq!(follow.text, "new-cell");
+    assert!(
+        follow.to_dict()["truncation"]["stale_events"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let status = manager.status("demo")?;
+    assert_eq!(status["namespace_sync"]["skipped"], 2);
+    assert_eq!(status["resources"]["tree"]["processes"], 1);
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn capacity_and_expiry_never_evict_active_or_pinned_generations() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Some(mut config) = config(root.path())? else {
+        return Ok(());
+    };
+    config.max_live_kernels = 1;
+    config.idle_lifetime = Duration::from_millis(25);
+    let manager = KernelManager::open(config)?;
+    let pin = manager.pin_chat("demo")?;
+    let (_send, cancel) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(4);
+    let first = request(root.path(), "pinned", 1, "saved=5");
+    manager
+        .execute(first, reject(), cancel.clone(), tx.clone())
+        .await?;
+    let mut other = request(root.path(), "second", 1, "print('another')");
+    other.chat_id = "other".into();
+    assert!(manager
+        .execute(other.clone(), reject(), cancel.clone(), tx.clone())
+        .await
+        .is_err());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(manager.reap_idle().await?, 0);
+    assert_eq!(manager.status("demo")?["state"], "ready");
+    drop(pin);
+    let response = manager.execute(other, reject(), cancel, tx).await?;
+    assert_eq!(response.text, "another");
+    assert_eq!(manager.generation("demo")?, 2);
+    assert_eq!(manager.status("demo")?["state"], "absent");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(manager.reap_idle().await?, 1);
+    assert!(manager.live_inventory()?.is_empty());
+    manager.shutdown().await
+}

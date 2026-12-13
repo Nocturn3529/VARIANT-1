@@ -17,6 +17,7 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 ROUTES = {
     "anthropic": ("claude-sonnet-4-6", "anthropic.messages"),
     "gemini": ("gemini-3-flash-preview", "gemini.generate_content"),
+    "responses": ("fixture-responses", "openai.responses"),
 }
 
 
@@ -30,6 +31,20 @@ def tool_frames(style, index, duplicate):
     )
     args = {"code": code}
     identity = "again" if duplicate else f"tool-{index}"
+    if style == "responses":
+        raw = json.dumps(args, ensure_ascii=False)
+        item = {"id": f"fc_{index}", "call_id": identity, "type": "function_call", "name": "ipython"}
+        completed = {**item, "arguments": raw, "status": "completed"}
+        return [
+            {"type": "response.output_item.added", "output_index": 0,
+             "item": {**item, "status": "in_progress", "arguments": ""}},
+            *[{"type": "response.function_call_arguments.delta", "output_index": 0,
+               "item_id": item["id"], "delta": fragment} for fragment in (raw[:10], raw[10:])],
+            {"type": "response.function_call_arguments.done", "output_index": 0,
+             "item_id": item["id"], "arguments": raw},
+            {"type": "response.output_item.done", "output_index": 0, "item": completed},
+            {"type": "response.output_item.done", "output_index": 0, "item": completed},
+        ], [{"type": "response.completed", "response": {"status": "completed", "output": [completed]}}]
     if style == "anthropic":
         raw = json.dumps(args, ensure_ascii=False)
         return [
@@ -52,6 +67,13 @@ def tool_frames(style, index, duplicate):
 
 
 def answer_frames(style):
+    if style == "responses":
+        return [
+            {"type": "response.output_text.delta", "delta": "confirmed Ω"},
+            {"type": "response.completed", "response": {
+                "status": "completed", "usage": {"input_tokens": 321, "output_tokens": 2},
+            }},
+        ]
     if style == "anthropic":
         return [
             {"type": "message_start", "message": {"usage": {"input_tokens": 321}}},
@@ -87,8 +109,11 @@ def provider(request, tmp_path):
             self.wfile.flush()
 
         def do_POST(self):
-            route = ("/v1/messages" if style == "anthropic" else
-                     f"/v1beta/models/{model}:streamGenerateContent?alt=sse")
+            route = {
+                "anthropic": "/v1/messages",
+                "responses": "/v1/responses",
+                "gemini": f"/v1beta/models/{model}:streamGenerateContent?alt=sse",
+            }[style]
             if self.path != route or any(self.headers.get(key) for key in (
                 "Authorization", "x-api-key", "x-goog-api-key",
             )):
@@ -111,6 +136,8 @@ def provider(request, tmp_path):
                     self.wfile.write(b"data: {invalid}\n\n")
                 elif state.behavior == "disconnect":
                     return
+                elif state.behavior == "withdrawn":
+                    terminal[0]["response"]["output"] = []
                 self.send_frames(terminal)
             except OSError:
                 pass
@@ -122,7 +149,9 @@ def provider(request, tmp_path):
     doc = json.loads((ROOT / "config/llm_config.default.json").read_bytes())
     doc["mode"] = "cloud"
     doc["cloud"].update(provider=name, model=model, custom_endpoints=[{
-        "id": name, "name": name, "api_style": style, "model": model, "models": [model],
+        "id": name, "name": name, "model": model, "models": [model],
+        **({"api_style": "openai", "wire_transport": "responses"} if style == "responses"
+           else {"api_style": style}),
         "base_url": base + ("/v1beta" if style == "gemini" else ""),
         "discover_models": False, "context_length": 32768,
     }])
@@ -144,6 +173,14 @@ def provider(request, tmp_path):
 
 def result(provider, index):
     payload = provider.calls[index + 1]
+    if provider.style == "responses":
+        assert payload["model"] == provider.model
+        assert payload["tools"][0]["name"] == "ipython"
+        call, reply = payload["input"][-2:]
+        assert call["id"] == f"fc_{index}"
+        assert call["call_id"] == reply["call_id"] == f"tool-{index}"
+        assert reply["type"] == "function_call_output"
+        return json.loads(reply["output"])
     if provider.style == "anthropic":
         assert payload["model"] == provider.model
         assert payload["tools"][0]["name"] == "ipython"
@@ -169,8 +206,13 @@ def test_native_provider_multi_round_calls_reuse_only_one_worker(tmp_path, provi
             selected = options["current"]
             assert selected["model"] == provider.model and selected["provider"] == provider.name
             offered = options["providers"][0]["models"][0]["reasoning_efforts"]
-            assert "low" in offered and "xhigh" not in offered
-            for effort, status in (("low", "applied"), ("xhigh", "rejected")):
+            if provider.style == "responses":
+                assert not offered
+                choices = [("xhigh", "rejected")]
+            else:
+                assert "low" in offered and "xhigh" not in offered
+                choices = [("low", "applied"), ("xhigh", "rejected")]
+            for effort, status in choices:
                 ws.send(json.dumps({"type": "mode:set", "id": sid, "scope": "session", "mode": "cloud",
                                     "provider": provider.name, "model": provider.model,
                                     "reasoning_effort": effort, "request_id": effort}))
@@ -183,8 +225,10 @@ def test_native_provider_multi_round_calls_reuse_only_one_worker(tmp_path, provi
                 if provider.style == "anthropic":
                     assert request["thinking"]["type"] == "adaptive"
                     assert request["output_config"]["effort"] == "low"
-                else:
+                elif provider.style == "gemini":
                     assert request["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "low"
+                else:
+                    assert "reasoning" not in request and "messages" not in request
             worker, = inventory(ws)
             process = psutil.Process(worker["pid"])
             assert process.ppid() == host.proc.pid
@@ -199,6 +243,30 @@ def test_native_provider_multi_round_calls_reuse_only_one_worker(tmp_path, provi
         host.shutdown()
         assert not process.is_running()
         assert "signature-" not in host.log.read_text(errors="replace")
+
+
+@pytest.mark.parametrize("provider", ["responses"], indirect=True)
+@pytest.mark.parametrize("transport", [None, "responses"])
+def test_native_responses_alias_requires_consistent_final_output(tmp_path, provider, transport):
+    path = tmp_path / "config" / "llm_config.json"
+    config = json.loads(path.read_text())
+    row = config["cloud"]["custom_endpoints"][0]
+    row["api_style"] = "responses"
+    if transport is None:
+        row.pop("wire_transport")
+    path.write_text(json.dumps(config))
+    provider.behavior = "withdrawn"
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "withdrawn", "do not run this")
+            turn = frame(ws, "start", session_id=sid)
+            frame(ws, "done", run_id=turn["run_id"], durable=True, status="error")
+            frame(ws, "run:settled", run_id=turn["run_id"])
+            assert len(provider.calls) == 1
+            assert not (tmp_path / "effects").exists()
+            assert not inventory(ws)
+        host.shutdown()
 
 
 @pytest.mark.parametrize("behavior", ["malformed", "disconnect", "hold", "duplicate"])
@@ -231,3 +299,144 @@ def test_native_provider_uncertain_or_duplicate_request_never_replays(tmp_path, 
                 assert not marker.exists()
                 assert not inventory(ws)
         host.shutdown()
+
+
+@pytest.fixture
+def catalog(tmp_path):
+    calls = []
+    styles = {
+        "/v1/chat/completions": ("chat", "authorization"),
+        "/v1/responses": ("responses", "authorization"),
+        "/v1/messages": ("anthropic", "x-api-key"),
+        "/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse": ("gemini", "x-goog-api-key"),
+    }
+
+    class LocalModels(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            if self.path not in styles:
+                return self.send_error(404)
+            style, key = styles[self.path]
+            headers = {name: self.headers.get(name) for name in ("authorization", "x-api-key", "x-goog-api-key")
+                       if name in self.headers}
+            credential = "variant1-loopback-fixture"
+            if key == "authorization":
+                credential = f"Bearer {credential}"
+            if headers != {key: credential}:
+                return self.send_error(403)
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append((style, payload))
+            if style == "chat":
+                rows = [{"choices": [{"delta": {"content": "confirmed Ω"}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 321, "completion_tokens": 2}}]
+            else:
+                rows = answer_frames(style)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write("".join(f"data: {json.dumps(row)}\n\n" for row in rows).encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), LocalModels)
+    base = f"http://127.0.0.1:{server.server_port}"
+    options = {"base_url": base, "synthetic_auth": True, "api_key": "test-key-not-for-transport"}
+    path = tmp_path / "config" / "llm_config.json"
+    path.parent.mkdir()
+    doc = json.loads((ROOT / "config/llm_config.default.json").read_bytes())
+    doc["mode"] = "cloud"
+    doc["cloud"].update(provider="opencode-go", model="glm-5.4", provider_options={
+        "opencode-go": {**options, "models": ["glm-5.4", "longcat-2.5", "gpt-6-luna", "kimi-k3.1-pro"]},
+        "anthropic": {**options, "models": ["claude-sonnet-4-6"]},
+        "gemini": {**options, "base_url": base + "/v1beta", "models": ["gemini-3-flash-preview"]},
+        "openai": {**options, "base_url": "https://not-loopback.invalid", "models": ["gpt-5.5"]},
+        "xai": {"base_url": base, "models": ["grok-4.6"]},
+    })
+    doc["cloud"]["opencode-go_model"] = "kimi-k3.1-pro"
+    doc["cloud"]["keys"] = {"opencode-go": "test-key-not-for-transport"}
+    doc["action_surface"]["support_matrix"] = [{
+        "profile": "trusted-local.v1", "provider": "*", "adapter": "*", "model": "*", "status": "developer",
+    }]
+    path.write_text(json.dumps(doc))
+    thread = Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
+    thread.start()
+    try:
+        yield calls
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
+def test_native_builtin_model_options_and_selection_survive_restart(tmp_path, catalog):
+    def options(ws, sid):
+        ws.send(json.dumps({"type": "model:options", "request_id": "pick", "id": sid}))
+        available = frame(ws, "model:options", request_id="pick", session_id=sid)
+        assert all(marker not in json.dumps(available) for marker in (
+            "test-key-not-for-transport", "variant1-loopback-fixture", "127.0.0.1", "not-loopback.invalid",
+        ))
+        return available
+
+    def choose(ws, sid, request, name, model, expected="applied", **controls):
+        count = len(catalog)
+        ws.send(json.dumps({"type": "mode:set", "mode": "cloud", "scope": "session", "id": sid,
+                            "request_id": request, "provider": name, "model": model, **controls}))
+        ack = frame(ws, "session:settings:ack", session_id=sid, request_id=request, status=expected)
+        assert len(catalog) == count
+        return ack.get("route")
+
+    def send(ws, sid, ticket, style):
+        count = len(catalog)
+        submit(ws, sid, ticket, "exercise model")
+        assert finish(ws, sid, ticket) == "confirmed Ω"
+        assert len(catalog) == count + 1
+        actual, payload = catalog[-1]
+        assert actual == style
+        return payload
+
+    go = "opencode-go"
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            first = options(ws, sid)
+            assert [p["id"] for p in first["providers"]] == [go, "anthropic", "gemini"]
+            assert first["current"] == first["default"] == {
+                "mode": "cloud", "provider": go, "model": "kimi-k3.1-pro", "reasoning_effort": "max",
+            }
+            assert not catalog
+            assert send(ws, sid, "default", "chat")["reasoning_effort"] == "max"
+            choose(ws, sid, "lower", go, "glm-5.4", reasoning_effort="low")
+            assert send(ws, sid, "glm", "chat")["reasoning_effort"] == "low"
+            choose(ws, sid, "messages", "anthropic", "claude-sonnet-4-6", reasoning_effort="off")
+            assert send(ws, sid, "claude", "anthropic")["thinking"]["type"] == "disabled"
+            choose(ws, sid, "alternate", go, "gpt-6-luna", reasoning_effort="xhigh")
+            assert send(ws, sid, "gpt", "responses")["reasoning"]["effort"] == "xhigh"
+            choose(ws, sid, "generate", "gemini", "gemini-3-flash-preview", reasoning_effort="minimal")
+            assert send(ws, sid, "google", "gemini")["generationConfig"]["thinkingConfig"]["thinkingLevel"] == "minimal"
+            assert options(ws, sid)["providers"][0]["id"] == "gemini"
+            active = choose(ws, sid, "toggle", go, "longcat-2.5", reasoning_enabled=False)
+            assert active["reasoning_enabled"] is False
+            choose(ws, sid, "remote", "openai", "gpt-5.5", "rejected")
+            choose(ws, sid, "missing", "xai", "grok-4.6", "rejected")
+            choose(ws, sid, "unsupported", go, "longcat-2.5", "rejected", reasoning_effort="high")
+            choose(ws, sid, "invalid", go, "longcat-2.5", "rejected", reasoning_enabled="false")
+            assert options(ws, sid)["current"] == active
+            assert send(ws, sid, "disabled", "chat")["thinking"]["type"] == "disabled"
+        host.shutdown()
+
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sid
+            assert options(ws, sid)["current"] == active
+            assert send(ws, sid, "still-disabled", "chat")["thinking"]["type"] == "disabled"
+            choose(ws, sid, "on", go, "longcat-2.5", reasoning_enabled=True)
+            assert send(ws, sid, "enabled", "chat")["thinking"]["type"] == "enabled"
+            ws.send('{"type":"chat:session:new","request_id":"new"}')
+            new = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert new != sid
+            assert options(ws, new)["current"] == first["default"]
+        host.shutdown()
+        assert len(catalog) == 8
+        for marker in ("test-key-not-for-transport", "variant1-loopback-fixture"):
+            assert marker not in json.dumps(catalog)
+            assert marker not in host.log.read_text(errors="replace")

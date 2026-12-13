@@ -102,14 +102,14 @@ fn transfer(
     mut reader: impl Read,
     mut writer: impl Write,
     limit: u64,
-    cancellation: Option<&ExportCancellation>,
+    check: Option<&dyn Fn() -> Result<()>>,
 ) -> Result<(String, u64)> {
     let mut digest = Sha256::new();
     let mut bytes = 0u64;
     let mut buffer = [0; 64 * 1024];
     loop {
-        if let Some(cancel) = cancellation {
-            drop(cancel.publication_guard()?);
+        if let Some(check) = check {
+            check()?;
         }
         let count = match reader.read(&mut buffer) {
             Ok(0) => break,
@@ -154,9 +154,9 @@ impl ArtifactMetadata {
         &self,
         file: File,
         writer: impl Write,
-        cancellation: Option<&ExportCancellation>,
+        check: Option<&dyn Fn() -> Result<()>>,
     ) -> Result<()> {
-        let (digest, bytes) = transfer(file, writer, self.bytes, cancellation)?;
+        let (digest, bytes) = transfer(file, writer, self.bytes, check)?;
         ensure!(
             bytes == self.bytes && digest == self.sha256,
             "artifact bytes do not match their content-addressed identity"
@@ -435,14 +435,26 @@ impl ArtifactStore {
         scope: &str,
         max_bytes: u64,
     ) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        self.copy_verified(artifact_ref, scope, max_bytes, &mut data, &|| Ok(()))?;
+        Ok(data)
+    }
+
+    pub(crate) fn copy_verified(
+        &self,
+        artifact_ref: &str,
+        scope: &str,
+        max_bytes: u64,
+        writer: impl Write,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<ArtifactMetadata> {
         let item = self.lookup(artifact_ref, Some(scope), None)?;
         ensure!(
             item.bytes <= max_bytes,
             "artifact exceeds {max_bytes} bytes"
         );
-        let mut data = Vec::new();
-        item.verify_to(self.object(&item)?, &mut data, None)?;
-        Ok(data)
+        item.verify_to(self.object(&item)?, writer, Some(check))?;
+        Ok(item)
     }
 
     pub fn grant(
@@ -575,7 +587,26 @@ impl ArtifactStore {
         overwrite: bool,
         cancellation: &ExportCancellation,
     ) -> Result<ArtifactExport> {
-        drop(cancellation.publication_guard()?);
+        self.export_checked(
+            artifact_ref,
+            scope,
+            destination.as_ref(),
+            overwrite,
+            &|| cancellation.publication_guard().map(drop),
+            &|| cancellation.publication_guard(),
+        )
+    }
+
+    pub(crate) fn export_checked<G>(
+        &self,
+        artifact_ref: &str,
+        scope: &str,
+        destination: &Path,
+        overwrite: bool,
+        check: &dyn Fn() -> Result<()>,
+        guard: &dyn Fn() -> Result<G>,
+    ) -> Result<ArtifactExport> {
+        check()?;
         let item = self.lookup(artifact_ref, Some(scope), None)?;
         let file = self.object(&item)?;
         let target = std::path::absolute(destination)?;
@@ -590,8 +621,8 @@ impl ArtifactStore {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
         let mut stage = Stage::new(&parent)?;
-        item.verify_to(file, stage.writer(), Some(cancellation))?;
-        let _guard = cancellation.publication_guard()?;
+        item.verify_to(file, stage.writer(), Some(check))?;
+        let _guard = guard()?;
         stage.publish(&parent, name, overwrite)?;
         Ok(ArtifactExport {
             artifact_ref: item.artifact_ref,

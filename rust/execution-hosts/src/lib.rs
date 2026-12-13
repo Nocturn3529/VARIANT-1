@@ -42,6 +42,15 @@ pub struct SpawnSpec {
     pub rows: u16,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct JobLimits {
+    pub process_memory_bytes: u64,
+    pub job_memory_bytes: u64,
+    pub max_processes: u32,
+    pub cpu_percent: u32,
+}
+
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
@@ -87,8 +96,12 @@ pub struct Process {
 
 impl Process {
     pub fn spawn(spec: SpawnSpec) -> io::Result<Self> {
+        Self::spawn_with_limits(spec, JobLimits::default())
+    }
+
+    pub fn spawn_with_limits(spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
         spec.validate()?;
-        let child = platform::Child::spawn(&spec)?;
+        let child = platform::Child::spawn(&spec, limits)?;
         Ok(Self {
             child,
             transport: spec.transport,
@@ -120,6 +133,13 @@ impl Process {
 
     pub fn active_process_count(&self) -> io::Result<u32> {
         self.child.active_process_count()
+    }
+
+    pub fn active_process_ids(&self) -> io::Result<Vec<u32>> {
+        let mut ids = self.child.active_process_ids()?;
+        ids.sort_unstable();
+        ids.dedup();
+        Ok(ids)
     }
 
     pub fn read(&self, stream: Stream, buf: &mut [u8]) -> io::Result<usize> {

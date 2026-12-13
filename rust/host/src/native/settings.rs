@@ -87,7 +87,7 @@ impl Native {
                 json!({"type":"session:settings:snapshot","session_id":id,"request_id":request,"pending":pending,"route":current})
             }
             "model:options" => json!({"type":"model:options","session_id":id,"request_id":request,
-                "current":current,"default":self.catalog.default,"local_model":"","providers":self.catalog.providers}),
+                "current":current,"default":self.catalog.default,"local_model":"","providers":self.catalog.providers_for(&current)}),
             _ => {
                 let used = self
                     .usage
@@ -110,15 +110,13 @@ impl Native {
 
         let mut ack = json!({"type":"session:settings:ack","request_id":request,"session_id":id,
                     "operation":"mode:set","status":"rejected","error":"model_unavailable"});
-        if msg["scope"] == "session"
-            && self.catalog.resolve(msg).is_some()
-            && !request.is_empty()
-            && request.chars().count() <= 512
-            && (field(msg, "session_id").is_empty() || field(msg, "session_id") == id)
-        {
+        if let Some(route) = self.catalog.normalized_route(msg).filter(|_| {
+            msg["scope"] == "session"
+                && !request.is_empty()
+                && request.chars().count() <= 512
+                && (field(msg, "session_id").is_empty() || field(msg, "session_id") == id)
+        }) {
             if let Ok(guard) = Admission::reserve(self, id, peer, "") {
-                let route = json!({"mode":"cloud","provider":field(msg,"provider"),"model":field(msg,"model"),
-                            "reasoning_effort":field(msg,"reasoning_effort")});
                 let save = route.clone();
                 let target = id.to_owned();
                 let result = self

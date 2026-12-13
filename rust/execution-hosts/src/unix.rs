@@ -326,7 +326,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn spawn(spec: &SpawnSpec) -> io::Result<Self> {
+    pub(crate) fn spawn(spec: &SpawnSpec, _limits: crate::JobLimits) -> io::Result<Self> {
         let mut command = command(spec)?;
         let (input, output, errors) = match spec.transport {
             Transport::Pty => terminal(&mut command, spec)?,
@@ -356,6 +356,15 @@ impl Child {
 
     pub(crate) fn active_process_count(&self) -> io::Result<u32> {
         Ok(lock(&self.session).observe(true)?.1.len() as u32)
+    }
+
+    pub(crate) fn active_process_ids(&self) -> io::Result<Vec<u32>> {
+        Ok(lock(&self.session)
+            .observe(true)?
+            .1
+            .into_iter()
+            .map(|id| id as u32)
+            .collect())
     }
 
     pub(crate) fn read(&self, stream: Stream, buf: &mut [u8]) -> io::Result<usize> {

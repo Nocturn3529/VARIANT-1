@@ -1,3 +1,11 @@
+mod automations;
+mod outbox;
+mod scheduler;
+mod scoped;
+
+pub use scheduler::{JobCommit, JobContext, JobOutcome};
+pub use scoped::job_metadata;
+
 use super::jobs::Lease;
 use super::{events, jobs, records, recovery, store, text, WorkReader};
 use crate::sessions::now;
@@ -12,6 +20,7 @@ use tokio::sync::{watch, Semaphore};
 use tokio::task::{spawn_blocking, JoinHandle};
 
 struct Inner {
+    dispatch: scheduler::Dispatcher,
     reader: WorkReader,
     writer: Mutex<Option<store::Writer>>,
     worker: Arc<str>,
@@ -39,6 +48,7 @@ impl WorkService {
         let reader = WorkReader::from_profile(&profile);
         let writer = store::open(profile.as_ref(), &reader.database)?;
         Ok(Self(Arc::new(Inner {
+            dispatch: scheduler::Dispatcher::new(),
             reader,
             writer: Mutex::new(Some(writer)),
             worker,
@@ -57,7 +67,7 @@ impl WorkService {
         })))
     }
 
-    fn access<T>(&self, action: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+    pub(super) fn access<T>(&self, action: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
         let mut lock = self
             .0
             .writer
@@ -67,7 +77,7 @@ impl WorkService {
         action(&mut lock.as_mut().context("work writer closed")?.db)
     }
 
-    fn write<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(super) fn write<T>(&self, action: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         self.access(|db| {
             let before = db.total_changes();
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -88,12 +98,23 @@ impl WorkService {
         })
     }
 
+    pub fn artifact(&self, request: &Value) -> Result<Value> {
+        self.write(|db| {
+            variant1_runtime::artifact_tools::versioned::apply(db, request, &|event| {
+                events::append(db, event)
+            })
+        })
+    }
+
     pub fn append_event(&self, event: &Value) -> Result<Value> {
         self.write(|db| events::append(db, event))
     }
 
     pub fn enqueue(&self, request: &Value) -> Result<Value> {
-        self.write(|db| jobs::enqueue(db, request))
+        self.write(|db| {
+            ensure!(!self.0.dispatch.stopping(), "work service stopping");
+            jobs::enqueue(db, request)
+        })
     }
 
     pub fn get(&self, id: &str) -> Result<Value> {
@@ -101,7 +122,10 @@ impl WorkService {
     }
 
     pub fn claim(&self, kinds: &[&str], ttl: Duration) -> Result<Option<Lease>> {
-        self.write(|db| jobs::claim(db, &self.0.worker, self.0.capacity, kinds, ttl))
+        self.write(|db| {
+            ensure!(!self.0.dispatch.stopping(), "work service stopping");
+            jobs::claim(db, &self.0.worker, self.0.capacity, kinds, ttl)
+        })
     }
 
     pub fn start_job(&self, lease: &Lease, sync_handler: bool) -> Result<Value> {
@@ -162,7 +186,7 @@ impl WorkService {
         let started = self.0.started.load(Ordering::Acquire);
         json!({
             "schema":"variant1.work-runtime.v1", "started":started, "worker_id": self.0.worker.as_ref(),
-            "scheduler":{"running":false,"active_jobs":self.0.active.load(Ordering::Acquire),"registered_kinds":[]},
+            "scheduler":self.0.dispatch.state(self.0.active.load(Ordering::Acquire)),
             "periodic_recovery_running":started, "last_recovery": *self.0.last.borrow(),
             "scope":records::normalized_scope(&Value::Null).unwrap_or_default()
         })
@@ -177,6 +201,7 @@ impl WorkService {
         }
         let service = self.clone();
         spawn_blocking(move || service.reconcile()).await??;
+        self.0.dispatch.start(&self.0)?;
         let weak = Arc::downgrade(&self.0);
         *task = Some(tokio::spawn(async move {
             loop {
@@ -200,6 +225,7 @@ impl WorkService {
     pub async fn shutdown(&self) -> Result<()> {
         let mut task = self.0.task.lock().await;
         self.0.started.store(false, Ordering::Release);
+        let stopped = self.0.dispatch.stop().await;
         self.0.shutdown.send_replace(true);
         self.0.changed.send_modify(|rev| *rev = rev.wrapping_add(1));
         self.0.slots.close();
@@ -220,7 +246,7 @@ impl WorkService {
         })
         .await??;
         joined?;
-        Ok(())
+        stopped
     }
 
     async fn cancel_command(&self, msg: &Value, chat_id: &str) -> Result<Value> {
@@ -248,13 +274,16 @@ impl WorkService {
         let kind = msg["type"].as_str()?;
         if !matches!(
             kind,
-            "work:get" | "work:events" | "work:jobs" | "work:job:cancel"
+            "work:get" | "work:events" | "work:jobs" | "work:job:cancel" | "automation:run:get"
         ) {
             return None;
         }
         let Ok(_slot) = self.0.slots.acquire().await else {
             return Some(super::failure(msg, kind));
         };
+        if kind == "automation:run:get" {
+            return Some(self.automation_receipt(msg).await);
+        }
         if kind == "work:job:cancel" {
             return Some(
                 self.cancel_command(msg, chat_id)

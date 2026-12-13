@@ -11,6 +11,7 @@ pub enum Endpoint {
     Local,
     Anthropic,
     Gemini,
+    Responses,
 }
 
 impl Endpoint {

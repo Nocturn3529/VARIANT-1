@@ -251,7 +251,7 @@ impl Commands {
                     record["revision"].as_i64().context("missing revision")?,
                 ));
             }
-            other => other?,
+            other => other.map_err(|e| service_error(e, cancelled))?,
         };
         match call.method {
             "read" | "inspect" => Ok(result),

@@ -14,6 +14,7 @@ pub struct Smoke {
     first: String,
     second: String,
     target: Option<Pos2>,
+    answer_step: usize,
     deadline: Option<Instant>,
 }
 
@@ -79,7 +80,40 @@ impl Smoke {
         if !self.input.is_empty() || ctx.will_discard() {
             return;
         }
+        if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("questions")
+            && app.deck.questions.pending(&app.deck.active)
+        {
+            if self.answer_step == 0 {
+                self.snapshot(ctx, "questions");
+                self.answer_step += 1;
+                return;
+            }
+            let labels = ["Pocket", "Next", "Notes", "Sketches", "Submit", "Skip"];
+            if (self.step == 7 && self.answer_step > 5) || self.answer_step > labels.len() {
+                return;
+            }
+            let label = labels[self.answer_step - 1];
+            let Some((_, pos)) = app
+                .deck
+                .questions
+                .buttons
+                .iter()
+                .find(|(item, _)| item == label)
+            else {
+                return;
+            };
+            if self.target.replace(*pos) != Some(*pos) {
+                return;
+            }
+            self.click(*pos);
+            self.target = None;
+            self.answer_step += 1;
+            return;
+        }
         let chat = app.deck.current();
+        #[cfg(target_os = "macos")]
+        let agent_browser =
+            env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("agent-browser");
         let second = self.step >= 8;
         let model = if second {
             "restart-indigo"
@@ -151,6 +185,15 @@ impl Smoke {
                         && c.lines[1].text == answer
                 }) =>
             {
+                #[cfg(target_os = "macos")]
+                if agent_browser {
+                    assert!(app.browser.loaded(
+                        &app.deck.active,
+                        if second { "isolated" } else { "first" },
+                        1
+                    ));
+                    app.browser.open = false;
+                }
                 if second {
                     app.change(Some(&self.first))
                 } else {
@@ -175,6 +218,12 @@ impl Smoke {
             }
             14 if self.output.join("conversation.png").exists() => {
                 self.step = 20;
+                #[cfg(target_os = "macos")]
+                if agent_browser {
+                    assert!(app.browser.loaded(&self.first, "shared", 2));
+                    app.browser.open = false;
+                    return;
+                }
                 #[cfg(target_os = "macos")]
                 if let Ok(port) = env::var("VARIANT1_NATIVE_WEB_PROBE") {
                     let port = port.parse::<u16>().unwrap();

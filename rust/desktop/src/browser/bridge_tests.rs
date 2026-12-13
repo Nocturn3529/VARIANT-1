@@ -1,0 +1,259 @@
+use super::*;
+use crate::deck::Summary;
+
+struct Harness {
+    browser: Browser,
+    deck: Deck,
+    ctx: Context,
+    _profile: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let profile = tempfile::tempdir().unwrap();
+        let mut browser = Browser::new(profile.path());
+        let mut deck = Deck::default();
+        deck.active = "a".into();
+        deck.sessions.push(Summary {
+            id: "b".into(),
+            ..Default::default()
+        });
+        browser.register();
+        browser.receive(&json!({"type":"browser:host:registered","available":true}));
+        Self {
+            browser,
+            deck,
+            ctx: Context::default(),
+            _profile: profile,
+        }
+    }
+    fn step(&mut self) -> Vec<Value> {
+        self.browser
+            .prepare(&self.ctx, &eframe::Frame::_new_kittest(), &self.deck);
+        self.browser.finish(&self.ctx)
+    }
+    fn call(&mut self, owner: &str, mut cmd: Value) -> Value {
+        let id = Uuid::new_v4().to_string();
+        cmd["owner_chat_id"] = json!(owner);
+        if cmd.get("run_id").is_none() {
+            cmd["run_id"] = json!("r")
+        }
+        self.browser
+            .receive(&json!({"id":id,"type":"browser:host:command","command":cmd}));
+        let replies = self.step();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["type"], "browser:host:result");
+        assert_eq!(replies[0]["id"], id);
+        replies[0]["result"].clone()
+    }
+}
+
+#[test]
+fn reject_cross_chat_ids_and_conflicting_targets_before_navigation() {
+    let mut h = Harness::new();
+    let create = json!({"action":"new_page","tab_id":"url:one"});
+    assert_eq!(h.call("a", create.clone())["ok"], true);
+    assert!(h.browser.open);
+    h.browser.open = false;
+    for owner in ["b", "", "other"] {
+        assert_eq!(h.call(owner, create.clone())["code"], "TAB_NOT_FOUND");
+        assert_eq!(
+            h.call(owner, json!({"action":"read","target_id":"url:one"}))["code"],
+            "TAB_NOT_FOUND"
+        );
+    }
+    assert_eq!(
+        h.call(
+            "a",
+            json!({"action":"read","target_id":"url:one","tab_id":"x"})
+        )["code"],
+        "TAB_NOT_FOUND"
+    );
+    assert_eq!(
+        h.call("a", json!({"action":"read","tab_id":true}))["code"],
+        "TAB_NOT_FOUND"
+    );
+    assert_eq!(
+        h.call("a", json!({"action":"navigate","url":"file:///invalid"}))["code"],
+        "INVALID_URL"
+    );
+    assert_eq!(
+        h.call("a", json!({"action":"evaluate","expression":"1"}))["code"],
+        "UNSUPPORTED_BROWSER_COMMAND"
+    );
+    let row = h.call("a", json!({"action":"read","target_id":"url:one"}));
+    assert_eq!(row["state"]["tab_id"], "url:one");
+    assert_eq!(row["state"]["owner_chat_id"], "a");
+    assert_eq!(row["state"]["storage_scope"], "chat_until_quit");
+    assert_eq!(row["text"], "");
+    assert_eq!(h.call("a", create)["tabs"].as_array().unwrap().len(), 1);
+    assert!(!h.browser.open);
+}
+
+#[test]
+fn hidden_cleanup_retains_shown_marked_and_user_pages_and_original_openers() {
+    let mut h = Harness::new();
+    h.call("b", json!({"action":"new_page","tab_id":"marked"}));
+    h.call(
+        "b",
+        json!({"action":"new_page","tab_id":"temp","internal":true}),
+    );
+    h.call("b", json!({"action":"new_page","tab_id":"kept"}));
+    assert!(!h.browser.open);
+    let group = h.browser.groups.get_mut("b").unwrap();
+    group.tabs[2].meta.shown = true;
+    group.add();
+    let selected = group.tabs[group.current].meta.id.clone();
+    let mark = h.call(
+        "b",
+        json!({"action":"mark_page","tab_id":"marked","mark":"handoff","run_id":"next"}),
+    );
+    assert_eq!(mark["target"]["opened_run_id"], "r");
+    assert_eq!(mark["target"]["kept"], "handoff");
+    let activation = h.call(
+        "b",
+        json!({"action":"activate_page","tab_id":"kept","visible":true}),
+    );
+    assert_eq!(activation["target"]["active"], false);
+    assert_eq!(activation["target"]["shown"], false);
+    assert_eq!(activation["target"]["kept"], "shown");
+    assert!(!h.browser.open);
+    let receipt = h.call("b", json!({"action":"cleanup_run"}));
+    assert_eq!(receipt["closed"], json!(["temp"]));
+    assert_eq!(receipt["tabs"][2]["tab_id"], selected);
+    assert_eq!(receipt["tabs"][2]["active"], true);
+    assert_eq!(receipt["tabs"][2]["opened_by"], "user");
+    assert_eq!(
+        h.call("b", json!({"action":"state"}))["state"]["tab_id"],
+        "kept"
+    );
+    assert_eq!(
+        h.call("b", json!({"action":"close_page","tab_id":"kept"}))["ok"],
+        true
+    );
+    assert_eq!(
+        h.call("b", json!({"action":"state"}))["state"]["tab_id"],
+        selected
+    );
+    assert_eq!(
+        h.call("b", json!({"action":"close_page","tab_id":"kept"}))["code"],
+        "TAB_NOT_FOUND"
+    );
+}
+
+#[test]
+fn ignore_duplicates_disconnected_and_expired_requests_without_replay() {
+    let mut h = Harness::new();
+    let msg = json!({"type":"browser:host:command","id":"new","command":{"action":"new_page","owner_chat_id":"a","internal":true,"run_id":"one"}});
+    h.browser.receive(&msg);
+    h.browser.receive(&msg);
+    assert_eq!(h.step().len(), 1);
+    assert_eq!(h.browser.groups["a"].tabs.len(), 1);
+    assert!(!h.browser.open);
+    h.browser.receive(&msg);
+    assert!(h.step().is_empty());
+    let mut next = msg.clone();
+    next["id"] = json!("late");
+    h.browser.receive(&next);
+    h.browser.bridge.queue[0].received = Instant::now() - Duration::from_secs(26);
+    assert_eq!(h.step()[0]["result"]["code"], "HOST_TIMEOUT");
+    next["id"] = json!("pending");
+    h.browser.receive(&next);
+    h.browser.disconnect();
+    h.browser.receive(&msg);
+    assert!(h.step().is_empty());
+    let req = h.browser.register();
+    let mut error = json!({"type":"error","error":"unsupported_operation","request_id":"not-ours"});
+    assert!(!h.browser.registration_unavailable(&error));
+    error["request_id"] = req["request_id"].clone();
+    assert!(h.browser.registration_unavailable(&error));
+    h.browser.register();
+    h.browser.receive(&json!({"type":"browser:host:registered","available":true,"active_runs":[{"owner_chat_id":"a","run_id":"one"}]}));
+    assert_eq!(h.browser.groups["a"].tabs.len(), 1);
+    h.browser.receive(&json!({"type":"browser:host:registered","available":true,"active_runs":[{"owner_chat_id":"b","run_id":"one"}]}));
+    assert!(h.browser.groups["a"].tabs.is_empty());
+}
+
+#[test]
+fn serialize_within_a_chat_without_blocking_another_owner() {
+    let mut h = Harness::new();
+    h.call("a", json!({"action":"new_page","tab_id":"one"}));
+    h.browser.groups["a"].tabs[0].loading.set(true);
+    for (owner, id, action) in [("a", "r", "read"), ("a", "t", "tabs"), ("b", "u", "tabs")] {
+        h.browser.receive(&json!({"type":"browser:host:command","id":id,"command":{"owner_chat_id":owner,"action":action}}));
+    }
+    let replies = h.step();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], "u");
+    h.browser.groups["a"].tabs[0].loading.set(false);
+    assert_eq!(h.step()[0]["id"], "r");
+    assert_eq!(h.step()[0]["id"], "t");
+    assert!(h.step().is_empty());
+}
+
+#[test]
+fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
+    let mut h = Harness::new();
+    h.call("a", json!({"action":"new_page","tab_id":"one"}));
+    let group = h.browser.groups.get_mut("a").unwrap();
+    let job = |document, url: &str| {
+        let (sender, result) = mpsc::sync_channel(1);
+        sender
+            .send(json!([url, "Title", "東京🪴 entry"]).to_string())
+            .unwrap();
+        Job {
+            envelope: Envelope {
+                id: "observation".into(),
+                owner: "a".into(),
+                body: json!({"action":"read"}),
+                received: Instant::now(),
+            },
+            tab: "one".into(),
+            read: Some(Read {
+                document,
+                result,
+                max_chars: 3,
+            }),
+            navigated: false,
+        }
+    };
+    let current = group.tabs[0].document.get();
+    assert_eq!(
+        job(current, "about:blank").poll(group, &h.ctx).unwrap()["text"],
+        "東京🪴"
+    );
+    for mut stale in [
+        job(current + 1, "about:blank"),
+        job(current, "https://example.org/"),
+    ] {
+        let error = stale.poll(group, &h.ctx).unwrap();
+        assert_eq!(error["code"], "STALE_DOCUMENT");
+        assert!(!error.to_string().contains("東京"));
+    }
+}
+
+#[test]
+fn only_retained_and_user_tabs_are_restored_without_loading_them() {
+    let mut h = Harness::new();
+    h.call("b", json!({"action":"new_page","tab_id":"scratch"}));
+    h.call("b", json!({"action":"new_page","tab_id":"retained"}));
+    let group = h.browser.groups.get_mut("b").unwrap();
+    group.tabs[0].loaded = "https://example.org/scratch".into();
+    group.tabs[1].loaded = "https://example.org/report".into();
+    group.add();
+    h.call(
+        "b",
+        json!({"action":"mark_page","tab_id":"retained","mark":"deliverable"}),
+    );
+    let saved = Saved::load(&h.browser.profile, "b").unwrap();
+    assert_eq!(saved.addresses, ["https://example.org/report", ""]);
+    assert_eq!(saved.current, 1);
+    h.browser.groups.clear();
+    let ids = h.call("b", json!({"action":"tabs"}));
+    let first = &ids["tabs"][0];
+    assert_eq!(first["document_ready"], false);
+    assert_eq!(first["shown"], false);
+    let read = h.call("b", json!({"action":"read","tab_id":first["id"]}));
+    assert_eq!(read["code"], "GUEST_NOT_READY");
+    assert!(h.browser.groups["b"].tabs[0].view.is_none());
+}

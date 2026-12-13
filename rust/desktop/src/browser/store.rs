@@ -4,8 +4,8 @@ use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 use url::Url;
 
-const LIMIT: usize = 256;
-const MAX_URL: usize = 8192;
+pub(super) const LIMIT: usize = 256;
+pub(super) const MAX_URL: usize = 8192;
 
 fn restorable(value: &str) -> String {
     if value.len() > MAX_URL || !permitted(value) {
@@ -81,13 +81,29 @@ impl Saved {
     }
 
     pub fn write(profile: &Path, owner: &str, current: usize, tabs: &[Tab]) -> io::Result<()> {
-        if owner.len() > 512 || current >= tabs.len() || tabs.len() > LIMIT {
+        if owner.len() > 512 || (!tabs.is_empty() && current >= tabs.len()) || tabs.len() > LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let selected = tabs
+            .iter()
+            .take(current)
+            .filter(|tab| tab.meta.retain())
+            .count();
+        let addresses = tabs
+            .iter()
+            .filter(|tab| tab.meta.retain())
+            .map(|tab| restorable(&tab.loaded))
+            .collect::<Vec<_>>();
+        if addresses.is_empty() {
+            return match fs::remove_file(path(profile, owner)) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            };
         }
         let data = Self {
             owner: owner.into(),
-            current,
-            addresses: tabs.iter().map(|tab| restorable(&tab.loaded)).collect(),
+            current: selected.min(addresses.len() - 1),
+            addresses,
         };
         fs::create_dir_all(profile)?;
         let mut file = tempfile::NamedTempFile::new_in(profile)?;

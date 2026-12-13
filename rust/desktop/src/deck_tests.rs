@@ -143,11 +143,10 @@ fn reconnect_only_restores_unconfirmed_text_and_never_replays_commands() {
                 json!([{"role":"user","ticket_id":cmd["ticket_id"],"text":"one copy"}]);
         }
         let requests = d.ingest(reply);
-        assert!(
-            requests
-                .iter()
-                .all(|v| matches!(v["type"].as_str(), Some("model:options" | "chat:context")))
-        );
+        assert!(requests.iter().all(|v| matches!(
+            v["type"].as_str(),
+            Some("model:options" | "chat:context" | "clarification:list")
+        )));
         assert_eq!(d.chats["a"].draft.is_empty(), delivered);
         assert!(d.chats["a"].pending.is_none());
         assert_eq!(d.chats["a"].lines.len(), usize::from(delivered));
@@ -288,4 +287,20 @@ fn inventory_reports_the_current_request_only_and_clears_at_disconnect() {
     d.ingest(frame(&current));
     assert!(d.workers.is_empty());
     assert!(d.inventory().is_none());
+}
+
+#[test]
+fn unsupported_list_checks_are_optional_but_user_errors_still_surface() {
+    let (mut deck, requests) = ready();
+    let listing = requests
+        .iter()
+        .find(|r| r["type"] == "clarification:list")
+        .unwrap();
+    let mut error =
+        json!({"type":"error","error":"unsupported_operation","request_id":listing["request_id"]});
+    deck.ingest(error.clone());
+    assert!(deck.notice.is_empty() && !deck.questions.waiting());
+    error["request_id"] = json!("user-request");
+    deck.ingest(error);
+    assert_eq!(deck.notice, "unsupported_operation");
 }

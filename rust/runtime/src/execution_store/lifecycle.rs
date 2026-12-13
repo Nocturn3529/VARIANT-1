@@ -158,10 +158,20 @@ impl ExecutionStore {
     }
 
     pub fn adjust_terminal_attachments(&self, id: &str, delta: i64) -> Result<Value> {
+        self.adjust_attachments_if(id, delta, None)
+    }
+
+    pub(crate) fn adjust_attachments_if(
+        &self,
+        id: &str,
+        delta: i64,
+        expected: Option<i64>,
+    ) -> Result<Value> {
         self.write(|db| {
             let (count, revision): (i64, i64) = db
                 .query_row("SELECT attachments,revision FROM execution_terminal WHERE terminal_id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .with_context(|| Kind::Terminal.missing(id))?;
+            ensure!(expected.is_none_or(|prior|prior==revision), "stale execution handle");
             let attachments = count.checked_add(delta).context("attachment count exhausted")?.max(0);
             let revision = revision.checked_add(1).context("terminal revision exhausted")?;
             let at = now()?;

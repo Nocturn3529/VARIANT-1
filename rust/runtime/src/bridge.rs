@@ -65,6 +65,9 @@ pub type InvokeFuture = Pin<Box<dyn Future<Output = Result<Value>> + Send + 'sta
 
 pub trait InvokeHandler: Send + Sync {
     fn invoke(&self, request: Value, cancellation: Cancellation) -> InvokeFuture;
+    fn control_candidate(&self, _request: &Value) -> bool {
+        false
+    }
 }
 
 impl<F, Fut> InvokeHandler for F
@@ -83,6 +86,12 @@ pub struct Cancellation {
     waiting_for_user: Arc<AtomicBool>,
 }
 
+impl Default for Cancellation {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Cancellation {
     fn new() -> Self {
         Self {
@@ -91,7 +100,7 @@ impl Cancellation {
         }
     }
 
-    pub(crate) fn cancel(&self) {
+    pub fn cancel(&self) {
         self.signal.send_replace(true);
     }
 
@@ -130,6 +139,7 @@ impl BridgeServer {
         let endpoint = listener.local_addr()?;
         let shared = Arc::new(Shared {
             slots: Semaphore::new(config.max_in_flight),
+            controls: Semaphore::new(1),
             config: Arc::new(config),
             handler,
             registry: Mutex::default(),
@@ -218,6 +228,7 @@ struct Shared {
     handler: Arc<dyn InvokeHandler>,
     registry: Mutex<Registry>,
     slots: Semaphore,
+    controls: Semaphore,
     stop: watch::Sender<bool>,
 }
 
@@ -227,6 +238,7 @@ struct Origin {
 }
 
 struct Active {
+    control: bool,
     origin: Arc<Origin>,
     fingerprint: [u8; 32],
     cancellation: Cancellation,
@@ -243,6 +255,7 @@ struct Registry {
 }
 
 struct Invocation<'a> {
+    control: bool,
     shared: &'a Shared,
     id: &'a str,
     cancellation: Cancellation,
@@ -322,6 +335,7 @@ impl Registry {
         id: &str,
         request: &Value,
         fingerprint: [u8; 32],
+        control: bool,
     ) -> Dispatch {
         if self.closed {
             return Dispatch::Reply(protocol_error("kernel bridge is closed"));
@@ -406,7 +420,14 @@ impl Registry {
             self.pending.remove(id);
             return Dispatch::Reply(cancelled());
         }
-        if self.active.len() >= config.max_in_flight * 2 {
+        let capacity = if control { 2 } else { config.max_in_flight * 2 };
+        if self
+            .active
+            .values()
+            .filter(|call| call.control == control)
+            .count()
+            >= capacity
+        {
             return Dispatch::Reply(failure(
                 "bridge_capacity_exhausted",
                 "Bridge invocation queue is full.",
@@ -416,6 +437,7 @@ impl Registry {
         self.active.insert(
             id.to_owned(),
             Active {
+                control,
                 origin: Arc::clone(origin),
                 fingerprint,
                 cancellation: cancellation.clone(),
@@ -502,13 +524,15 @@ impl Shared {
             .filter(|id| valid_id(id))
             .unwrap_or_default()
             .to_owned();
+        let control = self.handler.control_candidate(&request);
         let dispatch = self
             .registry()
-            .admit(&self.config, &id, &request, fingerprint);
+            .admit(&self.config, &id, &request, fingerprint, control);
         match dispatch {
             Dispatch::Reply(fields) => self.send_control(&mut stream, &id, fields).await,
             Dispatch::Invoke(cancellation) => {
                 let call = Invocation {
+                    control,
                     shared: &self,
                     id: &id,
                     cancellation,
@@ -585,10 +609,15 @@ impl Shared {
 
 impl Invocation<'_> {
     async fn invoke(&self, request: Value) -> Result<Value> {
+        let slots = if self.control {
+            &self.shared.controls
+        } else {
+            &self.shared.slots
+        };
         let _permit = tokio::select! {
             biased;
             _ = self.cancellation.cancelled() => return Ok(cancelled()),
-            permit = self.shared.slots.acquire() => permit?,
+            permit = slots.acquire() => permit?,
         };
         if self.cancellation.is_cancelled() {
             return Ok(cancelled());

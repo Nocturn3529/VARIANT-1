@@ -1,11 +1,12 @@
 mod descriptors;
 mod receipts;
 
+use crate::artifact_tools::{self, ArtifactTools};
 use crate::artifacts::ArtifactStore;
 use crate::bridge::{Cancellation, InvokeFuture, InvokeHandler};
 use crate::catalog::{Catalog, Mount};
 use crate::commands::{self, Commands};
-use crate::execution::ExecutionService;
+use crate::execution::{AdmissionLimits, ExecutionService};
 use crate::execution_store::{normalize_scope, ExecutionStore, DEFAULT_LIVE_SPOOL_BYTES};
 use crate::files::{self, Files, PatchAuthorization};
 use crate::kernel::{CellRequest, KernelManager};
@@ -16,7 +17,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{RwLock, Semaphore};
 use tokio::task::{spawn_blocking, JoinSet};
@@ -36,13 +37,28 @@ pub struct ToolCall {
     pub owner: Value,
     pub dispatch: Value,
     pub workspace_revision: u64,
+    pub workspace_root_ids: Value,
+    metadata: Arc<OnceLock<Value>>,
+}
+
+impl ToolCall {
+    pub fn set_receipt_metadata(&self, metadata: Value) -> Result<()> {
+        ensure!(metadata.is_object(), "expected receipt metadata object");
+        self.metadata
+            .set(metadata)
+            .map_err(|_| anyhow::anyhow!("receipt metadata was already assigned"))
+    }
 }
 
 #[derive(Default)]
 pub struct ToolRegistry {
     descriptors: Vec<Value>,
     handlers: HashMap<String, Handler>,
+    remote: HashMap<String, (Handler, Approval)>,
     approve: Option<Approval>,
+    artifact_work: Option<artifact_tools::ArtifactWork>,
+    artifact_jobs: Option<artifact_tools::ArtifactWork>,
+    limits: AdmissionLimits,
 }
 
 impl ToolRegistry {
@@ -66,6 +82,36 @@ impl ToolRegistry {
     }
     pub fn approve_patch(&mut self, policy: impl Fn(&ToolCall) -> bool + Send + Sync + 'static) {
         self.approve = Some(Arc::new(policy));
+    }
+
+    pub fn artifact_work(&mut self, work: artifact_tools::ArtifactWork) {
+        self.artifact_work = Some(work);
+    }
+
+    pub fn artifact_jobs(&mut self, enqueue: artifact_tools::ArtifactWork) {
+        self.artifact_jobs = Some(enqueue);
+    }
+
+    pub fn register_handles(
+        &mut self,
+        service: &str,
+        handler: impl Fn(ToolCall, Cancellation) -> InvokeFuture + Send + Sync + 'static,
+        control: impl Fn(&ToolCall) -> bool + Send + Sync + 'static,
+    ) -> Result<()> {
+        ensure!(
+            !service.is_empty()
+                && service.trim() == service
+                && !matches!(service, "execution" | "artifacts")
+                && !self.remote.contains_key(service),
+            "duplicate or reserved handle service"
+        );
+        self.remote
+            .insert(service.into(), (Arc::new(handler), Arc::new(control)));
+        Ok(())
+    }
+
+    pub fn execution_limits(&mut self, limits: AdmissionLimits) {
+        self.limits = limits;
     }
 }
 
@@ -130,12 +176,21 @@ impl ToolRuntime {
         )?);
         let journal = data.join("file-patches");
         let mut descriptors = descriptors::build();
+        descriptors.push(if registry.artifact_work.is_some() {
+            artifact_tools::descriptor_with_work()
+        } else {
+            artifact_tools::descriptor()
+        });
         descriptors.append(&mut registry.descriptors);
-        let catalog = Catalog::open(&astb, descriptors)?;
+        let catalog = Catalog::open(&astb, descriptors.clone())?;
+        registry.descriptors = descriptors;
         let receipts = Receipts::open(&astb.join("kernel-tool-receipts.sqlite3"))?;
         let recovery = store.reconcile_stale_backends(instance_id)?;
-        let execution =
-            Arc::new(ExecutionService::new(store, instance_id)?.with_recovery_report(recovery));
+        let execution = Arc::new(
+            ExecutionService::new(store, instance_id)?
+                .with_admission_limits(registry.limits)
+                .with_recovery_report(recovery),
+        );
         Files::recover_patches(&journal)?;
         Ok(Self(Arc::new(Host {
             manager: manager.clone(),
@@ -153,6 +208,10 @@ impl ToolRuntime {
 
     pub fn execution(&self) -> Arc<ExecutionService> {
         self.0.execution.clone()
+    }
+
+    pub fn descriptors(&self) -> &[Value] {
+        &self.0.registry.descriptors
     }
 
     pub fn select(&self, chat_id: &str, category: &str) -> Result<Value> {
@@ -224,6 +283,7 @@ impl ToolRuntime {
             .mount(&request.chat_id, category, request.generation)?;
         mount.document["work_scope"] = scope.clone();
         mount.document["workspace_root_ids"] = roots;
+        let project_environment = Arc::new(request.namespace["project_environment"].clone());
         request.namespace = mount.document.clone();
         let origin = json!({
             "chat_id":request.chat_id,"run_id":request.run_id, "outer_tool_call_id":request.outer_tool_call_id,
@@ -240,18 +300,18 @@ impl ToolRuntime {
             owner,
             dispatch: mount.dispatch.clone(),
             workspace_revision: scope["workspace_revision"].as_u64().unwrap_or_default(),
+            workspace_root_ids: request.namespace["workspace_root_ids"].clone(),
+            metadata: Arc::default(),
         };
         let grant = Arc::new(Grant {
             host: self.0.clone(),
             context,
-            mount: Mutex::new(mount),
+            project_environment,
+            mount: Arc::new(Mutex::new(mount)),
             gate: RwLock::new(()),
             slots: Arc::new(Semaphore::new(self.0.fanout)),
         });
-        Ok(Arc::new(move |request: Value, cancel: Cancellation| {
-            let grant = grant.clone();
-            async move { grant.invoke(request, cancel).await }
-        }))
+        Ok(Arc::new(Invocation(grant)))
     }
 
     pub fn shutdown(&self) -> Result<()> {
@@ -263,9 +323,28 @@ impl ToolRuntime {
 struct Grant {
     host: Arc<Host>,
     context: ToolCall,
-    mount: Mutex<Mount>,
+    project_environment: Arc<Value>,
+    mount: Arc<Mutex<Mount>>,
     gate: RwLock<()>,
     slots: Arc<Semaphore>,
+}
+
+struct Invocation(Arc<Grant>);
+
+impl InvokeHandler for Invocation {
+    fn control_candidate(&self, request: &Value) -> bool {
+        request["op"] == "invoke"
+            && request["ref_id"] == self.0.context.dispatch["ref_id"]
+            && matches!(
+                request["args"]["method"].as_str(),
+                Some("cancel" | "close" | "resize" | "signal" | "stop" | "write")
+            )
+    }
+
+    fn invoke(&self, request: Value, cancel: Cancellation) -> InvokeFuture {
+        let grant = self.0.clone();
+        Box::pin(async move { grant.invoke(request, cancel).await })
+    }
 }
 
 fn failure(code: &str, reason: impl ToString, uncertain: bool) -> Value {
@@ -287,6 +366,7 @@ impl Grant {
             .lock()
             .map_err(|_| anyhow::anyhow!("stale category mount"))?;
         let mut call = self.context.clone();
+        call.metadata = Arc::default();
         call.alias = mount.resolve(request)?;
         call.dispatch = mount.dispatch.clone();
         call.args = request["args"].clone();
@@ -410,11 +490,21 @@ impl Grant {
     }
 
     async fn execute(&self, call: ToolCall, cancel: Cancellation) -> Value {
-        let (call, control) = if call.alias == "remote_handle_dispatch" {
-            let service = self.host.execution.clone();
+        let (call, control) = if call.alias == "remote_handle_dispatch"
+            && !artifact_tools::handles(&call.args)
+        {
+            let host = self.host.clone();
             let check = spawn_blocking(move || {
-                let allowed = Self::commands(service, &call)
-                    .is_ok_and(|commands| commands.control_admission(&call.args));
+                let name = call.args["handle"]["service"].as_str().unwrap_or_default();
+                let allowed = match name {
+                    "execution" => Self::commands(host.execution.clone(), &call)
+                        .is_ok_and(|commands| commands.control_admission(&call.args)),
+                    _ => host
+                        .registry
+                        .remote
+                        .get(name)
+                        .is_some_and(|(_, control)| control(&call)),
+                };
                 (call, allowed)
             });
             tokio::select! {
@@ -459,12 +549,21 @@ impl Grant {
             Err(e) => return failure("capability_admission_failed", e, false),
         };
         let dangerous = !read_only(&call.alias);
+        let artifact = artifact_call(&call);
+        let connector = call.alias == "connectors"
+            || call.alias == "remote_handle_dispatch"
+                && call.args["handle"]["service"] == "connectors";
+        let metadata = call.metadata.clone();
         let result = self.run(call, cancel).await;
         let (mut reply, meta) = match result {
             Ok(result) => result,
             Err(error) => {
                 let code = commands::error_code(&error);
-                let code = if code == "tool_error" {
+                let code = if artifact {
+                    artifact_tools::error_code(&error)
+                } else if connector {
+                    crate::connectors::error_code(&error)
+                } else if code == "tool_error" {
                     files::error_code(&error)
                 } else {
                     code
@@ -476,7 +575,9 @@ impl Grant {
         };
         let host = self.host.clone();
         let outcome = spawn_blocking(move || {
-            let receipt = host.receipts.settle(&id, &reply, &meta)?;
+            let receipt = host
+                .receipts
+                .settle(&id, &reply, metadata.get().unwrap_or(&meta))?;
             reply["receipt"] = receipt;
             Ok::<_, anyhow::Error>(reply)
         })
@@ -505,26 +606,44 @@ impl Grant {
         );
         if call.alias == "toolbelt" || call.alias == "session" && call.args["operation"] == "status"
         {
-            let mut mount = self
-                .mount
-                .lock()
-                .map_err(|_| anyhow::anyhow!("category state unavailable"))?;
-            let result = if call.alias == "toolbelt" {
-                mount.toolbelt(&call.args)?
-            } else {
-                mount.session(&call.args)?
-            };
-            let mut reply = json!({"ok":true,"result":result});
-            if call.alias == "toolbelt" && call.args["operation"] == "mount" {
-                reply["namespace"] = mount.document.clone();
-            }
-            return Ok((reply, json!({})));
+            let shared = self.mount.clone();
+            return spawn_blocking(move || {
+                let mut mount = shared
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("category state unavailable"))?;
+                if cancel.is_cancelled() {
+                    return Ok((
+                        failure("cancelled", "mount cancelled before admission", false),
+                        json!({}),
+                    ));
+                }
+                let result = if call.alias == "toolbelt" {
+                    mount.toolbelt(&call.args)?
+                } else {
+                    mount.session(&call.args)?
+                };
+                let mut reply = json!({"ok":true,"result":result});
+                if call.alias == "toolbelt" && call.args["operation"] == "mount" {
+                    reply["namespace"] = mount.document.clone();
+                }
+                Ok((reply, json!({})))
+            })
+            .await?;
         }
-        if let Some(handler) = self.host.registry.handlers.get(&call.alias) {
+        let handler = if call.alias == "remote_handle_dispatch" {
+            let service = call.args["handle"]["service"]
+                .as_str()
+                .context("missing handle service")?;
+            self.host.registry.remote.get(service).map(|v| &v.0)
+        } else {
+            self.host.registry.handlers.get(&call.alias)
+        };
+        if let Some(handler) = handler {
             let result = handler(call, cancel).await?;
             return Ok((json!({"ok":true,"result":result}), json!({})));
         }
         let host = self.host.clone();
+        let environment = self.project_environment.clone();
         spawn_blocking(move || {
             let cancelled = || cancel.is_cancelled() || host.closing.load(Ordering::Acquire);
             if cancelled() {
@@ -577,8 +696,36 @@ impl Grant {
                     meta = value["receipt_metadata"].take();
                     value["result"].take()
                 }
-                "run_command" | "remote_handle_dispatch" => {
-                    let commands = Self::commands(host.execution.clone(), &call)?;
+                _ if artifact_call(&call) => {
+                    let service = ArtifactTools::new(
+                        host.artifacts.clone(),
+                        &call.cwd,
+                        &call.chat_id,
+                        &call.origin,
+                        &call.dispatch,
+                    )?;
+                    let service = if let Some(work) = &host.registry.artifact_work {
+                        service.with_work(&call.owner["scope"], work.clone())?
+                    } else {
+                        service
+                    };
+                    let service = if let Some(enqueue) = &host.registry.artifact_jobs {
+                        service.with_jobs(enqueue.clone())
+                    } else {
+                        service
+                    };
+                    if call.alias == "artifacts" {
+                        service.invoke(&call.args, &cancelled)?
+                    } else {
+                        service.dispatch(&call.args, &cancelled)?
+                    }
+                }
+                "run_command" | "remote_handle_dispatch"
+                    if call.alias == "run_command"
+                        || call.args["handle"]["service"] == "execution" =>
+                {
+                    let commands = Self::commands(host.execution.clone(), &call)?
+                        .with_project_environment(&environment)?;
                     if call.alias == "run_command" {
                         commands.run_command(&call.args, &cancelled)?
                     } else {
@@ -591,4 +738,9 @@ impl Grant {
         })
         .await?
     }
+}
+
+fn artifact_call(call: &ToolCall) -> bool {
+    call.alias == "artifacts"
+        || call.alias == "remote_handle_dispatch" && artifact_tools::handles(&call.args)
 }

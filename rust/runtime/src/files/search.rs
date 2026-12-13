@@ -1,10 +1,10 @@
+use super::grep::Pattern;
+use super::pattern::{expression, glob, relative};
 use super::{
-    ensure_active, error, error_code, integer, open, response, signature, CheckedReader, Directory,
-    Files,
+    ensure_active, error_code, integer, open, response, signature, CheckedReader, Directory, Files,
 };
 use anyhow::{ensure, Context, Result};
-use globset::{GlobBuilder, GlobMatcher};
-use regex::{Regex, RegexBuilder};
+use regex::{RegexSet, RegexSetBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -45,76 +45,65 @@ fn arg<'a>(args: &'a Value, key: &str, fallback: &'a str) -> &'a str {
         .unwrap_or(fallback)
 }
 
-fn glob(pattern: &str, ignore: bool) -> Result<GlobMatcher> {
-    let normalized = if ignore {
-        pattern.to_owned()
-    } else {
-        pattern.replace('\\', "/")
-    };
-    let pattern = normalized.trim_matches('/');
-    let compiled = if ignore && (normalized.starts_with('/') || pattern.contains('/'))
-        || pattern.starts_with("**/")
-    {
-        pattern.to_owned()
-    } else {
-        format!("**/{pattern}")
-    };
-    Ok(GlobBuilder::new(&compiled)
-        .literal_separator(true)
-        .backslash_escape(true)
-        .case_insensitive(ignore || cfg!(windows))
-        .allow_unclosed_class(true)
-        .build()?
-        .compile_matcher())
-}
-
-struct Rule {
-    matcher: GlobMatcher,
-    directory: bool,
-    ignored: bool,
+struct Rules {
+    matcher: RegexSet,
+    flags: Vec<(bool, bool)>,
 }
 
 #[derive(Default)]
-struct Ignore(HashMap<PathBuf, Vec<Rule>>);
+struct Ignore(HashMap<PathBuf, Option<Rules>>);
 
 impl Ignore {
-    fn rules(base: &Path) -> Vec<Rule> {
-        let mut rules = Vec::new();
+    fn rules(base: &Path) -> Result<Option<Rules>> {
+        let mut patterns = Vec::new();
+        let mut flags = Vec::new();
         for filename in [".gitignore", ".variant1ignore"] {
             let Ok(file) = open(&base.join(filename)) else {
                 continue;
             };
             let mut body = String::new();
-            if file.take(2_000_001).read_to_string(&mut body).is_err() || body.len() > 2_000_000 {
+            if file.take(2_000_001).read_to_string(&mut body).is_err() {
                 continue;
             }
-            for line in body.lines() {
-                let line = line.trim_end();
-                if line.is_empty() || line.starts_with('#') {
+            ensure!(
+                body.len() <= 2_000_000,
+                "ignore file is too large: {}",
+                base.join(filename).display()
+            );
+            for line in body.split(['\r', '\n']) {
+                let line = if line.ends_with("\\ ") {
+                    line
+                } else {
+                    line.trim_end()
+                };
+                if matches!(line, "" | "/") || line.starts_with('#') {
                     continue;
                 }
                 let ignored = !line.starts_with('!');
                 let pattern = line.strip_prefix('!').unwrap_or(line);
-                if let Ok(matcher) = glob(pattern, true) {
-                    rules.push(Rule {
-                        matcher,
-                        directory: pattern.ends_with('/'),
-                        ignored,
-                    });
+                if let Ok(regex) = expression(pattern, true) {
+                    ensure!(patterns.len() < 16_384, "too many ignore patterns");
+                    patterns.push(regex);
+                    flags.push((pattern.ends_with('/'), ignored));
                 }
             }
         }
-        rules
+        if patterns.is_empty() {
+            return Ok(None);
+        }
+        let matcher = RegexSetBuilder::new(patterns).size_limit(8 << 20).build()?;
+        Ok(Some(Rules { matcher, flags }))
     }
 
-    fn ignored(&mut self, project: &Path, path: &Path, directory: bool) -> bool {
-        let Ok(relative) = path.strip_prefix(project) else {
-            return false;
+    fn ignored(&mut self, project: &Path, path: &Path, directory: bool) -> Result<bool> {
+        use std::collections::hash_map::Entry;
+        let Ok(subpath) = path.strip_prefix(project) else {
+            return Ok(false);
         };
         let mut current = project.to_owned();
-        for component in relative.iter() {
+        for component in subpath.iter() {
             if EXCLUDED.contains(&component.to_string_lossy().to_lowercase().as_str()) {
-                return true;
+                return Ok(true);
             }
             current.push(component);
             let is_dir = current != path || directory;
@@ -122,22 +111,26 @@ impl Ignore {
             let mut excluded = false;
             while base != current {
                 let local = current.strip_prefix(&base).unwrap();
-                let rules = self
-                    .0
-                    .entry(base.clone())
-                    .or_insert_with(|| Self::rules(&base));
-                for rule in rules {
-                    if (!rule.directory || is_dir) && rule.matcher.is_match(local) {
-                        excluded = rule.ignored;
+                let rules = match self.0.entry(base.clone()) {
+                    Entry::Occupied(item) => item.into_mut(),
+                    Entry::Vacant(item) => item.insert(Self::rules(&base)?),
+                };
+                if let Some(rules) = rules {
+                    let text = relative(local, true);
+                    for index in rules.matcher.matches(&text) {
+                        let (directory_only, ignored) = rules.flags[index];
+                        if !directory_only || is_dir {
+                            excluded = ignored;
+                        }
                     }
                 }
                 base.push(local.iter().next().unwrap());
             }
             if excluded {
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 }
 
@@ -219,7 +212,7 @@ impl Coverage {
 }
 
 struct Search<'a> {
-    matcher: Regex,
+    matcher: Pattern,
     limit: usize,
     file_limit: u64,
     hits: Vec<String>,
@@ -229,7 +222,7 @@ struct Search<'a> {
 impl Search<'_> {
     fn scan(&mut self, root: &Path, path: &Path, coverage: &mut Coverage) -> Result<bool> {
         match self.try_scan(root, path, coverage) {
-            Err(e) if error_code(&e) != "cancelled" => {
+            Err(e) if error_code(&e) == "tool_error" => {
                 coverage.unreadable.add(root, path);
                 Ok(false)
             }
@@ -286,7 +279,7 @@ impl Search<'_> {
                 remaining[end] = b'\n';
             }
             let line = String::from_utf8_lossy(&remaining[..end + usize::from(skip > 0)]);
-            if self.matcher.is_match(&line) {
+            if self.matcher.is_match(&line)? {
                 let excerpt: String = line.trim_end().chars().take(500).collect();
                 self.hits
                     .push(format!("{}:{number}: {excerpt}", path.display()));
@@ -344,8 +337,8 @@ impl Files {
                     || self
                         .journal_root
                         .as_ref()
-                        .is_some_and(|p| path.starts_with(p))
-                    || ignore.ignored(project, &path, kind.is_dir())
+                        .is_some_and(|p| super::inside_journal(&path, p))
+                    || ignore.ignored(project, &path, kind.is_dir())?
                 {
                     continue;
                 }
@@ -378,7 +371,7 @@ impl Files {
         ensure!(root.is_dir(), "not a folder: {path}");
         let pattern = arg(args, "pattern", arg(args, "query", "")).trim();
         let list = matches!(pattern, "" | "*" | ".");
-        let matcher = glob(pattern, false)?;
+        let matcher = glob(pattern)?;
         let mut hits = Vec::new();
         let mut total = 0;
         let capped = self.walk(
@@ -397,7 +390,10 @@ impl Files {
                             name.into_owned()
                         });
                     }
-                } else if matcher.is_match(file.strip_prefix(&root).unwrap_or(file)) {
+                } else if matcher.is_match(&relative(
+                    file.strip_prefix(&root).unwrap_or(file),
+                    cfg!(windows),
+                )) {
                     hits.push(file.display().to_string());
                     return Ok(hits.len() >= FIND);
                 }
@@ -446,18 +442,7 @@ impl Files {
         let value = arg(args, "pattern", arg(args, "query", ""));
         let pattern = if mode == "auto" { value.trim() } else { value };
         ensure!(!pattern.is_empty(), "grep needs a non-empty 'pattern'");
-        let regex = |source: &str| {
-            RegexBuilder::new(source)
-                .case_insensitive(args["case_sensitive"] != true)
-                .multi_line(true)
-                .build()
-        };
-        let matcher = match mode {
-            "literal" => regex(&regex::escape(pattern))?,
-            "regex" => regex(pattern)
-                .map_err(|e| error("invalid_regex", format!("Invalid grep regex: {e}")))?,
-            _ => regex(pattern).or_else(|_| regex(&regex::escape(pattern)))?,
-        };
+        let matcher = Pattern::new(pattern, mode, args["case_sensitive"] == true)?;
         let limit = integer(&args["limit"], 80).unwrap_or(80);
         let limit = if limit == 0 {
             80
@@ -492,7 +477,7 @@ impl Files {
             let matcher = if filter.is_empty() {
                 None
             } else {
-                Some(glob(filter, false)?)
+                Some(glob(filter)?)
             };
             self.walk(
                 &root,
@@ -500,10 +485,12 @@ impl Files {
                 cancelled,
                 &mut coverage,
                 |file, _, coverage| {
-                    if matcher
-                        .as_ref()
-                        .is_some_and(|m| !m.is_match(file.strip_prefix(&root).unwrap_or(file)))
-                    {
+                    if matcher.as_ref().is_some_and(|m| {
+                        !m.is_match(&relative(
+                            file.strip_prefix(&root).unwrap_or(file),
+                            cfg!(windows),
+                        ))
+                    }) {
                         return Ok(false);
                     }
                     search.scan(&root, file, coverage)

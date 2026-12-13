@@ -1,5 +1,6 @@
 mod anthropic;
 mod gemini;
+mod responses;
 
 use super::{ChatEvent, Delta, Disposition, Endpoint, StreamError, ToolCall, ToolCalls};
 use serde_json::{json, Map, Value};
@@ -7,6 +8,7 @@ use serde_json::{json, Map, Value};
 enum State {
     Anthropic(anthropic::Messages),
     Gemini(gemini::GenerateContent),
+    Responses(responses::Responses),
 }
 
 pub(super) struct Provider(State);
@@ -16,6 +18,7 @@ impl Provider {
         match endpoint {
             Endpoint::Anthropic => Some(Self(State::Anthropic(Default::default()))),
             Endpoint::Gemini => Some(Self(State::Gemini(Default::default()))),
+            Endpoint::Responses => Some(Self(State::Responses(Default::default()))),
             _ => None,
         }
     }
@@ -29,6 +32,7 @@ impl Provider {
     ) -> Result<(), StreamError> {
         match &mut self.0 {
             State::Anthropic(state) => state.receive(payload, wire_bytes, tools, emit),
+            State::Responses(state) => state.receive(payload, wire_bytes, tools, emit),
             State::Gemini(state) => state.receive(payload, wire_bytes, tools, emit),
         }
     }
@@ -37,11 +41,13 @@ impl Provider {
         match &self.0 {
             State::Anthropic(state) => state.finish,
             State::Gemini(state) => state.finish,
+            State::Responses(state) => state.finish,
         }
     }
 
     pub(super) fn done(&self) -> bool {
         matches!(&self.0,State::Anthropic(state) if state.done)
+            || matches!(&self.0,State::Responses(state) if state.finish.is_some())
     }
 
     pub(super) fn validate(&self, has_tools: bool) -> Result<(), StreamError> {

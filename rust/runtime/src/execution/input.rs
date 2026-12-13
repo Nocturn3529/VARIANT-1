@@ -15,6 +15,10 @@ struct Write {
 }
 
 impl Input {
+    pub(super) fn pending(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
     pub(super) fn closed(&self) -> bool {
         self.closed
     }

@@ -55,6 +55,16 @@ fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<()> {
     Ok(())
 }
 
+fn service_error(err: anyhow::Error, cancelled: &dyn Fn() -> bool) -> anyhow::Error {
+    if cancelled() {
+        error("cancelled", err.to_string())
+    } else if err.to_string() == "execution admission limit reached" {
+        error("execution_busy", err.to_string())
+    } else {
+        err
+    }
+}
+
 fn live(record: &Value) -> bool {
     matches!(
         record["state"].as_str(),
@@ -68,6 +78,7 @@ pub struct Commands {
     owner: Value,
     origin: Value,
     dispatch: Value,
+    project: Value,
 }
 
 impl Commands {
@@ -107,14 +118,44 @@ impl Commands {
                         .is_some_and(|s| !s.trim().is_empty())),
             "invalid remote handle dispatch descriptor"
         );
-        let cwd = resolve_cwd(cwd, "")?;
+        ensure!(cwd.is_absolute(), "project cwd must be absolute");
         Ok(Self {
             service,
-            cwd,
+            cwd: cwd.to_owned(),
             owner,
             origin: origin.clone(),
             dispatch: dispatch.clone(),
+            project: Value::Null,
         })
+    }
+
+    pub fn with_project_environment(mut self, environment: &Value) -> Result<Self> {
+        ensure!(
+            environment.is_null() || environment.is_object(),
+            "invalid project environment"
+        );
+        for key in ["variables", "shell"] {
+            ensure!(
+                environment[key].is_null() || environment[key].is_object(),
+                "invalid project environment {key}"
+            );
+        }
+        let profile_id = &environment["profile_id"];
+        let terminal_profile = &environment["shell"]["profile"];
+        ensure!(
+            profile_id.is_null() || profile_id.is_string(),
+            "invalid project profile id"
+        );
+        ensure!(
+            terminal_profile.is_null() || terminal_profile.is_string(),
+            "invalid project terminal profile"
+        );
+        self.project = json!({
+            "variables":environment["variables"],
+            "environment_profile_id":profile_id,
+            "profile":terminal_profile,
+        });
+        Ok(self)
     }
 
     fn execution_id(&self, kind: &str, args: &Value) -> String {
@@ -131,7 +172,12 @@ impl Commands {
 
     pub fn run_command(&self, args: &Value, cancelled: &dyn Fn() -> bool) -> Result<Value> {
         check_cancelled(cancelled)?;
-        let args = validate(args)?;
+        let mut args = validate(args)?;
+        for key in ["profile", "environment_profile_id"] {
+            if args[key].is_null() || args[key] == "" {
+                args[key] = self.project[key].clone();
+            }
+        }
         let mode = args["mode"].as_str().unwrap_or("once");
         let check = args["check"] == true;
         ensure!(
@@ -156,7 +202,17 @@ impl Commands {
             }
             return Ok(handles.into());
         }
-        let cwd = resolve_cwd(&self.cwd, args["cwd"].as_str().unwrap_or_default())?;
+        let requested = args["cwd"].as_str().unwrap_or_default();
+        let project_root = match resolve_cwd(&self.cwd, "") {
+            Ok(root) => root,
+            Err(_) if Path::new(requested).is_absolute() => self.cwd.clone(),
+            Err(e) => return Err(e),
+        };
+        let cwd = if requested.is_empty() {
+            project_root.clone()
+        } else {
+            resolve_cwd(&project_root, requested)?
+        };
         let mut argv = args["argv"].as_array().cloned().unwrap_or_default();
         let mut command = args["command"].as_str().unwrap_or_default().trim();
         if !command.is_empty() && !argv.is_empty() {
@@ -174,11 +230,12 @@ impl Commands {
                 "terminal_id":self.execution_id("terminal",&args), "cwd":cwd,
                 "argv":(!argv.is_empty()).then_some(argv), "initial_input":initial,
                 "profile":args["profile"], "cols":args["cols"], "rows":args["rows"],
-                "environment":environment(&args,false), "force_pipe_fallback":args["force_pipe_fallback"]
+                "environment":environment(&args,&self.project,false), "force_pipe_fallback":args["force_pipe_fallback"]
             });
             let record = self
                 .service
-                .open_terminal(&self.owner, &launch, cancelled)?;
+                .open_terminal(&self.owner, &launch, cancelled)
+                .map_err(|e| service_error(e, cancelled))?;
             return self.envelope("terminal", &record, None);
         }
         let (display, shell_name) = if argv.is_empty() {
@@ -196,7 +253,7 @@ impl Commands {
         };
         let mut launch = json!({
             "process_id":self.execution_id("process",&args), "cwd":cwd, "argv":argv,
-            "environment":environment(&args,true), "environment_profile_id":args["environment_profile_id"],
+            "environment":environment(&args,&self.project,true), "environment_profile_id":args["environment_profile_id"],
         });
         if mode == "process" {
             for key in ["restart", "max_attempts", "restart_delay_s", "health_check"] {
@@ -204,7 +261,8 @@ impl Commands {
             }
             let record = self
                 .service
-                .start_process(&self.owner, &launch, cancelled)?;
+                .start_process(&self.owner, &launch, cancelled)
+                .map_err(|e| service_error(e, cancelled))?;
             return self.envelope("process", &record, None);
         }
         let timeout = args["timeout"].as_f64().unwrap_or(120.0).clamp(1., 600.) as u64;
@@ -212,7 +270,8 @@ impl Commands {
         launch["max_output_bytes"] = (OUTPUT_CHARS * 6).into();
         let result = self
             .service
-            .run_bounded_process(&self.owner, &launch, cancelled)?;
-        self.once_result(&result, &display, shell_name, timeout, check)
+            .run_bounded_process(&self.owner, &launch, cancelled)
+            .map_err(|e| service_error(e, cancelled))?;
+        self.once_result(&result, &display, shell_name, timeout, check, &project_root)
     }
 }

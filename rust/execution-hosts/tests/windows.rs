@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
-use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
+use variant1_execution_hosts::{JobLimits, Process, SpawnSpec, Stream, Transport};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Console::{
     GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, ReadConsoleW, SetConsoleMode,
@@ -135,6 +135,17 @@ fn child_fixture() {
             println!("descendant={} ready", descendant.id());
             drop(descendant);
         }
+        "leaf" => println!("descendant-started"),
+        "probe" => {
+            let nested = Command::new(env::current_exe().unwrap())
+                .args(HELPER_ARGS)
+                .env("V1_CHILD", "leaf")
+                .output();
+            let started = nested.is_ok_and(|out| {
+                String::from_utf8_lossy(&out.stdout).contains("descendant-started")
+            });
+            println!("descendant-ran={started}");
+        }
         "sleep" => thread::sleep(Duration::from_secs(30)),
         "raw" => unsafe {
             let input = GetStdHandle(STD_INPUT_HANDLE);
@@ -166,6 +177,25 @@ fn child_fixture() {
             eprintln!("raw-interrupt-received");
         },
         mode => panic!("unknown mode {mode}"),
+    }
+}
+
+#[test]
+fn job_process_limit_is_in_effect_before_the_first_child_instruction() {
+    for max_processes in [1, 2] {
+        let limits = JobLimits {
+            process_memory_bytes: 512 * 1024 * 1024,
+            job_memory_bytes: 1024 * 1024 * 1024,
+            max_processes,
+            ..Default::default()
+        };
+        let child = Process::spawn_with_limits(spec("probe", Transport::Pipe), limits).unwrap();
+        assert_eq!(until(|| child.try_wait().unwrap()), 0);
+        let stdout = output(&child, Stream::Stdout, None);
+        assert!(
+            stdout.contains(&format!("descendant-ran={}", max_processes == 2)),
+            "{stdout}"
+        );
     }
 }
 
@@ -233,6 +263,7 @@ fn both_termination_and_drop_stop_descendants_after_launcher_exit() {
             .unwrap()
             .parse()
             .unwrap();
+        assert_eq!(process.active_process_ids().unwrap(), [pid]);
         let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
         assert!(!handle.is_null());
         let descendant = unsafe { OwnedHandle::from_raw_handle(handle) };

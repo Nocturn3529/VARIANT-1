@@ -244,7 +244,7 @@ impl SessionStore {
             "reply receipt identity mismatch"
         );
         self.change_head(head, |tx| {
-            append::complete(tx, head, ticket, reply, self.fts)?;
+            append::complete(tx, head, ticket, reply, Some(&clean), self.fts)?;
             let current = resolve(tx, &head.session_id)?;
             save(tx, &current, &clean)
         })

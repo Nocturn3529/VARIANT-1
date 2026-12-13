@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::thread;
 use std::time::{Duration, Instant};
-use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
+use variant1_execution_hosts::{JobLimits, Process, SpawnSpec, Stream, Transport};
 
 fn spec(argv: &[&str], transport: Transport) -> SpawnSpec {
     SpawnSpec {
@@ -50,6 +50,30 @@ fn output(child: &Process, stream: Stream, needle: Option<&str>) -> String {
 fn wait(child: &Process, expected: i64) {
     until(|| child.try_wait().unwrap().is_some());
     assert_eq!(child.try_wait().unwrap(), Some(expected));
+}
+
+#[test]
+fn windows_job_settings_do_not_change_unix_child_limits() {
+    let limits = JobLimits {
+        process_memory_bytes: 1,
+        job_memory_bytes: 1,
+        max_processes: 1,
+        cpu_percent: 1,
+    };
+    let child = Process::spawn_with_limits(
+        spec(
+            &["/bin/sh", "-c", "/bin/echo ready; exit 17"],
+            Transport::Pipe,
+        ),
+        limits,
+    )
+    .unwrap();
+    assert_eq!(output(&child, Stream::Stdout, None), "ready\n");
+    wait(&child, 17);
+    let invalid = Process::spawn_with_limits(spec(&[], Transport::Pipe), limits)
+        .err()
+        .unwrap();
+    assert_eq!(invalid.kind(), ErrorKind::InvalidInput);
 }
 
 #[test]
@@ -255,8 +279,12 @@ fn controlling_pty_resizes_and_uses_the_foreground_jobs_interrupt_character() {
     child.write(b"stty size\n").unwrap();
     output(&child, Stream::Terminal, Some("37 113"));
     until(|| child.active_process_count().unwrap() == 1);
+    assert_eq!(child.active_process_ids().unwrap(), [child.pid()]);
     child.write(b"sleep 15\n").unwrap();
     until(|| child.active_process_count().unwrap() == 2);
+    let ids = child.active_process_ids().unwrap();
+    assert!(ids.contains(&child.pid()));
+    assert_eq!(ids.len(), 2);
     assert!(child.interrupt().unwrap());
     until(|| child.active_process_count().unwrap() == 1);
     assert_eq!(child.try_wait().unwrap(), None);
@@ -266,4 +294,5 @@ fn controlling_pty_resizes_and_uses_the_foreground_jobs_interrupt_character() {
     output(&child, Stream::Terminal, Some("foreground-interrupted"));
     wait(&child, 0);
     output(&child, Stream::Terminal, None);
+    assert!(child.active_process_ids().unwrap().is_empty());
 }

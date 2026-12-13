@@ -9,13 +9,27 @@ fn probe_pid(pid: u32, started_at: f64) -> Value {
             "pid": pid,
             "exists": true,
             "observed_started_at": observed,
-            "identity_matches": started_at == 0.0 || (observed - started_at).abs() < 0.000_001
+            "identity_matches": started_at > 0.0 && (observed - started_at).abs() < 0.000_001
         }),
         Err(err) => json!({
             "pid": pid, "exists": false, "identity_matches": false,
             "probe_error": format!("{:?}", err.kind())
         }),
     }
+}
+
+fn matches_identity(pid: u32, birth: f64, observation: &Value) -> bool {
+    pid > 1
+        && pid != std::process::id()
+        && birth.is_finite()
+        && birth > 0.0
+        && observation["pid"] == pid
+        && observation["exists"] == true
+        && observation["identity_matches"] == true
+        && observation.get("observed_started_at").is_none_or(|time| {
+            time.as_f64()
+                .is_some_and(|seen| (seen - birth).abs() < 0.000_001)
+        })
 }
 
 impl ExecutionStore {
@@ -85,8 +99,8 @@ impl ExecutionStore {
                     let pid = u32::try_from(prior["pid"].as_u64().unwrap_or(0))?;
                     let started = prior["pid_started_at"].as_f64().unwrap_or(0.0);
                     let observation = probe(pid, started);
-                    let matched = pid > 0 && observation["identity_matches"] == true && observation.get("pid").is_none_or(|p| p == pid);
-                    let terminated = matched && started > 0.0 && terminate(pid, started);
+                    let matched = matches_identity(pid, started, &observation);
+                    let terminated = matched && terminate(pid, started);
                     let status = if terminated {
                         "pid_terminated_on_reconcile"
                     } else if matched {
@@ -104,7 +118,7 @@ impl ExecutionStore {
                     } else {
                         recovery["reason"] = "The prior backend owned the terminal handles. A PID cannot reconstruct the PTY or its streams.".into();
                     }
-                    Self::transition_locked(
+                    let fenced = Self::transition_locked(
                         db,
                         kind,
                         &id,
@@ -116,6 +130,15 @@ impl ExecutionStore {
                             ..Transition::default()
                         },
                     )?;
+                    let revision = fenced["revision"].as_i64().context("missing recovery revision")?;
+                    let receipts = Self::recent_inputs(db, kind.name(), &id, 64)?;
+                    for mut receipt in receipts.into_iter().rev() {
+                        if matches!(receipt["state"].as_str(), Some("queued" | "writing" | "cancel_requested")) {
+                            receipt["state"] = "unknown_effect".into();
+                            receipt["written_bytes"] = Value::Null;
+                            event(db, kind, &id, &format!("{}.input_unknown_effect",kind.name()), revision, &receipt, now()?)?;
+                        }
+                    }
                     Ok(true)
                 })?;
                 if fenced {

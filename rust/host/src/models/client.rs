@@ -12,16 +12,28 @@ pub struct PreparedChatRequest {
     pub url: String,
     pub headers: HeaderMap,
     pub payload: Value,
+    destination: Destination,
+}
+
+struct Destination {
+    endpoint: Endpoint,
+    url: String,
+    headers: HeaderMap,
+    model: Option<Value>,
 }
 
 #[derive(Clone)]
 pub struct ChatProfile {
     endpoint: Endpoint,
-    url: String,
+    pub(super) base_url: String,
+    pub(super) builtin: Option<&'static str>,
+    pub(super) enabled: Option<bool>,
+    pub(super) local_adapter: &'static str,
+    pub(super) url: String,
     model: String,
-    headers: HeaderMap,
-    llama_budget: Option<i64>,
-    effort: Option<String>,
+    pub(super) headers: HeaderMap,
+    pub(super) llama_budget: Option<i64>,
+    pub(super) effort: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +78,21 @@ fn request_url(value: &str, endpoint: Endpoint) -> Result<Url, ResponseError> {
 }
 
 impl PreparedChatRequest {
+    fn validated_url(&self) -> Result<Url, ResponseError> {
+        if self.url != self.destination.url
+            || self.endpoint != self.destination.endpoint
+            || self.headers != self.destination.headers
+            || self.payload.get("model") != self.destination.model.as_ref()
+        {
+            return Err(ResponseError::Configuration);
+        }
+        let url = request_url(&self.url, self.endpoint)?;
+        if !literal_loopback(&url) {
+            return Err(ResponseError::Configuration);
+        }
+        Ok(url)
+    }
+
     fn gemini_ids(&self) -> HashSet<String> {
         self.payload["contents"]
             .as_array()
@@ -83,6 +110,9 @@ impl PreparedChatRequest {
             Endpoint::Gemini => {
                 self.payload["contents"].is_array() && self.payload["generationConfig"].is_object()
             }
+            Endpoint::Responses => {
+                self.payload["stream"] == true && self.payload["input"].is_array()
+            }
             _ => self.payload["stream"] == true && self.payload["messages"].is_array(),
         };
         if !valid {
@@ -99,7 +129,7 @@ impl PreparedChatRequest {
             return Err(ResponseError::Configuration);
         };
         let ipython = match self.endpoint {
-            Endpoint::Anthropic => tool["name"] == "ipython",
+            Endpoint::Anthropic | Endpoint::Responses => tool["name"] == "ipython",
             Endpoint::Gemini => {
                 matches!(tool["functionDeclarations"].as_array().map(Vec::as_slice),Some([function]) if function["name"]=="ipython")
             }
@@ -155,14 +185,36 @@ impl ChatProfile {
         {
             return Err(ResponseError::Configuration);
         }
+        Self::custom_endpoint(row, model)
+    }
+
+    pub(super) fn custom_endpoint(row: &Value, model: &str) -> Result<Self, ResponseError> {
         let base = row["base_url"]
             .as_str()
             .ok_or(ResponseError::Configuration)?;
-        Self::new(Endpoint::Cloud, base, model, None)
+        let option = |key: &str| match row.get(key) {
+            None => Ok(""),
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .ok_or(ResponseError::Configuration),
+        };
+        let endpoint = match (option("api_style")?, option("wire_transport")?) {
+            ("openai", "responses") | ("responses", "" | "responses") => Endpoint::Responses,
+            ("openai" | "", "") => Endpoint::Cloud,
+            ("anthropic", "") => Endpoint::Anthropic,
+            ("gemini", "") => Endpoint::Gemini,
+            _ => return Err(ResponseError::Configuration),
+        };
+        Self::new(endpoint, base, model, None)
     }
 
     pub fn anthropic(base_url: &str, model: &str) -> Result<Self, ResponseError> {
         Self::new(Endpoint::Anthropic, base_url, model, None)
+    }
+
+    pub fn responses(base_url: &str, model: &str) -> Result<Self, ResponseError> {
+        Self::new(Endpoint::Responses, base_url, model, None)
     }
 
     pub fn gemini(base_url: &str, model: &str) -> Result<Self, ResponseError> {
@@ -174,15 +226,15 @@ impl ChatProfile {
     }
 
     pub fn reasoning_efforts(&self) -> &'static [&'static str] {
-        super::profiles::efforts(self.endpoint, &self.model).levels
+        self.effort_policy().levels
     }
 
     pub fn default_reasoning_effort(&self) -> Option<&'static str> {
-        super::profiles::efforts(self.endpoint, &self.model).default
+        self.effort_policy().default
     }
 
     pub fn with_reasoning_effort(mut self, effort: &str) -> Result<Self, ResponseError> {
-        if !self.reasoning_efforts().contains(&effort) {
+        if self.enabled.is_some() || !self.reasoning_efforts().contains(&effort) {
             return Err(ResponseError::Configuration);
         }
         self.effort = Some(effort.to_owned());
@@ -197,12 +249,28 @@ impl ChatProfile {
         Self::new(Endpoint::Local, base_url, model, llama_budget)
     }
 
-    fn new(
+    pub fn with_local_runtime(mut self, runtime: &str) -> Result<Self, ResponseError> {
+        if self.endpoint != Endpoint::Local {
+            return Err(ResponseError::Configuration);
+        }
+        self.local_adapter = match (self.llama_budget.is_some(), runtime) {
+            (true, "llamacpp") => "llama_cpp.chat_completions",
+            (false, "vllm") => "vllm.openai_chat_completions",
+            (false, "mlx") => "mlx.openai_chat_completions",
+            (false, "sglang") => "sglang.openai_chat_completions",
+            (false, "openai_compatible") => "openai_compatible.openai_chat_completions",
+            _ => return Err(ResponseError::Configuration),
+        };
+        Ok(self)
+    }
+
+    pub(super) fn new(
         endpoint: Endpoint,
         base: &str,
         model: &str,
         llama_budget: Option<i64>,
     ) -> Result<Self, ResponseError> {
+        let base_url = base.trim().trim_end_matches('/').to_owned();
         let base = parse_url(base.trim(), None)?;
         let clean = base.as_str().trim_end_matches('/');
         let model = model.trim();
@@ -224,6 +292,9 @@ impl ChatProfile {
             let method = if endpoint == Endpoint::Anthropic {
                 headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
                 "messages"
+            } else if endpoint == Endpoint::Responses {
+                headers.insert("accept", HeaderValue::from_static("text/event-stream"));
+                "responses"
             } else {
                 "chat/completions"
             };
@@ -231,6 +302,14 @@ impl ChatProfile {
         };
         Ok(Self {
             endpoint,
+            base_url,
+            builtin: None,
+            enabled: None,
+            local_adapter: if llama_budget.is_some() {
+                "llama_cpp.chat_completions"
+            } else {
+                "openai_compatible.openai_chat_completions"
+            },
             url,
             model: model.to_owned(),
             headers,
@@ -240,6 +319,9 @@ impl ChatProfile {
     }
 
     pub fn with_api_key(mut self, credential: &str) -> Result<Self, ResponseError> {
+        if matches!(self.builtin, Some("opencode-go" | "opencode-zen")) {
+            return self.with_bearer(credential);
+        }
         let header = match self.endpoint {
             Endpoint::Anthropic => "x-api-key",
             Endpoint::Gemini => "x-goog-api-key",
@@ -256,7 +338,10 @@ impl ChatProfile {
     }
 
     pub fn with_bearer(mut self, credential: &str) -> Result<Self, ResponseError> {
-        if credential.trim().is_empty()
+        if (self.builtin.is_some()
+            && !matches!(self.builtin, Some("opencode-go" | "opencode-zen"))
+            && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
+            || credential.trim().is_empty()
             || self.headers.contains_key("x-api-key")
             || self.headers.contains_key("x-goog-api-key")
         {
@@ -278,18 +363,17 @@ impl ChatProfile {
         {
             return Err(ResponseError::Configuration);
         }
-        let payload = super::profiles::prepare(
-            self.endpoint,
-            &self.model,
-            options,
-            messages,
-            self.llama_budget,
-            self.effort.as_deref(),
-        )?;
+        let payload = super::profiles::prepare(self, options, messages)?;
         Ok(PreparedChatRequest {
             endpoint: self.endpoint,
             url: self.url.clone(),
             headers: self.headers.clone(),
+            destination: Destination {
+                url: self.url.clone(),
+                headers: self.headers.clone(),
+                endpoint: self.endpoint,
+                model: payload.get("model").cloned(),
+            },
             payload,
         })
     }
@@ -298,15 +382,11 @@ impl ChatProfile {
 #[derive(Clone)]
 pub struct ChatClient {
     client: Client,
-    loopback_only: bool,
 }
 
 impl ChatClient {
     pub fn loopback() -> Result<Self, ResponseError> {
-        Ok(Self {
-            loopback_only: true,
-            ..Self::new()?
-        })
+        Self::new()
     }
 
     pub fn new() -> Result<Self, ResponseError> {
@@ -318,10 +398,7 @@ impl ChatClient {
             .read_timeout(Duration::from_secs(180))
             .build()
             .map_err(|_| ResponseError::Configuration)?;
-        Ok(Self {
-            client,
-            loopback_only: false,
-        })
+        Ok(Self { client })
     }
 
     pub async fn stream(
@@ -330,10 +407,7 @@ impl ChatClient {
         events: Sender<ModelEvent>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<AssistantTurn, ResponseError> {
-        let url = request_url(&request.url, request.endpoint)?;
-        if self.loopback_only && !literal_loopback(&url) {
-            return Err(ResponseError::Configuration);
-        }
+        let url = request.validated_url()?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
         let send = self

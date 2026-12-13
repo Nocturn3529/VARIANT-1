@@ -1,0 +1,541 @@
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+use variant1_runtime::extensions::Extensions;
+
+const ID: &str = "com.example.demo";
+const MANIFEST: &str = "variant1.plugin.json";
+
+fn package(path: &Path, version: &str) -> Result<Value> {
+    fs::create_dir_all(path.join("skills/demo"))?;
+    fs::create_dir_all(path.join("schemas"))?;
+    fs::write(
+        path.join("skills/demo/SKILL.md"),
+        format!("---\nname: Demo\ndescription: Example skill\n---\n# Demo {version}\n"),
+    )?;
+    fs::write(path.join("skills/demo/sample.bin"), [255, 0])?;
+    fs::write(path.join("schemas/echo.json"), r#"{"type":"object"}"#)?;
+    let manifest = json!({
+        "schema_version":2,"id":ID,"version":version,"name":"Demo","description":"Example plugin",
+        "compatibility":{"variant1":">=0.1.0 <0.2"},
+        "entrypoints":{"mcp_servers":[{"id":"demo-mcp","transport":"stdio","command":["python","-m","demo.mcp"]}]},
+        "contributes":{
+            "skills":[{"id":"demo","path":"skills/demo/SKILL.md"}],
+            "capabilities":[{"id":"demo.echo","handler":"demo:echo","input_schema":"schemas/echo.json","effect_class":"read"}]
+        },
+        "permissions":["files.read"]
+    });
+    fs::write(path.join(MANIFEST), manifest.to_string())?;
+    Ok(manifest)
+}
+
+#[test]
+fn active_and_pinned_resolution_rollback_and_deactivation() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    package(&source, "1.0.0")?;
+    let first = service.install(&source, true, &|| false)?;
+    assert_eq!(first["active"], true);
+    assert_eq!(first["contributions"].as_array().unwrap().len(), 3);
+    assert_eq!(service.install(&source, true, &|| false)?, first);
+    assert!(service.update(&source, &|| false).is_err());
+    service.pin("pinned", ID, "")?;
+    package(&source, "2.0.0")?;
+    let second = service.update(&source, &|| false)?;
+    assert_ne!(first["catalog_revision"], second["catalog_revision"]);
+    for (chat, expected) in [("pinned", &first), ("other", &second)] {
+        let servers = service.resolved_mcp_servers(chat)?;
+        assert_eq!(servers[0]["package_root"], expected["source_path"]);
+        assert_eq!(servers[0]["descriptor"]["command"][0], "python");
+        let plugins = service.resolved_plugins(chat)?;
+        assert_eq!(plugins[0]["package_digest"], expected["package_digest"]);
+        assert_eq!(plugins[0]["contribution_count"], 1);
+        let skill = service.read_resource(ID, "demo", "SKILL.md", chat)?;
+        assert!(skill["text"]
+            .as_str()
+            .unwrap()
+            .contains(expected["version"].as_str().unwrap()));
+        let binary = service.read_resource(ID, "demo", "sample.bin", chat)?;
+        assert!(binary["text"].is_null());
+        assert_eq!(binary["binary"], true);
+    }
+    assert_eq!(
+        service.search("echo", "capabilities", 10)?[0]["version"],
+        "2.0.0"
+    );
+    assert_eq!(service.rollback(ID, "", &|| false)?, first);
+    assert_eq!(service.list_packages("", false, 10)?[0]["active"], false);
+    assert_eq!(service.list_packages("", true, 10)?[0]["active"], true);
+    service.deactivate(ID, true)?;
+    assert!(service.resolved_plugins("another")?.is_empty());
+    assert_eq!(service.resolved_plugins("pinned")?.len(), 1);
+    service.set_enabled(ID, false)?;
+    assert!(service.resolved_plugins("pinned")?.is_empty());
+    assert_eq!(service.set_enabled(ID, true)?["detail"]["version"], "2.0.0");
+    Ok(())
+}
+
+#[test]
+fn rescans_isolate_bad_sources_and_remember_disablement() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let plugins = tmp.path().join("plugins");
+    let source = plugins.join("demo");
+    let bad = plugins.join("broken");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![plugins.clone(), plugins])?;
+    package(&source, "1.0.0")?;
+    fs::create_dir(&bad)?;
+    fs::write(bad.join(MANIFEST), "{")?;
+    let scan = service.rescan()?;
+    assert_eq!(scan["installed"], 1);
+    assert_eq!(scan["discovered"], 2);
+    assert_eq!(scan["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(service.plugins("broken", 10)?[0]["status"], "error");
+    assert_eq!(service.rescan()?["unchanged"], 1);
+    service.set_enabled(ID, false)?;
+    package(&source, "1.1.0")?;
+    assert_eq!(service.rescan()?["updated"], 1);
+    let list = service.plugins("demo", 10)?;
+    assert_eq!(list[0]["version"], "1.1.0");
+    assert_eq!(list[0]["active"], false);
+    assert_eq!(
+        list[0]["contribution_kinds"],
+        json!(["capabilities", "mcp_server", "skills"])
+    );
+    assert!(service.resolved_plugins("other")?.is_empty());
+    fs::write(source.join("extra"), "mutation")?;
+    assert_eq!(service.rescan()?["errors"].as_array().unwrap().len(), 2);
+    assert!(service.install(&source, true, &|| false).is_err());
+    Ok(())
+}
+
+#[test]
+fn validation_and_collision_roll_back_unpublished_entries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    let original = package(&source, "1.0.0")?;
+    for (key, value) in [
+        ("/compatibility/variant1", json!(">0.1.0")),
+        ("/contributes/skills/0/path", json!("../hidden")),
+        (
+            "/contributes/capabilities/0/input_schema",
+            json!("missing.json"),
+        ),
+        ("/contributes/capabilities/0/effect_class", json!("unknown")),
+        ("/entrypoints/mcp_servers/0/command", json!("not argv")),
+        ("/contributes", json!({"unknown":[]})),
+    ] {
+        let mut manifest = original.clone();
+        *manifest.pointer_mut(key).unwrap() = value;
+        fs::write(source.join(MANIFEST), manifest.to_string())?;
+        assert!(service.install(&source, true, &|| false).is_err(), "{key}");
+    }
+    let mut invalid = original.clone();
+    invalid["dependencies"] = json!({"plugins":{"example.missing":">=1.0.0"}});
+    fs::write(source.join(MANIFEST), invalid.to_string())?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    assert!(service.list_packages("", false, 10)?.is_empty());
+    fs::write(source.join(MANIFEST), original.to_string())?;
+    let installed = service.install(&source, true, &|| false)?;
+    let mut conflict = original;
+    conflict["id"] = "example.collision".into();
+    fs::write(source.join(MANIFEST), conflict.to_string())?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    assert_eq!(service.list_packages("", false, 10)?.len(), 1);
+    assert_eq!(service.inspect(ID, "", "")?, installed);
+    assert_eq!(
+        fs::read_dir(tmp.path().join("extensions/packages"))?.count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn cancellation_after_publish_retracts_source_and_database_changes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    package(&source, "1.0.0")?;
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    let dir = tmp.path().join("extensions/packages");
+    let cancel = || dir.is_dir() && fs::read_dir(&dir).unwrap().count() > 0;
+    assert!(service.install(&source, true, &cancel).is_err());
+    assert!(service.list_packages("", false, 1)?.is_empty());
+    assert!(!cancel());
+    assert_eq!(service.install(&source, true, &|| false)?["active"], true);
+    Ok(())
+}
+
+#[test]
+fn dev_mount_is_chat_local_and_promotion_requires_unchanged_source() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    package(&source, "1.0.0")?;
+    service.dev_mount(&source, "dev")?;
+    assert_eq!(
+        service.list_contributions(ID, "dev")?[0]["development"],
+        true
+    );
+    assert!(service.list_contributions(ID, "other")?.is_empty());
+    fs::write(source.join("skills/demo/SKILL.md"), "new content")?;
+    assert!(service.promote_dev_mount("dev", ID, &|| false).is_err());
+    assert!(service.list_contributions(ID, "dev").is_err());
+    service.dev_mount(&source, "dev")?;
+    let ready = service.promote_dev_mount("dev", ID, &|| false)?;
+    assert!(service.list_contributions(ID, "dev")?[0]
+        .get("development")
+        .is_none());
+    assert_eq!(
+        service.read_resource(ID, "demo", "SKILL.md", "other")?["text"],
+        "new content"
+    );
+    assert!(service
+        .read_resource(ID, "demo", "../hidden", "other")
+        .is_err());
+    let stored = Path::new(ready["source_path"].as_str().unwrap()).join("skills/demo/SKILL.md");
+    fs::write(&stored, "tampered")?;
+    assert!(service
+        .read_resource(ID, "demo", "SKILL.md", "other")
+        .is_err());
+    assert!(service.resolved_mcp_servers("other").is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn links_cannot_escape_package_or_replace_immutable_skill() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    package(&source, "1.0.0")?;
+    let skill = source.join("skills/demo/SKILL.md");
+    symlink(&skill, source.join("alias"))?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    fs::remove_file(source.join("alias"))?;
+    let ready = service.install(&source, true, &|| false)?;
+    let stored = Path::new(ready["source_path"].as_str().unwrap()).join("skills/demo/SKILL.md");
+    fs::remove_file(&stored)?;
+    symlink(skill, stored)?;
+    assert!(service
+        .read_resource(ID, "demo", "SKILL.md", "other")
+        .is_err());
+    Ok(())
+}
+
+use variant1_runtime::extensions::PluginWorkers;
+
+fn workers(path: &Path) -> Result<Option<(Extensions, PluginWorkers)>> {
+    let python = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(if cfg!(windows) {
+            "backend/.venv/Scripts/python.exe"
+        } else {
+            "backend/.venv/bin/python"
+        });
+    if !python.is_file() {
+        return Ok(None);
+    }
+    let service = Extensions::open(path, "0.1.0", vec![])?.with_python(python)?;
+    let source = path.join("executable");
+    let mut manifest = package(&source, "1.0.0")?;
+    manifest["entrypoints"]["python"] = json!({"module":"demo"});
+    manifest["contributes"]["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"demo.wait","handler":"demo:wait","effect_class":"read"}),
+            json!({"id":"demo.slow-write","handler":"demo:wait","effect_class":"write"}),
+            json!({"id":"demo.crash","handler":"demo:crash","effect_class":"read"}),
+            json!({"id":"demo.write","handler":"demo:crash","effect_class":"write"}),
+            json!({"id":"demo.failure","handler":"demo:failure","effect_class":"external_effect"}),
+        ]);
+    manifest["contributes"]["messaging_adapters"] =
+        json!([{"id":"demo.chat","handler":"demo:chat"}]);
+    fs::write(source.join(MANIFEST), manifest.to_string())?;
+    fs::write(source.join("schemas/echo.json"),json!({"type":"object","required":["text"],"additionalProperties":false,
+        "properties":{"text":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0,"maximum":200000}}}).to_string())?;
+    fs::write(
+        source.join("demo.py"),
+        r#"import asyncio, os, sys
+from pathlib import Path
+
+def echo(arguments, context):
+    print('diagnostic')
+    os.write(1, b'not protocol\n')
+    os.write(2, b'x' * 90000)
+    assert os.read(0, 1) == b''
+    return {"pid": os.getpid(), "text": arguments["text"] * arguments.get("count", 1), "context": context}
+
+async def wait(arguments, context):
+    marker = Path(arguments["marker"])
+    marker.write_text("started")
+    try:
+        await asyncio.sleep(arguments.get("delay", 60))
+    except asyncio.CancelledError:
+        marker.write_text("cancelled")
+        raise
+    marker.write_text("finished")
+    return {"pid": os.getpid()}
+
+def crash(arguments, context):
+    path = Path(arguments["marker"])
+    if not path.exists():
+        path.write_text("one")
+        os._exit(91)
+    path.write_text("two")
+    return "recovered"
+
+def failure(arguments, context):
+    raise ValueError("handler error")
+
+def chat(arguments, context):
+    return {arguments["token"]: [arguments["credentials"]["test"], arguments["text"]]}
+"#,
+    )?;
+    service.install(source, true, &|| false)?;
+    let workers = PluginWorkers::open(service.clone())?;
+    Ok(Some((service, workers)))
+}
+
+fn call(name: &str, arguments: Value, key: &str) -> Value {
+    json!({"package_id":ID,"contribution_id":format!("demo.{name}"),"arguments":arguments,"idempotency_key":key})
+}
+
+async fn wait_for(marker: &Path, text: &str) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while fs::read_to_string(marker).as_deref().ok() != Some(text) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_worker_correlates_large_responses_validates_and_replays_only_equal_requests(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((service, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let context = json!({"chat_id":"c","nested_call_id":"a"});
+    assert!(PluginWorkers::open(service.clone()).is_err());
+    for bad in [
+        json!({}),
+        json!({"text":"a","extra":1}),
+        json!({"text":"a","count":true}),
+        json!({"text":"a","count":-1}),
+    ] {
+        assert!(host
+            .invoke("c", &call("echo", bad, "echo"), &context)
+            .await
+            .is_err());
+    }
+    assert!(host.operations(10)?.is_empty());
+    let args = call("echo", json!({"text":"a","count":120000}), "echo");
+    let first = host.invoke("c", &args, &context).await?;
+    assert_eq!(first["result"]["text"].as_str().unwrap().len(), 120000);
+    assert_eq!(first["result"]["context"], context);
+    let second = host
+        .invoke("c", &args, &json!({"chat_id":"c","nested_call_id":"b"}))
+        .await?;
+    assert_eq!(second["operation_id"], first["operation_id"]);
+    assert_eq!(second["replayed"], true);
+    assert!(host
+        .invoke("c", &args, &json!({"chat_id":"d"}))
+        .await
+        .is_err());
+    let fresh = host
+        .invoke("c", &call("echo", json!({"text":"ok"}), ""), &context)
+        .await?;
+    assert_eq!(fresh["result"]["pid"], first["result"]["pid"]);
+    let err = host
+        .invoke("c", &call("failure", json!({}), "fail"), &context)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("handler error"), "{err}");
+    let mut stale = args.clone();
+    stale["package_digest"] = "stale".into();
+    assert!(host.invoke("c", &stale, &context).await.is_err());
+    let package = service.inspect(ID, "", "")?;
+    fs::write(
+        Path::new(package["source_path"].as_str().unwrap()).join("demo.py"),
+        "",
+    )?;
+    assert!(host.invoke("c", &args, &context).await.is_err());
+    host.shutdown().await;
+    assert_eq!(host.state()["workers"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn worker_loss_retries_reads_once_while_writes_are_fenced_across_restart() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((service, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let read = call("crash", json!({"marker":tmp.path().join("read")}), "read");
+    let write = call("write", json!({"marker":tmp.path().join("write")}), "write");
+    let read_result = host.invoke("c", &read, &json!({})).await?;
+    assert_eq!(read_result["attempt_count"], 2);
+    assert_eq!(read_result["result"], "recovered");
+    let error = host.invoke("c", &write, &json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("unknown_effect"), "{error}");
+    host.shutdown().await;
+    drop(host);
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    db.execute(
+        "UPDATE extension_worker_operation_v2 SET status='dispatched'",
+        [],
+    )?;
+    let host = PluginWorkers::open(service)?;
+    assert_eq!(
+        host.state()["last_reconciliation"],
+        json!({"safe_prepared":1,"unknown_effect":1})
+    );
+    assert!(host.invoke("c", &write, &json!({})).await.is_err());
+    assert_eq!(fs::read_to_string(tmp.path().join("write"))?, "one");
+    assert_eq!(
+        host.invoke("c", &read, &json!({})).await?["attempt_count"],
+        3
+    );
+    host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn targeted_cancellation_preserves_peers_and_submit_aliases_until_settlement() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let marker = tmp.path().join("cancel");
+    let peer_marker = tmp.path().join("peer");
+    let mut request = call("wait", json!({"marker":marker}), "wait");
+    request["request_id"] = "first".into();
+    let accepted = host.submit("c", &request, &json!({})).await?;
+    request["request_id"] = "second".into();
+    let alias = host.submit("c", &request, &json!({})).await?;
+    assert_eq!(accepted["operation_id"], alias["operation_id"]);
+    wait_for(&marker, "started").await?;
+    let peer = {
+        let host = host.clone();
+        let args = call("wait", json!({"marker":peer_marker,"delay":0.6}), "peer");
+        tokio::spawn(async move { host.invoke("c", &args, &json!({})).await })
+    };
+    wait_for(&peer_marker, "started").await?;
+    assert!(host.cancel("second"));
+    wait_for(&marker, "cancelled").await?;
+    assert_eq!(peer.await??["attempt_count"], 1);
+    assert_eq!(
+        host.operation(accepted["operation_id"].as_str().unwrap())?["status"],
+        "failed"
+    );
+    assert!(!host.cancel("first"));
+    let marker = tmp.path().join("active");
+    let accepted = host
+        .submit(
+            "c",
+            &call("wait", json!({"marker":marker}), "shutdown"),
+            &json!({}),
+        )
+        .await?;
+    wait_for(&marker, "started").await?;
+    host.shutdown().await;
+    assert_eq!(host.state()["workers"], json!([]));
+    assert_eq!(
+        host.operation(accepted["operation_id"].as_str().unwrap())?["status"],
+        "failed"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn messaging_worker_masks_credentials_in_results_and_durable_operations() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let args = call(
+        "chat",
+        json!({"token":"do-not-store","credentials":{"test":"other-secret"},"text":"ok"}),
+        "send",
+    );
+    let receipt = host
+        .invoke_messaging("c", &args, &json!({"surface":"messaging"}))
+        .await?;
+    assert_eq!(receipt["result"], json!({"[redacted]":["[redacted]","ok"]}));
+    let operation = host.operation(receipt["operation_id"].as_str().unwrap())?;
+    assert_eq!(operation["arguments"], json!({"text":"ok"}));
+    assert!(!operation.to_string().contains("do-not-store"));
+    assert!(!operation.to_string().contains("other-secret"));
+    host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn caller_drop_cancels_an_active_request_and_deadline_fences_a_write() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let marker = tmp.path().join("direct");
+    let task = {
+        let host = host.clone();
+        let args = call("wait", json!({"marker":marker}), "direct");
+        tokio::spawn(async move { host.invoke("c", &args, &json!({})).await })
+    };
+    wait_for(&marker, "started").await?;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    wait_for(&marker, "cancelled").await?;
+    let deadline_marker = tmp.path().join("deadline");
+    let mut args = call("slow-write", json!({"marker":deadline_marker}), "timed");
+    args["deadline_ms"] = 200.into();
+    let error = host.invoke("c", &args, &json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("unknown_effect"), "{error}");
+    wait_for(&deadline_marker, "cancelled").await?;
+    assert!(host.invoke("c", &args, &json!({})).await.is_err());
+    host.shutdown().await;
+    assert_eq!(host.state()["inflight"], 0);
+    let rows = host.operations(10)?;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["attempt_count"] == 1));
+    Ok(())
+}
+
+#[tokio::test]
+async fn concurrent_duplicates_return_one_durable_worker_result() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    for index in 0..8 {
+        let worker = host.clone();
+        let mut args = call(
+            "wait",
+            json!({"marker":tmp.path().join("one"),"delay":0.10}),
+            "shared",
+        );
+        args["request_id"] = json!(format!("duplicate-{index}"));
+        tasks.spawn(async move { worker.invoke("c", &args, &json!({})).await });
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let mut fresh = 0;
+    while let Some(task) = tasks.join_next().await {
+        let result = task??;
+        ids.insert(result["operation_id"].as_str().unwrap().to_owned());
+        fresh += usize::from(result["replayed"] == false);
+    }
+    assert_eq!(ids.len(), 1);
+    assert_eq!(fresh, 1);
+    let ledger = host.operations(10)?;
+    assert_eq!(ledger.len(), 1);
+    assert_eq!(ledger[0]["attempt_count"], 1);
+    host.shutdown().await;
+    Ok(())
+}

@@ -1,4 +1,5 @@
 mod events;
+mod interactions;
 mod jobs;
 mod records;
 mod recovery;
@@ -6,7 +7,7 @@ mod service;
 mod store;
 
 pub use jobs::Lease;
-pub use service::WorkService;
+pub use service::{job_metadata, JobCommit, JobContext, JobOutcome, WorkService};
 
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags};

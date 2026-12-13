@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use variant1_runtime::artifacts::ArtifactStore;
-use variant1_runtime::execution::ExecutionService;
+use variant1_runtime::execution::{AdmissionLimits, ExecutionService};
 use variant1_runtime::execution_store::ExecutionStore;
 
 const CHILD: &[&str] = &["--exact", "child_fixture", "--nocapture", "--ignored"];
@@ -76,6 +76,10 @@ fn owner() -> Value {
 
 impl Runtime {
     fn open() -> Result<Self> {
+        Self::limited(AdmissionLimits::default())
+    }
+
+    fn limited(limits: AdmissionLimits) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let artifacts = Arc::new(ArtifactStore::open(root.path().join("artifacts"))?);
         let store = Arc::new(ExecutionStore::open(
@@ -83,7 +87,8 @@ impl Runtime {
             artifacts,
             4096,
         )?);
-        let service = Arc::new(ExecutionService::new(store, "rust-host")?);
+        let service =
+            Arc::new(ExecutionService::new(store, "rust-host")?.with_admission_limits(limits));
         Ok(Self { service, root })
     }
 
@@ -457,5 +462,87 @@ fn http_health_check_observes_the_configured_status_without_following_redirects(
     assert_eq!(alive["health"]["http_status"], 302);
     server.join().unwrap()?;
     rt.service.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn limits_admit_only_fresh_capacity_and_always_check_replay_identity() -> Result<()> {
+    let rt = Runtime::limited(AdmissionLimits {
+        total: Some(2),
+        per_chat: Some(1),
+    })?;
+    let first = rt.args("sleep");
+    let mut second = rt.args("sleep");
+    second["force_pipe_fallback"] = true.into();
+    let other = json!({"kind":"chat","id":"next","scope":{"chat_id":"next"}});
+    let third = json!({"kind":"chat","id":"third","scope":{"chat_id":"third"}});
+    let original = rt.service.start_process(&owner(), &first, || false)?;
+    let denied = rt
+        .service
+        .open_terminal(&owner(), &second, || false)
+        .unwrap_err();
+    assert_eq!(denied.to_string(), "execution admission limit reached");
+    assert!(rt.service.store().get("terminal", "t", None).is_err());
+    let terminal = rt.service.open_terminal(&other, &second, || false)?;
+    assert_eq!(
+        terminal["id"],
+        rt.service.open_terminal(&other, &second, || false)?["id"]
+    );
+    assert_eq!(
+        original["pid"],
+        rt.service.start_process(&owner(), &first, || false)?["pid"]
+    );
+    assert!(rt.service.start_process(&other, &first, || false).is_err());
+    let mut new = rt.args("sleep");
+    new["process_id"] = "new".into();
+    assert!(rt
+        .service
+        .start_process(&third, &new, || false)
+        .unwrap_err()
+        .to_string()
+        .contains("limit"));
+    assert!(rt.service.store().get("process", "new", None).is_err());
+    rt.call("process", "stop", json!({}))?;
+    assert_eq!(
+        rt.service.start_process(&third, &new, || false)?["state"],
+        "running"
+    );
+    assert_eq!(
+        rt.service.start_process(&owner(), &first, || false)?["state"],
+        "terminated"
+    );
+    rt.service.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn terminal_detach_remains_available_after_exit_but_stale_revision_cannot_detach() -> Result<()> {
+    let rt = Runtime::open()?;
+    let mut args = rt.args("echo");
+    args["force_pipe_fallback"] = true.into();
+    rt.service.open_terminal(&owner(), &args, || false)?;
+    let attached = rt.call("terminal", "attach", json!({}))?;
+    thread::sleep(Duration::from_millis(140));
+    rt.call("terminal", "write", json!({"data":"wake\n"}))?;
+    let exited = rt.wait("terminal")?;
+    assert_eq!(exited["state"], "exited");
+    assert!(rt
+        .call(
+            "terminal",
+            "detach",
+            json!({"expected_revision":attached["revision"]})
+        )
+        .is_err());
+    let detached = rt.call(
+        "terminal",
+        "detach",
+        json!({"expected_revision":exited["revision"]}),
+    )?;
+    assert_eq!(
+        detached["attachments"].as_i64(),
+        exited["attachments"].as_i64().map(|n| n - 1)
+    );
+    assert_eq!(detached["state"], "exited");
+    assert!(rt.call("terminal", "attach", json!({})).is_err());
     Ok(())
 }

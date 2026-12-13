@@ -11,8 +11,10 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 mod disk;
+mod grep;
 mod journal;
 mod patch;
+mod pattern;
 mod read;
 mod search;
 pub use patch::PatchAuthorization;
@@ -171,6 +173,8 @@ fn expanded(path: &str) -> PathBuf {
     if Path::new(path).is_absolute() {
         return PathBuf::from(path);
     }
+    #[cfg(windows)]
+    let path = path.strip_prefix('/').unwrap_or(path);
     let path = match path.strip_prefix('~') {
         Some(rest)
             if rest.is_empty()
@@ -221,6 +225,24 @@ pub struct Files {
     journal_root: Option<PathBuf>,
 }
 
+fn inside_journal(path: &Path, journal: &Path) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut candidate = path.components();
+        journal.components().all(|component| {
+            candidate.next().is_some_and(|next| {
+                component == next
+                    || component
+                        .as_os_str()
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&next.as_os_str().to_string_lossy())
+            })
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    path.starts_with(journal)
+}
+
 impl Files {
     pub fn new(
         cwd: impl AsRef<Path>,
@@ -231,7 +253,11 @@ impl Files {
             !chat_id.trim().is_empty(),
             "file operations require a chat scope"
         );
-        let cwd = Directory::open(cwd.as_ref(), false)?.path;
+        let cwd = match Directory::open(cwd.as_ref(), false) {
+            Ok(dir) => dir.path,
+            Err(e) if missing(&e) => std::path::absolute(cwd)?,
+            Err(e) => return Err(e),
+        };
         Ok(Self {
             cwd,
             artifacts,
@@ -256,8 +282,15 @@ impl Files {
             !path.is_empty() && !path.contains('\0'),
             "invalid file path"
         );
+        let path = expanded(path);
+        if !path.is_absolute() {
+            Directory::open(&self.cwd, false).map_err(|_| error(
+                "project_root_unavailable",
+                format!("The bound project is unavailable: {}. Restore or reselect the project, or supply an absolute path.", self.cwd.display()),
+            ))?;
+        }
         let mut result = PathBuf::new();
-        for part in self.cwd.join(expanded(path)).components() {
+        for part in self.cwd.join(path).components() {
             match part {
                 Component::ParentDir => {
                     result.pop();
@@ -294,7 +327,7 @@ impl Files {
             !self
                 .journal_root
                 .as_ref()
-                .is_some_and(|root| resolved.starts_with(root)),
+                .is_some_and(|root| inside_journal(&resolved, root)),
             "cannot target a patch journal"
         );
         Ok(resolved)

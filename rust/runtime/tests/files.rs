@@ -19,7 +19,11 @@ struct Project {
 impl Project {
     fn new() -> Result<Self> {
         let temp = tempfile::tempdir()?;
-        let cwd = temp.path().join("project $HOME ");
+        let cwd = temp.path().join(if cfg!(windows) {
+            "project $HOME"
+        } else {
+            "project $HOME "
+        });
         fs::create_dir(&cwd)?;
         let cwd = cwd.canonicalize()?;
         let journal = temp.path().join("journal");
@@ -108,6 +112,183 @@ fn glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal() -> R
         .unwrap()
         .starts_with("2 match(es)"));
     assert!(files.read_file(&json!({"path":"journal/receipt"})).is_err());
+    Ok(())
+}
+
+#[test]
+fn ignore_rules_match_the_shared_frontend_and_backend_cases() -> Result<()> {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../backend/tests/fixtures/ignore_conformance.json"
+    ))?;
+    let project = Project::new()?;
+    for (index, case) in cases.iter().enumerate() {
+        let root = project.cwd.join(format!("case{index}"));
+        let path = root.join(case["path"].as_str().unwrap());
+        let directory = case["directory"] == true;
+        if directory {
+            fs::create_dir_all(&path)?;
+        } else {
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(&path, b"sample")?;
+        }
+        let rules: Vec<String> = serde_json::from_value(case["patterns"].clone())?;
+        fs::write(root.join(".gitignore"), rules.join("\n"))?;
+        let pattern = if directory { "" } else { "**/*" };
+        let answer = project
+            .files
+            .glob(&json!({"path":root,"pattern":pattern}))?;
+        let needle = if directory {
+            "[dir] folder".into()
+        } else {
+            path.display().to_string()
+        };
+        assert_eq!(
+            !answer["result"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .any(|line| line == needle),
+            case["ignored"],
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn unicode_globs_use_codepoints_and_ignore_patterns_use_casefolding() -> Result<()> {
+    let project = Project::new()?;
+    for name in ["STRASSE.txt", "я.txt", "😌.txt", "word.py", "{one,two}"] {
+        fs::write(project.cwd.join(name), b"sample")?;
+    }
+    fs::write(
+        project.cwd.join(".gitignore"),
+        "Straße.txt\nЯ.txt\n*.{txt,py}\n",
+    )?;
+    let listed = project.files.glob(&json!({"pattern":"**/*"}))?;
+    let listed = listed["result"].as_str().unwrap();
+    assert!(!listed.contains("STRASSE.txt"));
+    assert!(!listed.contains("я.txt"));
+    assert!(listed.contains("word.py"));
+    for (pattern, expected) in [("?.txt", "😌.txt"), ("{one,two}", "{one,two}")] {
+        let value = project.files.glob(&json!({"pattern":pattern}))?;
+        assert!(value["result"].as_str().unwrap().ends_with(expected));
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_project_cannot_redirect_relative_calls_or_recreate_the_project() -> Result<()> {
+    let project = Project::new()?;
+    let moved = project.cwd.with_file_name("renamed");
+    fs::rename(&project.cwd, &moved)?;
+    fs::write(moved.join("marker"), b"correct")?;
+    let result = project.patch("invalid", json!({"path":"other","content":"no"}));
+    assert_eq!(error_code(&result.unwrap_err()), "project_root_unavailable");
+    assert!(!project.cwd.exists());
+    let files = Files::new(&project.cwd, project.artifacts.clone(), "chat")?;
+    assert_eq!(
+        files.read_file(&json!({"path":moved.join("marker")}))?["result"],
+        "correct"
+    );
+    let result = files.glob(&json!({"pattern":"**/*"}));
+    assert_eq!(error_code(&result.unwrap_err()), "project_root_unavailable");
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn posix_absolute_spelling_without_a_drive_stays_relative_to_windows_project() -> Result<()> {
+    let project = Project::new()?;
+    fs::write(project.cwd.join("marker"), b"correct")?;
+    assert_eq!(
+        project.files.read_file(&json!({"path":"/marker"}))?["result"],
+        "correct"
+    );
+    Ok(())
+}
+
+#[test]
+fn grep_python_anchors_backreferences_and_lookaround_have_explicit_limits() -> Result<()> {
+    let project = Project::new()?;
+    let path = project.cwd.join("sample");
+    fs::write(&path, "alpha beta\nalpha alpha\n\nİ\nı\nsample\n")?;
+    let search = |pattern: &str| {
+        project
+            .files
+            .grep(&json!({"path":path,"pattern":pattern,"pattern_mode":"regex"}))
+    };
+    for (pattern, count) in [
+        ("^$", 1),
+        ("^alpha(?= beta)", 1),
+        ("(?<=alpha )beta$", 1),
+        (r"(\w+) \1", 1),
+        (r"(?P<w>\w+) (?P=w)", 1),
+        ("(?i)^i$", 2),
+        ("^(?>alpha) ", 2),
+        (r"^\N{LATIN SMALL LETTER A}lpha", 2),
+        (r"^[\N{LATIN SMALL LETTER S}]ample$", 1),
+    ] {
+        let result = search(pattern)?;
+        assert!(
+            result["result"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{count} match(es)")),
+            "{pattern}: {result}"
+        );
+    }
+    assert!(search(r"\N{INVALID CHARACTER}").is_err());
+    assert!(search(r"\N{LATIN SMALL LETTER S").is_err());
+    fs::write(&path, "x".repeat(140_000))?;
+    assert_eq!(
+        error_code(&search("(?=x)").unwrap_err()),
+        "regex_limit_exceeded"
+    );
+    assert!(search("x+$")?["result"]
+        .as_str()
+        .unwrap()
+        .starts_with("1 match(es)"));
+    assert_eq!(
+        error_code(&search(&"(".repeat(20_000)).unwrap_err()),
+        "regex_limit_exceeded"
+    );
+    fs::write(&path, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa?")?;
+    assert_eq!(
+        error_code(&search("^(a|aa)*(?>!)").unwrap_err()),
+        "regex_limit_exceeded"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_cleanup_io_failure_is_reported_and_retried_without_reapplying() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(());
+    }
+    let project = Project::new()?;
+    let path = project.cwd.join("target");
+    fs::write(&path, b"v1")?;
+    let args = json!({"path":"target","find":"v1","replace":"extra-v1"});
+    let auth = project.auth("once", &args)?;
+    let result = project.files.apply_patch(&args, &auth, &|| {
+        if fs::read_to_string(&path).ok().as_deref() == Some("extra-v1") {
+            fs::set_permissions(&project.cwd, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        false
+    });
+    fs::set_permissions(&project.cwd, fs::Permissions::from_mode(0o700))?;
+    assert!(result?["display"]
+        .as_str()
+        .unwrap()
+        .contains("cleanup is pending"));
+    let journal: Value = serde_json::from_slice(&fs::read(wal(&project.journal).unwrap())?)?;
+    assert_eq!(journal["state"], "committed");
+    project.files.apply_patch(&args, &auth, &|| false)?;
+    assert_eq!(fs::read_to_string(path)?, "extra-v1");
+    assert!(wal(&project.journal).is_none());
     Ok(())
 }
 
@@ -263,7 +444,11 @@ fn publication_and_rollback_preserve_permissions_and_mac_extended_attributes() -
 #[test]
 fn complete_reads_and_windows_preserve_line_endings_hashes_and_literal_paths() -> Result<()> {
     let project = Project::new()?;
-    let path = project.cwd.join("literal $HOME ");
+    let path = project.cwd.join(if cfg!(windows) {
+        "literal $HOME"
+    } else {
+        "literal $HOME "
+    });
     let raw = b"first\rsecond\r\nthird\xff\n";
     fs::write(&path, raw)?;
     let text = String::from_utf8_lossy(raw);

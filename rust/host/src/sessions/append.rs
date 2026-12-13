@@ -121,13 +121,7 @@ fn user_metadata(raw: &Value) -> Result<Value> {
                 }
             }
             Some("peer") => {
-                let peer_id = bounded(&origin["peer_id"], 512);
-                let message_id = bounded(&origin["message_id"], 512);
-                ensure!(
-                    !peer_id.is_empty() && !message_id.is_empty(),
-                    "invalid peer origin"
-                );
-                data["origin"] = json!({"kind":"peer","peer_id":peer_id,"message_id":message_id});
+                data["origin"] = super::peer::origin(origin)?;
                 if let Some(display) = raw["peer_display"].as_object() {
                     data["peer_display"] = json!({
                         "content":display.get("content").and_then(Value::as_str).unwrap_or_default(),
@@ -141,7 +135,7 @@ fn user_metadata(raw: &Value) -> Result<Value> {
     Ok(data)
 }
 
-fn clean<'a>(sid: &str, raw: &'a Value) -> Result<Message<'a>> {
+fn clean<'a>(sid: &str, raw: &'a Value, receipt: Option<&Value>) -> Result<Message<'a>> {
     let role = raw["role"].as_str().context("missing message role")?;
     let text = raw["text"].as_str().context("missing message text")?;
     ensure!(text.len() <= MAX_JSON_BYTES, "message too large");
@@ -161,6 +155,18 @@ fn clean<'a>(sid: &str, raw: &'a Value) -> Result<Message<'a>> {
             if !run.is_empty() {
                 data["run_id"] = run.into();
                 data["run_chat_id"] = sid.into();
+            }
+            let raw_receipt = &raw["receipt"];
+            ensure!(
+                raw_receipt
+                    .get("run_id")
+                    .is_none_or(|id| *id == data["run_id"]),
+                "assistant receipt identity mismatch"
+            );
+            if let Some(value) =
+                super::display::turn_receipt(receipt.unwrap_or(raw_receipt), &data["run_id"])
+            {
+                data["receipt"] = value;
             }
             let mood = bounded(&raw["mood"], 160);
             if !mood.is_empty() {
@@ -297,7 +303,7 @@ pub(super) fn segment(
     ensure!(!messages.is_empty(), "empty transcript");
     let items = messages
         .iter()
-        .map(|m| clean(&owner.session_id, m))
+        .map(|m| clean(&owner.session_id, m, None))
         .collect::<Result<Vec<_>>>()?;
     let mut seen = HashSet::new();
     for item in &items {
@@ -343,6 +349,7 @@ pub(super) fn complete(
     owner: &SessionHead,
     ticket: &str,
     reply: &Value,
+    receipt: Option<&Value>,
     fts: bool,
 ) -> Result<()> {
     let token = trimmed(ticket);
@@ -350,7 +357,7 @@ pub(super) fn complete(
         !token.is_empty() && token.chars().count() <= 96,
         "invalid ticket"
     );
-    let message = clean(&owner.session_id, reply)?;
+    let message = clean(&owner.session_id, reply, receipt)?;
     ensure!(message.role == "assistant", "expected an assistant reply");
     let turn: String = db.query_row(
         "SELECT t.turn_id FROM conversation_turn t JOIN conversation_node n ON n.node_id=t.user_node_id

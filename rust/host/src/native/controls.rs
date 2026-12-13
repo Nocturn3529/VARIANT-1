@@ -119,22 +119,31 @@ impl Native {
     }
 
     pub(super) async fn inventory(&self, peer: &Peer, msg: &Value) -> Result<()> {
-        let chats = self.db(|s| s.list_session_metadata()).await?;
-        let mut items = Vec::new();
-        for chat in chats {
-            let id = field(&chat, "id");
-            if peer.pinned.as_ref().is_some_and(|pin| pin != id) {
-                continue;
+        let manager = self.kernels.clone();
+        let pinned = peer.pinned.clone();
+        let mut items = self
+            .db(move |store| {
+                let mut items = manager.live_inventory()?;
+                if let Some(chat) = pinned {
+                    items.retain(|row| row["chat_id"] == chat);
+                }
+                for item in &mut items {
+                    let chat = field(item, "chat_id").to_owned();
+                    let meta = store.get_session_metadata(&chat)?.unwrap_or_default();
+                    item["title"] = meta["title"]
+                        .as_str()
+                        .filter(|v| !v.is_empty())
+                        .unwrap_or(&chat)
+                        .into();
+                }
+                Ok(items)
+            })
+            .await?;
+        {
+            let active = self.active.lock().unwrap();
+            for item in &mut items {
+                item["busy"] = active.contains_key(field(item, "chat_id")).into();
             }
-            let mut item = self.kernels.status(id)?;
-            if item["state"] == "absent" {
-                continue;
-            }
-            item["chat_id"] = id.into();
-            item["title"] = chat["title"].clone();
-            item["resources"]["process"]["pid"] = item["pid"].clone();
-            item["busy"] = self.active.lock().unwrap().contains_key(id).into();
-            items.push(item);
         }
         send(
             &peer.out,
@@ -231,10 +240,11 @@ impl Native {
             supplied
         };
         let key = field(msg, "request_id");
-        let op = if msg["type"] == "kernel:interrupt" {
-            "interrupt"
-        } else {
-            "restart"
+        let op = match field(msg, "type") {
+            "kernel:interrupt" => "interrupt",
+            "kernel:notebook:export" => "notebook.export",
+            "kernel:restart" => "restart",
+            _ => anyhow::bail!("unknown kernel operation"),
         };
         let mut reply = json!({"type":"kernel:rejected","schema":"variant1.kernel-command.v1",
             "operation":op,"request_id":key,"reason_code":"ValueError","error":"invalid kernel command"});
@@ -246,7 +256,14 @@ impl Native {
             && (msg["generation"].is_null() || generation.is_some())
             && self.has_session(chat).await
         {
-            let result = if op == "interrupt" {
+            let result = if op == "notebook.export" {
+                let manager = self.kernels.clone();
+                let after = msg["after_sequence"].as_u64().unwrap_or_default();
+                let limit = msg["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize;
+                let target = chat.to_owned();
+                tokio::task::spawn_blocking(move || manager.export_notebook(&target, after, limit))
+                    .await?
+            } else if op == "interrupt" {
                 self.kernels.interrupt(chat, generation, "stop")
             } else if let Ok(_guard) = Admission::reserve(self, chat, peer, "") {
                 self.kernels.restart(chat, generation).await.map(|mut r| {

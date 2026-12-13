@@ -107,6 +107,7 @@ fn image(part: &Value, endpoint: Endpoint) -> Result<Value, ResponseError> {
         Endpoint::Cloud | Endpoint::Local => {
             json!({"type":"image_url","image_url":{"url":url,"detail":"high"}})
         }
+        Endpoint::Responses => json!({"type":"input_image","image_url":url,"detail":"high"}),
         Endpoint::Anthropic | Endpoint::Gemini => {
             if let Some((mime, data)) = url
                 .strip_prefix("data:")
@@ -200,6 +201,9 @@ fn tool_result(raw: &Value, link: Link, endpoint: Endpoint) -> Value {
         Endpoint::Cloud | Endpoint::Local => {
             json!({"role":"tool","tool_call_id":link.wire,"content":output})
         }
+        Endpoint::Responses => {
+            json!({"type":"function_call_output","call_id":link.wire,"output":output})
+        }
         Endpoint::Anthropic => {
             let mut block = json!({"type":"tool_result","tool_use_id":link.wire,"content":output});
             if raw["is_error"] == true {
@@ -218,6 +222,7 @@ fn tool_call(
     id: &str,
     used: &mut HashSet<String>,
     endpoint: Endpoint,
+    position: (usize, usize),
 ) -> Result<(Link, Value), ResponseError> {
     let name = source_id(&call["function"]["name"]);
     if name.is_empty() {
@@ -246,6 +251,14 @@ fn tool_call(
         Endpoint::Cloud | Endpoint::Local => json!({
             "id":wire,"type":"function","function":{"name":name,"arguments":args.to_string()}
         }),
+        Endpoint::Responses => {
+            let item = call["provider_replay"]["responses"]["item_id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("fc_c{}_{}", position.0, position.1));
+            json!({"type":"function_call","id":item,"call_id":wire,"name":name,"arguments":args.to_string()})
+        }
         Endpoint::Anthropic => json!({"type":"tool_use","id":wire,"name":name,"input":args}),
         Endpoint::Gemini => {
             let mut part = json!({"functionCall":{"id":wire,"name":name,"args":args}});
@@ -268,6 +281,27 @@ fn append(rendered: &mut Vec<Value>, role: &str, blocks: Vec<Value>, endpoint: E
     if blocks.is_empty() {
         return;
     }
+    if endpoint == Endpoint::Responses {
+        for mut block in blocks {
+            if block["type"] == "text" || block["type"] == "input_image" {
+                if block["type"] == "text" {
+                    block["type"] = json!(if role == "assistant" {
+                        "output_text"
+                    } else {
+                        "input_text"
+                    });
+                }
+                let mut row = json!({"type":"message","role":role,"content":[block]});
+                if role == "assistant" {
+                    row["status"] = json!("completed");
+                }
+                rendered.push(row);
+            } else {
+                rendered.push(block);
+            }
+        }
+        return;
+    }
     let (role, key, merge) = match (endpoint, role) {
         (Endpoint::Gemini, "assistant") => ("model", "parts", false),
         (Endpoint::Gemini, _) => ("user", "parts", true),
@@ -283,12 +317,44 @@ fn append(rendered: &mut Vec<Value>, role: &str, blocks: Vec<Value>, endpoint: E
     rendered.push(json!({"role":role,(key):blocks}));
 }
 
+fn append_replay(call: &Value, rows: &mut Vec<Value>, seen: &mut HashSet<String>) {
+    let Some(parts) = call
+        .pointer("/provider_replay/responses/reasoning_items")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for part in parts {
+        if part["type"] != "reasoning" {
+            continue;
+        }
+        let Some(encrypted) = part["encrypted_content"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let id = part["id"].as_str().filter(|s| !s.is_empty());
+        if !seen.insert(id.unwrap_or(encrypted).to_owned()) {
+            continue;
+        }
+        let mut entry = json!({"type":"reasoning","encrypted_content":encrypted});
+        if let Some(id) = id {
+            entry["id"] = json!(id);
+        }
+        for key in ["summary", "content"] {
+            if part[key].is_array() {
+                entry[key] = part[key].clone();
+            }
+        }
+        rows.push(entry);
+    }
+}
+
 pub(super) fn render(
     messages: &[Value],
     endpoint: Endpoint,
 ) -> Result<(String, Vec<Value>), ResponseError> {
     let mut used = HashSet::new();
     let mut pending = HashMap::new();
+    let mut replayed = HashSet::new();
     let mut rendered = Vec::with_capacity(messages.len());
     let mut system = Vec::new();
     for (number, raw) in messages.iter().enumerate() {
@@ -330,7 +396,10 @@ pub(super) fn render(
                 if id.is_empty() {
                     id = format!("call_{number}_{index}");
                 }
-                let (link, row) = tool_call(call, &id, &mut used, endpoint)?;
+                if endpoint == Endpoint::Responses {
+                    append_replay(call, &mut rows, &mut replayed);
+                }
+                let (link, row) = tool_call(call, &id, &mut used, endpoint, (number, index))?;
                 if pending.insert(id, link).is_some() {
                     return Err(ResponseError::InvalidMessages);
                 }

@@ -1,52 +1,7 @@
-use super::{ChatOptions, Endpoint, ResponseError};
+use super::{ChatOptions, ChatProfile, Endpoint, ResponseError};
 use serde_json::{json, Value};
 
-pub(super) struct Efforts {
-    pub levels: &'static [&'static str],
-    pub default: Option<&'static str>,
-}
-
-pub(super) fn efforts(endpoint: Endpoint, model: &str) -> Efforts {
-    const STANDARD: &[&str] = &["low", "medium", "high"];
-    const TOGGLE: &[&str] = &["off", "low", "medium", "high", "xhigh", "max"];
-    const EXTENDED: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-    const MINIMAL: &[&str] = &["minimal", "low", "medium", "high"];
-    let (levels, default): (&'static [&'static str], _) = match (endpoint, model) {
-        (Endpoint::Anthropic, "claude-opus-4-5" | "claude-opus-4-5-20251101") => (STANDARD, None),
-        (Endpoint::Anthropic, "claude-sonnet-4-6" | "claude-opus-4-6") => {
-            (&["off", "low", "medium", "high", "max"], None)
-        }
-        (
-            Endpoint::Anthropic,
-            "claude-opus-4-7" | "claude-opus-4-8" | "claude-opus-5" | "claude-sonnet-5",
-        ) => (TOGGLE, None),
-        (Endpoint::Anthropic, "claude-fable-5" | "claude-fable-5-1") => (EXTENDED, None),
-        (Endpoint::Anthropic, "claude-fable-5-2" | "claude-sonnet-5-5") => (EXTENDED, Some("high")),
-        (Endpoint::Anthropic, "claude-opus-5-5") => (EXTENDED, Some("medium")),
-        (Endpoint::Anthropic, "claude-haiku-5-5") => (TOGGLE, Some("medium")),
-        (Endpoint::Gemini, "gemini-3-flash-preview") => (MINIMAL, Some("high")),
-        (Endpoint::Gemini, "gemini-3.1-flash-lite" | "gemini-3.5-flash-lite") => {
-            (MINIMAL, Some("minimal"))
-        }
-        (Endpoint::Gemini, "gemini-3.5-flash") => (MINIMAL, None),
-        (Endpoint::Gemini, "gemini-3.6-flash") => (MINIMAL, Some("medium")),
-        (Endpoint::Gemini, "gemini-3-pro-preview") => (&["low", "high"], Some("high")),
-        (Endpoint::Gemini, "gemini-3.1-pro-preview") => (STANDARD, Some("high")),
-        (Endpoint::Gemini, "gemini-3.1-pro-preview-customtools" | "gemini-3.7-flash") => {
-            (STANDARD, None)
-        }
-        (Endpoint::Gemini, "gemini-3.8-flash" | "gemini-4-argon" | "gemini-4-carbon") => {
-            (STANDARD, Some("medium"))
-        }
-        (Endpoint::Gemini, "gemini-4-hydrogen" | "gemini-4-neon") => {
-            (&["low", "medium", "high", "xhigh"], Some("high"))
-        }
-        _ => (&[], None),
-    };
-    Efforts { levels, default }
-}
-
-fn matches(model: &str, patterns: &[&str]) -> bool {
+pub(super) fn matches(model: &str, patterns: &[&str]) -> bool {
     patterns
         .iter()
         .any(|pattern| glob::Pattern::new(pattern).is_ok_and(|rule| rule.matches(model)))
@@ -65,7 +20,7 @@ fn anthropic_policy(payload: &mut Value, model: &str, options: &ChatOptions, eff
     ) {
         payload["temperature"] = json!(options.temperature);
     }
-    let rule = efforts(Endpoint::Anthropic, &model);
+    let rule = super::efforts::lookup("anthropic", &model);
     let minimum = options.reasoning_budget == Some(0);
     let selected = if minimum {
         rule.levels.first().copied()
@@ -94,7 +49,7 @@ fn anthropic_policy(payload: &mut Value, model: &str, options: &ChatOptions, eff
 }
 
 fn gemini_policy(config: &mut Value, model: &str, options: &ChatOptions, effort: Option<&str>) {
-    let rule = efforts(Endpoint::Gemini, model);
+    let rule = super::efforts::lookup("gemini", model);
     let selected = if options.reasoning_budget == Some(0) {
         let model = model.to_ascii_lowercase();
         if matches(&model, &["gemini-2.5-flash*", "gemini-2.5-pro*"]) {
@@ -139,6 +94,12 @@ fn tool(endpoint: Endpoint) -> Result<Value, ResponseError> {
         .map_err(|_| ResponseError::Configuration)?;
     match endpoint {
         Endpoint::Cloud | Endpoint::Local => Ok(json!([tool])),
+        Endpoint::Responses => {
+            let mut function = tool["function"].take();
+            function["type"] = json!("function");
+            function["strict"] = json!(false);
+            Ok(Value::Array(vec![function]))
+        }
         Endpoint::Anthropic => {
             let function = &tool["function"];
             Ok(
@@ -159,24 +120,51 @@ fn tool(endpoint: Endpoint) -> Result<Value, ResponseError> {
 }
 
 pub(super) fn prepare(
-    endpoint: Endpoint,
-    model: &str,
+    profile: &ChatProfile,
     options: &ChatOptions,
     messages: &[Value],
-    llama_budget: Option<i64>,
-    effort: Option<&str>,
 ) -> Result<Value, ResponseError> {
+    let endpoint = profile.endpoint();
+    let model = profile.model();
+    let effort = profile.effort.as_deref();
+    let llama_budget = profile.llama_budget;
     let (system, history) = super::messages::render(messages, endpoint)?;
     let mut payload = match endpoint {
+        Endpoint::Responses => {
+            if history.is_empty() {
+                return Err(ResponseError::InvalidMessages);
+            }
+            let has_images = history
+                .iter()
+                .any(|row| row["content"][0]["type"] == "input_image");
+            let mut payload = json!({"model":model,"input":history,"stream":true,"max_output_tokens":options.max_tokens});
+            if has_images {
+                payload["store"] = json!(false);
+            }
+            if !system.is_empty() {
+                payload["instructions"] = json!(system);
+            }
+            if options.ipython {
+                payload["tool_choice"] = json!("auto");
+            } else if options.json_mode {
+                payload["text"] = json!({"format":{"type":"json_object"}});
+            }
+            payload
+        }
         Endpoint::Anthropic => {
             let mut payload = json!({"model":model,"messages":history,"stream":true,"max_tokens":options.max_tokens});
             if !system.is_empty() {
                 payload["system"] = json!(system);
             }
             if options.json_mode {
+                if profile.policy() != "anthropic" {
+                    return Err(ResponseError::Configuration);
+                }
                 payload["output_config"] = json!({"format":{"type":"json_schema","schema":{"type":"object","additionalProperties":true}}});
             }
-            anthropic_policy(&mut payload, model, options, effort);
+            if profile.policy() == "anthropic" {
+                anthropic_policy(&mut payload, model, options, effort);
+            }
             payload
         }
         Endpoint::Gemini => {
@@ -184,7 +172,9 @@ pub(super) fn prepare(
             if options.json_mode && !options.ipython {
                 config["responseMimeType"] = json!("application/json");
             }
-            gemini_policy(&mut config, model, options, effort);
+            if profile.policy() == "gemini" {
+                gemini_policy(&mut config, model, options, effort);
+            }
             let mut payload = json!({"contents":history,"generationConfig":config});
             if !system.is_empty() {
                 payload["systemInstruction"] = json!({"parts":[{"text":system}]});
@@ -214,6 +204,9 @@ pub(super) fn prepare(
             payload
         }
     };
+    if !matches!(profile.policy(), "" | "anthropic" | "gemini") {
+        super::builtin::project(&mut payload, profile, options);
+    }
     if options.ipython {
         payload["tools"] = tool(endpoint)?;
     }

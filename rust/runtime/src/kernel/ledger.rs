@@ -1,4 +1,4 @@
-use super::{digest, CellRequest, CellResult, KernelConfig};
+use super::{CellRequest, CellResult, KernelConfig};
 use crate::artifacts::ArtifactStore;
 use crate::execution_store::normalize_scope;
 use crate::identity::birth;
@@ -222,22 +222,15 @@ impl Ledger {
         let mut scope = scope;
         scope["chat_id"] = json!(request.chat_id);
         scope["run_id"] = json!(request.run_id);
-        let mut path = request.cwd.to_string_lossy().into_owned();
-        if cfg!(windows) {
-            path = path.replace('/', "\\").to_lowercase();
-        }
-        let fingerprint = digest(&json!({
-            "schema":"variant1.kernel-workspace-binding.v1", "roots":[path],
-            "revision":scope["workspace_revision"],
-        }))?;
+        let workspace = request.workspace()?;
         let source =
             self.artifacts
                 .put_text(&request.code, "kernel_cell_source", &request.chat_id)?;
         let record = json!({
             "chat_id":request.chat_id, "run_id":request.run_id,
             "execution_id":request.execution_id, "outer_tool_call_id":request.outer_tool_call_id,
-            "kernel_generation":request.generation, "workspace_fingerprint":fingerprint,
-            "workspace_root_ids":request.namespace["workspace_root_ids"].as_array().cloned().unwrap_or_default(),
+            "kernel_generation":request.generation, "workspace_fingerprint":workspace["workspace_fingerprint"],
+            "workspace_root_ids":workspace["workspace_roots"],
             "workspace_revision":scope["workspace_revision"], "work_scope":scope,
             "storage_owner":self.owner.identity, "started_at":now(),
             "source_ref":source, "source_sha256":sha(&source)?,

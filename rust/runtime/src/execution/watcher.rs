@@ -2,6 +2,7 @@ use super::*;
 use std::io;
 
 const POLL: Duration = Duration::from_millis(5);
+const IDLE_POLL: Duration = Duration::from_millis(40);
 const TREE_POLL: Duration = Duration::from_millis(50);
 const DRAIN: Duration = Duration::from_secs(2);
 
@@ -311,6 +312,7 @@ impl Job {
         let mut drain = None;
         let mut last_check = None;
         let mut previous = Value::Null;
+        let mut poll = POLL;
         loop {
             let mut progress = false;
             for pipe in &mut pipes {
@@ -378,13 +380,27 @@ impl Job {
                     }
                 }
             }
-            if !progress {
-                drop(
-                    self.wake
-                        .wait_timeout(lock(&self.state), POLL)
-                        .unwrap_or_else(|e| e.into_inner()),
-                );
+            if progress {
+                poll = POLL;
+                continue;
             }
+            let state = lock(&self.state);
+            if state.stop != stop {
+                poll = POLL;
+                continue;
+            }
+            let active = state.input.pending() || state.stop.is_some() || drain.is_some();
+            let delay = if active { POLL } else { poll };
+            let (state, elapsed) = self
+                .wake
+                .wait_timeout(state, delay)
+                .unwrap_or_else(|e| e.into_inner());
+            drop(state);
+            poll = if !active && elapsed.timed_out() {
+                (poll * 2).min(IDLE_POLL)
+            } else {
+                POLL
+            };
         }
     }
 

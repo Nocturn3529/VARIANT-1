@@ -29,6 +29,7 @@ impl Commands {
         shell_name: &str,
         timeout: u64,
         check: bool,
+        project_root: &Path,
     ) -> Result<Value> {
         let record = &result["process"];
         let state = record["state"].as_str().context("missing command state")?;
@@ -38,7 +39,7 @@ impl Commands {
         let cwd = record["recipe"]["cwd"]
             .as_str()
             .context("missing command cwd")?;
-        let within = Path::new(cwd).starts_with(&self.cwd);
+        let within = Path::new(cwd).starts_with(project_root);
         let stdout = clip(
             result["stdout"]
                 .as_str()
@@ -75,7 +76,7 @@ impl Commands {
         if !within {
             lines.push(format!(
                 "cwd_scope: outside active project ({})",
-                self.cwd.display()
+                project_root.display()
             ));
         }
         lines.extend([

@@ -261,7 +261,7 @@ impl Files {
                     .context("apply_patch change needs a path")?,
             )?;
             ensure!(
-                !path.starts_with(&journal.root.path),
+                !super::inside_journal(&path, &journal.root.path),
                 "cannot target a patch journal"
             );
             let pos = match targets.iter().position(|t| t.path == path) {

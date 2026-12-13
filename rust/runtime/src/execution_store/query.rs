@@ -217,27 +217,34 @@ impl ExecutionStore {
 
     pub fn input_receipts(&self, kind: &str, id: &str) -> Result<Vec<Value>> {
         Kind::parse(kind)?;
-        self.read(|db| {
-            let mut stmt = db.prepare(
-                "SELECT payload_json FROM execution_event WHERE entity_kind=? AND entity_id=?
+        self.read(|db| Self::recent_inputs(db, kind, id, 16))
+    }
+
+    pub(super) fn recent_inputs(
+        db: &Connection,
+        kind: &str,
+        id: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let mut stmt = db.prepare(
+            "SELECT payload_json FROM execution_event WHERE entity_kind=? AND entity_id=?
                 AND event_type LIKE ? ORDER BY sequence DESC LIMIT 128",
-            )?;
-            let mut rows = stmt.query(params![kind, id, format!("{kind}.input_%")])?;
-            let mut seen = HashSet::new();
-            let mut receipts = Vec::new();
-            while let Some(row) = rows.next()? {
-                let value = object(row, "payload_json")?;
-                if let Some(key) = value["write_id"].as_str().filter(|s| !s.is_empty()) {
-                    if seen.insert(key.to_owned()) {
-                        receipts.push(value);
-                        if receipts.len() == 16 {
-                            break;
-                        }
+        )?;
+        let mut rows = stmt.query(params![kind, id, format!("{kind}.input_%")])?;
+        let mut seen = HashSet::new();
+        let mut receipts = Vec::new();
+        while let Some(row) = rows.next()? {
+            let value = object(row, "payload_json")?;
+            if let Some(key) = value["write_id"].as_str().filter(|s| !s.is_empty()) {
+                if seen.insert(key.to_owned()) {
+                    receipts.push(value);
+                    if receipts.len() == limit {
+                        break;
                     }
                 }
             }
-            Ok(receipts)
-        })
+        }
+        Ok(receipts)
     }
 
     pub fn live_ids_for_chat(&self, chat: &str) -> Result<(Vec<String>, Vec<String>)> {

@@ -1,5 +1,5 @@
 use super::{
-    checkpoints, history, state, store::resolve, transcript::decode, trimmed, SessionHead,
+    checkpoints, history, peer, state, store::resolve, transcript::decode, trimmed, SessionHead,
     SessionStore,
 };
 use anyhow::{ensure, Context, Result};
@@ -13,6 +13,7 @@ struct Record {
     role: String,
     content: String,
     origin: Option<String>,
+    recipient: Option<String>,
 }
 
 impl Record {
@@ -22,19 +23,7 @@ impl Record {
         row["content"] = text.into();
         if let Some(origin) = self.origin.as_deref() {
             let raw: Value = serde_json::from_str(origin)?;
-            let part = |key: &str| -> String {
-                trimmed(raw[key].as_str().unwrap_or_default())
-                    .chars()
-                    .take(512)
-                    .collect()
-            };
-            let peer = part("peer_id");
-            let message = part("message_id");
-            ensure!(
-                !peer.is_empty() && !message.is_empty(),
-                "invalid peer identity"
-            );
-            row["origin"] = json!({"kind":"peer","peer_id":peer,"message_id":message});
+            row["origin"] = peer::origin(&raw)?;
         }
         Ok(row)
     }
@@ -72,7 +61,12 @@ impl Canonical {
         let mut stmt = db.prepare_cached(
             "SELECT n.role,n.content_json,
                     CASE WHEN n.role='user' AND json_extract(n.metadata_json,'$.origin.kind')='peer'
-                         THEN json_extract(n.metadata_json,'$.origin') END
+                         THEN json_extract(n.metadata_json,'$.origin') END,
+                    CASE WHEN n.role='user' AND json_extract(n.metadata_json,'$.origin.kind')='peer'
+                         THEN (SELECT b.runtime_chat_id FROM conversation_turn t
+                               JOIN conversation_branch b ON b.branch_id=t.branch_id
+                               WHERE t.user_node_id=n.node_id AND t.turn_id=n.turn_id
+                                 AND b.conversation_id=n.conversation_id AND t.conversation_id=n.conversation_id) END
              FROM json_each(?) wanted CROSS JOIN conversation_node n ON n.node_id=wanted.value
              WHERE n.conversation_id=? ORDER BY wanted.key",
         )?;
@@ -97,6 +91,7 @@ impl Canonical {
                     role: role.to_owned(),
                     content: raw.to_owned(),
                     origin: row.get(2)?,
+                    recipient: row.get(3)?,
                 });
             }
             let n = index + 1;
@@ -126,6 +121,10 @@ impl Canonical {
                 "unsupported compaction"
             );
             if projected["role"] != "user" {
+                ensure!(
+                    projected.get("origin").is_none(),
+                    "unexpected projected sender"
+                );
                 continue;
             }
             let original = users
@@ -142,6 +141,12 @@ impl Canonical {
                 text == canonical || (!extents && text.ends_with(canonical)),
                 "user context changed"
             );
+            if let Some(claim) = projected.get("origin") {
+                ensure!(
+                    peer::origin(claim)? == original["origin"],
+                    "projected peer identity changed"
+                );
+            }
             *projected = original;
         }
         ensure!(users.next().is_none(), "missing user context");
@@ -177,6 +182,10 @@ fn text_messages(raw: &[Value]) -> Result<Vec<Value>> {
             continue;
         }
         let mut row = json!({"role":role, "content":content});
+        if let Some(claim) = item.get("origin") {
+            ensure!(role == "user", "unexpected projected sender");
+            row["origin"] = peer::origin(claim)?;
+        }
         if item["variant1_compaction"] == true {
             ensure!(
                 role == "assistant" && item["variant1_compaction_revision"] == 2,
@@ -261,6 +270,19 @@ impl SessionStore {
             );
             let saved = state::field(db, head, FIELD)?.unwrap_or_default();
             let canonical = Canonical::read(db, head, &saved["coverage"])?;
+            for record in canonical.records.iter().filter(|row| row.origin.is_some()) {
+                let message = record.message()?;
+                snapshot.verify_peer(
+                    record
+                        .recipient
+                        .as_deref()
+                        .context("unknown peer recipient")?,
+                    &message["origin"],
+                    message["content"]
+                        .as_str()
+                        .context("invalid peer message")?,
+                )?;
+            }
             Ok((canonical, saved))
         })?;
         let mut kind = "canonical";

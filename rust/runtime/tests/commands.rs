@@ -566,3 +566,82 @@ for key, methods in [('process',_PROCESS_METHODS),('terminal',_TERMINAL_METHODS)
     assert_eq!(stopped[KEY]["metadata"]["state"], "terminated");
     Ok(())
 }
+
+#[test]
+fn host_project_environment_is_overridable_and_cannot_be_injected_as_tool_authority() -> Result<()>
+{
+    let host = Host::open()?;
+    let profile = json!({"profile_id":"env-1","variables":{"COUNT":"project","TERM":"project-term","PROJECT_ONLY":"ok"},"shell":{"profile":"project-shell"}});
+    let commands = Commands::new(
+        host.service.clone(),
+        &host.project(),
+        &owner("a", "main"),
+        &origin("a"),
+        &dispatch(),
+    )?
+    .with_project_environment(&profile)?;
+    let mut args = fixture("once", "fail")?;
+    let first = commands.run_command(&args, &|| false)?;
+    assert!(first["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("out:project-term:11"));
+    let inspected = host.invoke(&first["process"], "inspect", json!({}))?;
+    assert_eq!(inspected["recipe"]["environment"]["PROJECT_ONLY"], "ok");
+    assert_eq!(inspected["recipe"]["environment_profile_id"], "env-1");
+    args["idempotency_key"] = "second".into();
+    args["environment_profile_id"] = "explicit".into();
+    args["environment"]["TERM"] = "override".into();
+    let second = commands.run_command(&args, &|| false)?;
+    assert!(second["stdout"]
+        .as_str()
+        .unwrap()
+        .contains("out:override:11"));
+    assert_eq!(
+        host.invoke(&second["process"], "inspect", json!({}))?["recipe"]["environment_profile_id"],
+        "explicit"
+    );
+    args["project_environment"] = json!({"variables":{"KEY":"bad"}});
+    assert!(commands.run_command(&args, &|| false).is_err());
+    let mut terminal = fixture("terminal", "hold")?;
+    terminal["force_pipe_fallback"] = true.into();
+    let handle = commands.run_command(&terminal, &|| false)?;
+    assert_eq!(handle[KEY]["metadata"]["profile"], "project-shell");
+    host.invoke(&handle, "close", json!({}))?;
+    Ok(())
+}
+
+#[test]
+fn removed_project_fences_new_relative_launches_but_keeps_owned_handles_controllable() -> Result<()>
+{
+    let host = Host::open()?;
+    let handle = host.run(&fixture("process", "hold")?)?;
+    let gone = Commands::new(
+        host.service.clone(),
+        &host.project().join("unavailable"),
+        &owner("a", "main"),
+        &origin("a"),
+        &dispatch(),
+    )?;
+    assert!(gone
+        .run_command(&fixture("process", "hold")?, &|| false)
+        .is_err());
+    let request = call(&handle, "stop", json!({}));
+    assert!(gone.control_admission(&request));
+    assert_eq!(
+        gone.dispatch(&request, &|| false)?[KEY]["metadata"]["state"],
+        "terminated"
+    );
+    assert_eq!(
+        gone.run_command(&json!({"mode":"processes"}), &|| false)?[0][KEY]["id"],
+        handle[KEY]["id"]
+    );
+    let mut explicit = fixture("once", "fail")?;
+    explicit["idempotency_key"] = "absolute".into();
+    explicit["cwd"] = json!(host.project());
+    assert_eq!(
+        gone.run_command(&explicit, &|| false)?["cwd_within_project"],
+        false
+    );
+    Ok(())
+}

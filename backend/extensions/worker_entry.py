@@ -21,7 +21,10 @@ import threading
 import traceback
 from typing import Any, Mapping
 
-from .manifests_v2 import source_manifest
+if __package__:
+    from .source_manifest import source_manifest
+else:
+    from source_manifest import source_manifest
 
 
 PROTOCOL_SCHEMA = "variant1.extension-worker.protocol.v1"

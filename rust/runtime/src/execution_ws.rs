@@ -292,6 +292,7 @@ fn reason(error: &anyhow::Error) -> &'static str {
         | "execution wait cancelled"
         | "execution start was cancelled" => "cancelled",
         "stale execution handle" => "ExecutionConflict",
+        "execution admission limit reached" => "execution_busy",
         "command must be a string or argument array" | "cwd is ambiguous" => "ValueError",
         s if s.starts_with("terminal not found:") || s.starts_with("process not found:") => {
             "ExecutionNotFound"

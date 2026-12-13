@@ -1,10 +1,11 @@
 use super::project::stored as project;
 use super::projection::DISPLAY;
 use super::Snapshot;
-use super::{display, history};
+use super::{display, history, peer};
 use anyhow::{ensure, Result};
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 fn copy_keys(source: &Value, target: &mut Value, keys: &[&str]) {
     for key in keys {
@@ -112,22 +113,54 @@ impl Snapshot<'_> {
         let ordered = history::ordered(self.db, &cid, &head)?;
         let ids = &ordered[ordered.len().saturating_sub(1000)..];
         let mut stmt = self.db.prepare(&format!(
-            "SELECT n.node_id,n.role,n.created_at,n.content_json,n.metadata_json,{DISPLAY}
+            "SELECT n.node_id,n.role,n.created_at,n.content_json,n.metadata_json,{DISPLAY},
+            CASE WHEN n.role='assistant' AND json_extract(n.metadata_json,'$.run_id')!='' THEN
+              (SELECT b.runtime_chat_id FROM conversation_turn t JOIN conversation_branch b ON t.branch_id=b.branch_id
+               WHERE t.turn_id=n.turn_id AND t.assistant_node_id=n.node_id AND t.conversation_id=n.conversation_id
+                 AND b.conversation_id=n.conversation_id AND t.run_id=json_extract(n.metadata_json,'$.run_id'))
+            END AS run_owner
             FROM json_each(?) wanted CROSS JOIN conversation_node n ON n.node_id=wanted.value
             WHERE n.conversation_id=? ORDER BY wanted.key"
         ))?;
         let mut rows = stmt.query(params![serde_json::to_string(ids)?, cid])?;
         let mut messages = Vec::new();
+        let mut runs = HashMap::new();
         while let Some(row) = rows.next()? {
             let id: String = row.get("node_id")?;
             let role: String = row.get("role")?;
-            let text = match self.display(row, &role)? {
-                Some((_, public)) => public,
-                None => content(row)?,
+            let metadata: Value = serde_json::from_str(&row.get::<_, String>("metadata_json")?)?;
+            let is_peer = role == "user" && metadata["origin"]["kind"] == "peer";
+            let mut display = None;
+            let mut origin = None;
+            let text = if is_peer {
+                if let Ok(valid) = peer::origin(&metadata["origin"]) {
+                    origin = Some(valid);
+                    display = if metadata["peer_display"].is_object() {
+                        let mut recorded = json!({});
+                        for key in ["content", "display_name"] {
+                            if let Some(value) = metadata["peer_display"][key].as_str() {
+                                recorded[key] = value.into();
+                            }
+                        }
+                        Some(recorded)
+                    } else {
+                        self.received_display(row)
+                    };
+                }
+                display
+                    .as_ref()
+                    .and_then(|v| v["content"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Peer message")
+                    .to_owned()
+            } else {
+                match self.display(row, &role)? {
+                    Some((_, public)) => public,
+                    None => content(row)?,
+                }
             };
             let mut message =
                 json!({"node_id":id,"role":role,"text":text,"ts":row.get::<_,f64>("created_at")?});
-            let metadata: Value = serde_json::from_str(&row.get::<_, String>("metadata_json")?)?;
             copy_keys(
                 &metadata,
                 &mut message,
@@ -136,34 +169,60 @@ impl Snapshot<'_> {
                     "attachments",
                     "references",
                     "mood",
-                    "steps",
-                    "receipt",
-                    "origin",
                     "goal_event",
                     "run_id",
-                    "run_chat_id",
-                    "provider_summaries",
-                    "text_segments",
                 ],
             );
-            if role == "user" && metadata["origin"]["kind"] == "peer" {
-                copy_keys(&metadata, &mut message, &["peer_display"]);
+            if let Some(valid) = origin {
+                message["origin"] = valid;
+                if let Some(value) = display {
+                    message["peer_display"] = value;
+                }
+            } else if role == "user" && metadata["origin"]["kind"] == "goal" {
+                copy_keys(&metadata, &mut message, &["origin"]);
             }
             let overlay = &state["message_annotations"][&id];
-            for key in ["steps", "receipt"] {
-                if let Some(value) = overlay.get(key) {
-                    message[key] = value.clone();
-                } else if overlay[format!("clear_{key}")] == true {
-                    if let Some(object) = message.as_object_mut() {
-                        object.remove(key);
+            if role == "assistant" {
+                if let (Some(owner), Some(run)) = (
+                    row.get::<_, Option<String>>("run_owner")?,
+                    metadata["run_id"].as_str(),
+                ) {
+                    if !owner.is_empty()
+                        && !run.is_empty()
+                        && metadata.get("run_chat_id").is_none_or(|v| *v == owner)
+                    {
+                        copy_keys(&metadata, &mut message, &["run_chat_id"]);
+                        runs.insert((owner, run.to_owned()), messages.len());
                     }
                 }
-            }
-            if role == "assistant" {
+                let effective = |key: &str| {
+                    overlay.get(key).or_else(|| {
+                        (overlay[format!("clear_{key}")] != true).then(|| &metadata[key])
+                    })
+                };
+                if let Some(value) = effective("receipt")
+                    .and_then(|raw| display::turn_receipt(raw, &metadata["run_id"]))
+                {
+                    message["receipt"] = value;
+                }
+                for key in ["steps", "provider_summaries", "text_segments"] {
+                    let raw = if key == "steps" {
+                        effective(key)
+                    } else {
+                        metadata.get(key)
+                    };
+                    if let Some(raw) = raw {
+                        let entries = display::steps(raw, key);
+                        if !entries.is_empty() {
+                            message[key] = entries.into();
+                        }
+                    }
+                }
                 display::merge(&mut message);
             }
             messages.push(message);
         }
+        self.attach_sent(&mut messages, runs);
         entry["messages"] = Value::Array(messages);
         Ok(Some(entry))
     }

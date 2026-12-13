@@ -1,11 +1,15 @@
 mod ledger;
+mod notebook;
+mod resources;
 mod worker;
 
 use crate::bridge::InvokeHandler;
-use crate::output::Output;
+use crate::output::{Output, OutputLimits};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ledger::Ledger;
+pub use resources::KernelPin;
+use resources::{Monitor, QueueEntry};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -14,6 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, RwLock, Semaphore};
 use tokio::time::{timeout, Instant};
+pub use variant1_execution_hosts::JobLimits;
 use variant1_kernel_supervisor::bridge::canonicalize;
 use worker::Worker;
 
@@ -52,6 +57,10 @@ pub struct KernelConfig {
     pub max_boot_concurrency: usize,
     pub max_live_kernels: usize,
     pub fanout: usize,
+    pub output: OutputLimits,
+    pub job_limits: JobLimits,
+    pub idle_lifetime: Duration,
+    pub absolute_lifetime: Duration,
 }
 
 impl KernelConfig {
@@ -92,6 +101,10 @@ impl KernelConfig {
             max_boot_concurrency: 2,
             max_live_kernels: 0,
             fanout: 8,
+            output: OutputLimits::default(),
+            job_limits: JobLimits::default(),
+            idle_lifetime: Duration::ZERO,
+            absolute_lifetime: Duration::ZERO,
         })
     }
 }
@@ -110,6 +123,43 @@ pub struct CellRequest {
 }
 
 impl CellRequest {
+    fn workspace(&self) -> Result<Value> {
+        let scope = crate::execution_store::normalize_scope(&self.namespace["work_scope"])?;
+        let roots = match &self.namespace["workspace_root_ids"] {
+            Value::Array(ids) if !ids.is_empty() => ids
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .context("invalid workspace root")
+                })
+                .collect::<Result<Vec<_>>>()?,
+            Value::Array(_) | Value::Null => vec![self
+                .cwd
+                .to_str()
+                .context("invalid workspace path")?
+                .to_owned()],
+            _ => bail!("invalid workspace roots"),
+        };
+        let normalized: Vec<_> = roots
+            .iter()
+            .map(|p| {
+                if cfg!(windows) {
+                    p.replace('/', "\\").to_lowercase()
+                } else {
+                    p.clone()
+                }
+            })
+            .collect();
+        let fingerprint = digest(
+            &json!({"schema":"variant1.kernel-workspace-binding.v1","roots":normalized,"revision":scope["workspace_revision"]}),
+        )?;
+        Ok(
+            json!({"workspace_fingerprint":fingerprint,"workspace_root":self.cwd,"workspace_roots":roots,"workspace_revision":scope["workspace_revision"]}),
+        )
+    }
+
     fn binding(&self) -> Result<String> {
         ensure!(
             self.cwd.is_absolute() && self.cwd.is_dir(),
@@ -136,8 +186,8 @@ impl CellRequest {
             "invalid cell identity"
         );
         digest(&json!({
-            "cwd":self.cwd, "workspace_root_ids":self.namespace["workspace_root_ids"],
-            "workspace_revision":self.namespace["work_scope"]["workspace_revision"],
+            "cwd":self.cwd, "workspace":self.workspace()?["workspace_fingerprint"],
+            "catalog":self.namespace["catalog_release_id"],
             "profile":self.namespace["session"]["profile_id"],
             "environment":self.namespace["session"]["environment_digest"],
         }))
@@ -175,8 +225,21 @@ struct Session {
     generation: u64,
     worker: Arc<AsyncMutex<Option<Worker>>>,
     pid: Option<u32>,
-    workspace: Option<PathBuf>,
+    monitor: Option<Arc<Monitor>>,
+    waiters: Arc<std::sync::atomic::AtomicUsize>,
+    pins: Arc<std::sync::atomic::AtomicUsize>,
+    last_exit: Value,
     interrupt: Option<(String, watch::Sender<u8>)>,
+}
+
+impl Session {
+    fn advance(&mut self, reason: &str) {
+        self.last_exit =
+            json!({"reason":reason,"at":resources::now(),"generation":self.generation});
+        self.generation += 1;
+        self.pid = None;
+        self.monitor = None;
+    }
 }
 
 #[derive(Default)]
@@ -189,6 +252,7 @@ struct Core {
     config: KernelConfig,
     registry: Mutex<Registry>,
     boots: Semaphore,
+    capacity: AsyncMutex<()>,
     live: Option<Arc<Semaphore>>,
     stop: watch::Sender<bool>,
     active: RwLock<()>,
@@ -267,6 +331,7 @@ impl KernelManager {
         };
         Ok(Self(Arc::new(Core {
             boots: Semaphore::new(config.max_boot_concurrency),
+            capacity: AsyncMutex::new(()),
             live: (config.max_live_kernels > 0)
                 .then(|| Arc::new(Semaphore::new(config.max_live_kernels))),
             config,
@@ -303,31 +368,6 @@ impl KernelManager {
             .clone())
     }
 
-    pub fn status(&self, chat_id: &str) -> Result<Value> {
-        let mut result = json!({
-            "state":"absent", "generation":0, "pid":null,
-            "runtime_profile":worker::profile(&self.0.config.profile)?,
-        });
-        let registry = self.registry()?;
-        let Some(session) = registry.sessions.get(chat_id) else {
-            return Ok(result);
-        };
-        let state = match session.worker.try_lock() {
-            Ok(slot) if slot.as_ref().is_some_and(Worker::live) => "ready",
-            Ok(_) => return Ok(result),
-            Err(_) if session.pid.is_some() => "busy",
-            Err(_) => "starting",
-        };
-        result["state"] = json!(state);
-        result["generation"] = json!(session.generation);
-        result["pid"] = json!(session.pid);
-        if let Some(path) = &session.workspace {
-            result["workspace_root"] = json!(path);
-            result["workspace_roots"] = json!([path]);
-        }
-        Ok(result)
-    }
-
     pub fn generation(&self, chat_id: &str) -> Result<u64> {
         ensure!(
             !chat_id.trim().is_empty() && chat_id.trim() == chat_id,
@@ -336,12 +376,11 @@ impl KernelManager {
         let mut registry = self.registry()?;
         ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
         if let Some(slot) = registry.sessions.get_mut(chat_id) {
-            if let Ok(mut guard) = slot.worker.try_lock() {
+            let owned = slot.worker.clone();
+            if let Ok(mut guard) = owned.try_lock() {
                 if guard.as_ref().is_some_and(|w| !w.live()) {
                     guard.take();
-                    slot.generation += 1;
-                    slot.pid = None;
-                    slot.workspace = None;
+                    slot.advance("worker_exited");
                 }
             }
             return Ok(slot.generation);
@@ -358,7 +397,10 @@ impl KernelManager {
                 interrupt: None,
                 worker: Arc::new(AsyncMutex::new(None)),
                 pid: None,
-                workspace: None,
+                monitor: None,
+                waiters: Arc::default(),
+                pins: Arc::default(),
+                last_exit: Value::Null,
             },
         );
         Ok(generation)
@@ -374,9 +416,7 @@ impl KernelManager {
             session.generation == request.generation,
             "kernel generation shifted"
         );
-        session.generation += 1;
-        session.pid = None;
-        session.workspace = None;
+        session.advance("worker_retired");
         Ok(())
     }
 
@@ -413,7 +453,7 @@ impl KernelManager {
             self.generation(&request.chat_id)? == request.generation,
             "stale kernel generation"
         );
-        let (worker, ledger) = {
+        let (worker, ledger, queued) = {
             let registry = self.registry()?;
             let session = registry
                 .sessions
@@ -426,6 +466,7 @@ impl KernelManager {
                     .as_ref()
                     .context("kernel storage closed")?
                     .clone(),
+                QueueEntry::new(&session.waiters),
             )
         };
         let mut slot = tokio::select! {
@@ -433,6 +474,7 @@ impl KernelManager {
             _ = stop.wait() => bail!("cell cancelled while queued"),
             slot = worker.lock() => slot,
         };
+        drop(queued);
         ensure!(
             self.generation(&request.chat_id)? == request.generation,
             "stale kernel generation"
@@ -455,13 +497,11 @@ impl KernelManager {
                 _ = stop.wait() => bail!("cell cancelled before boot"),
                 permit = self.0.boots.acquire() => permit?,
             };
-            let permit = self
-                .0
-                .live
-                .as_ref()
-                .map(|s| s.clone().try_acquire_owned())
-                .transpose()
-                .context("live kernel limit reached")?;
+            let permit = self.reserve_capacity().await?;
+            ensure!(
+                !stop.requested(),
+                "cell cancelled while reserving a kernel slot"
+            );
             ledger.begin_generation(&request.chat_id, request.generation)?;
             let launch = tokio::select! {
                 biased;
@@ -478,7 +518,7 @@ impl KernelManager {
                         .get_mut(&request.chat_id)
                         .context("missing kernel chat")?;
                     session.pid = Some(worker.pid);
-                    session.workspace = Some(request.cwd.clone());
+                    session.monitor = Some(worker.monitor.clone());
                     *slot = Some(worker);
                 }
                 Err(error) => {
@@ -496,11 +536,14 @@ impl KernelManager {
             })
             .await??
         };
-        let mut output = Output::new(ledger.artifacts.clone(), &request.chat_id);
+        let mut output =
+            Output::with_limits(ledger.artifacts.clone(), &request.chat_id, config.output);
         let start = Instant::now();
         let active = slot.as_mut().context("worker absent after boot")?;
         let pid = active.pid;
         let profile = active.profile.clone();
+        let monitor = active.monitor.clone();
+        monitor.begin(&request);
         let (interrupt, receive) = watch::channel(0);
         stop.interrupt = receive;
         self.registry()?
@@ -538,6 +581,12 @@ impl KernelManager {
             }
         }
         let mut details = output.projection();
+        monitor.finish(
+            &request.execution_id,
+            &mut details,
+            output.artifact_bytes(),
+            &config.output,
+        );
         let status = outcome.terminal["status"]
             .as_str()
             .unwrap_or("unknown_effect")
@@ -596,9 +645,7 @@ impl KernelManager {
                 .context("kernel not found")?;
             ensure!(session.generation == generation, "stale kernel generation");
             if slot.is_some() {
-                session.generation += 1;
-                session.pid = None;
-                session.workspace = None;
+                session.advance("retired");
             }
         }
         if let Some(worker) = slot.take() {

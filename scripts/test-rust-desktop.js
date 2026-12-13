@@ -19,11 +19,15 @@ const {values} = parseArgs({
     abrupt: {type: 'boolean'},
     relaunch: {type: 'boolean'},
     browser: {type: 'boolean'},
+    'agent-browser': {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
+    questions: {type: 'boolean'},
     captures: {type: 'string'},
   },
 });
+const agentBrowser = !!values['agent-browser'];
+const nativeService = !!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native';
 const binary =
   process.env.VARIANT1_NATIVE_BINARY ||
   path.join(
@@ -80,6 +84,81 @@ async function capabilityChecks(out) {
   ];
 }
 
+function questionChecks() {
+  const choose = [
+    {
+      header: 'Notebook size',
+      question: 'Which notebook should I use?',
+      options: [
+        {label: 'Pocket', description: 'A compact layout for short notes.'},
+        {label: 'Desk', description: 'Extra room for longer entries.'},
+      ],
+    },
+    {
+      header: 'Sections',
+      question: 'What should I include?',
+      multiSelect: true,
+      options: [
+        {label: 'Notes', description: 'Text entries'},
+        {label: 'Sketches', description: 'Illustrations'},
+      ],
+    },
+  ];
+  const ask =
+    'reply = tools.ask_user(questions=' +
+    JSON.stringify(choose).replace('"multiSelect":true', '"multiSelect":True') +
+    ')';
+  return [
+    [
+      ask,
+      'assert reply["interaction_id"] and reply["status"] == "answered"',
+      'assert reply["answers"] == {"q1":"Pocket","q2":["Notes","Sketches"]}',
+    ],
+    [ask, 'assert reply["interaction_id"] and reply["status"] == "skipped" and not reply["answers"]'],
+    ['assert reply["answers"]["q1"] == "Pocket"'],
+  ];
+}
+
+function browserChecks(port, nonce) {
+  const start = (path) => [
+    'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '")',
+    'first_tab = res.session.pages()["items"][0]',
+    'assert first_tab.observe().text.strip() == "東京 ' + path + ' ' + nonce + '"',
+    'assert first_tab.owner_chat_id == session.status()["chat_id"]',
+    'assert first_tab.tab_id and first_tab.storage_scope == "chat_until_quit"',
+    'assert first_tab.shown and first_tab.opened_by == "agent"',
+  ];
+  return [
+    start('one'),
+    start('other'),
+    [
+      'res = browser.read(tab_id=first_tab.tab_id)',
+      'assert res.text.strip() == "東京 one ' + nonce + '"',
+      'items = res.session.pages()["items"]',
+      'assert len(items) == 1 and items[0].tab_id == first_tab.tab_id and not items[0].shown',
+      'page = res.session.new_page("http://127.0.0.1:' + port + '/two")',
+      'observed = page.observe()',
+      'assert observed.text.strip() == "東京 two ' + nonce + '"',
+      'assert page.mark("handoff")["applied"]',
+      'items = res.session.pages()["items"]',
+      'assert len(items) == 2 and all(item.owner_chat_id == first_tab.owner_chat_id for item in items)',
+      'assert len({item.tab_id for item in items}) == 2',
+      'temp = res.session.new_page()',
+      'assert len(res.session.pages()["items"]) == 3',
+      nativeService ? 'assert temp.close()["closed"]' : 'temp.close()',
+      'assert page.show()["shown"]',
+      'assert len(res.session.pages()["items"]) == 2',
+      ...(nativeService
+        ? [
+            'assert res.session.pages()["current"].tab_id == page.tab_id',
+            'assert len(browser.tabs()["items"]) == 2',
+            'assert browser.read(tab_id=first_tab.tab_id, max_chars=2).text == "東京"',
+          ]
+        : []),
+    ],
+  ];
+}
+
 function notebookProbe(cells) {
   const turns = [
     ...scenarios,
@@ -113,7 +192,9 @@ function notebookProbe(cells) {
           'if "native_notebook" not in globals(): native_notebook = []',
           'native_notebook.append(' + turn.index + ')',
           ...(cells?.[turn.index] || []),
-          'print("native-notebook", len(native_notebook), os.getpid())',
+          nativeService
+            ? 'print("native-notebook", len(native_notebook), os.getpid())'
+            : 'print("native-notebook", len(native_notebook), os.getpid(), session.status()["chat_id"])',
         ].join('\n');
         return {
           content: null,
@@ -121,7 +202,14 @@ function notebookProbe(cells) {
             {
               id: turn.id,
               type: 'function',
-              function: {name: 'ipython', arguments: JSON.stringify(cells ? {category: 'build', code} : {code})},
+              function: {
+                name: 'ipython',
+                arguments: JSON.stringify(
+                  cells
+                    ? {category: values.questions ? 'operate' : agentBrowser ? 'explore' : 'build', code}
+                    : {code}
+                ),
+              },
             },
           ],
         };
@@ -129,6 +217,14 @@ function notebookProbe(cells) {
       assert.equal(turn.requests, 2, 'Duplicate tool turn');
       assert.equal(results.length, 1);
       assert.equal(results[0].tool_call_id, turn.id);
+      if (!nativeService) {
+        const markers = [...results[0].content.matchAll(/^native-notebook (\d+) (\d+) (\S+)$/gm)];
+        assert.equal(markers.length, 1, 'Expected one receipt from the worker cell');
+        const [, count, pid, chat] = markers[0];
+        assert.equal(Number(count), turn.index === 2 ? 2 : 1);
+        turn.result = {chat, pid: Number(pid), id: results[0].tool_call_id};
+        return {content: turn.answer};
+      }
       const result = JSON.parse(results[0].content);
       assert.equal(result.status, 'ok', 'Expected a successful kernel reply for ' + turn.id);
       const marker = /^native-notebook (\d+) (\d+)$/.exec(result.text.trim());
@@ -157,7 +253,7 @@ function notebookProbe(cells) {
       const [first, second, last] = turns.map((t) => t.result);
       assert.deepEqual([first.chat, second.chat, last.chat], [...owners, owners[0]]);
       assert.equal(first.pid, last.pid);
-      assert.equal(first.generation, last.generation);
+      if (nativeService) assert.equal(first.generation, last.generation);
       assert.notEqual(first.pid, second.pid);
       assert.equal(new Set(turns.map((t) => t.result.id)).size, 3);
       if (inventory)
@@ -222,11 +318,13 @@ async function main() {
     'Build the native desktop with --features smoke first'
   );
   if (values.capabilities) assert.ok(await exists('/usr/bin/printf'), 'Command probe requires /usr/bin/printf');
+  assert.ok(
+    [values.capabilities, values.questions, agentBrowser].filter(Boolean).length <= 1,
+    'Use one tool scenario at a time'
+  );
+  assert.ok(!(values.browser && agentBrowser), 'Use one browser scenario at a time');
   if (values.tools || values.capabilities)
-    assert.ok(
-      process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native',
-      'The structured tool fixture requires the native Rust host'
-    );
+    assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
   const out = path.join(profile.dataDir, 'native-smoke');
@@ -271,6 +369,7 @@ async function main() {
   let provider, child, exit;
   const calls = [];
   const pages = [];
+  const nonce = randomUUID();
   const probe = http.createServer((request, response) => {
     if (!['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
     const first = request.url === '/one';
@@ -278,20 +377,35 @@ async function main() {
     pages.push([request.url, cookie]);
     const title = first ? 'first' : cookie ? 'shared' : 'isolated';
     if (first) response.setHeader('Set-Cookie', 'fixture=first; Path=/; SameSite=Lax');
-    response.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'});
-    response.end('<!doctype html><title>' + title + '</title><p>Local browser fixture</p>');
+    response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
+    response.end(
+      '<!doctype html><title>' + title + '</title><p>東京 ' + request.url.slice(1) + ' ' + nonce + '</p>'
+    );
   });
   try {
-    if (values.browser) {
+    if (values.browser || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
-    const cells = values.capabilities ? await capabilityChecks(out) : null;
+    const cells = values.capabilities
+      ? await capabilityChecks(out)
+      : values.questions
+        ? questionChecks()
+        : agentBrowser
+          ? browserChecks(probe.address().port, nonce)
+          : null;
     const tools = values.tools || cells ? notebookProbe(cells) : null;
-    if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = cells ? 'capabilities' : '1';
+    if (tools)
+      env.VARIANT1_NATIVE_TOOL_PROBE = values.questions
+        ? 'questions'
+        : agentBrowser
+          ? 'agent-browser'
+          : cells
+            ? 'capabilities'
+            : '1';
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
       completionFor(body) {
@@ -334,8 +448,8 @@ async function main() {
       const initial = tools
         ? tools.check(
             await readFixture('owners'),
-            cells && (await readFixture('workers')),
-            cells && restore && (await readFixture('steps'))
+            values.capabilities && (await readFixture('workers')),
+            values.capabilities && restore && (await readFixture('steps'))
           )
         : [];
       const workers = restore ? [] : initial;
@@ -357,17 +471,28 @@ async function main() {
           scenarios.map((row) => row.model),
           'Expected one prompt in each model route'
         );
-      if (values.browser) {
-        const expected = [
-          ['/one', false],
-          ['/two', true],
-          ['/other', false],
-        ];
+      if (values.browser || agentBrowser) {
+        const expected = agentBrowser
+          ? [
+              ['/one', false],
+              ['/other', false],
+              ['/two', true],
+            ]
+          : [
+              ['/one', false],
+              ['/two', true],
+              ['/other', false],
+            ];
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
       }
       if (!restore)
-        for (const name of ['welcome.png', 'models.png', 'conversation.png']) {
+        for (const name of [
+          'welcome.png',
+          'models.png',
+          'conversation.png',
+          ...(values.questions ? ['questions.png'] : []),
+        ]) {
           const capture = path.join(out, name);
           assert.ok((await fs.stat(capture)).size > 4000, 'Empty native screenshot');
           if (values.captures) {
@@ -407,9 +532,11 @@ async function main() {
         turns: tools ? 3 : calls.length,
         workers: workers.length,
         webPages: pages.length,
-        capabilities: !!cells,
+        capabilities: !!values.capabilities,
+        questions: !!values.questions,
+        agentBrowser,
         relaunched: !!values.relaunch,
-        captures: 3,
+        captures: values.questions ? 4 : 3,
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

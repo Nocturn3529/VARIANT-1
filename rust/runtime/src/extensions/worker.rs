@@ -1,0 +1,498 @@
+mod contract;
+mod ledger;
+mod process;
+
+use super::{catalog, Extensions};
+use crate::artifacts::files::{regular_or_missing, Directory};
+use crate::bridge::Cancellation;
+use crate::broker::ToolCall;
+use anyhow::{bail, ensure, Context, Result};
+use contract::{required, Invocation};
+use process::Worker;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{watch, Semaphore};
+use tokio::task::spawn_blocking;
+
+const MAX_MESSAGE: usize = 4 << 20;
+
+struct Flight {
+    cancel: watch::Sender<bool>,
+    done: watch::Sender<Option<Result<Value, String>>>,
+}
+impl Flight {
+    fn new() -> Self {
+        Self {
+            cancel: watch::channel(false).0,
+            done: watch::channel(None).0,
+        }
+    }
+    async fn result(&self) -> Result<Value> {
+        let mut rx = self.done.subscribe();
+        let output = rx.wait_for(|v| v.is_some()).await?.clone().unwrap();
+        output.map_err(anyhow::Error::msg)
+    }
+}
+
+#[derive(Default)]
+struct State {
+    closing: bool,
+    generation: u64,
+    workers: Vec<Arc<Worker>>,
+    pending: HashMap<String, Arc<Flight>>,
+    aliases: HashMap<String, String>,
+}
+
+struct Host {
+    extensions: Extensions,
+    state: Mutex<State>,
+    slots: Semaphore,
+    reconciliation: Value,
+    _owner: File,
+}
+
+#[derive(Clone)]
+pub struct PluginWorkers(Arc<Host>);
+
+struct Submission {
+    handle: Value,
+    flight: Arc<Flight>,
+    replayed: bool,
+}
+
+struct CancelOnDrop(Option<Arc<Flight>>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(flight) = &self.0 {
+            flight.cancel.send_replace(true);
+        }
+    }
+}
+
+impl PluginWorkers {
+    pub fn open(extensions: Extensions) -> Result<Self> {
+        let path = Directory::open(&extensions.root.join("workers"), true)?
+            .path
+            .join("owner.lock");
+        regular_or_missing(&path)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let owner = options.open(path)?;
+        owner
+            .try_lock()
+            .context("plugin worker ledger already owned")?;
+        let reconciliation = ledger::initialize(&extensions)?;
+        Ok(Self(Arc::new(Host {
+            extensions,
+            state: Mutex::default(),
+            slots: Semaphore::new(8),
+            reconciliation,
+            _owner: owner,
+        })))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn state(&self) -> Value {
+        let state = self.lock();
+        json!({"started":!state.closing,"workers":state.workers.iter().filter(|w|!w.stopped()).map(|w|w.state()).collect::<Vec<_>>(),
+            "inflight":state.pending.len(),"last_reconciliation":self.0.reconciliation})
+    }
+    pub fn operation(&self, id: &str) -> Result<Value> {
+        ledger::inspect(&self.0.extensions, id)
+    }
+    pub fn operations(&self, limit: usize) -> Result<Vec<Value>> {
+        ledger::operations(&self.0.extensions, limit)
+    }
+
+    pub fn cancel(&self, id: &str) -> bool {
+        let state = self.lock();
+        let operation = state.aliases.get(id).map_or(id, String::as_str);
+        if let Some(flight) = state.pending.get(operation) {
+            flight.cancel.send_replace(true);
+            return true;
+        }
+        false
+    }
+
+    pub async fn shutdown(&self) {
+        let (flights, workers) = {
+            let mut state = self.lock();
+            state.closing = true;
+            let flights = state.pending.values().cloned().collect::<Vec<_>>();
+            for flight in &flights {
+                flight.cancel.send_replace(true);
+            }
+            (flights, state.workers.clone())
+        };
+        for flight in flights {
+            let _ = flight.result().await;
+        }
+        let mut joins = tokio::task::JoinSet::new();
+        for worker in workers {
+            joins.spawn(async move { worker.shutdown().await });
+        }
+        while joins.join_next().await.is_some() {}
+        self.lock().workers.clear();
+    }
+
+    fn worker(&self, request: &Invocation) -> Result<Arc<Worker>> {
+        let mut state = self.lock();
+        ensure!(!state.closing, "plugin workers are shutting down");
+        state.workers.retain(|w| !w.stopped());
+        if let Some(worker) = state
+            .workers
+            .iter()
+            .find(|w| w.digest == request.digest && w.kind == request.kind && w.available())
+        {
+            return Ok(worker.clone());
+        }
+        state.generation += 1;
+        let worker = Arc::new(Worker::spawn(
+            self.0.extensions.clone(),
+            request,
+            state.generation,
+        )?);
+        state.workers.push(worker.clone());
+        Ok(worker)
+    }
+
+    async fn change(
+        &self,
+        id: &str,
+        old: &'static str,
+        status: &'static str,
+        generation: u64,
+        value: Value,
+    ) -> Result<Value> {
+        let ext = self.0.extensions.clone();
+        let id = id.to_owned();
+        spawn_blocking(move || ledger::transition(&ext, &id, old, status, generation, value))
+            .await?
+    }
+
+    async fn finish(
+        &self,
+        request: &Invocation,
+        id: &str,
+        dispatched: bool,
+        mut error: Value,
+    ) -> Result<Value> {
+        if request.kind == "messaging_adapters" {
+            ledger::redact(&mut error, &request.arguments);
+        }
+        let target = if dispatched && !request.safe() {
+            "unknown_effect"
+        } else {
+            "failed"
+        };
+        let previous = if dispatched { "dispatched" } else { "prepared" };
+        let row = self.change(id, previous, target, 0, error).await?;
+        ledger::receipt(&row, false)
+    }
+
+    async fn execute(
+        &self,
+        request: Invocation,
+        id: &str,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<Value> {
+        let cancelled = || json!({"code":"cancelled","message":"plugin invocation was cancelled"});
+        let _slot = tokio::select! {
+            _=async { let _ = cancel.wait_for(|flag|*flag).await; }=>return self.finish(&request,id,false,cancelled()).await,
+            slot=self.0.slots.acquire()=>slot?
+        };
+        let host = self.clone();
+        let key = id.to_owned();
+        let row = spawn_blocking(move || host.operation(&key)).await??;
+        if ledger::terminal(&row) {
+            return ledger::receipt(&row, true);
+        }
+        ensure!(
+            row["status"] == "prepared",
+            "plugin invocation is already dispatched"
+        );
+        let mut launches = 0;
+        let mut retries = 0;
+        loop {
+            if *cancel.borrow() {
+                return self.finish(&request, id, false, cancelled()).await;
+            }
+            let correlation = ledger::random_id("invoke-")?;
+            let frame = match process::frame(&request, &correlation) {
+                Ok(frame) => frame,
+                Err(e) => {
+                    return self
+                        .finish(
+                            &request,
+                            id,
+                            false,
+                            json!({"code":"invalid_input","message":e.to_string()}),
+                        )
+                        .await
+                }
+            };
+            let start = async {
+                let worker = self.worker(&request)?;
+                worker.ready().await?;
+                Ok::<_, anyhow::Error>(worker)
+            };
+            let worker = tokio::select! {
+                biased;
+                _=async { let _ = cancel.wait_for(|flag|*flag).await; }=>return self.finish(&request,id,false,cancelled()).await,
+                result=start=>match result {
+                    Ok(worker)=>worker,
+                    Err(_) if launches==0=>{launches+=1;continue;}
+                    Err(e)=>return self.finish(&request,id,false,json!({"code":"PluginWorkerLost","message":e.to_string()})).await
+                }
+            };
+            self.change(id, "prepared", "dispatched", worker.generation, Value::Null)
+                .await?;
+            if *cancel.borrow() {
+                return self.finish(&request, id, true, cancelled()).await;
+            }
+            let response = worker
+                .request(correlation, frame, request.deadline, cancel.clone())
+                .await;
+            if *cancel.borrow() {
+                return self.finish(&request, id, true, cancelled()).await;
+            }
+            match response {
+                Ok(mut reply) => {
+                    if request.kind == "messaging_adapters" {
+                        ledger::redact(&mut reply["result"], &request.arguments);
+                        ledger::redact(&mut reply["error"], &request.arguments);
+                    }
+                    let (status, payload) = if reply["ok"] == true {
+                        ("succeeded", reply["result"].take())
+                    } else {
+                        ("failed", reply["error"].take())
+                    };
+                    let row = self.change(id, "dispatched", status, 0, payload).await?;
+                    return ledger::receipt(&row, false);
+                }
+                Err(e) => {
+                    let error = json!({"code":"PluginWorkerLost","message":e.to_string()});
+                    if request.safe() && retries == 0 {
+                        self.change(id, "dispatched", "prepared", 0, error).await?;
+                        retries += 1;
+                        continue;
+                    }
+                    return self.finish(&request, id, true, error).await;
+                }
+            }
+        }
+    }
+
+    async fn schedule(
+        &self,
+        chat: &str,
+        args: &Value,
+        context: &Value,
+        kind: &'static str,
+    ) -> Result<Submission> {
+        ensure!(!self.lock().closing, "plugin workers are shutting down");
+        let ext = self.0.extensions.clone();
+        ensure!(
+            ext.python.is_some(),
+            "plugin execution requires a configured Python interpreter"
+        );
+        let (chat, args, context) = (chat.to_owned(), args.clone(), context.clone());
+        let (request, row) = spawn_blocking(move || {
+            let request = Invocation::resolve(&ext, &chat, &args, context, kind)?;
+            let row = ledger::prepare(&ext, &request)?;
+            Ok::<_, anyhow::Error>((request, row))
+        })
+        .await??;
+        let id = required(&row, "operation_id")?.to_owned();
+        let alias = &request.request_id;
+        let handle = json!({"schema":"variant1.plugin-operation-handle.v1","accepted":true,"operation_id":id,"request_id":alias,
+            "package_id":request.id,"package_digest":request.digest,"contribution_id":request.contribution,
+            "effect_class":request.effect,"status":row["status"],"terminal":ledger::terminal(&row)});
+        let mut state = self.lock();
+        ensure!(!state.closing, "plugin workers are shutting down");
+        ensure!(
+            alias.is_empty()
+                || alias == &id
+                || (!state.pending.contains_key(alias)
+                    && state.aliases.get(alias).is_none_or(|owner| owner == &id)),
+            "request id is already attached to another plugin operation"
+        );
+        if ledger::terminal(&row) {
+            let flight = Arc::new(Flight::new());
+            flight
+                .done
+                .send_replace(Some(ledger::receipt(&row, true).map_err(|e| e.to_string())));
+            return Ok(Submission {
+                handle,
+                flight,
+                replayed: true,
+            });
+        }
+        if !alias.is_empty() {
+            state.aliases.insert(alias.clone(), id.clone());
+        }
+        if let Some(flight) = state.pending.get(&id) {
+            return Ok(Submission {
+                handle,
+                flight: flight.clone(),
+                replayed: true,
+            });
+        }
+        let flight = Arc::new(Flight::new());
+        state.pending.insert(id.clone(), flight.clone());
+        let worker = flight.clone();
+        let host = self.clone();
+        tokio::spawn(async move {
+            let result = host
+                .execute(request, &id, worker.cancel.subscribe())
+                .await
+                .map_err(|e| e.to_string());
+            let mut state = host.lock();
+            state.aliases.retain(|_, operation| operation != &id);
+            state.pending.remove(&id);
+            worker.done.send_replace(Some(result));
+        });
+        Ok(Submission {
+            handle,
+            flight,
+            replayed: false,
+        })
+    }
+
+    pub async fn submit(&self, chat: &str, args: &Value, context: &Value) -> Result<Value> {
+        Ok(self
+            .schedule(chat, args, context, "capabilities")
+            .await?
+            .handle)
+    }
+
+    async fn invoke_kind(
+        &self,
+        chat: &str,
+        args: &Value,
+        context: &Value,
+        kind: &'static str,
+        cancel: Option<&Cancellation>,
+    ) -> Result<Value> {
+        ensure!(
+            !cancel.is_some_and(Cancellation::is_cancelled),
+            "plugin invocation was cancelled"
+        );
+        let submission = self.schedule(chat, args, context, kind).await?;
+        let flight = submission.flight;
+        let mut guard = CancelOnDrop(Some(flight.clone()));
+        let result = if let Some(cancel) = cancel {
+            tokio::select! {
+                biased;
+                _=cancel.cancelled()=>{
+                    flight.cancel.send_replace(true);
+                    flight.result().await
+                }
+                result=flight.result()=>result
+            }
+        } else {
+            flight.result().await
+        };
+        guard.0 = None;
+        let mut receipt = result?;
+        if submission.replayed {
+            receipt["replayed"] = true.into();
+        }
+        Ok(receipt)
+    }
+
+    pub async fn invoke(&self, chat: &str, args: &Value, context: &Value) -> Result<Value> {
+        self.invoke_kind(chat, args, context, "capabilities", None)
+            .await
+    }
+
+    pub async fn invoke_messaging(
+        &self,
+        chat: &str,
+        args: &Value,
+        context: &Value,
+    ) -> Result<Value> {
+        self.invoke_kind(chat, args, context, "messaging_adapters", None)
+            .await
+    }
+
+    pub async fn connector(
+        &self,
+        call: &ToolCall,
+        args: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        ensure!(
+            !self.lock().closing && !cancel.is_cancelled(),
+            "plugin invocation was cancelled"
+        );
+        let id = required(args, "package_id")?;
+        let hash = required(args, "package_digest")?;
+        let method = required(args, "method")?;
+        if method == "invoke" {
+            let scope = &call.owner["scope"];
+            let origin = &call.origin;
+            let context = json!({"schema":"variant1.plugin-context.v1","chat_id":call.chat_id,"run_id":call.run_id,
+                "outer_tool_call_id":origin["outer_tool_call_id"],"cell_execution_id":origin["cell_execution_id"],
+                "nested_call_id":origin["nested_call_id"],"principal_actor_id":scope["principal_actor_id"].as_str().unwrap_or_default(),
+                "workspace_root_ids":call.workspace_root_ids,
+                "kernel_generation":call.generation.to_string(),"catalog_release_id":scope["catalog_release_id"],"work_scope":scope});
+            let mut args = args.clone();
+            if args["request_id"].as_str().is_none_or(str::is_empty) {
+                args["request_id"] = origin["nested_call_id"].clone();
+            }
+            return self
+                .invoke_kind(&call.chat_id, &args, &context, "capabilities", Some(cancel))
+                .await;
+        }
+        let ext = self.0.extensions.clone();
+        let (chat, id, hash, args) = (
+            call.chat_id.clone(),
+            id.to_owned(),
+            hash.to_owned(),
+            args.clone(),
+        );
+        let result = spawn_blocking(move || {
+            let rows = ext.list_contributions(&id, &chat)?;
+            ensure!(
+                    rows.iter()
+                        .any(|entry| entry["kind"] == "capabilities"
+                            && entry["package_digest"] == hash),
+                    "plugin package grant expired"
+                );
+            match required(&args, "method")? {
+                "inspect" => {
+                    let mut item = ext.inspect(&id, "", &hash)?;
+                    item["contributions"] = Value::Array(rows);
+                    Ok(item)
+                }
+                "read_resource" => {
+                    let contribution = required(&args, "contribution_id")?;
+                    let mut item = rows
+                        .into_iter()
+                        .find(|entry| {
+                            entry["kind"] == "skills"
+                                && entry["id"] == contribution
+                                && entry["package_digest"] == hash
+                        })
+                        .context("unknown skill contribution")?;
+                    item["package_id"] = id.into();
+                    catalog::resource(&ext.root, &item, required(&args, "resource")?)
+                }
+                _ => bail!("unsupported plugin method"),
+            }
+        })
+        .await??;
+        ensure!(!cancel.is_cancelled(), "plugin invocation was cancelled");
+        Ok(result)
+    }
+}

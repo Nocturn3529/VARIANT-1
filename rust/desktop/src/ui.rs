@@ -171,8 +171,25 @@ impl Desktop {
                 Wire::Online(epoch) => {
                     let cmd = self.deck.online(epoch);
                     self.post(Some(cmd));
+                    #[cfg(target_os = "macos")]
+                    {
+                        let register = self.browser.register();
+                        self.post(Some(register));
+                    }
                 }
                 Wire::Frame(value) => {
+                    #[cfg(target_os = "macos")]
+                    if self.browser.registration_unavailable(&value) {
+                        continue;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if matches!(
+                        value["type"].as_str(),
+                        Some("browser:host:registered" | "browser:host:command")
+                    ) {
+                        self.browser.receive(&value);
+                        continue;
+                    }
                     let refresh = self.inspector
                         && matches!(value["type"].as_str(), Some("run:settled" | "chat:session"));
                     for cmd in self.deck.ingest(value) {
@@ -184,17 +201,24 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    #[cfg(target_os = "macos")]
+                    self.browser.disconnect();
                     self.deck.offline();
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    #[cfg(target_os = "macos")]
+                    self.browser.disconnect();
                     self.failure = Some(reason);
                     self.deck.offline();
                     self.menu = false
                 }
             }
         }
-        if self.deck.switching.is_some() || self.deck.setting.is_some() {
+        if self.deck.switching.is_some()
+            || self.deck.setting.is_some()
+            || self.deck.questions.waiting()
+        {
             let command = self.deck.expire();
             self.post(command);
             ctx.request_repaint_after(Duration::from_millis(400));
@@ -420,7 +444,15 @@ impl Desktop {
                             PAPER,
                         );
                     }
-                    if self
+                    if self.deck.questions.pending(&session.id) {
+                        p.text(
+                            item.right_center() - vec2(12., 0.),
+                            Align2::CENTER_CENTER,
+                            "?",
+                            FontId::proportional(15.),
+                            GREEN,
+                        );
+                    } else if self
                         .deck
                         .chats
                         .get(&session.id)
@@ -575,7 +607,7 @@ impl Desktop {
             ui.painter().rect_filled(line, 5., Color32::from_gray(26));
             fit(
                 ui.painter(),
-                Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(65., 0.)),
+                Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.)),
                 text,
                 12.,
                 PAPER,
@@ -584,7 +616,7 @@ impl Desktop {
             let retry = self.failure.is_some();
             if self.deck.epoch != 0 || retry {
                 let action =
-                    Rect::from_center_size(line.right_center() - vec2(30., 0.), vec2(54., 21.));
+                    Rect::from_center_size(line.right_center() - vec2(39., 0.), vec2(68., 23.));
                 if ui
                     .put(
                         action,
@@ -604,7 +636,19 @@ impl Desktop {
                 }
             }
         }
-        let content = Rect::from_min_max(pos2(rect.left(), rect.top()), pos2(rect.right(), top));
+        let ask_bounds = Rect::from_min_max(
+            pos2(box_rect.left(), rect.top() + 5.),
+            pos2(box_rect.right(), top),
+        );
+        let (top, answer) = self
+            .deck
+            .questions
+            .show(ui, &active, ask_bounds, self.deck.ready());
+        self.post(answer);
+        let content = Rect::from_min_max(
+            pos2(rect.left(), rect.top()),
+            pos2(rect.right(), top.max(rect.top())),
+        );
         if let Some(chat) = self.deck.current()
             && (!chat.lines.is_empty() || chat.pending.is_some())
         {
@@ -668,6 +712,7 @@ impl Desktop {
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
         let send_enabled = ready
+            && !self.deck.questions.pending(&active)
             && self
                 .deck
                 .current()
@@ -676,7 +721,7 @@ impl Desktop {
             && !self.menu
             && !self.settings
             && !waiting
-            && ready
+            && send_enabled
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         if let Some(chat) = self.deck.chats.get_mut(&active) {
             let mut editor = sub(ui, input, ("editor", &active));
@@ -1058,6 +1103,11 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let r = ui.max_rect();
+        #[cfg(target_os = "macos")]
+        if self.browser.prepare(&ctx, _frame, &self.deck) {
+            self.inspector = false;
+            self.list_only = false;
+        }
         self.keyboard(&ctx, r.width());
         let web = self.web_open();
         if !Columns::compact(r.width(), web || self.inspector) {
@@ -1108,6 +1158,9 @@ impl eframe::App for Desktop {
                 );
             } else {
                 self.browser.hide();
+            }
+            for reply in self.browser.finish(&ctx) {
+                self.post(Some(reply));
             }
         }
         if self.settings {

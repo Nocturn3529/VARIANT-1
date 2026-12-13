@@ -230,11 +230,23 @@ def provider(tmp_path):
     from threading import Event, Thread
     from types import SimpleNamespace
 
-    state = SimpleNamespace(calls=[], hold=Event(), release=Event(), tool=None)
+    state = SimpleNamespace(calls=[], hold=Event(), release=Event(), tool=None, searches=[])
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+        def do_GET(self):
+            if not self.path.startswith("/instance/search?"):
+                return self.send_error(404)
+            state.searches.append((self.path, self.headers.get("Authorization")))
+            body = json.dumps({"results": [{"title": "Local fixture", "url": "https://test.invalid/",
+                                            "content": "検索 fixture"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_POST(self):
             if self.path != "/v1/chat/completions":
@@ -267,6 +279,7 @@ def provider(tmp_path):
                 pass
 
     local = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    state.origin = f"http://127.0.0.1:{local.server_port}"
     thread = Thread(target=local.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
     thread.start()
     config = tmp_path / "config"
@@ -670,3 +683,414 @@ print(mine['peer_id'])
                 assert result["text"].strip() == "chat:" + sid
             assert len(provider.calls) == 4
         host.shutdown()
+
+
+@pytest.mark.parametrize("skip", [False, True])
+def test_native_clarification_scoped_answer_resume_and_notebook(tmp_path, provider, skip):
+    import sqlite3
+
+    options = [{"label": label, "description": label + " details"} for label in ("Red", "Blue")]
+    questions = [
+        {"header": "Color", "question": "Choose a color", "options": options},
+        {"header": "Labels", "question": "Choose labels", "multiSelect": True, "options": options},
+    ]
+    provider.tool = {"category": "operate", "code": f"import json\nprint(json.dumps(await tools.ask_user.async_(questions={questions!r})))"}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            first = native_session(ws)
+            ws.send('{"type":"chat:session:new","request_id":"second"}')
+            second = frame(ws, "chat:session")["navigation"]["effective_id"]
+            submit(ws, first, "ask", "question")
+            turn = frame(ws, "start", session_id=first)
+            pending = frame(ws, "clarification:request", chat_id=first, session_id=first, run_id=turn["run_id"])
+            assert [q["id"] for q in pending["questions"]] == ["q1", "q2"]
+            reply = {"type": "clarification:response", "id": pending["id"], "request_id": "reply",
+                     "answers": {"q1": " Blue ", "q2": ["Red", "red", "Other value"]}, "skipped": skip}
+            ws.send(json.dumps({**reply, "chat_id": second}))
+            frame(ws, "clarification:response:ack", status="stale", chat_id=second)
+            with host.ws(f"&view_role=detached_chat&view_chat_id={first}") as detached:
+                frame(detached, "hello", view_chat_id=first)
+                detached.send('{"type":"clarification:list","request_id":"open"}')
+                snapshot = frame(detached, "clarification:snapshot", request_id="open", chat_id=first)
+                assert [row["id"] for row in snapshot["pending"]] == [pending["id"]]
+                assert len(provider.calls) == 1
+                detached.send(json.dumps({**reply, "chat_id": first}))
+                frame(detached, "clarification:response:ack", id=pending["id"], status="resolved")
+                frame(detached, "clarification:closed", id=pending["id"], status="resolved")
+                detached.send(json.dumps({**reply, "chat_id": first}))
+                frame(detached, "clarification:response:ack", status="stale")
+                detached.send('{"type":"clarification:list","request_id":"closed"}')
+                frame(detached, "clarification:snapshot", pending=[])
+                frame(ws, "done", status="ok", durable=True)
+                frame(ws, "run:settled", session_id=first)
+                result = worker_reply(provider)
+                assert result["status"] == "ok", result["text"]
+                answer = json.loads(result["text"])
+                assert answer["interaction_id"] == pending["id"]
+                assert answer["status"] == ("skipped" if skip else "answered")
+                assert answer["answers"] == ({} if skip else {"q1": "Blue", "q2": ["Red", "Other value"]})
+                assert len(provider.calls) == 2
+                detached.send('{"type":"kernel:notebook:export","request_id":"export"}')
+                page = frame(detached, "kernel:accepted", operation="notebook.export", request_id="export")["result"]
+                assert page["runtime_chat_id"] == first and page["cells"] == 1
+                assert page["artifact_ref"] == "artifact://sha256/" + page["sha256"]
+                database = tmp_path / "data/agent/snapshots.sqlite3"
+                assert database.is_file()
+                with sqlite3.connect(database) as db:
+                    assert db.execute("SELECT chat_id, resumable, status FROM agent_threads WHERE run_id=?",
+                                      (turn["run_id"],)).fetchone() == (first, 0, "completed")
+        host.shutdown()
+
+
+def test_native_pending_question_cancels_without_replaying_the_cell(tmp_path, provider):
+    provider.tool = {"category": "operate", "code": """
+from pathlib import Path
+with Path("effect").open("a") as out:
+    _ = out.write("x")
+r = tools.ask_user(questions=[{"question": "Continue?", "header": "Check", "options": [
+    {"label": "Yes", "description": "Select Yes"}, {"label": "No", "description": "Select No"}]}])
+"""}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "ask", "interrupt")
+            start = frame(ws, "start")
+            request = frame(ws, "clarification:request", chat_id=sid)
+            ws.send(json.dumps({"type": "cancel", "session_id": sid, "run_id": start["run_id"],
+                                "admission_id": start["admission_id"]}))
+            frame(ws, "cancelling", accepted=True)
+            frame(ws, "run:settled", status="cancelled")
+            ws.send('{"type":"clarification:list","request_id":"pending"}')
+            frame(ws, "clarification:snapshot", pending=[])
+            ws.send(json.dumps({"type": "clarification:response", "chat_id": sid, "id": request["id"], "skipped": True}))
+            frame(ws, "clarification:response:ack", status="stale")
+            submit(ws, sid, "ask", "interrupt")
+            frame(ws, "chat:rejected", ticket_id="ask")
+            assert len(provider.calls) == 1 and (tmp_path / "effect").read_text() == "x"
+        host.shutdown()
+
+
+def register_browser(sock):
+    frame(sock, "hello", service_runtime="native")
+    sock.send('{"type":"browser:host:register","request_id":"register"}')
+    return frame(sock, "browser:host:registered", request_id="register", available=True)
+
+
+def browser_reply(sock, command, **result):
+    sock.send(json.dumps({"type": "browser:host:result", "id": command["id"], "result": {"ok": True, **result}}))
+
+
+def test_native_browser_owned_tabs_and_typed_results(tmp_path, provider):
+    provider.tool = {"category": "explore", "code": """
+res=browser.navigate("http://localhost:8521/start")
+assert res.shown and res.page.shown and res.page.active
+second=res.session.new_page("http://localhost:8521/next")
+assert second.opened_by == 'agent' and second.storage_scope == "chat_until_quit"
+view=await second.observe.async_(max_chars=6)
+assert view.text == "भारत α" and view.page.text == view.text
+assert second.mark("handoff")["applied"]
+pages=res.session.pages()
+assert pages["current"].id==second.id and pages["active"].id==second.id and len(pages["items"])==2
+assert res.page.show()["shown"]
+assert res.page.navigate("http://localhost:8521/return").page.id == res.page.id
+assert browser.read(tab_id=res.page.tab_id).text == "resume"
+assert second.close()["closed"]
+print("pages", len(browser.tabs()["items"]), second.owner_chat_id)
+"""}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws, host.ws() as browser:
+            sid = native_session(ws)
+            assert register_browser(browser)["active_runs"] == []
+            with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+                frame(detached, "hello")
+                detached.send('{"type":"browser:host:register"}')
+                frame(detached, "error", error="detached_chat_browser_host_forbidden")
+            submit(ws, sid, "browse", "browse")
+            turn = frame(ws, "start", ticket_id="browse")
+            tabs, ids, effects = {}, set(), []
+            for _ in range(30):
+                try:
+                    envelope = json.loads(browser.recv(timeout=5))
+                except TimeoutError:
+                    pytest.fail(f"missing browser command after {effects}, tool report {provider.calls[-1]['messages'][-1]}")
+                assert envelope["type"] == "browser:host:command"
+                assert envelope["id"] not in ids
+                ids.add(envelope["id"])
+                action = envelope["command"]
+                assert action["owner_chat_id"] == sid and action["run_id"] == turn["run_id"]
+                kind = action["action"]
+                if kind == "cleanup_run":
+                    break
+                if kind == "tabs":
+                    browser_reply(browser, envelope, tabs=list(tabs.values()))
+                    continue
+                effects.append(kind)
+                target = action["tab_id"]
+                if kind == "new_page":
+                    assert target not in tabs and target.startswith("url:")
+                    tabs[target] = dict(tab_id=target, id=target, owner_chat_id=sid, opened_run_id=turn["run_id"],
+                                        opened_by="agent", storage_scope="chat_until_quit", kept="shown", url=action["url"])
+                tab = tabs[target]
+                if kind in ("new_page", "activate_page"):
+                    for t in tabs.values():
+                        t["active"] = t["shown"] = t is tab
+                    browser_reply(browser, envelope, target=tab, shown=True, tabs=list(tabs.values()))
+                elif kind == "mark_page":
+                    assert action["mark"] == "handoff"
+                    tab["kept"] = action["mark"]
+                    browser_reply(browser, envelope, target=tab, marked=True)
+                elif kind == "read":
+                    browser_reply(browser, envelope, state=tab, text="भारत α extra" if len(effects) == 3 else "resume")
+                elif kind == "navigate":
+                    tab["url"] = action["url"]
+                    browser_reply(browser, envelope, state=tab)
+                else:
+                    assert kind == "close_page"
+                    tabs.pop(target)
+                    browser_reply(browser, envelope, closed=[target], tabs=list(tabs.values()))
+            else:
+                pytest.fail("browser run never settled")
+            frame(ws, "run:settled", ticket_id="browse", durable=True)
+            result = worker_reply(provider)
+            assert result["status"] == "ok", result["text"]
+            assert result["text"].strip() == f"pages 1 {sid}"
+            assert effects == ["new_page", "new_page", "read", "mark_page", "activate_page", "navigate", "read", "close_page"]
+            assert len(tabs) == 1 and next(iter(tabs.values()))["url"].endswith("/return")
+        host.shutdown()
+
+
+def test_native_browser_lost_receipt_never_replays_or_reuses_a_stale_handle(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws, host.ws() as old, host.ws() as new:
+            sid = native_session(ws)
+            register_browser(old)
+            provider.tool = {"category": "explore", "code": """
+first=browser.new_page("http://localhost:8521/start")
+try:
+    first.session.new_page("http://localhost:8521/once")
+except Exception:
+    print("lost receipt")
+else:
+    raise AssertionError("accepted a stale result")
+"""}
+            submit(ws, sid, "once", "open")
+            first = frame(old, "browser:host:command")
+            def receipt(command):
+                return {"tab_id": command["command"]["tab_id"], "owner_chat_id": sid,
+                        "active": True, "opened_by": "agent", "title": "sample", "shown": True}
+
+            assert first["command"]["action"] == "new_page"
+            browser_reply(old, first, target=receipt(first))
+            pending = frame(old, "browser:host:command")
+            assert pending["command"]["url"].endswith("/once")
+            browser_reply(ws, pending, target=receipt(pending))
+            ws.send('{"type":"chat:sessions"}')
+            frame(ws, "chat:sessions")
+            run_id = pending["command"]["run_id"]
+            registration = register_browser(new)
+            assert registration["active_runs"] == [{"owner_chat_id": sid, "run_id": run_id}]
+            browser_reply(old, pending, target=receipt(pending))
+            browser_reply(new, pending, target=receipt(pending))
+            frame(ws, "run:settled", ticket_id="once")
+            assert worker_reply(provider)["text"].strip() == "lost receipt"
+            old.close()
+            provider.tool = {"code": """
+for op in (first.show, lambda:browser.navigate("file:///tmp/private"), lambda:browser.new_page("https://user:secret@example.invalid")):
+    try:
+        op()
+    except Exception:
+        print("refused")
+    else:
+        raise AssertionError("accepted stale or invalid browser operation")
+print(len(browser.tabs()['items']))
+"""}
+            submit(ws, sid, "refresh", "after reconnect")
+            for _ in range(2):
+                check = frame(new, "browser:host:command")
+                assert check["command"]["action"] == "tabs"
+                assert check["command"]["run_id"] != run_id
+                browser_reply(new, check, tabs=[])
+            frame(ws, "run:settled", ticket_id="refresh")
+            assert worker_reply(provider)["text"].split() == ["refused"] * 3 + ["0"]
+            assert frame(new, "browser:host:command")["command"]["action"] == "cleanup_run"
+            assert len(provider.calls) == 4
+        host.shutdown()
+
+
+def test_native_browser_rejects_foreign_targets_and_malformed_ownership(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws, host.ws() as browser:
+            sid = native_session(ws)
+            register_browser(browser)
+            provider.tool = {"category": "explore", "code": """
+for i in range(4):
+    try:
+        browser.navigate("http://localhost:8521/test",tab_id="url:foreign")
+    except Exception:
+        print("blocked")
+    else:
+        raise AssertionError("unverified browser tab accepted")
+"""}
+            submit(ws, sid, "foreign", "foreign tabs")
+            for rows in (
+                [],
+                [{"tab_id":"url:foreign","owner_chat_id":"another-chat"}],
+                [{"tab_id":"url:foreign","owner_chat_id":sid,"id":"url:other"}],
+                [{"tab_id":"url:foreign","owner_chat_id":sid}] * 2,
+            ):
+                command = frame(browser, "browser:host:command")
+                assert command["command"]["action"] == "tabs"
+                browser_reply(browser, command, tabs=rows)
+            assert frame(browser, "browser:host:command")["command"]["action"] == "cleanup_run"
+            finish(ws, sid, "foreign")
+            assert worker_reply(provider)["text"].split() == ["blocked"] * 4
+        host.shutdown()
+
+
+def test_native_artifact_publication_job_and_verified_export(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            provider.tool = {"category": "build", "code": """
+doc=artifacts.create("Demo", {"title":"Demo","blocks":[{"type":"paragraph","text":"Verified Δ"}]}, kind="report")
+job=doc.publish(formats=["md","html"],idempotency_key="unique")
+print(doc.id, job.id)
+"""}
+            submit(ws, sid, "publish", "publish document")
+            finish(ws, sid, "publish")
+            created = worker_reply(provider)
+            assert created["status"] == "ok", created["text"]
+            doc, job = created["text"].split()
+            provider.tool = {"code": """
+import time
+for _ in range(60):
+    current = job.refresh()
+    if current.metadata["terminal"]:
+        break
+    time.sleep(.03)
+assert current.metadata["status"]=="succeeded", current.metadata
+assert current.wait(timeout_s=0).id == job.id
+assert len(current.events()) > 1
+doc=doc.refresh()
+out=doc.export(destination="verified.md",format="md")
+assert out["verified"] and out["artifact_id"]==doc.id
+print(doc.id, current.id, current.metadata["status"])
+"""}
+            submit(ws, sid, "export", "verify document")
+            finish(ws, sid, "export")
+            exported = worker_reply(provider)
+            assert exported["status"] == "ok", exported["text"]
+            assert exported["text"].split() == [doc, job, "succeeded"]
+            assert "Verified Δ" in (tmp_path / "verified.md").read_text()
+            assert len(provider.calls) == 4
+        host.shutdown()
+
+
+def test_native_skill_from_installed_package(tmp_path, provider):
+    from extensions.packages_v2 import create_extension_package_service
+
+    src = tmp_path / "demo-source"
+    src.mkdir()
+    (src / "variant1.plugin.json").write_text(json.dumps({
+        "schema_version": 2, "id": "local.skill-demo", "name": "Demo plugin", "version": "1.0.0",
+        "contributes": {"skills": [{"id": "demo", "path": "SKILL.md"}]},
+    }))
+    (src / "SKILL.md").write_text("---\nname: Demo skill\ndescription: Offline fixture\n---\nRead only the fixture.")
+    create_extension_package_service(str(tmp_path / "data")).install(str(src))
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            provider.tool = {"category": "operate", "code": "print(skills.inspect(name='demo')['instructions'])"}
+            submit(ws, sid, "skill", "read installed skill")
+            finish(ws, sid, "skill")
+            assert worker_reply(provider)["text"].strip() == "Read only the fixture."
+        host.shutdown()
+
+
+def test_native_tools_inspection_and_web_search(tmp_path, provider):
+    secret = "fixture-value-must-not-appear"
+    config = {"web_search": {"provider": "searxng", "searxng": {"base_url": provider.origin + "/instance/"},
+                             "tavily": {"api_key": secret}}}
+    (tmp_path / "config" / "tools.json").write_text(json.dumps(config))
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send('{"type":"tools:get","request_id":"tools-1"}')
+            tools = frame(ws, "tools", request_id="tools-1")
+            assert secret not in json.dumps(tools)
+            assert tools["web_search"]["provider"] == "searxng"
+            flags = {t["name"]: t["available"] for t in tools["items"]}
+            assert flags["web_search"] and flags["connectors"] and not flags["browser"]
+            assert not provider.searches
+            provider.tool = {"category": "explore", "code": "print(tools.web_search(query='one & two'))"}
+            submit(ws, sid, "search", "search")
+            finish(ws, sid, "search")
+            result = worker_reply(provider)
+            assert result["status"] == "ok", result["text"]
+            assert "検索 fixture" in result["text"] and "BEGIN UNTRUSTED WEB_SEARCH CONTENT" in result["text"]
+            assert len(provider.searches) == 1
+            assert "q=one+%26+two" in provider.searches[0][0] and provider.searches[0][1] is None
+        host.shutdown()
+
+
+def test_native_installed_connector_effect_is_idempotent_and_exits(tmp_path, provider):
+    from extensions.packages_v2 import create_extension_package_service
+
+    src = tmp_path / "stdio-source"
+    src.mkdir()
+    marker = tmp_path / "effect"
+    (src / "variant1.plugin.json").write_text(json.dumps({
+        "schema_version": 2, "id": "local.stdio-demo", "name": "Stdio plugin", "version": "1.0.0",
+        "entrypoints": {"mcp_servers": [{"id": "echo-local", "transport": "stdio",
+                         "command": [sys.executable, "-I", "-B", "-u", "server.py", str(marker)]}]},
+    }))
+    (src / "server.py").write_text(r"""
+import json, os, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req["method"]
+    if "id" not in req:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion":"2025-06-18", "serverInfo":{"name":"sample","version":"1"},
+                  "capabilities":{"tools":{}}}
+    elif method == "tools/list":
+        result = {"tools":[{"name":"echo","description":"Local echo",
+                  "inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}]}
+    elif method == "tools/call":
+        value = req["params"]["arguments"]["text"]
+        with open(sys.argv[1],"a",encoding="utf-8") as out:
+            out.write(str(os.getpid())+" "+value+"\n")
+        result = {"content":[{"type":"text","text":value}]}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"jsonrpc":"2.0", "id":req["id"], "result":result}))
+""")
+    create_extension_package_service(str(tmp_path / "data")).install(str(src))
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            provider.tool = {"category": "operate", "code": """
+echo, = connectors.search(server_id="echo-local", kind="tool")["mcp"]
+reply = echo.invoke(arguments={"text":"test-Δ"}, request_id="once")
+print(reply["content"][0]["text"])
+"""}
+            submit(ws, sid, "stdio", "invoke")
+            finish(ws, sid, "stdio")
+            result = worker_reply(provider)
+            assert result["status"] == "ok", result["text"]
+            assert result["text"].strip() == "test-Δ"
+            pid, value = marker.read_text().split()
+            process = psutil.Process(int(pid))
+            assert value == "test-Δ"
+            assert host.proc.pid in [p.pid for p in process.parents()]
+            provider.tool = {"code": """
+repeat = await echo.invoke.async_(arguments={"text":"test-Δ"}, request_id="once")
+print(repeat["content"][0]["text"])
+"""}
+            submit(ws, sid, "repeat", "same receipt")
+            finish(ws, sid, "repeat")
+            assert worker_reply(provider)["text"].strip() == "test-Δ"
+            assert len(marker.read_text().splitlines()) == 1
+        host.shutdown()
+        assert not process.is_running()

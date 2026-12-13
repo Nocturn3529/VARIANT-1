@@ -91,6 +91,17 @@ impl ExecutionStore {
         recipe: &Value,
         backend: &str,
     ) -> Result<Reservation> {
+        self.reserve_process_if(id, owner, recipe, backend, true)
+    }
+
+    pub(crate) fn reserve_process_if(
+        &self,
+        id: &str,
+        owner: &Value,
+        recipe: &Value,
+        backend: &str,
+        allow_new: bool,
+    ) -> Result<Reservation> {
         check_admission(id, backend)?;
         let owner = normalize_owner(owner)?;
         let recipe = normalize_recipe(recipe)?;
@@ -99,6 +110,7 @@ impl ExecutionStore {
                 ensure!(record["owner"] == owner && record["recipe"] == recipe, "process_id is reserved for a different recipe or owner");
                 return Ok(Reservation { fresh: false, record });
             }
+            ensure!(allow_new, "execution admission limit reached");
             let at = now()?;
             db.execute(
                 "INSERT INTO execution_process(process_id,owner_kind,owner_id,scope_json,recipe_json,
@@ -158,6 +170,17 @@ impl ExecutionStore {
         launch: &TerminalLaunch,
         backend: &str,
     ) -> Result<Reservation> {
+        self.reserve_terminal_if(id, owner, launch, backend, true)
+    }
+
+    pub(crate) fn reserve_terminal_if(
+        &self,
+        id: &str,
+        owner: &Value,
+        launch: &TerminalLaunch,
+        backend: &str,
+        allow_new: bool,
+    ) -> Result<Reservation> {
         check_admission(id, backend)?;
         ensure!(
             launch.cols >= 2 && launch.rows > 0,
@@ -182,6 +205,7 @@ impl ExecutionStore {
                 }
                 return Ok(Reservation { fresh: false, record });
             }
+            ensure!(allow_new, "execution admission limit reached");
             let at = now()?;
             db.execute(
                 "INSERT INTO execution_terminal(terminal_id,owner_kind,owner_id,scope_json,profile,cwd,

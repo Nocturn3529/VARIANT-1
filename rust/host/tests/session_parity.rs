@@ -761,3 +761,342 @@ fn settled_usage_tool_observations_and_cancellation_cursors_match_python_receipt
         checked
     );
 }
+
+const CHECKPOINT_WRITTEN_BY_RUST: &str = r#"
+from pathlib import Path
+from dataclasses import asdict
+import json, hashlib, sys, sqlite3
+from chat_sessions import build_chat_sessions
+from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore, SnapshotCursor
+from stopped_evidence import validate_accepted_snapshot
+from session_projection import current_projection
+from core_invariants import canonical_digest
+
+root=Path.cwd()
+data=json.loads((root/'checkpoint.json').read_text(encoding='utf-8'))
+sessions=build_chat_sessions()
+sid=sessions.create_session(request_id='checkpoint')
+assert data['sid']==sid
+for style,adapter,endpoint,account,transport,hashed in data['wire']:
+    identity=dict(adapter=adapter,endpoint=endpoint)
+    if style:
+        identity.update(api_style=style,account=account)
+        if transport:
+            identity.update(wire_transport=transport)
+    assert hashlib.sha256(json.dumps(identity,sort_keys=True).encode()).hexdigest()==hashed
+snapshots=SQLiteRunSnapshotStore()
+ref=data['result']['snapshot']
+cursor=SnapshotCursor(ref['thread_id'],ref['sequence'],ref['snapshot_id'])
+snap=snapshots.load_cursor_sync(cursor)
+assert snap and snap.cursor==cursor
+assert snapshots.load_head_sync(cursor.thread_id).cursor==cursor
+assert snapshots.load_latest_for_chat_sync(sid).cursor==cursor
+assert snap.completed_node=='finalize' and snap.next_node=='end'
+assert snap.run_id==ref['run_id'] and snap.state['output']['transcript_committed']
+assert snap.state['canonical_coverage']==sessions.canonical_context(sid)['cursor']
+assert snap.state['projection_model_route']==data['route']
+assert 'private-marker' not in json.dumps(snap.state)
+projection=sessions.get_context_projection(sid)
+mode=sys.argv[1]
+if mode=='stopped':
+    assert snap.status=='cancelled' and ref['sequence']==2
+    rows=validate_accepted_snapshot(snap, projection,sid)
+    assert 'provider_replay' not in json.dumps(rows) and rows[-1]['content']=='Task stopped.'
+    marker=projection['evidence']
+    assert marker['prior_projection_sha256']==canonical_digest({})
+    source=marker['source_snapshot']
+    prev=snapshots.load_cursor_sync(SnapshotCursor(source['thread_id'],1,source['snapshot_id']))
+    assert prev and prev.run_id==snap.run_id and prev.cursor.snapshot_id==snap.parent_snapshot_id
+    assert prev.state['messages']==rows and 'evidence_acceptance' not in prev.state
+    from types import SimpleNamespace
+    from stopped_evidence import accept_stopped_evidence
+    assert sessions.clear_context_projection(sid,expected=projection)
+    runtime=SimpleNamespace(sessions=sessions,session_runtimes=SimpleNamespace(snapshot_store=snapshots))
+    assert accept_stopped_evidence(runtime,sid,snap)==ref
+    assert snapshots.load_head_sync(cursor.thread_id).cursor==cursor
+else:
+    assert snap.status=='completed' and not snap.parent_snapshot_id and ref['sequence']==1
+    assert snap.state['messages'][-1]['content']=='完成 🌱'
+    if mode=='plain':
+        assert not projection and not data['result']['projected']
+    else:
+        assert projection['snapshot']==ref and projection['model_route']==data['route']
+        wrong=dict(data['route'],wire_identity='another endpoint')
+        messages,count=current_projection(sessions,sid,snapshot_store=snapshots,model_route=wrong)
+        assert messages==sessions.canonical_context(sid)['messages']
+messages,count=current_projection(sessions,sid,snapshot_store=snapshots,model_route=data['route'])
+assert messages==data['view']['messages'] and count==data['view']['source_message_count']
+row=sessions.get_session(sid)['messages'][-1]
+assert row['receipt']==data['assistant']['receipt'] and row['receipt']['durationMs']==1234
+assert row['steps']==data['assistant']['steps'] and row['steps'][0]['result_preview']=='2'
+with sqlite3.connect(snapshots.path) as db:
+    assert db.execute("PRAGMA integrity_check").fetchone()[0]=='ok'
+    assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+    assert db.execute("SELECT head_seq,resumable,terminal_at IS NOT NULL FROM agent_threads").fetchall()==[(ref['sequence'],0,1)]
+sessions.append_messages(sid,[dict(role='user',text='one suffix'),dict(role='assistant',text='suffix answer')])
+owned=snapshots.load_head_sync(cursor.thread_id)
+later=dict(owned.state,messages=[dict(role='assistant',content='mutable head must not win')])
+snapshots.commit_boundary_sync(later,completed_node='finalize',next_node='end',expected_head_sequence=cursor.sequence)
+"#;
+
+#[test]
+#[ignore = "requires the backend Python environment, with FTS5"]
+fn rust_terminal_checkpoints_are_verified_by_python_and_resume_by_exact_cursor() {
+    for mode in ["plain", "compacted", "stopped"] {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fixture(root);
+        for key in ["VARIANT1_AGENT_SNAPSHOT_DIR", "VARIANT1_AGENT_SNAPSHOT_DB"] {
+            assert!(std::env::var_os(key).is_none());
+        }
+        let wire = [
+            ("", "gguf", "http://localhost:5111/", "ignored", "ignored"),
+            (
+                "openai",
+                "openai.*",
+                "https://test.invalid/東京🌱",
+                "複数\"\u{7f}\n",
+                "",
+            ),
+            (
+                "anthropic",
+                "anthropic.messages",
+                "https://test.invalid",
+                "abc",
+                "stream",
+            ),
+        ]
+        .map(|(a, b, c, d, e)| json!([a, b, c, d, e, SessionStore::wire_identity(a, b, c, d, e)]));
+        let route = json!({"mode":"cloud","provider":"p","model":"m","wire_identity":wire[1][5]});
+        let store = SessionStore::open(root).unwrap();
+        let mut head = store.create("", "checkpoint").unwrap();
+        let sid = head.session_id.clone();
+        store.set_model_route(&sid, &route).unwrap();
+        if mode == "compacted" {
+            head = store
+                .append(
+                    &head,
+                    &[
+                        json!({"role":"user","text":"old request"}),
+                        json!({"role":"assistant","text":"long first reply"}),
+                    ],
+                )
+                .unwrap();
+            let canonical = store.canonical_context(&head).unwrap();
+            assert!(store.set_context_projection(&head,&[
+                json!({"role":"user","content":"old request"}),
+                json!({"role":"assistant","content":"[Earlier steps in this task, summarized]\nAccepted summary.",
+                       "variant1_compaction":true,"variant1_compaction_revision":2})
+            ],&canonical["cursor"],32000).unwrap());
+        }
+        head=store.append(&head,&[json!({"role":"user","text":"Unicode ☁\n手順","ticket_id":"q","transcript_id":"turn:run-a"})]).unwrap();
+        let mut history = store.provider_projection(&head, &route).unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .clone();
+        history.push(json!({"role":"assistant","content":"","tool_calls":[
+            {"id":"abc","type":"function","function":{"name":"ipython","arguments":"{\"code\":\"1+1\"}"},
+             "provider_replay":{"gemini":{"thought_signature":"ephemeral"}}}
+        ]}));
+        history.push(json!({"role":"tool","tool_call_id":"abc","content":json!({
+            "schema":"variant1.kernel-execution.v1","status":"ok","chat_id":sid,"execution_id":"exec","text":"2"
+        }).to_string()}));
+        let receipt = json!({"run_id":"run-a","status":if mode=="stopped"{"cancelled"}else{"ok"},"settled":true,
+            "models":["m"],"routes":["p"],"tool_calls":1,"wall_time_s":1.234,"prompt_tokens":123,
+            "cached_input_tokens":19,"tool_results_by_status":{"ok":1},"extra":"private-marker"});
+        let reply = json!({"role":"assistant","run_id":"run-a","text":if mode=="stopped"{"Task stopped."}else{"完成 🌱"},
+            "steps":[{"kind":"tool","tool":"ipython","status":"ok","call_id":"exec","label":"Python",
+                "result_preview":"2","extra":"private-marker"}],"receipt":receipt});
+        let head = store
+            .complete_reply_with_receipt(&head, "q", &reply, &receipt)
+            .unwrap();
+        let result = store.checkpoint_turn(&head, &route, &history).unwrap();
+        assert_eq!(result["projected"], mode != "plain");
+        let view = store.provider_projection(&head, &route).unwrap();
+        assert_eq!(
+            view["projection"],
+            match mode {
+                "plain" => "canonical",
+                "stopped" => "stopped_evidence",
+                _ => "native_snapshot",
+            }
+        );
+        let session = store.get(&sid).unwrap().unwrap();
+        let assistant = session["messages"].as_array().unwrap().last().unwrap();
+        assert!(!session.to_string().contains("private-marker"));
+        assert_eq!(
+            assistant["receipt"],
+            json!({"model":"m","provider":"p","route":"cloud","measurement":"run_receipt",
+            "durationMs":1234,"toolCount":1,"promptTokens":123,"cachedInputTokens":19})
+        );
+        std::fs::write(
+            root.join("checkpoint.json"),
+            json!({"sid":sid,"result":result,"assistant":assistant,
+            "view":view,"route":route,"wire":wire})
+            .to_string(),
+        )
+        .unwrap();
+        drop(store);
+        run_python(root, CHECKPOINT_WRITTEN_BY_RUST, mode);
+        let store = SessionStore::open(root).unwrap();
+        let current = store.head(&sid).unwrap();
+        let actual = store.provider_projection(&current, &route).unwrap();
+        let mut expected = view["messages"].as_array().unwrap().clone();
+        expected.extend([
+            json!({"role":"user","content":"one suffix"}),
+            json!({"role":"assistant","content":"suffix answer"}),
+        ]);
+        assert_eq!(actual["messages"], json!(expected));
+        assert_eq!(actual["projection"], view["projection"]);
+    }
+}
+
+const PYTHON_PEER_HANDOFF: &str = r#"
+from pathlib import Path
+from types import SimpleNamespace
+import json
+from chat_sessions import build_chat_sessions
+from peers.repository import PeerRepository
+from peers.service import PeerCommunicationService as Service
+from peer_message_contract import LEGACY_PEER_REPLY_HINT, PEER_REPLY_HINT
+from session_projection import current_projection
+
+root=Path.cwd()
+sessions=build_chat_sessions()
+peers=PeerRepository(root/'data/astb/astb.sqlite3')
+main=sessions.create_session("Main")
+other=sessions.create_session("Other")
+side='chat:inherited'
+peer='chat:'+other
+bound=SimpleNamespace(repository=peers,get_peer=lambda _:dict(display_name='Other'),
+                      _sent_message=Service._sent_message)
+def bind():
+    sessions.bind_peer_display(lambda origin:Service.message_display(bound,origin),
+        lambda owner,run:Service.sent_display(bound,owner,run))
+def deliver(message,content,legacy=False):
+    row,created=peers.persist_message(dict(message_id=message,exchange_id='exchange-'+message,
+        sender_peer_id=peer,target_peer_id='chat:'+main,content=content,
+        evidence=dict(sender_display_name='Other',target_display_name='Main')))
+    assert created
+    body=Service._native_text(bound,row)
+    if legacy:
+        body=body[:-len(PEER_REPLY_HINT)]+LEGACY_PEER_REPLY_HINT
+    origin=dict(kind='peer',peer_id=peer,message_id=message)
+    sessions.append_messages(main,[dict(role='user',text=body,origin=origin),
+        dict(role='assistant',text='Received '+message,run_id=message)])
+    return body
+def sent(owner,label):
+    invocation=dict(chat_id=owner,run_id='b',outer_tool_call_id='outer',cell_execution_id='cell',
+                    nested_call_id='nested-'+label)
+    peers.persist_message(dict(message_id=label,sender_peer_id='chat:'+owner,target_peer_id=peer,
+        content='Sent '+label,message_kind='notice',evidence=dict(sender_invocation=invocation,
+        target_display_name='Other',sender_display_name='Main')))
+legacy=deliver('a','Prior user text — 🌱',True)
+bind()
+body=deliver('b','Visible body\nNext line')
+sent(main,'main-out')
+owner=sessions.context_head(main)
+with sessions.repository._write() as db:
+    db.execute('INSERT INTO conversation_branch(branch_id,conversation_id,name,base_node_id,head_node_id,'
+               'parent_branch_id,runtime_chat_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+               ('inherited',owner['conversation_id'],'side',owner['head_node_id'],owner['head_node_id'],
+                owner['branch_id'],side,1,1))
+    db.execute('UPDATE conversation_branch SET tombstoned_at=10 WHERE branch_id=?',(owner['branch_id'],))
+canonical=sessions.canonical_context(side)
+assert sessions.set_context_projection(side,canonical['messages'],source_message_count=4,
+    source_cursor=canonical['cursor'],context_limit_tokens=123)
+sessions.append_messages(side,[dict(role='user',text=body),
+    dict(role='assistant',text='A separate human input',run_id='b')])
+sent(side,'side-out')
+messages=sessions.get_session(side)['messages']
+for row in messages:
+    if row.get('origin',{}).get('kind')=='peer':
+        row['text']=row['peer_display']['content']
+assert messages[3]['peer_sent'][0]['message_id']=='main-out'
+assert messages[5]['peer_sent'][0]['message_id']=='side-out'
+assert 'origin' not in messages[4]
+view,count=current_projection(sessions,side)
+assert count==6 and view[0]['content']==legacy and view[2]['content']==view[4]['content']==body
+assert 'origin' in view[2] and 'origin' not in view[4]
+(root/'peer-views.json').write_text(json.dumps(dict(side=side,main=main,messages=messages,provider=view)),encoding='utf-8')
+"#;
+
+#[test]
+#[ignore = "requires the backend Python environment, with FTS5"]
+fn peer_envelopes_and_agent_traces_retain_their_original_owner_across_forks() {
+    use variant1_host::models::{ChatOptions, ChatProfile};
+    let root = tempdir().unwrap();
+    let path = root.path();
+    fixture(path);
+    run_python(path, PYTHON_PEER_HANDOFF, "");
+    let expected: Value =
+        serde_json::from_slice(&std::fs::read(path.join("peer-views.json")).unwrap()).unwrap();
+    let sid = expected["side"].as_str().unwrap();
+    let store = SessionStore::open(path).unwrap();
+    let head = store.head(sid).unwrap();
+    assert!(store.head(expected["main"].as_str().unwrap()).is_err());
+    let public = store.get(sid).unwrap().unwrap();
+    assert_eq!(public["messages"], expected["messages"]);
+    let view = store.provider_projection(&head, &json!({})).unwrap();
+    assert_eq!(view["projection"], "text");
+    assert_eq!(view["messages"], expected["provider"]);
+    let profile = ChatProfile::custom(
+        &json!({"cloud":{"custom_endpoints":[
+            {"id":"custom-peer","model":"demo","base_url":"http://127.0.0.1:5188/v1"}
+        ]}}),
+        "custom-peer",
+        "demo",
+    )
+    .unwrap();
+    let prepared = profile
+        .prepare(
+            view["messages"].as_array().unwrap(),
+            &ChatOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(prepared.payload["messages"].as_array().unwrap().len(), 6);
+    for (actual, canonical) in prepared.payload["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(expected["provider"].as_array().unwrap())
+    {
+        assert_eq!(
+            actual,
+            &json!({"role":canonical["role"],"content":canonical["content"]})
+        );
+    }
+    let mut changed = view["messages"].as_array().unwrap().clone();
+    changed[0]["origin"]["message_id"] = "stale-id".into();
+    assert!(!store
+        .set_context_projection(&head, &changed, &view["cursor"], 321)
+        .unwrap());
+    let db = Connection::open(path.join("data/astb/astb.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE peer_message SET evidence_json=json_set(evidence_json,'$.sender_invocation.chat_id',?)
+         WHERE message_id='side-out'",
+        [expected["main"].as_str().unwrap()],
+    ).unwrap();
+    let claimed = store.get(sid).unwrap().unwrap();
+    assert_eq!(
+        claimed["messages"][3]["peer_sent"],
+        expected["messages"][3]["peer_sent"]
+    );
+    assert!(claimed["messages"][5].get("peer_sent").is_none());
+    db.execute(
+        "UPDATE peer_message SET content='wrong recipient text' WHERE message_id='a'",
+        [],
+    )
+    .unwrap();
+    assert!(store.provider_projection(&head, &json!({})).is_err());
+    let unsafe_display = store.get(sid).unwrap().unwrap();
+    assert!(!unsafe_display.to_string().contains("wrong recipient text"));
+    assert_eq!(unsafe_display["messages"][0]["text"], "Peer message");
+    db.execute("DELETE FROM peer_message WHERE message_id IN ('a','b')", [])
+        .unwrap();
+    let archived = store.provider_projection(&head, &json!({})).unwrap();
+    assert_eq!(archived, view);
+    let public = store.get(sid).unwrap().unwrap();
+    assert_eq!(public["messages"][0]["text"], "Peer message");
+    assert_eq!(public["messages"][2]["text"], "Visible body\nNext line");
+}

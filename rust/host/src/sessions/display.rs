@@ -189,6 +189,37 @@ pub(super) fn receipt(raw: &Value) -> Option<Value> {
     Some(value)
 }
 
+pub(super) fn turn_receipt(raw: &Value, run: &Value) -> Option<Value> {
+    if raw.get("run_id").is_none() {
+        return receipt(raw);
+    }
+    if !run.as_str().is_some_and(|s| !s.is_empty()) || *run != raw["run_id"] {
+        return None;
+    }
+    let clean = super::receipts::sanitize(raw);
+    let values = |key: &str| {
+        clean[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let provider = values("routes");
+    let route = match provider.as_str() {
+        "" => "",
+        "local" => "local",
+        _ => "cloud",
+    };
+    receipt(&json!({
+        "model":values("models"),"provider":provider,"route":route,
+        "durationMs":(number(&clean["wall_time_s"])*1000.0).round(),
+        "toolCount":clean["tool_calls"],"promptTokens":clean["prompt_tokens"],
+        "cachedInputTokens":clean["cached_input_tokens"],"measurement":"run_receipt"
+    }))
+}
+
 pub(super) fn merge(message: &mut Value) {
     let mut summaries = steps(&message["provider_summaries"], "provider_summaries");
     let narration = steps(&message["text_segments"], "text_segments");
