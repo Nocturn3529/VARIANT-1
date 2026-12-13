@@ -24,6 +24,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--capabilities` | Includes the tool checks. Chat A reads a Unicode file in two ranges across turns. B awaits a command using `/usr/bin/printf`. The test compares hashes, worker generations and inventory IDs. |
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
+| `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
@@ -47,6 +48,10 @@ node scripts/test-rust-desktop.js --agent-browser --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --manage --catalog --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --automations --relaunch
 ```
 
 For comparison, exercise the Python host and the Rust host with its private Python adapter. Both commands run the same desktop. Start with both host selectors unset.
@@ -71,6 +76,8 @@ cargo run --locked --manifest-path rust/desktop/Cargo.toml
 The Rust host in native mode runs its own API and store. Python cells still execute in per-chat CPython workers. Omitting `VARIANT1_RUST_HOST_MODE` selects the Rust host with its private Python service adapter. Omitting both host variables selects the existing Python server. Settings shows which combination was launched. The app locks its profile, verifies its own port record and checks loopback health before connecting. If the directory already contains a backend record it refuses to adopt it. Use a fresh directory for a separate instance.
 
 - Use **Cmd+N** for a new chat, **Cmd+K** to search, **Cmd+B** to toggle the list and **Cmd+,** for settings.
+- **Automations** lists schedules across chats in this profile. A new schedule starts paused unless you enable it. It keeps the current chat's model. Choose daily, weekdays, a day of the week, an interval of at least 60 seconds or a cron expression. Times are local. Existing webhook triggers are read-only.
+- Confirm **Run now** to run once, even while paused. The host can use tools with your account permissions. An accepted run can still fail. Open **Run history** and choose **Refresh** for the latest results. Pausing or deleting a schedule also requests cancellation of pending work.
 - Search matches chat titles, project names and saved message text. Press Escape to clear the query. Pinned chats appear first. Expand **Archived** to see archived chats.
 - Choose **…** or right-click a chat to rename, pin, archive or restore it. You can manage a different chat without switching away from the one you’re reading.
 - Use **Choose project folder** for the current chat or open another chat’s **Manage chat** dialog. Enter an absolute folder path or choose **Browse…** on macOS. Review the path, then select **Apply folder**. Changing or removing a project folder can restart that chat’s Python session and clear variables in memory.

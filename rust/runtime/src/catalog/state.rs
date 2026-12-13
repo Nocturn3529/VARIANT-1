@@ -1,28 +1,30 @@
-use super::{category_id, PROFILE};
+use super::{category_id, Layout};
 use crate::artifacts::files::{regular_or_missing, Directory};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Store {
     db: Mutex<Connection>,
-    legacy: PathBuf,
+    pub(super) root: PathBuf,
 }
 
 pub(super) struct Selection {
     pub selected: String,
     pub revision: u64,
     pub epoch: u64,
+    pub grant_epoch: u64,
     pub retained: Vec<String>,
     pub history: Vec<Value>,
     pub unchanged: bool,
 }
 
 impl Store {
-    pub fn open(root: &Path) -> Result<Self> {
+    pub fn open(root: &Path, layout: &Layout) -> Result<Self> {
         let root = Directory::open(root, true)?.path;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let file = root.join(format!("kernel-mounts.sqlite3{suffix}"));
@@ -37,7 +39,7 @@ impl Store {
                 }
             }
         }
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             root.join("kernel-mounts.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
@@ -48,6 +50,8 @@ impl Store {
             "PRAGMA trusted_schema=OFF;
              PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
+             PRAGMA foreign_keys=ON;
+             CREATE TABLE IF NOT EXISTS catalog_layouts (release_id TEXT PRIMARY KEY, source BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS mounts (
                 chat_id TEXT NOT NULL,
                 mount_revision INTEGER NOT NULL,
@@ -58,59 +62,29 @@ impl Store {
                 created_at REAL NOT NULL,
                 PRIMARY KEY(chat_id, mount_revision)
              ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS retained ON mounts(chat_id, epoch, category_id, mount_revision);",
+             CREATE INDEX IF NOT EXISTS retained ON mounts(chat_id, epoch, category_id, mount_revision);
+             CREATE INDEX IF NOT EXISTS reset_grants ON mounts(chat_id, mount_revision) WHERE reason='explicit_reset';",
         )?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO catalog_layouts(release_id,source) VALUES(?1,?2)",
+            params![layout.release, layout.source],
+        )?;
+        ensure!(
+            source(&tx, &layout.release)? == layout.source,
+            "catalog release collision"
+        );
+        tx.commit()?;
         Ok(Self {
             db: Mutex::new(db),
-            legacy: root.join("astb.sqlite3"),
+            root,
         })
     }
 
-    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
+    pub(super) fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog database lock poisoned"))
-    }
-
-    fn previous_selection(&self, chat_id: &str) -> Result<Option<String>> {
-        if !regular_or_missing(&self.legacy)? {
-            return Ok(None);
-        }
-        let legacy = Connection::open_with_flags(
-            &self.legacy,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
-        legacy.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
-        if !legacy.table_exists(None, "astb_chat_runtime")? {
-            return Ok(None);
-        }
-        let row = legacy
-            .query_row(
-                "SELECT lifecycle_state, action_surface, trust_profile, selected_category_id
-             FROM astb_chat_runtime WHERE chat_id=?1",
-                [chat_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((state, surface, profile, category)) = row else {
-            return Ok(None);
-        };
-        ensure!(state == "active", "chat runtime is not active");
-        ensure!(
-            surface == PROFILE && profile == PROFILE,
-            "incompatible chat runtime profile"
-        );
-        if category.is_empty() {
-            return Ok(None);
-        }
-        Ok(Some(category_id(&category)?.into()))
     }
 
     pub fn snapshot(
@@ -119,6 +93,33 @@ impl Store {
         release: &str,
         requested: Option<&str>,
         expected: Option<u64>,
+    ) -> Result<Selection> {
+        self.change(chat_id, release, requested, expected, "model_select")
+    }
+
+    pub fn auto_select(
+        &self,
+        chat_id: &str,
+        release: &str,
+        category: &str,
+        expected: u64,
+    ) -> Result<Selection> {
+        self.change(
+            chat_id,
+            release,
+            Some(category),
+            Some(expected),
+            "host_ranked_auto_select",
+        )
+    }
+
+    fn change(
+        &self,
+        chat_id: &str,
+        release: &str,
+        requested: Option<&str>,
+        expected: Option<u64>,
+        action: &str,
     ) -> Result<Selection> {
         ensure!(
             !chat_id.trim().is_empty() && !chat_id.contains('\0'),
@@ -145,12 +146,16 @@ impl Store {
             Some((prior, selected, revision, epoch)) if prior == release => {
                 (selected, revision, epoch, None)
             }
-            Some((_, selected, revision, _)) => {
+            Some((prior, selected, revision, _)) => {
+                ensure!(can_follow(&tx,chat_id,&prior,release)?,
+                    "stale_catalog_release: explicit structural rebase required for {prior} at mount revision {revision}");
                 let next = revision + 1;
-                (selected, next, next, Some("catalog_update"))
+                (selected, next, next, Some("catalog_handler_follow"))
             }
             None => match self.previous_selection(chat_id)? {
-                Some(selected) => (selected, 1, 1, Some("catalog_adoption")),
+                Some((selected, revision)) => {
+                    (selected, revision, revision, Some("catalog_adoption"))
+                }
                 None => (String::new(), 0, 0, Some("initial")),
             },
         };
@@ -160,12 +165,16 @@ impl Store {
                 "stale category mount"
             );
         }
+        ensure!(
+            selected.is_empty() || category_id(&selected)? == selected,
+            "invalid persisted category"
+        );
         let mut unchanged = true;
         if let Some(category) = requested {
             if selected != category {
                 selected = category.to_owned();
                 revision += 1;
-                reason = Some("model_select");
+                reason = Some(action);
                 unchanged = false;
             }
         }
@@ -177,15 +186,86 @@ impl Store {
                 params![chat_id, revision, epoch, release, selected, reason, time],
             )?;
         }
-        let retained = tx
+        let state = selection(&tx, chat_id, release, selected, revision, epoch, unchanged)?;
+        tx.commit()?;
+        Ok(state)
+    }
+
+    pub fn issued_category(&self, chat: &str, epoch: u64, revision: u64) -> Result<String> {
+        self.connection()?.query_row(
+            "SELECT category_id FROM mounts WHERE chat_id=?1 AND epoch=?2 AND mount_revision=?3
+             AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1)
+             AND NOT EXISTS(SELECT 1 FROM mounts WHERE chat_id=?1 AND mount_revision>?3 AND reason='explicit_reset')",
+            params![chat, epoch, revision], |r| r.get(0),
+        ).optional()?.context("stale category mount")
+    }
+}
+
+pub(super) fn source(db: &Connection, release: &str) -> Result<Vec<u8>> {
+    let source: Vec<u8> = db
+        .query_row(
+            "SELECT source FROM catalog_layouts WHERE release_id=?1 AND length(source)<=16777216",
+            [release],
+            |r| r.get(0),
+        )
+        .context(
+            "stale_catalog_release: unknown catalog layout requires explicit structural rebase",
+        )?;
+    let hash = format!("{:x}", Sha256::digest(&source));
+    ensure!(
+        release == format!("astb.catalog.{}.v0", &hash[..24]),
+        "catalog integrity error"
+    );
+    Ok(source)
+}
+
+fn shape(db: &Connection, id: &str) -> Result<Value> {
+    let mut doc: Value = serde_json::from_slice(&source(db, id)?)?;
+    for binding in doc["bindings"]
+        .as_array_mut()
+        .context("missing catalog bindings")?
+    {
+        binding["binding"]
+            .as_object_mut()
+            .context("missing binding")?
+            .remove("handler_revision");
+    }
+    Ok(doc)
+}
+
+pub(super) fn can_follow(db: &Connection, chat: &str, prior: &str, target: &str) -> Result<bool> {
+    if db.table_exists(None,"mutation_authority")? && db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM mutation_authority WHERE chat_id=?1 AND (write_enabled<>0 OR authority_revision<>0 OR overlay_revision<>0))
+         OR EXISTS(SELECT 1 FROM mutation_draft WHERE chat_id=?1)",[chat],|r|r.get::<_,bool>(0))?{
+        return Ok(false);
+    }
+    Ok(shape(db, prior)? == shape(db, target)?)
+}
+
+pub(super) fn selection(
+    tx: &Connection,
+    chat_id: &str,
+    release: &str,
+    selected: String,
+    revision: u64,
+    epoch: u64,
+    unchanged: bool,
+) -> Result<Selection> {
+    let grant_epoch: u64 = tx.query_row(
+        "SELECT COALESCE(MAX(mount_revision),?2) FROM mounts
+            WHERE chat_id=?1 AND mount_revision>=?2 AND reason='explicit_reset'",
+        params![chat_id, epoch],
+        |r| r.get(0),
+    )?;
+    let retained = tx
             .prepare(
                 "SELECT category_id FROM mounts
-             WHERE chat_id=?1 AND epoch=?2 AND catalog_release_id=?3 AND category_id<>''
+             WHERE chat_id=?1 AND epoch=?2 AND catalog_release_id=?3 AND category_id<>'' AND mount_revision>=?4
              GROUP BY category_id ORDER BY MIN(mount_revision)",
             )?
-            .query_map(params![chat_id, epoch, release], |row| row.get(0))?
+            .query_map(params![chat_id, epoch, release, grant_epoch], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
-        let mut history = tx.prepare(
+    let mut history = tx.prepare(
             "SELECT mount_revision, catalog_release_id, category_id, reason, created_at
              FROM mounts WHERE chat_id=?1 AND reason<>'initial' ORDER BY mount_revision DESC LIMIT 20",
         )?.query_map([chat_id], |row| Ok(json!({
@@ -195,22 +275,15 @@ impl Store {
             "reason": row.get::<_, String>(3)?,
             "created_at": row.get::<_, f64>(4)?,
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        history.reverse();
-        tx.commit()?;
-        Ok(Selection {
-            selected,
-            revision,
-            epoch,
-            retained,
-            history,
-            unchanged,
-        })
-    }
+    history.reverse();
 
-    pub fn issued_category(&self, chat: &str, epoch: u64, revision: u64) -> Result<String> {
-        self.connection()?.query_row(
-            "SELECT category_id FROM mounts WHERE chat_id=?1 AND epoch=?2 AND mount_revision=?3",
-            params![chat, epoch, revision], |r| r.get(0),
-        ).optional()?.context("stale category mount")
-    }
+    Ok(Selection {
+        selected,
+        revision,
+        epoch,
+        grant_epoch,
+        retained,
+        history,
+        unchanged,
+    })
 }

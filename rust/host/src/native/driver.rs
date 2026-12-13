@@ -26,6 +26,105 @@ enum Surface<'a> {
     Worker(&'a Worker),
 }
 
+struct ModelCall<'a> {
+    native: &'a Native,
+    sid: &'a str,
+    cancel: &'a watch::Sender<bool>,
+    chat: Option<&'a Admission>,
+}
+
+impl ModelCall<'_> {
+    async fn request(&self, request: PreparedChatRequest) -> Result<AssistantTurn, ResponseError> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut cancel = self.cancel.subscribe();
+        let response = self.native.client.stream(request, tx, async move {
+            let _ = cancel.wait_for(|v| *v).await;
+        });
+        let report = async {
+            while let Some(event) = rx.recv().await {
+                if let ModelEvent::Text(token) = event {
+                    let Some(chat) = self.chat else { continue };
+                    let mut msg = chat.event("token");
+                    msg["token"] = token.into();
+                    if send(&chat.out, msg).await.is_err() {
+                        self.cancel.send_replace(true);
+                        break;
+                    }
+                }
+            }
+        };
+        let (response, _) = tokio::join!(response, report);
+        eprintln!("[op] level=info source=model event=request_complete");
+        response
+    }
+
+    async fn complete(
+        &self,
+        route: &Value,
+        history: &[Value],
+        totals: &mut Totals,
+        options: &ChatOptions,
+    ) -> Result<AssistantTurn> {
+        ensure!(!*self.cancel.borrow(), "request cancelled");
+        let lease = if route["mode"] == "local" {
+            let mut cancel = self.cancel.subscribe();
+            Some(tokio::select! {
+                biased;
+                _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
+                result = self.native.catalog.local.acquire(field(route, "model")) => result?,
+            })
+        } else {
+            None
+        };
+        let profile = match &lease {
+            Some(lease) => &lease.profile,
+            None => &self.native.catalog.request_profile(route, self.sid).await?,
+        };
+        ensure!(!*self.cancel.borrow(), "request cancelled");
+        let request = profile
+            .prepare(history, options)
+            .map_err(|_| anyhow::anyhow!("invalid request"))?;
+        totals.attempts += 1;
+        let tick = Instant::now();
+        let result = self.request(request).await;
+        drop(lease);
+        totals.inference_time += tick.elapsed().as_secs_f64();
+        let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
+        totals.add(&response.usage);
+        Ok(response)
+    }
+}
+
+impl Native {
+    pub(super) async fn gateway_completion(
+        &self,
+        chat: &str,
+        cancel: &watch::Sender<bool>,
+        route: &Value,
+        history: &[Value],
+        totals: &mut Totals,
+    ) -> Result<String> {
+        let request = ModelCall {
+            native: self,
+            sid: chat,
+            cancel,
+            chat: None,
+        };
+        let options = ChatOptions {
+            ipython: false,
+            ..ChatOptions::default()
+        };
+        let response = request.complete(route, history, totals, &options).await?;
+        ensure!(
+            response.disposition == Disposition::Stop
+                && response.tool_calls.is_empty()
+                && !response.text.trim().is_empty(),
+            "messaging reply unavailable"
+        );
+        Ok(response.text)
+    }
+}
+
 pub(super) struct Driver<'a> {
     native: &'a Native,
     sid: &'a str,
@@ -70,30 +169,6 @@ impl<'a> Driver<'a> {
             Surface::Chat(chat) => Some(chat),
             Surface::Worker(_) => None,
         }
-    }
-
-    async fn request(&self, request: PreparedChatRequest) -> Result<AssistantTurn, ResponseError> {
-        let (tx, mut rx) = mpsc::channel(32);
-        let mut cancel = self.cancel.subscribe();
-        let response = self.native.client.stream(request, tx, async move {
-            let _ = cancel.wait_for(|v| *v).await;
-        });
-        let report = async {
-            while let Some(event) = rx.recv().await {
-                if let ModelEvent::Text(token) = event {
-                    let Some(chat) = self.chat() else { continue };
-                    let mut msg = chat.event("token");
-                    msg["token"] = token.into();
-                    if send(&chat.out, msg).await.is_err() {
-                        self.cancel.send_replace(true);
-                        break;
-                    }
-                }
-            }
-        };
-        let (response, _) = tokio::join!(response, report);
-        eprintln!("[op] level=info source=model event=request_complete");
-        response
     }
 
     async fn activity(
@@ -286,18 +361,14 @@ impl<'a> Driver<'a> {
         let _pin = self.native.kernels.pin_chat(self.sid)?;
         let mut incoming = self.child_messages(history).await?;
         for _ in 0..64 {
-            ensure!(!*self.cancel.borrow(), "request cancelled");
-            let profile = self.native.catalog.request_profile(route, self.sid).await?;
-            ensure!(!*self.cancel.borrow(), "request cancelled");
-            let request = profile
-                .prepare(history, &options)
-                .map_err(|_| anyhow::anyhow!("invalid request"))?;
-            totals.attempts += 1;
-            let tick = Instant::now();
-            let result = self.request(request).await;
-            totals.inference_time += tick.elapsed().as_secs_f64();
-            let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
-            totals.add(&response.usage);
+            let response = ModelCall {
+                native: self.native,
+                sid: self.sid,
+                cancel: self.cancel,
+                chat: self.chat(),
+            }
+            .complete(route, history, totals, &options)
+            .await?;
             if let Surface::Worker(Worker { job: Some(job), .. }) = self.surface {
                 if !incoming.is_empty() {
                     self.native

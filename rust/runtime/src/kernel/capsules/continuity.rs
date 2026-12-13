@@ -2,6 +2,8 @@ use super::*;
 use hmac::{Hmac, Mac};
 use rusqlite::{params, OptionalExtension};
 
+mod legacy;
+
 const POLICY: &str = "kernel_continuity_policy";
 const ATTEMPT: &str = "kernel_checkpoint_attempt";
 const CHECKPOINT: &str = "kernel_checkpoint_outcome";
@@ -213,6 +215,29 @@ impl CapsuleStore<'_> {
         let db = self.connection()?;
         db.execute_batch(STORAGE)?;
         Ok(db)
+    }
+
+    pub(in crate::kernel) fn imported_generation(&self, chat: &str) -> Result<u64> {
+        let db = self.continuity_db()?;
+        let mut highest = 0;
+        for role in [CHECKPOINT, ATTEMPT, AUTO] {
+            if let Some(record) = self.evidence(&db, chat, role, None)? {
+                if let Ok(data) = self.read_evidence(chat, role, &record) {
+                    highest = highest.max(data["kernel_generation"].as_u64().unwrap_or_default());
+                }
+            }
+        }
+        if let Some(pointer) = self.legacy_pointer(&db, chat)? {
+            if let Ok(data) = self.read_json(chat, &pointer, POINTER_ROLE, 64 * 1024) {
+                if data["schema"] == POINTER
+                    && data["runtime_chat_id"] == chat
+                    && data["origin_runtime_chat_id"] == chat
+                {
+                    highest = highest.max(data["kernel_generation"].as_u64().unwrap_or_default());
+                }
+            }
+        }
+        Ok(highest)
     }
 
     fn evidence(

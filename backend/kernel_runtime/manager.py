@@ -448,7 +448,10 @@ class KernelRuntimeManager:
                         self._require_kernel_admission()
                         await self._evict_for_capacity()
                         self._require_kernel_admission()
-                        generation = int(self.registry.advance_kernel_generation(clean))
+                        floor = self.cell_ledger.generation_floor(clean)
+                        generation = int(self.registry.advance_kernel_generation(
+                            clean, generation_floor=floor,
+                        ))
                         chat_root = os.path.join(self.root, _safe_chat_dir(clean))
                         os.makedirs(chat_root, exist_ok=True)
                         _restrict_path(chat_root, directory=True)

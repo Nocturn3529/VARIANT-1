@@ -1,3 +1,4 @@
+mod automations;
 mod picker;
 mod sidebar;
 use crate::{
@@ -68,6 +69,7 @@ pub struct Desktop {
     settings: bool,
     pub(super) models: picker::Picker,
     pub(super) manager: sidebar::Manager,
+    pub(super) tasks: crate::automations::Automations,
     animate: bool,
     focus_search: bool,
     pub composer: Rect,
@@ -109,6 +111,7 @@ impl Desktop {
             menu: false,
             settings: false,
             manager: sidebar::Manager::default(),
+            tasks: crate::automations::Automations::default(),
             animate: true,
             focus_search: false,
             logo: logo(ctx),
@@ -126,6 +129,7 @@ impl Desktop {
                 .link
                 .as_ref()
                 .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
+            && !self.tasks.failed(&value)
         {
             self.deck.failed_send(&value)
         }
@@ -171,6 +175,18 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(value) => {
+                    if matches!(
+                        value["type"].as_str(),
+                        Some(
+                            "automations"
+                                | "automations:history"
+                                | "automation:accepted"
+                                | "automation:error"
+                        )
+                    ) {
+                        self.tasks.receive(&value);
+                        continue;
+                    }
                     #[cfg(target_os = "macos")]
                     if self.browser.registration_unavailable(&value) {
                         continue;
@@ -197,12 +213,14 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
                     self.deck.offline();
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
                     self.failure = Some(reason);
@@ -210,6 +228,11 @@ impl Desktop {
                     self.menu = false
                 }
             }
+        }
+        let cmd = self.tasks.tick(self.deck.epoch > 0);
+        self.post(cmd);
+        if self.tasks.busy() {
+            ctx.request_repaint_after(Duration::from_millis(400));
         }
         let cmd = self.deck.library.tick(self.deck.epoch > 0);
         self.post(cmd);
@@ -231,7 +254,7 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
-        if self.deck.library.edit.is_some() {
+        if self.deck.library.edit.is_some() || self.tasks.open {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
@@ -576,6 +599,7 @@ impl Desktop {
                 .current()
                 .is_some_and(|c| !c.draft.trim().is_empty());
         let enter = engaged
+            && !self.tasks.open
             && self.deck.library.edit.is_none()
             && !self.menu
             && !self.settings
@@ -869,6 +893,7 @@ impl eframe::App for Desktop {
                     &self.deck.active,
                     self.deck.title(),
                     self.settings
+                        || self.tasks.open
                         || self.menu
                         || self.deck.switching.is_some()
                         || self.deck.library.edit.is_some(),
@@ -881,6 +906,7 @@ impl eframe::App for Desktop {
             }
         }
         self.manage_chat(&ctx);
+        self.automations(&ctx);
         if self.settings {
             Window::new("Settings")
                 .open(&mut self.settings)

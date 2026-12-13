@@ -4,6 +4,7 @@ mod attachments;
 mod checkpoints;
 mod context;
 mod display;
+mod gateway;
 mod history;
 mod metadata;
 mod peer;

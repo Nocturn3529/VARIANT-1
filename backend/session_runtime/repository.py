@@ -596,20 +596,25 @@ class SessionRuntimeRepository(RunSettlementHistory):
         except sqlite3.IntegrityError:
             return False
 
-    def advance_kernel_generation(self, chat_id: str) -> ChatRuntimeRecord:
+    def advance_kernel_generation(self, chat_id: str, *, generation_floor: int = 0) -> ChatRuntimeRecord:
         """Atomically fence every prior kernel before a replacement boots."""
         now = time.time()
         with self._transaction(immediate=True) as conn:
             current = conn.execute(
-                "SELECT lifecycle_state FROM astb_chat_runtime WHERE chat_id=?",
+                "SELECT lifecycle_state, kernel_generation FROM astb_chat_runtime WHERE chat_id=?",
                 (chat_id,),
             ).fetchone()
             if current is None or current["lifecycle_state"] != "active":
                 raise RuntimeError(f"chat runtime is not active: {chat_id}")
+            if (type(generation_floor) is not int or generation_floor < 0
+                    or type(current["kernel_generation"]) is not int
+                    or current["kernel_generation"] < 0
+                    or max(current["kernel_generation"], generation_floor) >= (1 << 63) - 2):
+                raise RuntimeError("invalid or exhausted kernel generation")
             conn.execute(
-                "UPDATE astb_chat_runtime SET kernel_generation=kernel_generation+1, "
+                "UPDATE astb_chat_runtime SET kernel_generation=max(kernel_generation,?)+1, "
                 "updated_at=?, version=version+1 WHERE chat_id=?",
-                (now, chat_id),
+                (generation_floor, now, chat_id),
             )
             row = conn.execute(
                 "SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat_id,)

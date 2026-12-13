@@ -1,6 +1,7 @@
 use super::{KernelManager, Value};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
+use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 
 impl KernelManager {
@@ -145,6 +146,37 @@ impl KernelManager {
         reply["status"] = json!("closed");
         reply["next_generation"] = json!("lazy");
         Ok(reply)
+    }
+
+    pub(crate) fn edit_retired_catalog(
+        &self,
+        chat: &str,
+        generation: u64,
+        apply: impl FnOnce() -> Result<Value>,
+    ) -> Result<Value> {
+        let _active = self.0.active.try_read().context("kernel manager busy")?;
+        let guard = {
+            let registry = self.registry()?;
+            ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
+            let slot = registry
+                .sessions
+                .get(chat)
+                .context("missing kernel generation")?;
+            ensure!(slot.generation == generation, "stale kernel generation");
+            ensure!(
+                slot.waiters.load(Ordering::Acquire) == 0 && slot.pins.load(Ordering::Acquire) == 0,
+                "kernel busy"
+            );
+            slot.worker
+                .clone()
+                .try_lock_owned()
+                .context("kernel busy")?
+        };
+        ensure!(
+            guard.is_none(),
+            "release the chat kernel before changing the catalog"
+        );
+        apply()
     }
 
     pub async fn namespace(&self, chat_id: &str, limit: usize) -> Result<Value> {

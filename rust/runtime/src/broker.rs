@@ -1,5 +1,6 @@
 mod descriptors;
 mod headless;
+mod inventory;
 mod mutations;
 mod receipts;
 mod session;
@@ -74,6 +75,7 @@ impl ToolCall {
 
 #[derive(Default)]
 pub struct ToolRegistry {
+    pub(crate) connector_catalog: Option<crate::catalog::ConnectorCatalog>,
     worker: Option<crate::mutation_worker::MutationWorkerClient>,
     descriptors: Vec<Value>,
     handlers: HashMap<String, Handler>,
@@ -251,6 +253,9 @@ impl ToolRuntime {
             .map(|_| crate::mutation::storage::Storage::open(&astb))
             .transpose()?;
         let catalog = Catalog::configured(&astb, descriptors.clone(), storage.clone())?;
+        if let Some(lookup) = registry.connector_catalog.take() {
+            catalog.set_connector_catalog(lookup)?;
+        }
         let mutations = registry
             .worker
             .take()

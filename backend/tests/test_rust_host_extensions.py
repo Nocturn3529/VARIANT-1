@@ -37,7 +37,7 @@ def skill(source, version="1.0.0"):
     return str(source)
 
 
-def command(ws, operation, request="", *, reject=False, **payload):
+def command(ws, operation, /, request="", *, reject=False, **payload):
     kind = "extension-v2:" + operation
     if operation.startswith("mcp."):
         kind = "mcp-v2:" + operation.split(".", 1)[1]
@@ -121,8 +121,9 @@ def test_native_extension_catalog_controls_match_python_and_isolate_detached_win
                                      source=source, action="install", path=source)
                     assert denial["reason_code"] == "PermissionError"
             assert not jobs(ws) and command(ws, "list")[0]["active"]
-            for op in ("mcp.catalog", "mcp.server", "mcp.invoke", "unknown"):
-                assert command(ws, op, "unsupported", reject=True)["reason_code"] == "unsupported_operation"
+            for op in ("mcp.catalog", "mcp.server", "mcp.invoke"):
+                assert command(ws, op, "missing-owner", reject=True)["reason_code"] == "PermissionError"
+            assert command(ws, "unknown", "unsupported", reject=True)["reason_code"] == "unsupported_operation"
         host.shutdown()
     python = create_extension_package_service(str(tmp_path / "data"))
     expected = python.inspect(PACKAGE)

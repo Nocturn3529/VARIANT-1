@@ -1,18 +1,17 @@
 use super::{err, MAX_FRAME};
-use anyhow::{ensure, Result};
+use anyhow::{anyhow, ensure, Result};
 use rusqlite::{params, Connection};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use tokio::task::spawn_blocking;
 
-pub(super) struct Ledger(PathBuf);
+pub(super) struct Ledger(Arc<Mutex<Connection>>);
 
 impl Ledger {
     pub(super) fn open(root: &Path) -> Result<Self> {
-        let dir = root.join("extensions");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir.join("mcp-requests.sqlite3");
-        Connection::open(&path)?.execute_batch("
+        let (_, db) = crate::mcp_registry::open_connector_db(root, "mcp-requests.sqlite3")?;
+        db.execute_batch("
             CREATE TABLE IF NOT EXISTS sequence(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
             INSERT OR IGNORE INTO sequence VALUES(1,0);
             CREATE TABLE IF NOT EXISTS calls(
@@ -21,15 +20,21 @@ impl Ledger {
                 result BLOB
             );
         ")?;
-        Ok(Self(path))
+        Ok(Self(Arc::new(Mutex::new(db))))
     }
 
     async fn with<T: Send + 'static>(
         &self,
-        f: impl FnOnce(Connection) -> Result<T> + Send + 'static,
+        f: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        let path = self.0.clone();
-        spawn_blocking(move || f(Connection::open(path)?)).await?
+        let db = self.0.clone();
+        spawn_blocking(move || {
+            let guard = db
+                .lock()
+                .map_err(|_| anyhow!("MCP receipt storage unavailable"))?;
+            f(&guard)
+        })
+        .await?
     }
 
     pub(super) async fn generation(&self) -> Result<u64> {
@@ -53,7 +58,7 @@ impl Ledger {
                 return Ok(None);
             }
             let (prior, result): (String, Option<Vec<u8>>) = db.query_row(
-                "SELECT fingerprint,substr(result,1,?2) FROM calls WHERE key=?1",
+                "SELECT fingerprint,CASE WHEN state='succeeded' THEN substr(result,1,?2) END FROM calls WHERE key=?1",
                 params![key, MAX_FRAME + 1],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
@@ -70,7 +75,9 @@ impl Ledger {
                 )
             })?;
             ensure!(bytes.len() <= MAX_FRAME, "invalid MCP receipt");
-            Ok(Some(serde_json::from_slice(&bytes)?))
+            let result: Value = serde_json::from_slice(&bytes)?;
+            ensure!(result.is_object(),"invalid MCP receipt");
+            Ok(Some(result))
         })
         .await
     }

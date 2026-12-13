@@ -9,13 +9,14 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hmac
 import json
 import os
 import sqlite3
 import time
 from typing import Any, Iterator
 
-from core_invariants import canonical_json, sqlite_transaction, sqlite_writer_lock
+from core_invariants import canonical_json, canonical_json_bytes, sqlite_transaction, sqlite_writer_lock
 from tool_core import json_safe
 
 
@@ -262,6 +263,144 @@ class KernelCellLedgerStore:
             duration_ms=float(row["duration_ms"]),
             error_code=str(row["error_code"]),
         )
+
+    @staticmethod
+    def _native_generation(connection: sqlite3.Connection, chat_id: str) -> int:
+        table = connection.execute(
+            "SELECT type FROM sqlite_master WHERE name='kernel_generation_watermark'"
+        ).fetchone()
+        if table is None:
+            return 0
+        if table[0] != "table":
+            raise RuntimeError("invalid kernel generation watermark")
+        row = connection.execute(
+            "SELECT generation FROM kernel_generation_watermark WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()
+        if row is None:
+            return 0
+        if type(row[0]) is not int or row[0] <= 0:
+            raise RuntimeError("invalid kernel generation watermark")
+        return row[0]
+
+    def native_generation(self, chat_id: str) -> int:
+        with self._transaction() as connection:
+            return self._native_generation(connection, chat_id)
+
+    @staticmethod
+    def _cell_generation(connection: sqlite3.Connection, chat_id: str) -> int:
+        previous = connection.execute(
+            "SELECT COALESCE(MAX(kernel_generation),0) FROM kernel_cell_ledger WHERE chat_id=?",
+            (chat_id,),
+        ).fetchone()[0]
+        if type(previous) is not int or previous < 0:
+            raise RuntimeError("invalid kernel cell generation")
+        for row in connection.execute(
+            "SELECT a.payload_json FROM kernel_cell_admission a "
+            "LEFT JOIN kernel_cell_ledger l USING(execution_id) WHERE l.execution_id IS NULL"
+        ):
+            evidence = json.loads(row[0])
+            if evidence.get("chat_id") == chat_id:
+                generation = evidence.get("kernel_generation")
+                if type(generation) is not int or generation <= 0:
+                    raise RuntimeError("invalid kernel admission generation")
+                previous = max(previous, generation)
+        return previous
+
+    def generation_floor(self, chat_id: str) -> int:
+        with self._transaction() as connection:
+            return max(
+                self._native_generation(connection, chat_id),
+                self._cell_generation(connection, chat_id),
+            )
+
+    @staticmethod
+    def _native_tag(
+        connection: sqlite3.Connection, ordinal: int, chat_id: str, role: str, reference: str,
+    ) -> bytes:
+        key = connection.execute(
+            "SELECT secret FROM kernel_capsule_authority WHERE singleton=1"
+        ).fetchone()
+        if key is None or not isinstance(key[0], bytes) or len(key[0]) != 32:
+            raise RuntimeError("invalid kernel continuity authority")
+        payload = ["variant1.kernel-continuity-evidence.v1", ordinal, chat_id, role, reference]
+        return hmac.digest(key[0], canonical_json_bytes(payload), "sha256")
+
+    def _native_evidence(
+        self, connection: sqlite3.Connection, chat_id: str, role: str,
+    ) -> str | None:
+        row = connection.execute(
+            "SELECT ordinal,artifact_ref,mac FROM kernel_continuity_evidence "
+            "WHERE chat_id=? AND role=? ORDER BY ordinal DESC LIMIT 1", (chat_id, role),
+        ).fetchone()
+        if row is None:
+            return None
+        if not hmac.compare_digest(
+            row[2], self._native_tag(connection, row[0], chat_id, role, row[1]),
+        ):
+            raise RuntimeError("invalid kernel checkpoint signature")
+        return row[1]
+
+    def checkpoint_predecessor_allowed(self, chat_id: str, reference: str) -> bool:
+        with self._transaction() as connection:
+            return (not self._native_generation(connection, chat_id)
+                    or self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome") == reference)
+
+    def verify_native_checkpoint(self, chat_id: str, outcome: dict[str, Any]) -> None:
+        with self._transaction() as connection:
+            floor = self._native_generation(connection, chat_id)
+            if not floor:
+                return
+            latest = self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome")
+            if latest != outcome.get("evidence_ref") or (outcome and latest is None):
+                raise RuntimeError("unverified kernel checkpoint")
+            if outcome.get("status") != "captured":
+                return
+            if (outcome.get("runtime_chat_id") != chat_id
+                    or type(outcome.get("kernel_generation")) is not int
+                    or outcome["kernel_generation"] < max(floor, self._cell_generation(connection, chat_id))):
+                raise RuntimeError("stale kernel checkpoint")
+            attempt = self._native_evidence(connection, chat_id, "kernel_checkpoint_attempt")
+            if not attempt or attempt != outcome.get("attempt_ref"):
+                raise RuntimeError("unverified kernel checkpoint attempt")
+
+    def handoff_native_checkpoint(
+        self, owner: dict[str, Any], chat_id: str, generation: int,
+        sequence: int, execution_id: str, attempt_ref: str, outcome_ref: str,
+    ) -> None:
+        with self._transaction(immediate=True) as connection:
+            floor = self._native_generation(connection, chat_id)
+            if (not 0 < floor < generation or owner["pid"] != os.getpid()
+                    or self._cell_generation(connection, chat_id) != generation):
+                raise RuntimeError("stale kernel handoff")
+            row = connection.execute(
+                "SELECT l.sequence,l.execution_id,l.kernel_generation,l.status,a.instance_id,a.payload_json "
+                "FROM kernel_cell_ledger l LEFT JOIN kernel_cell_admission a USING(execution_id) "
+                "WHERE l.chat_id=? ORDER BY l.sequence DESC LIMIT 1", (chat_id,),
+            ).fetchone()
+            if (not row or row[0] != sequence or row[1] != execution_id
+                    or row[2] != generation or row[3] == "unknown_effect"
+                    or row[4] != owner["instance_id"]):
+                raise RuntimeError("invalid kernel handoff cursor")
+            admission = json.loads(row[5])
+            if (admission.get("storage_owner") != owner or admission.get("chat_id") != chat_id
+                    or admission.get("execution_id") != execution_id
+                    or admission.get("kernel_generation") != generation):
+                raise RuntimeError("invalid kernel handoff owner")
+            ordinal = connection.execute(
+                "SELECT COALESCE(MAX(ordinal),0) FROM kernel_continuity_evidence"
+            ).fetchone()[0]
+            for role, reference in (
+                ("kernel_checkpoint_attempt", attempt_ref),
+                ("kernel_checkpoint_outcome", outcome_ref),
+            ):
+                self._native_evidence(connection, chat_id, role)
+                ordinal += 1
+                tag = self._native_tag(connection, ordinal, chat_id, role, reference)
+                connection.execute(
+                    "INSERT INTO kernel_continuity_evidence(ordinal,chat_id,role,artifact_ref,mac) "
+                    "VALUES (?,?,?,?,?)", (ordinal, chat_id, role, reference, tag),
+                )
 
     def admit(self, instance_id: str, payload: dict[str, Any]) -> None:
         """Persist exact source/owner evidence before a worker can execute it."""

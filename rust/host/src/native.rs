@@ -1,18 +1,26 @@
 mod browser;
+mod capabilities;
 mod catalog;
 mod children;
 mod clarification;
+mod coding;
 mod continuity;
 mod controls;
+mod desktop;
 mod driver;
 mod execution;
 mod extensions;
 mod integrations;
 mod jobs;
+mod local;
+mod mcp;
+mod messaging;
 mod mutation;
 mod policy;
+mod prompt;
 mod receipts;
 mod settings;
+mod speech;
 mod turn;
 mod workers;
 
@@ -86,6 +94,10 @@ fn registry(
 }
 
 pub struct Native {
+    desktop: Arc<variant1_desktop_control::DesktopControl>,
+    speech: speech::SpeechRuntime,
+    messaging: messaging::Messaging,
+    coding: variant1_runtime::coding::CodingRuntime,
     store: SessionStore,
     work: WorkService,
     policy: policy::Policy,
@@ -108,6 +120,7 @@ pub struct Native {
 }
 
 struct Peer {
+    speech: speech::SpeechPeer,
     id: String,
     pinned: Option<String>,
     viewed: String,
@@ -131,6 +144,11 @@ impl Native {
         version: &str,
         installed_worker: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
+        let desktop = Arc::new(variant1_desktop_control::DesktopControl::new(
+            root,
+            data,
+            installed_worker.is_some(),
+        ));
         let version = version.to_owned();
         let profile = data.to_owned();
         let mut kernel = match &installed_worker {
@@ -146,71 +164,103 @@ impl Native {
         let owner = instance.to_owned();
         let active = ActiveRuns::default();
         let runs = active.clone();
-        let (store, catalog, kernels, work, tools, peers, questions, integrations, policy, browser) =
-            tokio::task::spawn_blocking(move || {
-                let catalog = Catalog::load(&profile)?;
-                let interpreter = kernel
-                    .command
-                    .first()
-                    .context("missing worker executable")?
-                    .clone();
-                let policy = policy::Policy::load(
-                    &mut kernel,
-                    catalog.action_surface(),
-                    installed_worker.is_some(),
-                )?;
-                let store = SessionStore::open(&profile)?;
-                let work = WorkService::open(&profile, &owner, 4)?;
-                let integrations = Integrations::open(
-                    &profile,
-                    &version,
-                    &interpreter,
-                    installed_worker.is_some(),
-                )?;
-                let kernels = KernelManager::open(kernel)?;
-                let browser = Browser::new(runs.clone(), kernels.artifacts()?);
-                jobs::start(&work, &kernels)?;
-                let peers = PeerService::open(&profile, &store)?;
-                let questions = Questions::new(work.clone(), runs.clone())?;
-                let mut registry = registry(
-                    peers.clone(),
-                    runs,
-                    work.clone(),
-                    &questions,
-                    &browser,
-                    &integrations,
-                )?;
-                use variant1_runtime::mutation_worker::MutationWorkerClient;
-                let mutation = profile.join("data/astb/mutation-workers");
-                registry.mutation_worker(match &installed_worker {
-                    Some(worker) => MutationWorkerClient::packaged(worker, &mutation)?,
-                    None => MutationWorkerClient::source(&app_root, &mutation)?,
-                });
-                let tools = ToolRuntime::with_registry(&profile, &owner, &kernels, registry)?;
-                tools.set_mutation_allowed(policy.mutation_allowed())?;
-                store.active_with_default(&catalog.default_route())?;
-                Ok::<_, anyhow::Error>((
-                    store,
-                    catalog,
-                    kernels,
-                    work,
-                    tools,
-                    peers,
-                    questions,
-                    integrations,
-                    policy,
-                    browser,
-                ))
-            })
-            .await??;
+        let (
+            store,
+            catalog,
+            kernels,
+            work,
+            tools,
+            peers,
+            questions,
+            integrations,
+            policy,
+            browser,
+            messaging,
+            coding,
+            speech,
+        ) = tokio::task::spawn_blocking(move || {
+            let catalog = Catalog::load_from(&profile, &app_root)?;
+            let interpreter = kernel
+                .command
+                .first()
+                .context("missing worker executable")?
+                .clone();
+            let policy = policy::Policy::load(
+                &mut kernel,
+                catalog.action_surface(),
+                installed_worker.is_some(),
+            )?;
+            let speech = speech::SpeechRuntime::open(
+                &app_root,
+                &profile,
+                &catalog,
+                &interpreter,
+                installed_worker.is_some(),
+            )?;
+            let store = SessionStore::open(&profile)?;
+            let work = WorkService::open(&profile, &owner, 4)?;
+            let integrations =
+                Integrations::open(&profile, &version, &interpreter, installed_worker.is_some())?;
+            let kernels = KernelManager::open(kernel)?;
+            let browser = Browser::new(runs.clone(), kernels.artifacts()?);
+            jobs::start(&work, &kernels)?;
+            let peers = PeerService::open(&profile, &store)?;
+            let messaging = messaging::Messaging::open(&profile)?;
+            let questions = Questions::new(work.clone(), runs.clone())?;
+            let mut registry = registry(
+                peers.clone(),
+                runs,
+                work.clone(),
+                &questions,
+                &browser,
+                &integrations,
+            )?;
+            use variant1_runtime::mutation_worker::MutationWorkerClient;
+            let mutation = profile.join("data/astb/mutation-workers");
+            registry.mutation_worker(match &installed_worker {
+                Some(worker) => MutationWorkerClient::packaged(worker, &mutation)?,
+                None => MutationWorkerClient::source(&app_root, &mutation)?,
+            });
+            let tools = ToolRuntime::with_registry(&profile, &owner, &kernels, registry)?;
+            let coding = variant1_runtime::coding::CodingRuntime::open(
+                &profile.join("data"),
+                kernels.artifacts()?,
+                tools.execution(),
+            )?;
+            coding.startup()?;
+            tools.set_coding(coding.clone())?;
+            coding::start(&work, &coding)?;
+            tools.set_mutation_allowed(policy.mutation_allowed())?;
+            store.active_with_default(&catalog.default_route())?;
+            Ok::<_, anyhow::Error>((
+                store,
+                catalog,
+                kernels,
+                work,
+                tools,
+                peers,
+                questions,
+                integrations,
+                policy,
+                browser,
+                messaging,
+                coding,
+                speech,
+            ))
+        })
+        .await??;
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
+            desktop,
             policy,
             automations,
             workers: workers::Assignments::default(),
             store,
             work,
             peers,
+            messaging,
+            coding,
+            speech,
             questions,
             browser,
             integrations,
@@ -230,6 +280,10 @@ impl Native {
         native.register_extension_jobs()?;
         native.work.start().await?;
         if let Err(error) = native.automations.start().await {
+            let _ = native.stop().await;
+            return Err(error);
+        }
+        if let Err(error) = native.messaging.start(&native).await {
             let _ = native.stop().await;
             return Err(error);
         }
@@ -258,6 +312,10 @@ impl Native {
     pub async fn stop(&self) -> Result<()> {
         self.stopping.send_replace(true);
         self.cancel_owned(None);
+        let desktop = self.desktop.clone();
+        let desktop = tokio::task::spawn_blocking(move || desktop.shutdown());
+        let speech = self.speech.shutdown().await;
+        let messaging = self.messaging.shutdown().await;
         let policy = self.policy.stop().await;
         let automation = self.automations.shutdown().await;
         let drain = timeout(Duration::from_secs(8), async {
@@ -272,13 +330,18 @@ impl Native {
         .await
         .context("turn shutdown exceeded the deadline");
         let work = self.work.shutdown().await;
+        let local = self.catalog.local.shutdown().await;
         let kernels = self.kernels.shutdown().await;
         let integrations = self.integrations.shutdown().await;
         let tools = self.tools.clone();
         let cleanup = tokio::task::spawn_blocking(move || tools.shutdown()).await;
+        desktop.await??;
+        speech?;
+        messaging?;
         policy?;
         automation?;
         work?;
+        local?;
         cleanup??;
         integrations?;
         kernels?;
@@ -315,6 +378,7 @@ impl Native {
             },
         };
         let mut peer = Peer {
+            speech: self.speech.session(out.clone()),
             id,
             viewed,
             pinned,
@@ -353,6 +417,7 @@ impl Native {
             _=writer=>{},
             _=stop.wait_for(|v|*v)=>{},
         }
+        peer.speech.close();
         self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
     }
@@ -381,6 +446,9 @@ impl Native {
         };
         current["session_controls"] = self.policy.snapshot();
         current["runtime"] = self.snapshot(sid).await;
+        if peer.viewed != sid {
+            peer.speech.cancel_transcription(&peer.viewed).await;
+        }
         peer.viewed = sid.to_owned();
         let mut frame = json!({"type":"chat:session","session":current});
         if let Some(key) = navigation {
@@ -433,6 +501,22 @@ impl Native {
         if matches!(kind, "browser:host:register" | "browser:host:result") {
             return self.browser.receive(peer, msg).await;
         }
+        if peer
+            .speech
+            .dispatch(&peer.viewed, pinned.is_some(), msg)
+            .await?
+        {
+            return Ok(());
+        }
+        if let Some(replies) = self.messaging.gateway.handle(msg, pinned.is_some()).await {
+            for reply in replies {
+                send(out, reply).await?;
+            }
+            return Ok(());
+        }
+        if matches!(kind, "model:list" | "model:set") || kind.starts_with("local-models:") {
+            return self.model_library(peer, msg).await;
+        }
         if kind.starts_with("extension-v2:") || kind.starts_with("mcp-v2:") {
             return self.extensions(peer, msg).await;
         }
@@ -463,6 +547,10 @@ impl Native {
                 send(out, json!({"type":"pong","t":now})).await
             }
             "chat:sessions" => self.list(peer).await,
+            "desktop:status" | "desktop:permissions:request" => {
+                self.desktop_status(peer, msg).await
+            }
+            "capabilities:get" => self.capabilities(peer, msg).await,
             "tools:get" => {
                 let mut reply = self
                     .integrations
@@ -511,6 +599,9 @@ impl Native {
             "chat" => self.submit(peer, msg).await,
             "cancel" => {
                 let accepted = self.cancel(sid, msg);
+                if accepted {
+                    self.speech.cancel(sid).await;
+                }
                 let reply = json!({"type":"cancelling","session_id":sid,"run_id":msg["run_id"],"accepted":accepted});
                 send(out, reply).await
             }

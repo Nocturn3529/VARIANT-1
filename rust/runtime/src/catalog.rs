@@ -1,8 +1,14 @@
 mod authoring;
+mod inspection;
 mod overlays;
 use crate::mutation::{contract::MUTATION_HANDLER, storage::Storage};
 use std::collections::HashSet;
 mod layout;
+mod legacy;
+mod lifecycle;
+mod peek;
+mod prompt;
+mod releases;
 mod search;
 mod state;
 
@@ -13,7 +19,9 @@ use sha2::{Digest, Sha256};
 use state::{Selection, Store};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+pub type ConnectorCatalog = Arc<dyn Fn(&str) -> Result<Vec<Value>> + Send + Sync>;
 
 const PROFILE: &str = "trusted-local.v1";
 const DISPATCH: &str = "remote_handle_dispatch";
@@ -23,6 +31,7 @@ struct Inner {
     storage: Option<Storage>,
     store: Store,
     secret: [u8; 32],
+    connectors: OnceLock<ConnectorCatalog>,
 }
 
 #[derive(Clone)]
@@ -37,6 +46,7 @@ pub struct Mount {
     generation: u64,
     revision: u64,
     epoch: u64,
+    grant_epoch: u64,
     selected: String,
     grants: HashMap<String, Option<usize>>,
     overlays: HashMap<String, overlays::Overlay>,
@@ -66,11 +76,19 @@ impl Catalog {
         getrandom::fill(&mut secret)
             .map_err(|e| anyhow::anyhow!("catalog entropy unavailable: {e}"))?;
         Ok(Self(Arc::new(Inner {
+            store: Store::open(root, &layout)?,
             layout,
             storage,
-            store: Store::open(root)?,
             secret,
+            connectors: OnceLock::new(),
         })))
+    }
+
+    pub fn set_connector_catalog(&self, lookup: ConnectorCatalog) -> Result<()> {
+        self.0
+            .connectors
+            .set(lookup)
+            .map_err(|_| anyhow::anyhow!("connector catalog already registered"))
     }
 
     fn report(&self, chat: &str, state: &Selection) -> Result<Value> {
@@ -89,7 +107,19 @@ impl Catalog {
             .0
             .store
             .snapshot(chat_id, &self.0.layout.release, Some(selected), None)?;
-        self.report(chat_id, &state)
+        let mut report = self.report(chat_id, &state)?;
+        if self.0.storage.is_some() {
+            let generation: u64 = self.0.store.connection()?.query_row(
+                "SELECT COALESCE((SELECT generation FROM mutation_authority WHERE chat_id=?1),0)",
+                [chat_id],
+                |row| row.get(0),
+            )?;
+            if generation != 0 {
+                report["mount_card"] =
+                    self.project(chat_id, generation, state)?.document["mount_card"].take();
+            }
+        }
+        Ok(report)
     }
 
     pub fn mount(&self, chat_id: &str, category: &str, generation: u64) -> Result<Mount> {
@@ -120,10 +150,16 @@ impl Catalog {
     }
 
     fn project(&self, chat: &str, generation: u64, state: Selection) -> Result<Mount> {
+        let mut mount = self.base_mount(chat, generation, state);
+        mount.project_overlays()?;
+        Ok(mount)
+    }
+
+    fn base_mount(&self, chat: &str, generation: u64, state: Selection) -> Mount {
         let layout = &self.0.layout;
         let release = &layout.release;
         let revision = state.revision;
-        let reference = |alias: &str| self.reference(chat, generation, state.epoch, alias);
+        let reference = |alias: &str| self.reference(chat, generation, state.grant_epoch, alias);
         let mut grants = HashMap::new();
         let mut retained = Vec::new();
         let mut capabilities = Vec::new();
@@ -176,7 +212,7 @@ impl Catalog {
             },
             "mutation":mutation(),"worker":{"source":null,"restricted":false},
         });
-        let mut mount = Mount {
+        Mount {
             document,
             dispatch,
             catalog: self.clone(),
@@ -184,13 +220,12 @@ impl Catalog {
             generation,
             revision,
             epoch: state.epoch,
+            grant_epoch: state.grant_epoch,
             selected: state.selected,
             grants,
             overlays: HashMap::new(),
             replaced: HashSet::new(),
-        };
-        mount.project_overlays()?;
-        Ok(mount)
+        }
     }
 }
 
@@ -227,7 +262,7 @@ impl Mount {
                 && request["slot_id"] == slot
                 && request["slot_version"].as_u64() == Some(version)
                 && revision <= self.revision
-                && revision >= self.epoch,
+                && revision >= self.grant_epoch,
             "stale category mount"
         );
         if let Some(chat) = request.get("chat_id") {
@@ -241,17 +276,11 @@ impl Mount {
                 );
             }
         }
-        let issued;
-        let selected = if revision == self.revision {
-            self.selected.as_str()
-        } else {
-            issued = self
-                .catalog
-                .0
-                .store
-                .issued_category(&self.chat, self.epoch, revision)?;
-            issued.as_str()
-        };
+        let selected = self
+            .catalog
+            .0
+            .store
+            .issued_category(&self.chat, self.epoch, revision)?;
         ensure!(
             category.is_empty() || category == "base" || category == selected,
             "stale category mount"
@@ -306,6 +335,7 @@ impl Mount {
                 report["message"] =
                     "Category selected. Awaiting installation in the Python worker.".into();
                 let next = self.catalog.project(&self.chat, self.generation, state)?;
+                report["mount_card"] = next.document["mount_card"].clone();
                 self.install(next);
                 Ok(report)
             }
@@ -322,13 +352,7 @@ impl Mount {
                         .context("width must be between 1 and 5")?,
                     None => 5,
                 };
-                Ok(search::rank(
-                    self.document["catalog_index"]
-                        .as_array()
-                        .context("missing catalog index")?,
-                    query,
-                    width as usize,
-                ))
+                self.rank(query, width as usize)
             }
             _ => bail!("unknown toolbelt operation"),
         }

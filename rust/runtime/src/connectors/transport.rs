@@ -10,6 +10,17 @@ use tokio::time::{sleep, timeout};
 use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
 use variant1_kernel_supervisor::bridge::{canonicalize, parse_payload};
 
+#[derive(Debug)]
+pub(super) struct Rejected;
+
+impl std::fmt::Display for Rejected {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("MCP remote request rejected")
+    }
+}
+
+impl std::error::Error for Rejected {}
+
 pub(super) struct Wire {
     channel: Channel,
     redactions: Vec<String>,
@@ -163,7 +174,7 @@ fn sensitive(key: &str) -> bool {
 pub(super) fn redact_value(value: &mut Value, redactions: &[String]) -> Result<()> {
     let clean = |text: &mut String| -> Result<()> {
         for fragment in redactions {
-            if text.contains(fragment) {
+            if !fragment.is_empty() && text.contains(fragment) {
                 ensure!(text.len() <= MAX_FRAME, "connector response too large");
                 *text = text.replace(fragment, "[redacted]");
             }
@@ -273,6 +284,13 @@ fn command(
 }
 
 impl Wire {
+    pub(super) fn live(&self) -> bool {
+        match &self.channel {
+            Channel::Pipe { process, .. } => matches!(process.try_wait(), Ok(None)),
+            Channel::Http(_) => true,
+        }
+    }
+
     pub(super) async fn open(row: &Value, cwd: &Path) -> Result<Self> {
         let spec = row.get("descriptor").unwrap_or(row);
         let mut redactions = Vec::new();
@@ -288,9 +306,7 @@ impl Wire {
             transport @ ("streamable_http" | "http" | "streamable-http" | "sse" | "legacy_sse") => {
                 let mut endpoint = Url::parse(required(spec, "url")?)?;
                 check_url(&endpoint)?;
-                for (_, value) in endpoint.query_pairs() {
-                    redactions.push(value.into_owned());
-                }
+                redactions.extend(endpoint.query_pairs().map(|(_, value)| value.into_owned()));
                 let mut headers = HeaderMap::new();
                 for (key, value) in settings(spec, "headers")? {
                     let name = HeaderName::from_bytes(key.as_bytes())?;
@@ -312,10 +328,21 @@ impl Wire {
                     let mut header = HeaderValue::from_str(&value)?;
                     header.set_sensitive(true);
                     headers.insert(name, header);
-                    if let Some((_, token)) = value.split_once(' ') {
-                        redactions.push(token.to_owned());
+                    let private = spec["_private_headers"]
+                        .as_array()
+                        .is_some_and(|names| names.iter().any(|name| name == &key));
+                    let scheme = value.split_once(' ').filter(|(prefix, _)| {
+                        matches!(
+                            prefix.to_ascii_lowercase().as_str(),
+                            "bearer" | "basic" | "token"
+                        )
+                    });
+                    if private || private_name(&key) || scheme.is_some() {
+                        if let Some((_, token)) = value.split_once(' ') {
+                            redactions.push(token.to_owned());
+                        }
+                        redactions.push(value);
                     }
-                    redactions.push(value);
                 }
                 let client = Client::builder()
                     .no_proxy()
@@ -340,9 +367,7 @@ impl Wire {
                         endpoint.origin() == target.origin(),
                         "MCP endpoint origin mismatch"
                     );
-                    for (_, value) in target.query_pairs() {
-                        redactions.push(value.into_owned());
-                    }
+                    redactions.extend(target.query_pairs().map(|(_, value)| value.into_owned()));
                     endpoint = target;
                     Some(events)
                 } else {
@@ -500,7 +525,8 @@ impl Wire {
                 if error["code"] == -32601 {
                     return Ok(None);
                 }
-                bail!("MCP remote request rejected")
+                ensure!(error["code"].is_i64(), "invalid MCP error");
+                return Err(Rejected.into());
             }
             let mut result = msg["result"].take();
             ensure!(result.is_object(), "invalid MCP result");
@@ -524,12 +550,10 @@ impl Wire {
 
     pub(super) async fn close(self) {
         match self.channel {
-            Channel::Http(http) if http.session.is_some() => {
-                let _ = timeout(
-                    Duration::from_millis(500),
-                    http.request(reqwest::Method::DELETE).send(),
-                )
-                .await;
+            Channel::Http(mut http) => {
+                if let Some(cleanup) = http.cleanup() {
+                    let _ = cleanup.await;
+                }
             }
             Channel::Pipe { process, .. } => {
                 let _ = tokio::task::spawn_blocking(move || {
@@ -538,12 +562,21 @@ impl Wire {
                 })
                 .await;
             }
-            _ => {}
         }
     }
 }
 
 impl Http {
+    fn cleanup(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.session.as_ref()?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let request = self.request(reqwest::Method::DELETE);
+        self.session = None;
+        Some(runtime.spawn(async move {
+            let _ = timeout(Duration::from_millis(500), request.send()).await;
+        }))
+    }
+
     fn request(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
         let mut request = self.client.request(method, self.endpoint.clone());
         if let Some(version) = &self.protocol {
@@ -554,6 +587,17 @@ impl Http {
         }
         request
     }
+}
+
+impl Drop for Http {
+    fn drop(&mut self) {
+        drop(self.cleanup());
+    }
+}
+
+fn private_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    sensitive(&name) || name == "sid" || name.contains("session") || name.contains("signature")
 }
 
 fn check_url(url: &Url) -> Result<()> {

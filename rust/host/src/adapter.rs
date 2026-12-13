@@ -95,6 +95,8 @@ impl Adapter {
             .env_remove("VARIANT1_RUST_HOST")
             .env_remove("VARIANT1_RUST_HOST_MODE")
             .env_remove("VARIANT1_RUST_MODEL_CREDENTIALS")
+            .env_remove("VARIANT1_RUST_SERVICE_CREDENTIALS")
+            .env_remove("VARIANT1_RUST_MESSAGING")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())

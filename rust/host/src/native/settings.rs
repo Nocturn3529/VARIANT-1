@@ -1,5 +1,5 @@
 use super::{catalog::SAVE_FAILED, field, send, Admission, Native, Peer};
-use anyhow::Result;
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -49,6 +49,8 @@ impl Native {
         let request = field(msg, "request_id");
         if kind == "config:get" {
             let mut status = config(&self.catalog.default_route());
+            status["local"] = self.catalog.local.status();
+            status["voice"] = self.speech.state().await?;
             if !request.is_empty() {
                 status["request_id"] = request.into();
             }
@@ -84,7 +86,7 @@ impl Native {
             }
             "model:options" => json!({"type":"model:options","schema":"variant1.model-options.v1",
                 "session_id":id,"request_id":request,"current":current,"default":self.catalog.default_route(),
-                "default_source":"configured","local_model":"","providers":self.catalog.providers_for(&current)}),
+                "default_source":"configured","local_model":self.catalog.local.default_model(),"providers":self.catalog.providers_for(&current)}),
             _ => {
                 let used = self
                     .usage
@@ -93,8 +95,19 @@ impl Native {
                     .get(id)
                     .filter(|(p, m, _)| current["provider"] == *p && current["model"] == *m)
                     .map(|(_, _, n)| *n);
+                let (limit, configured) = if current["mode"] == "local" {
+                    let selected = self.catalog.profile_for(&current).is_some();
+                    let limit = if selected {
+                        self.catalog.local.status()["effective_context"].clone()
+                    } else {
+                        Value::Null
+                    };
+                    (limit, selected)
+                } else {
+                    (json!(model.and_then(|m| m.limit)), model.is_some())
+                };
                 json!({"type":"chat:context","session_id":id,"request_id":request,
-                    "used_tokens":used,"context_limit_tokens":model.and_then(|m|m.limit),"model_configured":model.is_some()})
+                    "used_tokens":used,"context_limit_tokens":limit,"model_configured":configured})
             }
         };
         send(&peer.out, response).await
@@ -133,6 +146,50 @@ impl Native {
         }
     }
 
+    async fn apply_session_model(
+        self: &Arc<Self>,
+        peer: &Peer,
+        msg: &Value,
+        guard: Admission,
+    ) -> Result<Value> {
+        let id = field(msg, "id").to_owned();
+        let sid = id.clone();
+        self.db(move |s| {
+            s.head(&sid)?;
+            ensure!(!s.is_gateway(&sid)?, "gateway settings are pinned");
+            Ok(())
+        })
+        .await?;
+        if msg["mode"] == "local" {
+            let host = self.clone();
+            let request = msg.clone();
+            let target =
+                tokio::task::spawn_blocking(move || host.catalog.requested_local(&request))
+                    .await?
+                    .context("missing local model")?;
+            if self.catalog.normalized_route(msg).is_none() {
+                ensure!(
+                    peer.pinned.is_none(),
+                    "select a local model from the main window"
+                );
+                self.catalog
+                    .select_local(field(&target, "path"), field(&target, "mmproj"))
+                    .await?;
+            }
+        }
+        let route = self
+            .catalog
+            .normalized_route(msg)
+            .context("model unavailable")?;
+        let save = route.clone();
+        self.db(move |s| {
+            let _guard = guard;
+            s.set_model_route(&id, &save)
+        })
+        .await?;
+        Ok(route)
+    }
+
     pub(super) async fn change_model(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
         if !field(msg, "scope").eq_ignore_ascii_case("session") {
             return self.change_default(peer, msg).await;
@@ -142,21 +199,14 @@ impl Native {
         let out = &peer.out;
         let mut ack = json!({"type":"session:settings:ack","request_id":request,"session_id":id,
                     "operation":"mode:set","status":"rejected","error":"model_unavailable"});
-        if let Some(route) = self.catalog.normalized_route(msg).filter(|_| {
-            !request.is_empty()
-                && request.chars().count() <= 512
-                && (field(msg, "session_id").is_empty() || field(msg, "session_id") == id)
-        }) {
+        if !request.is_empty()
+            && request.chars().count() <= 512
+            && ["session_id", "chat_id"]
+                .iter()
+                .all(|key| msg.get(key).is_none_or(|v| v == "" || v == id))
+        {
             if let Ok(guard) = Admission::reserve(self, id, peer, "") {
-                let save = route.clone();
-                let target = id.to_owned();
-                let result = self
-                    .db(move |s| {
-                        let _guard = guard;
-                        s.set_model_route(&target, &save)
-                    })
-                    .await;
-                if result.is_ok() {
+                if let Ok(route) = self.apply_session_model(peer, msg, guard).await {
                     self.usage.lock().unwrap().remove(id);
                     ack["status"] = "applied".into();
                     ack["route"] = route;

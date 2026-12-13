@@ -256,6 +256,8 @@ def provider(tmp_path):
                 state.auth_checks.append(self.headers.get("Authorization") == state.authorization)
             state.calls.append(payload)
             user = next(row["content"] for row in reversed(payload["messages"]) if row["role"] == "user")
+            if isinstance(user, str):
+                user = user.split("\n\n---\nHarness context for this turn (", 1)[0]
             if user == "hold":
                 state.hold.set()
                 state.release.wait(12)
@@ -373,9 +375,14 @@ def test_native_host_no_adapter_and_durable_isolation(tmp_path, provider):
             submit(ws, first, "three", "remember?")
             assert finish(ws, first, "three") == "Answer from test-A"
             assert [x["model"] for x in provider.calls] == ["test-A", "test-B", "test-A"]
-            assert [m["content"] for m in provider.calls[-1]["messages"] if m["role"] != "system"] == [
-                "first prompt Ω", "Answer from test-A", "remember?",
-            ]
+            messages = provider.calls[-1]["messages"]
+            assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+            assert messages[0]["content"] == provider.calls[0]["messages"][0]["content"]
+            assert "ipython" in messages[0]["content"] and first not in messages[0]["content"]
+            assert [m["content"] for m in messages[1:3]] == ["first prompt Ω", "Answer from test-A"]
+            current = messages[3]["content"]
+            assert current.startswith("remember?\n\n---\nHarness context for this turn (")
+            assert first in current and second not in current and current.endswith("</variant1_current_context>")
             ws.send('{"type":"chat:search","query":"second prompt"}')
             assert frame(ws, "chat:search:results")["items"]
         host.shutdown()

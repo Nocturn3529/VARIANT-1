@@ -268,6 +268,7 @@ impl KernelManager {
                 "latest_recoverable_checkpoint",
                 "latest_capsule",
                 "latest_auto_restore",
+                "legacy_recovery",
             ] {
                 result[key] = continuity[key].take();
             }

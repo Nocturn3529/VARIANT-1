@@ -1,4 +1,4 @@
-use super::{digest, required, transport::Wire, MAX_FRAME};
+use super::{digest, required, transport::Wire, Cancellation, MAX_FRAME};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -10,6 +10,9 @@ use tokio::time::timeout;
 
 pub(super) struct Session {
     wire: Wire,
+    pub revoked: Cancellation,
+    transport: String,
+    subscriptions: std::collections::BTreeSet<String>,
     pub authority: String,
     server: String,
     generation: u64,
@@ -25,6 +28,7 @@ impl Session {
         cwd: &Path,
         authority: String,
         generation: u64,
+        revoked: Cancellation,
     ) -> Result<Self> {
         let mut wire = Wire::open(row, cwd).await?;
         let initialized = wire
@@ -54,6 +58,12 @@ impl Session {
         wire.notify("notifications/initialized", json!({})).await?;
         Ok(Self {
             wire,
+            revoked,
+            transport: row.get("descriptor").unwrap_or(row)["transport"]
+                .as_str()
+                .unwrap_or("stdio")
+                .to_owned(),
+            subscriptions: Default::default(),
             authority,
             server: required(row, "id")?.into(),
             generation,
@@ -62,6 +72,29 @@ impl Session {
             catalog: BTreeMap::new(),
             sequence: 1,
         })
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn live(&self) -> bool {
+        !self.revoked.is_cancelled() && self.wire.live()
+    }
+
+    pub(super) fn status(&self) -> Value {
+        json!({"server_id":self.server,"status":if self.live(){"connected"}else{"disconnected"},
+            "transport":self.transport,"generation":self.generation,"capability_revision":self.revision,
+            "catalog_size":self.catalog.len(),"in_flight":0,"subscriptions":self.subscriptions,"oauth":"not_implemented"})
+    }
+
+    pub(super) async fn ping(&mut self) -> Result<()> {
+        self.sequence += 1;
+        self.wire
+            .rpc(self.sequence, "ping", json!({}))
+            .await?
+            .context("MCP ping unsupported")?;
+        Ok(())
     }
 
     pub(super) async fn refresh(&mut self) -> Result<()> {
@@ -153,6 +186,23 @@ impl Session {
             .map(|row| self.leased(row))
     }
 
+    pub(super) async fn restore_subscription(&mut self, uri: &str) -> Result<()> {
+        self.sequence += 1;
+        match self
+            .wire
+            .rpc(self.sequence, "resources/subscribe", json!({"uri":uri}))
+            .await
+        {
+            Ok(Some(_)) => {
+                self.subscriptions.insert(uri.to_owned());
+            }
+            Ok(None) => (),
+            Err(error) if error.is::<super::transport::Rejected>() => (),
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
     pub(super) async fn invoke(&mut self, method: &str, params: Value) -> Result<Value> {
         self.sequence += 1;
         let raw = self
@@ -161,6 +211,12 @@ impl Session {
             .await?
             .context("MCP operation unsupported")?;
         if matches!(method, "resources/subscribe" | "resources/unsubscribe") {
+            let uri = required(&params, "uri")?;
+            if method == "resources/subscribe" {
+                self.subscriptions.insert(uri.to_owned());
+            } else {
+                self.subscriptions.remove(uri);
+            }
             return Ok(
                 json!({"server_id":self.server,"uri":params["uri"],"subscribed":method=="resources/subscribe"}),
             );

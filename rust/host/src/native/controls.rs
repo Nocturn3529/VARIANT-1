@@ -55,7 +55,7 @@ impl Native {
             Value::String(path) => Some(path.clone()),
             _ => anyhow::bail!("invalid_project_root"),
         };
-        ensure!(self.has_session(chat).await, "unknown_chat");
+        ensure!(self.interactive_chat(chat).await, "unknown_chat");
         let guard = Admission::reserve(self, chat, peer, "")
             .map_err(|_| anyhow::anyhow!("session_busy"))?;
         let host = self.clone();
@@ -73,6 +73,7 @@ impl Native {
                 })
                 .await?;
             if changed {
+                host.integrations.connectors.disconnect_chat(&chat).await?;
                 let status = host.kernels.status(&chat)?;
                 if let Some(generation) = status["generation"].as_u64().filter(|n| *n > 0) {
                     host.kernels.retire(&chat, generation).await?;

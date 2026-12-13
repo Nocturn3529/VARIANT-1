@@ -6,7 +6,7 @@ use std::sync::Arc;
 use variant1_host::sessions::SessionStore;
 use variant1_runtime::execution_ws;
 
-fn workspace(store: &SessionStore, chat: &str, home: &Path) -> Result<(PathBuf, Value)> {
+pub(super) fn workspace(store: &SessionStore, chat: &str, home: &Path) -> Result<(PathBuf, Value)> {
     let head = store.head(chat)?;
     let binding = store.project_snapshot(chat)?;
     let root = binding["project"]["root"]

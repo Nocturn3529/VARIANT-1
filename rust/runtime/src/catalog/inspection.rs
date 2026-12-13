@@ -1,0 +1,128 @@
+use super::{legacy::table, Catalog};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, types::ValueRef, Connection, Params};
+use serde_json::{json, Value};
+
+pub(super) fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+    let mut query = db.prepare(sql)?;
+    let names: Vec<String> = query
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut cursor = query.query(args)?;
+    let mut result = Vec::new();
+    while let Some(row) = cursor.next()? {
+        let mut item = json!({});
+        for (i, name) in names.iter().enumerate() {
+            let value = match row.get_ref(i)? {
+                ValueRef::Integer(n) => n.into(),
+                ValueRef::Real(n) if n.is_finite() => n.into(),
+                ValueRef::Null => Value::Null,
+                ValueRef::Text(bytes) if bytes.len() <= 1_048_576 => {
+                    std::str::from_utf8(bytes)?.into()
+                }
+                _ => bail!("invalid catalog record"),
+            };
+            if let Some(key) = name.strip_suffix("_json") {
+                item[key] = serde_json::from_str(value.as_str().context("missing catalog JSON")?)?;
+            } else {
+                item[name] = value;
+            }
+        }
+        result.push(item);
+    }
+    Ok(result)
+}
+
+const DESCENDANTS: &str = "WITH RECURSIVE descendants(child_id,child_chat_id) AS (
+    SELECT child_id,child_chat_id FROM astb_child_handle WHERE parent_chat_id=?1
+    UNION SELECT c.child_id,c.child_chat_id FROM astb_child_handle c
+    JOIN descendants p ON c.parent_chat_id=p.child_chat_id AND p.child_chat_id<>''
+) ";
+
+impl Catalog {
+    pub fn legacy_child_inspection(&self, chat: &str, child: &str, limit: usize) -> Result<Value> {
+        ensure!(
+            !chat.trim().is_empty() && !chat.contains('\0'),
+            "invalid chat identifier"
+        );
+        let empty =
+            json!({"revision":0,"total":0,"active":0,"blocked":0,"truncated":false,"children":[]});
+        let Some(mut db) = self.0.store.legacy()? else {
+            return Ok(empty);
+        };
+        let tx = db.transaction()?;
+        if !table(&tx, "astb_child_handle")? {
+            return Ok(empty);
+        }
+        let revision = if table(&tx, "astb_child_clock")? {
+            tx.query_row(
+                "SELECT revision FROM astb_child_clock WHERE id=1",
+                [],
+                |r| r.get::<_, u64>(0),
+            )?
+        } else {
+            0
+        };
+        let totals=format!("{DESCENDANTS} SELECT COUNT(*),COUNT(*) FILTER(WHERE status IN ('queued','running')),
+            COUNT(*) FILTER(WHERE json_extract(outcome_json,'$.status')='blocked') FROM astb_child_handle JOIN descendants USING(child_id)");
+        let (total, active, blocked) = tx.query_row(&totals, [chat], |r| {
+            Ok((
+                r.get::<_, u64>(0)?,
+                r.get::<_, u64>(1)?,
+                r.get::<_, u64>(2)?,
+            ))
+        })?;
+        let sql=format!("{DESCENDANTS} SELECT c.child_id,c.parent_chat_id,c.child_chat_id,c.name,c.status,c.created_at,c.started_at,
+            c.completed_at,c.updated_at,c.run_generation,
+            CASE WHEN c.parent_chat_id<>?1 THEN (SELECT child_id FROM descendants WHERE child_chat_id=c.parent_chat_id LIMIT 1) END parent_child_id,
+            substr(c.task_text,1,2000) task,NULLIF(c.outcome_run_id,'') run_id,c.outcome_json,c.model_route_json,
+            c.usage_rollup_state,c.usage_rollup_error,c.work_job_id,c.error,c.terminal_reason,
+            CASE WHEN json_valid(c.usage_json) THEN c.usage_json ELSE '{{}}' END usage_json,
+            c.deletion_state,c.deletion_error,NULL last_activity,
+            CASE WHEN ?2<>'' THEN substr(c.result_text,1,20000) END result_text,
+            CASE WHEN ?2<>'' THEN c.project_roots_json ELSE '[]' END project_roots_json
+            FROM astb_child_handle c JOIN descendants d ON d.child_id=c.child_id
+            WHERE ?2='' OR c.child_id=?2 ORDER BY c.created_at,c.child_id LIMIT ?3");
+        let mut children = rows(&tx, &sql, params![chat, child, limit.clamp(1, 500)])?;
+        for entry in &mut children {
+            if !entry["usage"].is_object() {
+                entry["usage"] = json!({});
+            }
+            if !entry["outcome"].as_object().is_some_and(|v| !v.is_empty()) {
+                entry["outcome"] =
+                    json!({"status":"unreported","basis":null,"independently_verified":false});
+            }
+            let map = entry.as_object_mut().unwrap();
+            let state = map.remove("deletion_state").unwrap();
+            let error = map.remove("deletion_error").unwrap();
+            let cleanup = if state == "" {
+                Value::Null
+            } else {
+                json!({"status":state,"complete":false,"error":(error!="").then_some(error)})
+            };
+            map.insert("cleanup".into(), cleanup);
+            let raw = map.remove("result_text").unwrap();
+            if child.is_empty() {
+                map.remove("project_roots");
+            } else {
+                let mut report = raw.as_str().unwrap_or_default();
+                if report.starts_with("[child ") {
+                    if let Some((_, body)) = report.split_once("] ") {
+                        report = body;
+                    }
+                    report = report
+                        .strip_suffix("\n(Self-reported by the child; verify critical results.)")
+                        .unwrap_or(report);
+                }
+                entry["report"] = report.chars().take(16000).collect::<String>().into();
+                entry["report_truncated"] = (report.chars().nth(16000).is_some()).into();
+            }
+        }
+        Ok(
+            json!({"revision":revision,"total":total,"active":active,"blocked":blocked,
+             "truncated":child.is_empty() && total>children.len() as u64,"children":children}),
+        )
+    }
+}

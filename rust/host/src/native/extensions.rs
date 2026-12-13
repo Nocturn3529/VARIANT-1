@@ -158,6 +158,22 @@ fn execute(ext: &Extensions, ctx: &JobContext) -> Result<Value> {
 }
 
 fn rejection(error: &anyhow::Error) -> (&'static str, String) {
+    match variant1_runtime::connectors::error_code(error) {
+        "stale_mcp_handle" => {
+            return (
+                "stale_mcp_handle",
+                "The MCP capability changed. Refresh its catalog.".into(),
+            )
+        }
+        "unknown_effect" => {
+            return (
+                "unknown_effect",
+                "The operation could not be confirmed. Check the result before retrying.".into(),
+            )
+        }
+        "cancelled" => return ("cancelled", "The operation was cancelled.".into()),
+        _ => (),
+    }
     let public = error.to_string();
     match public.as_str() {
         "unsupported operation" => (
@@ -306,6 +322,9 @@ impl Native {
         op: &str,
         request: &str,
     ) -> Result<Value> {
+        if op.starts_with("mcp.") {
+            return self.mcp_control(peer, msg, request).await;
+        }
         let readonly = match op {
             "list" | "get" | "resource" | "operation" | "status" => true,
             "rescan" | "set-enabled" | "package" | "pin" | "dev-mount" | "invoke" | "cancel" => {
@@ -385,9 +404,9 @@ impl Native {
             "status" => Ok(
                 json!({"schema":"variant1.extension-runtime.v2","started":true,
                 "installed":ext.plugins("",500)?,"skills":ext.skills().list(chat)?,
-                "workers":plugins.state(),"mcp":[],"last_reconnect":{},
+                "workers":plugins.state(),"mcp":self.integrations.connectors.registry()?.configured()?,"last_reconnect":{},
                 "limitations":{"oauth_pkce":"not_implemented","remote_marketplace":"not_implemented",
-                    "worker_isolation":"process_and_import_path_isolation_not_os_sandbox","mcp_control":"unsupported"}}),
+                    "worker_isolation":"process_and_import_path_isolation_not_os_sandbox","mcp_control":"scoped_operator"}}),
             ),
             "rescan" => {
                 let scan = ext.rescan_cancellable(&cancelled)?;

@@ -535,3 +535,9 @@ for local,foreign in zip(mine,{ids}):
     f.in_chat("beta", "forged", &code).await?;
     f.close().await
 }
+
+#[path = "connectors/control.rs"]
+mod control;
+
+#[path = "connectors/preflight.rs"]
+mod preflight;

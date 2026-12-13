@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{task::spawn_blocking, time::timeout};
 
 impl Ledger {
-    fn capsules(&self) -> Result<CapsuleStore<'_>> {
+    pub(super) fn capsules(&self) -> Result<CapsuleStore<'_>> {
         Ok(CapsuleStore::new(&self.artifacts, &self.db)?.with_defaults(
             self.checkpoint_enabled,
             self.restore_on_boot,
@@ -169,18 +169,23 @@ impl Worker {
 
     pub(super) async fn auto_restore(&mut self, ledger: &Arc<Ledger>) -> Result<()> {
         let chat = self.context.chat_id.clone();
-        let (enabled, checkpoint) = work(ledger, move |store| {
+        let root = ledger.root.clone();
+        let ctx = self.context.clone();
+        let (enabled, checkpoint, recovery) = work(ledger, move |store| {
             let policy = store.policy(&chat)?;
             let enabled = policy["effective"]["checkpoint_enabled"] == true
                 && policy["effective"]["restore_on_boot"] == true;
-            Ok((
-                enabled,
-                if enabled {
-                    store.latest_checkpoint(&chat)?
-                } else {
-                    None
-                },
-            ))
+            if !enabled {
+                return Ok((false, None, None));
+            }
+            let checkpoint = store.latest_checkpoint(&chat)?;
+            let recovery = store.legacy_recovery(
+                &root,
+                &chat,
+                checkpoint.as_ref().unwrap_or(&Value::Null),
+                Some(&ctx),
+            )?;
+            Ok((true, checkpoint, recovery))
         })
         .await?;
         if !enabled {
@@ -188,6 +193,14 @@ impl Worker {
         }
         let mut outcome = json!({"runtime_chat_id":self.context.chat_id,"kernel_generation":self.context.generation,
             "status":"skipped","reason":"checkpoint_absent","capsule_ref":null});
+        if let Some(recovery) = recovery {
+            let reason = recovery["reason"].as_str().unwrap_or_default().to_owned();
+            outcome["status"] = "failed".into();
+            outcome["reason"] = reason.clone().into();
+            outcome["legacy_recovery"] = recovery;
+            work(ledger, move |store| store.save_auto_restore(&outcome)).await?;
+            anyhow::bail!("automatic restore failed before cell admission: {reason}. Inspect the checkpoint and restore explicitly");
+        }
         if let Some(checkpoint) = checkpoint {
             outcome["checkpoint_evidence_ref"] = checkpoint["evidence_ref"].clone();
             let status = checkpoint["status"].as_str().unwrap_or("invalid");
@@ -252,6 +265,7 @@ impl Worker {
         reason: &str,
         force: bool,
     ) -> Result<Value> {
+        ledger.check_legacy_generation(&self.context.chat_id, self.context.generation)?;
         let mut outcome = json!({"runtime_chat_id":self.context.chat_id,"kernel_generation":self.context.generation,
             "boundary":reason,"status":"skipped","reason":"policy_disabled","capsule_ref":null});
         let chat = self.context.chat_id.clone();
@@ -289,6 +303,7 @@ impl Worker {
                 }
             }
         }
+        ledger.check_legacy_generation(&self.context.chat_id, self.context.generation)?;
         work(ledger, move |store| store.save_checkpoint(&outcome)).await
     }
 

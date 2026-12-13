@@ -1,4 +1,5 @@
 mod credentials;
+mod local;
 
 use super::*;
 use std::fs;

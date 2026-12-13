@@ -1,0 +1,100 @@
+use super::{field, send, Native, Peer};
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+impl Native {
+    async fn library_command(
+        self: &Arc<Self>,
+        peer: &Peer,
+        op: &str,
+        msg: &Value,
+    ) -> Result<Value> {
+        if !matches!(op, "list" | "get") {
+            ensure!(
+                peer.pinned.is_none(),
+                "Use the main window to change the local model."
+            );
+            if op != "set" {
+                ensure!(
+                    !field(msg, "request_id").is_empty(),
+                    "Model changes require a request ID."
+                );
+            }
+        }
+        let engine = self.catalog.local.clone();
+        match op {
+            "list" => tokio::task::spawn_blocking(move || engine.models()).await?,
+            "get" => {
+                let installed = tokio::task::spawn_blocking(move || engine.installed()).await??;
+                Ok(
+                    json!({"installed":installed,"jobs":[],"runtime":self.catalog.local.status(),"supported_actions":["activate","eject"]}),
+                )
+            }
+            "activate" | "set" => {
+                let id = field(msg, "model_id").to_owned();
+                let host = self.clone();
+                let path = field(msg, "path").to_owned();
+                let lookup = id.clone();
+                let by_id = op == "activate";
+                let target = tokio::task::spawn_blocking(move || {
+                    if by_id {
+                        host.catalog
+                            .local
+                            .installed()
+                            .ok()?
+                            .into_iter()
+                            .find(|item| item["id"] == lookup)
+                    } else {
+                        host.catalog.local_target(&path)
+                    }
+                })
+                .await?
+                .context("This local model is unavailable.")?;
+                let projector = field(msg, "mmproj");
+                ensure!(
+                    projector.is_empty() || !by_id && projector == field(&target, "mmproj"),
+                    "This projector is unavailable."
+                );
+                self.catalog
+                    .select_local(field(&target, "path"), field(&target, "mmproj"))
+                    .await
+                    .context("The local model did not start.")?;
+                if by_id {
+                    Ok(json!({"status":"switched","id":id}))
+                } else {
+                    tokio::task::spawn_blocking(move || engine.models()).await?
+                }
+            }
+            "eject" => engine.eject().await,
+            _ => bail!("This library operation is not available in the native host."),
+        }
+    }
+
+    pub(super) async fn model_library(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        let kind = field(msg, "type");
+        let modern = kind.starts_with("local-models:");
+        let operation = kind.split_once(':').map(|(_, v)| v).unwrap_or_default();
+        let request = field(msg, "request_id");
+        let outcome = if modern && matches!(operation, "list" | "set") {
+            Err(anyhow::anyhow!("Unsupported model operation."))
+        } else {
+            self.library_command(peer, operation, msg).await
+        };
+        let mut response = match (modern, outcome) {
+            (false, Ok(result)) => result,
+            (false, Err(_)) => {
+                json!({"type":"models:error","error":"Local model operation failed."})
+            }
+            (true, Ok(result)) => {
+                json!({"type":"local-models:result","operation":operation,"ok":true,"result":result})
+            }
+            (true, Err(_)) => json!({"type":"local-models:result","operation":operation,"ok":false,
+                "error":{"code":"local_models_operation_failed","message":"Check the installed model and active runtime."}}),
+        };
+        if modern || !request.is_empty() {
+            response["request_id"] = request.into();
+        }
+        send(&peer.out, response).await
+    }
+}

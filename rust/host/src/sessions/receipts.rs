@@ -213,7 +213,7 @@ pub(super) fn sanitize(raw: &Value) -> Value {
     out
 }
 
-fn save(tx: &Transaction<'_>, owner: &SessionHead, receipt: &Value) -> Result<()> {
+pub(super) fn save(tx: &Transaction<'_>, owner: &SessionHead, receipt: &Value) -> Result<()> {
     if receipt["settled"] == true && receipt["status"] == "cancelled" {
         let current = state::field(tx, owner, STOPPED)?.unwrap_or_default();
         if current["run_id"] != receipt["run_id"] {

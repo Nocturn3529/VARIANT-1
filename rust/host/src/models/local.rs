@@ -1,0 +1,406 @@
+mod library;
+mod options;
+mod server;
+
+use super::ChatProfile;
+use anyhow::{ensure, Context, Result};
+use library::{key, Library, Selection};
+use options::Options;
+use serde_json::{json, Value};
+use server::Server;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::sync::{watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+
+#[derive(Default)]
+struct State {
+    selected: Selection,
+    live: Option<Arc<Server>>,
+    sequence: u64,
+    switching: Option<String>,
+}
+
+struct Inner {
+    options: Option<Options>,
+    library: Library,
+    state: Mutex<State>,
+    slot: Arc<Semaphore>,
+    lifecycle: AsyncMutex<()>,
+    probe: Arc<AsyncMutex<()>>,
+    shutdown: watch::Sender<bool>,
+}
+
+#[derive(Clone)]
+pub struct LocalEngine(Arc<Inner>);
+
+pub struct LocalLease {
+    pub profile: ChatProfile,
+    _permit: OwnedSemaphorePermit,
+    _engine: LocalEngine,
+}
+
+struct Pending(LocalEngine, u64);
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut state = self.0.state();
+        if state.sequence == self.1 {
+            state.switching = None;
+        }
+    }
+}
+
+impl LocalEngine {
+    pub fn new(settings: &Value, app_root: &Path, data_dir: &Path) -> Result<Self> {
+        let options = Options::parse(settings, &app_root.canonicalize()?)?;
+        Self::build(settings, data_dir, Some(options))
+    }
+
+    pub fn unavailable(data_dir: &Path) -> Result<Self> {
+        Self::build(&Value::Null, data_dir, None)
+    }
+
+    fn build(settings: &Value, data_dir: &Path, options: Option<Options>) -> Result<Self> {
+        let library = Library::new(settings, data_dir)?;
+        let local = &settings["local"];
+        let model = local["model"].as_str().unwrap_or_default().trim();
+        let projector = local["mmproj"].as_str().unwrap_or_default().trim();
+        let selected = library.configured(model, projector).unwrap_or_default();
+        Ok(Self(Arc::new(Inner {
+            options,
+            library,
+            state: Mutex::new(State {
+                selected,
+                ..State::default()
+            }),
+            slot: Arc::new(Semaphore::new(1)),
+            lifecycle: AsyncMutex::new(()),
+            probe: Arc::default(),
+            shutdown: watch::channel(false).0,
+        })))
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.state.lock().unwrap()
+    }
+
+    fn options(&self) -> Result<&Options> {
+        ensure!(!self.0.slot.is_closed(), "local engine closed");
+        self.0
+            .options
+            .as_ref()
+            .context("local llama.cpp unavailable")
+    }
+
+    pub fn current(&self) -> String {
+        self.state().selected.visible().path
+    }
+
+    fn available(&self) -> bool {
+        self.options().is_ok_and(|options| {
+            !options.managed
+                || options.executable().is_ok()
+                || self.state().live.as_ref().is_some_and(|s| s.alive())
+        })
+    }
+
+    pub fn default_model(&self) -> String {
+        if self.available() {
+            self.current()
+        } else {
+            String::new()
+        }
+    }
+
+    fn checked(&self, model: &str) -> Option<Selection> {
+        let selected = self.state().selected.clone();
+        (self.available() && self.0.library.matches(&selected, model)).then_some(selected)
+    }
+
+    pub fn profile_for(&self, model: &str) -> Option<ChatProfile> {
+        let selected = self.checked(model)?;
+        let options = self.options().ok()?;
+        let state = self.state();
+        if selected != state.selected {
+            return None;
+        }
+        let base = state
+            .live
+            .as_ref()
+            .filter(|s| s.alive())
+            .map(|s| s.base.clone())
+            .unwrap_or_else(|| format!("http://{}", options.address));
+        ChatProfile::local(&base, "", Some(options.budget)).ok()
+    }
+
+    pub fn projection_route(&self, model: &str) -> Option<Value> {
+        let path = self.checked(model)?.path;
+        let profile = self.profile_for(&path)?;
+        let mut route = profile.projection_route("local", "");
+        route["model"] = path.into();
+        Some(route)
+    }
+
+    pub fn status(&self) -> Value {
+        let state = self.state();
+        let mut status = state
+            .live
+            .as_ref()
+            .filter(|server| server.alive())
+            .map(|server| server.status.clone())
+            .or_else(|| self.0.options.as_ref().map(Options::status))
+            .unwrap_or_else(|| json!({"ready":false,"pid":null,"managed":false}));
+        let selected = state.selected.visible();
+        if selected.path.is_empty() {
+            status["ready"] = false.into();
+        }
+        status["model"] = selected.path.into();
+        status["mmproj"] = selected.projector.into();
+        status["switching"] = state.switching.is_some().into();
+        status
+    }
+
+    pub fn models(&self) -> Result<Value> {
+        let rows: Vec<_> = self
+            .0
+            .library
+            .scan()?
+            .iter()
+            .map(|entry| entry.row())
+            .collect();
+        let state = self.state();
+        let current = state.switching.as_ref().unwrap_or(&state.selected.path);
+        let path = rows
+            .iter()
+            .find(|row| row["path"] == *current)
+            .and_then(|row| row["path"].as_str())
+            .unwrap_or_default();
+        Ok(
+            json!({"type":"models","items":rows,"folder":self.0.library.root,"current":path,
+             "current_name":Path::new(path).file_name().and_then(|v|v.to_str()).unwrap_or_default(),
+             "switching":state.switching.is_some()}),
+        )
+    }
+
+    pub fn installed(&self) -> Result<Vec<Value>> {
+        let status = self.status();
+        let active = if status["ready"] == true {
+            status["model"].as_str().unwrap_or_default()
+        } else {
+            ""
+        };
+        Ok(self
+            .0
+            .library
+            .scan()?
+            .iter()
+            .map(|entry| entry.installed(active))
+            .collect())
+    }
+
+    pub fn target(&self, path: &str) -> Option<Value> {
+        if !self.available() {
+            return None;
+        }
+        let row = self.0.library.find(path).ok()?;
+        if !self.options().ok()?.managed && row.selection != self.state().selected {
+            return None;
+        }
+        let status = self.status();
+        let active = if status["ready"] == true {
+            status["model"].as_str().unwrap_or_default()
+        } else {
+            ""
+        };
+        Some(row.installed(active))
+    }
+
+    pub fn provider(&self, current: &str) -> Option<Value> {
+        let options = self.options().ok()?;
+        let loaded = self.current();
+        let available = self.available();
+        let mut rows = Vec::new();
+        let mut vision = false;
+        for item in self.0.library.scan().ok()? {
+            if !self.0.library.allowed(&item.selection)
+                || (!options.managed && item.selection.path != loaded)
+            {
+                continue;
+            }
+            let camera = !item.selection.projector.is_empty();
+            vision |= camera;
+            let row = item.row();
+            let mut amount = item.size as f64;
+            let mut unit = "B";
+            for next in ["KB", "MB", "GB", "TB"] {
+                if amount < 1024.0 {
+                    break;
+                }
+                amount /= 1024.0;
+                unit = next;
+            }
+            let digits = usize::from(unit != "B" && unit != "KB");
+            let detail = if item.size == 0 {
+                String::new()
+            } else {
+                format!("{amount:.digits$} {unit}")
+            };
+            rows.push(
+                json!({"id":row["path"],"label":row["name"],"detail":detail,"vision":camera,
+                "selectable":available,"reasoning_efforts":[]}),
+            );
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        if let Some(pos) = rows.iter().position(|r| r["id"] == current) {
+            rows[..=pos].rotate_right(1)
+        }
+        Some(
+            json!({"id":"local","mode":"local","name":"Local","configured":available,
+            "description":"Models supplied in the VARIANT-1 local model folder.",
+            "models":rows,"supports_reasoning":false,"supports_vision":vision,"discovery":"inventory","warning":""}),
+        )
+    }
+
+    async fn start(&self, selected: &Selection) -> Result<Arc<Server>> {
+        let probe = self.0.probe.clone().lock_owned().await;
+        let mut closed = self.0.shutdown.subscribe();
+        let options = self.options()?;
+        tokio::select! {
+            biased;
+            _=closed.changed()=>anyhow::bail!("local engine closed"),
+            result=Server::start(options,selected,probe)=>result.map(Arc::new),
+        }
+    }
+
+    async fn stop(&self) -> Result<()> {
+        let current = self.state().live.take();
+        if let Some(server) = current {
+            server.stop().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn acquire(&self, model: &str) -> Result<LocalLease> {
+        let permit = self.0.slot.clone().acquire_owned().await?;
+        let _transition = self.0.lifecycle.lock().await;
+        let selected = self
+            .checked(model)
+            .context("requested local model is not selected")?;
+        let existing = self.state().live.clone();
+        let running = match existing {
+            Some(server) if server.alive() => {
+                if let Err(error) = server.verify(&selected).await {
+                    self.stop().await?;
+                    return Err(error);
+                }
+                server
+            }
+            _ => {
+                self.stop().await?;
+                let launched = self.start(&selected).await?;
+                self.state().live = Some(launched.clone());
+                launched
+            }
+        };
+        let profile = ChatProfile::local(&running.base, "", Some(self.options()?.budget))
+            .map_err(|_| anyhow::anyhow!("local endpoint unavailable"))?;
+        Ok(LocalLease {
+            profile,
+            _permit: permit,
+            _engine: self.clone(),
+        })
+    }
+
+    pub async fn select(
+        &self,
+        path: &str,
+        mmproj: &str,
+        commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let requested = self.0.library.find(path)?.selection;
+        ensure!(
+            mmproj.is_empty() || key(&requested.projector) == key(mmproj),
+            "invalid projector"
+        );
+        let pending = {
+            let mut state = self.state();
+            state.sequence += 1;
+            state.switching = Some(requested.path.clone());
+            Pending(self.clone(), state.sequence)
+        };
+        let permit = self.0.slot.clone().acquire_owned().await?;
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _transition = engine.0.lifecycle.lock().await;
+            let options = engine.options()?;
+            let (previous, was_live) = {
+                let state = engine.state();
+                ensure!(state.sequence == pending.1, "model selection superseded");
+                (
+                    state.selected.clone(),
+                    state.live.as_ref().is_some_and(|s| s.alive()),
+                )
+            };
+            ensure!(
+                options.managed || previous == requested,
+                "cannot change a borrowed model"
+            );
+            ensure!(
+                engine.0.library.find(&requested.path)?.selection == requested,
+                "model changed"
+            );
+            if options.managed {
+                options.executable()?;
+            }
+            engine.stop().await?;
+            let next = async {
+                let live = engine.start(&requested).await?;
+                engine.options()?;
+                let selected = requested.clone();
+                tokio::task::spawn_blocking(move || commit(&selected.path, &selected.projector))
+                    .await??;
+                Ok::<_, anyhow::Error>(live)
+            }
+            .await;
+            let result = match next {
+                Ok(server) => {
+                    let mut state = engine.state();
+                    state.selected = requested;
+                    state.live = Some(server);
+                    Ok(())
+                }
+                Err(error) => {
+                    if was_live && engine.options().is_ok() {
+                        let restored = engine
+                            .start(&previous)
+                            .await
+                            .context("previous local model could not be restored")?;
+                        engine.state().live = Some(restored);
+                    }
+                    Err(error)
+                }
+            };
+            drop(pending);
+            result
+        })
+        .await?
+    }
+
+    pub async fn eject(&self) -> Result<Value> {
+        let _permit = self.0.slot.clone().acquire_owned().await?;
+        let _transition = self.0.lifecycle.lock().await;
+        self.stop().await?;
+        Ok(json!({"status":"ejected","model":self.current()}))
+    }
+
+    pub async fn shutdown(&self) -> Result<()> {
+        self.0.slot.close();
+        self.0.shutdown.send_replace(true);
+        let _transition = self.0.lifecycle.lock().await;
+        let _probe = self.0.probe.lock().await;
+        self.stop().await
+    }
+}

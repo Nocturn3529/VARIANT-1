@@ -1,0 +1,369 @@
+use super::dispatch::Invocation;
+use super::pool::{Endpoint, Intent};
+use super::*;
+use crate::mcp_registry::spec_digest;
+
+fn live_status(slot: Option<Slot>, id: &str) -> Value {
+    let fallback = json!({"server_id":id,"status":"disconnected"});
+    let Some(slot) = slot else {
+        return fallback;
+    };
+    let Ok(guard) = slot.session.try_lock() else {
+        return json!({"server_id":id,"status":"busy","in_flight":1});
+    };
+    guard
+        .as_ref()
+        .filter(|s| s.live())
+        .map(Session::status)
+        .unwrap_or(fallback)
+}
+
+impl Connectors {
+    pub fn cached_catalog(&self, chat: &str) -> Result<Vec<Value>> {
+        ensure!(!chat.trim().is_empty(), "MCP catalog requires chat scope");
+        let mut sessions = self
+            .pool()?
+            .iter()
+            .filter(|((owner, _), slot)| owner == chat && !slot.revoked.is_cancelled())
+            .map(|((_, id), slot)| (id.clone(), slot.clone()))
+            .collect::<Vec<_>>();
+        if sessions.is_empty() {
+            return Ok(vec![]);
+        }
+        let current = self
+            .inventory(chat)
+            .map_err(|_| anyhow!("connector inventory unavailable"))?;
+        sessions.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut bytes = 0;
+        let mut rows = Vec::new();
+        for (id, slot) in sessions {
+            let Some(row) = current.get(&id) else {
+                continue;
+            };
+            if digest(row.clone())? != slot.registration {
+                continue;
+            }
+            let Ok(guard) = slot.session.try_lock() else {
+                continue;
+            };
+            let Some(session) = guard.as_ref().filter(|s| s.live()) else {
+                continue;
+            };
+            for row in session.rows() {
+                bytes += serde_json::to_vec(&row)?.len();
+                if bytes > MAX_FRAME || rows.len() >= 20_000 {
+                    return Ok(rows);
+                }
+                rows.push(row);
+            }
+        }
+        Ok(rows)
+    }
+
+    fn status(&self, chat: &str, id: &str) -> Result<Value> {
+        let slot = self.pool()?.get(&(chat.into(), id.into())).cloned();
+        if let Some(slot) = &slot {
+            let registration = self.inventory(chat)?.remove(id).map(digest).transpose()?;
+            if registration.as_ref() != Some(&slot.registration) {
+                return Ok(live_status(None, id));
+            }
+        }
+        Ok(live_status(slot, id))
+    }
+
+    pub async fn disconnect_chat(&self, chat: &str) -> Result<()> {
+        ensure!(!chat.trim().is_empty(), "MCP chat required");
+        let retired = {
+            let mut admissions = self
+                .inner
+                .admissions
+                .lock()
+                .map_err(|_| anyhow!("MCP admissions unavailable"))?;
+            let mut pool = self.pool()?;
+            if let Some(token) = admissions.remove(chat).and_then(|t| t.upgrade()) {
+                token.cancel();
+            }
+            let keys = pool
+                .keys()
+                .filter(|(owner, _)| owner == chat)
+                .cloned()
+                .collect::<Vec<_>>();
+            keys.into_iter()
+                .filter_map(|k| pool.remove(&k))
+                .collect::<Vec<_>>()
+        };
+        for slot in &retired {
+            slot.revoked.cancel();
+        }
+        for slot in retired {
+            slot.close().await;
+        }
+        Ok(())
+    }
+
+    async fn take_direct(&self, chat: &str, id: &str) -> Result<()> {
+        let prior = {
+            let mut pool = self.pool()?;
+            if self.detached() {
+                return Err(cancelled());
+            }
+            ensure!(
+                !pool
+                    .iter()
+                    .any(|((owner, server), slot)| server == id && (owner != chat || !slot.direct)),
+                "MCP server belongs to another active scope"
+            );
+            pool.remove(&(chat.to_owned(), id.to_owned()))
+        };
+        if let Some(slot) = prior {
+            slot.close().await;
+        }
+        Ok(())
+    }
+
+    async fn change_server(
+        &self,
+        target: &Endpoint<'_>,
+        msg: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let id = required(msg, "server_id")?.to_owned();
+        let action = required(msg, "action")?;
+        let chat = target.chat;
+        let _single = tokio::select! {
+            biased;
+            _=self.stop(cancel)=>return Err(cancelled()),
+            guard=self.inner.changes.lock()=>guard,
+        };
+        let registry = self.registry()?.clone();
+        let key = id.clone();
+        if matches!(action, "disconnect" | "remove") {
+            self.take_direct(chat, &id).await?;
+            if self.detached() || cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            if action == "remove" {
+                let removed = spawn_blocking(move || registry.remove(&key)).await??;
+                return Ok(json!({"server_id":id,"status":"removed","removed":removed}));
+            }
+            spawn_blocking(move || registry.disconnect(&key, true)).await??;
+            return self.status(chat, &id);
+        }
+        let expected = required(msg, "approved_spec_digest")?.to_owned();
+        let spec = msg["spec"].clone();
+        let reconnect = action == "reconnect";
+        let resolve = self.inner.resolve.clone();
+        let owner = chat.to_owned();
+        let verify = registry.clone();
+        let expected_verify = expected.clone();
+        let new_spec = spec.clone();
+        let verification = spawn_blocking(move || {
+            ensure!(
+                !resolve(&owner)?.iter().any(|row| row["id"] == key),
+                "duplicate MCP server identifier"
+            );
+            let digest = if reconnect {
+                verify.stored_spec_digest(&key)?
+            } else {
+                spec_digest(&key, &new_spec)?
+            };
+            ensure!(
+                digest == expected_verify,
+                "MCP configuration changed since approval"
+            );
+            Ok::<_, anyhow::Error>(())
+        });
+        tokio::select! {
+            biased;
+            _=self.stop(cancel)=>return Err(cancelled()),
+            ok=timeout(DEADLINE, verification)=>ok.context("MCP verification timed out")???,
+        }
+        self.take_direct(chat, &id).await?;
+        if self.detached() || cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let key = id.clone();
+        let registry_copy = registry.clone();
+        let scope = self.clone();
+        let token = cancel.clone();
+        let row = spawn_blocking(move || {
+            if scope.detached() || token.is_cancelled() {
+                return Err(cancelled());
+            }
+            if reconnect {
+                registry_copy.reconnect_checked(&key, &expected)
+            } else {
+                registry_copy.connect(&key, &spec)
+            }
+        })
+        .await??;
+        let generation = row["registry_generation"]
+            .as_u64()
+            .context("missing MCP registration generation")?;
+        match self.acquire(target, &row, cancel, Intent::Connect).await {
+            Ok(guard) => Ok(guard.as_ref().context("missing MCP session")?.status()),
+            Err(error) => {
+                if !self.detached() {
+                    self.take_direct(chat, &id).await?;
+                }
+                let _ = spawn_blocking(move || registry.update(&id, generation, 0, "error")).await;
+                Err(error)
+            }
+        }
+    }
+
+    async fn server_control(
+        &self,
+        target: &Endpoint<'_>,
+        msg: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let action = required(msg, "action")?;
+        if action == "list" {
+            let registry = self.registry()?.clone();
+            let mut list = spawn_blocking(move || registry.configured()).await??;
+            for row in &mut list {
+                if row["configuration_required"] == true {
+                    continue;
+                }
+                let public = self.status(target.chat, required(row, "server_id")?)?;
+                row.as_object_mut()
+                    .context("invalid MCP configuration")?
+                    .extend(public.as_object().unwrap().clone());
+            }
+            return Ok(json!(list));
+        }
+        let id = required(msg, "server_id")?;
+        match action {
+            "status" => self.status(target.chat, id),
+            "connect" | "reconnect" | "disconnect" | "remove" => {
+                self.change_server(target, msg, cancel).await
+            }
+            "refresh" | "ping" => {
+                let config = self
+                    .server_rows(target.chat, cancel)
+                    .await?
+                    .remove(id)
+                    .ok_or_else(stale)?;
+                ensure!(
+                    config.get("registry_generation").is_some(),
+                    "direct MCP server required"
+                );
+                let intent = if action == "ping" {
+                    Intent::Ping
+                } else {
+                    Intent::Refresh
+                };
+                let guard = self.acquire(target, &config, cancel, intent).await?;
+                let current = guard.as_ref().ok_or_else(stale)?;
+                if action == "ping" {
+                    return Ok(json!({"server_id":id,"ok":true}));
+                }
+                Ok(Value::Array(current.rows().collect()))
+            }
+            _ => bail!("unsupported MCP server action"),
+        }
+    }
+
+    async fn invoke_control(
+        &self,
+        target: Endpoint<'_>,
+        msg: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let lease = &msg["lease"];
+        let id = required(lease, "server_id")?;
+        let config = self
+            .server_rows(target.chat, cancel)
+            .await?
+            .remove(id)
+            .ok_or_else(stale)?;
+        ensure!(
+            config.get("registry_generation").is_some(),
+            "direct MCP server required"
+        );
+        let request = optional(msg, "mcp_request_id")?;
+        let request = if request.is_empty() {
+            required(msg, "request_id")?
+        } else {
+            request
+        };
+        let mut args = json!({"operation":msg.get("operation").cloned().unwrap_or(json!("call"))});
+        if let Some(input) = msg.get("arguments") {
+            args["arguments"] = input.clone();
+        }
+        let mut guard = self
+            .acquire(&target, &config, cancel, Intent::Invoke)
+            .await?;
+        let owner = json!({"chat_id":target.chat,"surface":"websocket"});
+        self.invoke_once(
+            &mut guard,
+            Invocation {
+                endpoint: target,
+                config: &config,
+                lease,
+                request,
+                owner,
+                args: &args,
+            },
+            cancel,
+        )
+        .await
+    }
+
+    pub async fn control(
+        &self,
+        chat: &str,
+        cwd: &Path,
+        msg: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        ensure!(
+            !chat.trim().is_empty() && msg["chat_id"] == chat && cwd.is_absolute() && cwd.is_dir(),
+            "invalid MCP control scope"
+        );
+        ensure!(
+            required(msg, "request_id")?.len() <= 512,
+            "invalid MCP control request identifier"
+        );
+        if *self.inner.closed.borrow() || cancel.is_cancelled() {
+            return Err(cancelled());
+        }
+        let target = Endpoint {
+            chat,
+            cwd,
+            scope: None,
+        };
+        self.scoped(chat)?.control_scoped(target, msg, cancel).await
+    }
+
+    async fn control_scoped(
+        &self,
+        target: Endpoint<'_>,
+        msg: &Value,
+        cancel: &Cancellation,
+    ) -> Result<Value> {
+        let chat = target.chat;
+        let result = match required(msg, "type")? {
+            "mcp-v2:server" => self.server_control(&target, msg, cancel).await?,
+            "mcp-v2:catalog" => {
+                let query = optional(msg, "query")?.case_fold().collect::<String>();
+                let filter = optional(msg, "server_id")?;
+                let kind = optional(msg, "kind")?;
+                let limit = msg["limit"].as_u64().unwrap_or(100).clamp(1, 500) as usize;
+                let rows=self.cached_catalog(chat)?.into_iter().filter(|row|{
+                    (filter.is_empty()||row["server_id"]==filter) && (kind.is_empty()||row["kind"]==kind)
+                        && matches(&query,&json!({"name":row["name"],"description":row["descriptor"]["description"]}),&["name","description"])
+                }).take(limit).collect();
+                Value::Array(rows)
+            }
+            "mcp-v2:invoke" => self.invoke_control(target, msg, cancel).await?,
+            _ => bail!("unsupported MCP operation"),
+        };
+        ensure!(
+            serde_json::to_vec(&result)?.len() <= MAX_FRAME,
+            "MCP response too large"
+        );
+        Ok(result)
+    }
+}

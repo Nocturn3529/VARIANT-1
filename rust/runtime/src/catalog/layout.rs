@@ -332,6 +332,7 @@ pub(super) struct Layout {
     pub release: String,
     pub options: Vec<Value>,
     pub index: Vec<Value>,
+    pub source: Vec<u8>,
 }
 
 impl Layout {
@@ -405,7 +406,7 @@ impl Layout {
         let bytes = canonical(
             json!({"schema":"variant1.astb.catalog.v1","schema_revision":"6","categories":options,"bindings":contracts}),
         )?;
-        let digest = format!("{:x}", Sha256::digest(bytes));
+        let digest = format!("{:x}", Sha256::digest(&bytes));
         let release = format!("astb.catalog.{}.v0", &digest[..24]);
         let index = bindings
             .iter()
@@ -417,29 +418,109 @@ impl Layout {
             release,
             options,
             index,
+            source: bytes,
         })
     }
 
+    pub(super) fn compatible_legacy(doc: &Value) -> bool {
+        if doc["schema"] != "variant1.astb.catalog.v1" || doc["schema_revision"] != "6" {
+            return false;
+        }
+        let Some(categories) = doc["categories"].as_array() else {
+            return false;
+        };
+        categories.len() == CATEGORIES.len()
+            && CATEGORIES.iter().zip(categories).all(|(spec, category)| {
+                if category["category_id"] != spec.id {
+                    return false;
+                }
+                let Some(slots) = category["slots"].as_array() else {
+                    return false;
+                };
+                if spec.id == "base" {
+                    return slots.is_empty()
+                        && category["python_apis"].as_array().is_some_and(|apis| {
+                            apis.len() == spec.objects.len()
+                                && apis
+                                    .iter()
+                                    .zip(spec.objects)
+                                    .all(|(api, name)| api["name"] == *name)
+                        });
+                }
+                let occupied = spec.tools.len() + spec.objects.len();
+                slots.len() == occupied + spec.vacancies
+                    && slots.iter().enumerate().all(|(i, slot)| {
+                        if slot["position"] != i + 1 {
+                            return false;
+                        }
+                        if i >= occupied {
+                            return slot["status"] == "vacant" && slot["bundle"] == "";
+                        }
+                        let Some(alias) = spec.tools.iter().chain(spec.objects).nth(i) else {
+                            return false;
+                        };
+                        let projection = if i < spec.tools.len() {
+                            "seeds"
+                        } else {
+                            "object"
+                        };
+                        slot["projection"] == projection
+                            && slot["bundle"] == *alias
+                            && ((slot["status"] == "seed" && slot["primary_alias"] == *alias)
+                                || slot["status"] == "unavailable")
+                    })
+            })
+    }
+
     pub fn card(&self, selected: &str, revision: u64) -> String {
+        Self::render_card(selected, revision, &self.index)
+    }
+
+    pub fn render_card(selected: &str, revision: u64, index: &[Value]) -> String {
         let Some(category) = CATEGORIES.iter().find(|c| c.id == selected) else {
             return "No capability category is mounted.".into();
         };
         let mut lines = vec![
             format!("{} mounted (revision {revision}).", category.title),
-            "Python calls below are available in the `code` field of `ipython`.".into(),
+            "Python calls below are available in the `code` field of `ipython`. Keep this receipt separate from the injected globals.".into(),
         ];
-        for binding in self.bindings.iter().filter(|b| b.category == selected) {
-            if binding.methods.is_empty() {
-                let signature = binding.contract["signature"].as_str().unwrap();
-                lines.push(format!("- slot {}  tools.{signature}", binding.position));
-            } else {
-                for method in &binding.methods {
-                    let signature = method["signature"].as_str().unwrap();
-                    lines.push(format!(
-                        "- slot {}  {}.{signature}",
-                        binding.position, binding.alias
-                    ));
+        if selected == "build" {
+            lines.push("Check the owning chat in terminal or process handle metadata['owner']['scope'] before sending input or stopping it. For code changes, verify the requested behavior and run the project's relevant checks before finishing.".into());
+        }
+        let occupied = category.tools.len() + category.objects.len();
+        for position in 1..=occupied + category.vacancies {
+            let Some(row) = index.iter().find(|row| {
+                row["category_id"] == selected
+                    && row["position"] == position
+                    && row["enabled"] == true
+            }) else {
+                let label = if position > occupied {
+                    "VACANT"
+                } else {
+                    "UNAVAILABLE"
+                };
+                lines.push(format!("- slot {position}  {label}"));
+                continue;
+            };
+            let namespace = row["namespace"].as_str().unwrap_or("tools");
+            if let Some(methods) = row["methods"].as_array() {
+                for method in methods {
+                    let signature = method["signature"].as_str().unwrap_or_default();
+                    lines.push(format!("- slot {position}  {namespace}.{signature}"));
                 }
+                let has = |names: &[&str]| {
+                    names
+                        .iter()
+                        .all(|name| methods.iter().any(|m| m["alias"] == *name))
+                };
+                if namespace == "computer" && has(&["observe", "click", "type_text"]) {
+                    lines.push("Computer actions return the resulting DesktopView. Assign and reuse it. Observe again when evidence is missing.".into());
+                }
+                if namespace == "browser" && has(&["navigate", "read", "screenshot"]) {
+                    lines.push("Use the built-in browser by default and honor explicit browser or tab requests. Preserve user tabs. Check session.status()['chat_id'] and page.owner_chat_id. Use fresh elements and verify the result of each action. Check download history by operation_id before retrying.".into());
+                }
+            } else if let Some(signature) = row["signature"].as_str() {
+                lines.push(format!("- slot {position}  {namespace}.{signature}"));
             }
         }
         lines.join("\n")

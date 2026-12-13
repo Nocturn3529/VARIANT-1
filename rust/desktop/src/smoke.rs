@@ -15,6 +15,7 @@ pub struct Smoke {
     second: String,
     target: Option<Pos2>,
     answer_step: usize,
+    history_refresh: Option<Instant>,
     deadline: Option<Instant>,
 }
 
@@ -250,6 +251,144 @@ impl Smoke {
         self.step += 1;
         eprintln!("Native smoke step {}", self.step);
     }
+    fn automations(&mut self, app: &mut Desktop, ctx: &Context) {
+        let tasks = &app.tasks;
+        assert!(
+            tasks.error.is_empty(),
+            "Automation rejected at step {}. {}",
+            self.step,
+            tasks.error
+        );
+        if tasks.busy() || (tasks.open && !tasks.loaded) {
+            return;
+        }
+        let form = tasks.editor.as_ref();
+        let mut hit = None;
+        match self.step {
+            90 | 110 => hit = Some("Automations"),
+            91 if tasks.open && tasks.tasks.is_empty() => hit = Some("New automation"),
+            92 if form.is_some() => hit = Some("Automation name"),
+            93 => self.input.push(Event::Text("Morning notes".into())),
+            94 if form.is_some_and(|e| e.fields.name == "Morning notes") => {
+                hit = Some("Instructions")
+            }
+            95 => self.input.push(Event::Text(
+                "Summarize the notes and list any open questions.".into(),
+            )),
+            96 if form.is_some_and(|e| e.fields.prompt.starts_with("Summarize")) => {
+                let draft = form.unwrap();
+                assert!(draft.model.contains("restart-amber") && !draft.enable);
+                self.snapshot(ctx, "schedule");
+            }
+            97 if self.output.join("schedule.png").is_file() => hit = Some("Confirm automation"),
+            98 if form.is_none() && tasks.tasks.len() == 1 => {
+                assert!(!tasks.tasks[0].enabled);
+                hit = Some("Edit automation");
+            }
+            99 if form.is_some() => hit = Some("Automation name"),
+            100 => {
+                for pressed in [true, false] {
+                    self.input.push(Event::Key {
+                        key: eframe::egui::Key::A,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    });
+                }
+                self.input.push(Event::Text("Daily summary".into()));
+            }
+            101 if form.is_some_and(|e| e.fields.name == "Daily summary") => {
+                hit = Some("Confirm automation")
+            }
+            102 if form.is_none()
+                && tasks
+                    .tasks
+                    .first()
+                    .is_some_and(|t| t.fields.name == "Daily summary") =>
+            {
+                assert!(!tasks.tasks[0].enabled);
+                self.snapshot(ctx, "automations");
+            }
+            103 if self.output.join("automations.png").is_file() => hit = Some("Run history"),
+            104 if tasks.history && tasks.runs.is_empty() => hit = Some("Close automations"),
+            105 if !tasks.open => {
+                assert_eq!(app.deck.active, self.first);
+                self.snapshot(ctx, "conversation");
+                self.step = 14;
+                return;
+            }
+            111 if tasks.open && tasks.tasks.len() == 1 => {
+                assert_eq!(app.deck.active, self.second);
+                let task = &tasks.tasks[0];
+                assert_eq!(task.fields.name, "Daily summary");
+                assert!(!task.enabled && task.model.contains("restart-amber"));
+                hit = Some("Run now");
+            }
+            112 if tasks
+                .confirm
+                .as_ref()
+                .is_some_and(|(a, _)| *a == crate::automations::Action::Run) =>
+            {
+                hit = Some("Confirm automation")
+            }
+            113 if tasks.confirm.is_none() && tasks.notice.contains("accepted") => {
+                hit = Some("Run history")
+            }
+            114 if tasks.history && tasks.runs.is_empty() => {
+                if self
+                    .history_refresh
+                    .is_none_or(|time| time.elapsed() > Duration::from_millis(300))
+                {
+                    self.history_refresh = Some(Instant::now());
+                    app.tasks.refresh();
+                }
+                return;
+            }
+            114 if tasks.history => {
+                assert_eq!(tasks.runs.len(), 1);
+                let run = &tasks.runs[0];
+                assert_eq!(run.task, tasks.tasks[0].id);
+                assert_eq!(run.status, "ok");
+                assert!(run.summary.contains("Amber notes only"));
+                hit = Some("Schedules");
+            }
+            115 if !tasks.history => {
+                assert!(!tasks.tasks[0].enabled);
+                assert_eq!(app.deck.current().unwrap().lines.len(), 2);
+                hit = Some("Delete");
+            }
+            116 if tasks
+                .confirm
+                .as_ref()
+                .is_some_and(|(a, _)| *a == crate::automations::Action::Remove) =>
+            {
+                hit = Some("Confirm automation")
+            }
+            117 if tasks.confirm.is_none() && tasks.tasks.is_empty() => {
+                hit = Some("Close automations")
+            }
+            118 if !tasks.open => {
+                app.change(Some(&self.first));
+                self.step = 32;
+                return;
+            }
+            _ => return,
+        }
+        if let Some(label) = hit {
+            let Some(center) = app.manager.targets.get(label) else {
+                return;
+            };
+            if self.target.replace(*center) != Some(*center) {
+                return;
+            }
+            self.click(*center);
+            self.target = None;
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
+
     pub fn tick(&mut self, app: &mut Desktop, ctx: &Context) {
         if let Some(failure) = &app.failure {
             panic!("Smoke startup failed. {failure}")
@@ -264,6 +403,10 @@ impl Smoke {
             return;
         }
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
+        if self.step >= 90 {
+            self.automations(app, ctx);
+            return;
+        }
         if self.step >= 60 {
             self.catalog(app, ctx);
             return;
@@ -423,6 +566,10 @@ impl Smoke {
                     self.step = 40;
                     return;
                 }
+                if env::var_os("VARIANT1_NATIVE_AUTOMATIONS").is_some() {
+                    self.step = 90;
+                    return;
+                }
                 self.snapshot(ctx, "conversation");
             }
             14 if self.output.join("conversation.png").exists() => {
@@ -572,6 +719,10 @@ impl Smoke {
                 }
                 assert_eq!(c.lines[1].text, "The indigo notebook is here.");
                 assert_eq!(c.route["model"], "restart-indigo");
+                if env::var_os("VARIANT1_NATIVE_AUTOMATIONS").is_some() {
+                    self.step = 110;
+                    return;
+                }
                 #[cfg(target_os = "macos")]
                 if let Ok(port) = env::var("VARIANT1_NATIVE_WEB_PROBE") {
                     assert!(

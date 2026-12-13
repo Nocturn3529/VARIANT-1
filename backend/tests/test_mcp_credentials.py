@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from extensions.mcp_v2 import child_environment, command_transport_spec
+from extensions.mcp_v2 import McpV2Error, child_environment, command_transport_spec, transport_spec
 import tools
 
 
@@ -51,3 +51,14 @@ def test_failed_tools_persistence_rolls_back_live_setting(tmp_path, monkeypatch)
     with pytest.raises(OSError, match="disk unavailable"):
         config.set_web_search_config({"provider": "searxng"})
     assert config.data == baseline
+
+
+@pytest.mark.parametrize("refs", [None, {}, {"env": {"TOKEN": "fixture-key"}}])
+@pytest.mark.parametrize("spec", [
+    {"transport": "stdio", "command": ["fixture"]},
+    {"transport": "http", "url": "http://localhost/tool"},
+])
+def test_native_credential_bindings_cannot_be_bypassed_on_downgrade(spec, refs):
+    with pytest.raises(McpV2Error, match="require the native host"):
+        transport_spec({**spec, "credential_refs": refs})
+    assert "credential_refs" not in transport_spec(spec)

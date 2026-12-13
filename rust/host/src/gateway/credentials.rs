@@ -1,0 +1,437 @@
+use super::{config, store, text, CredentialResolver, Gateway, State};
+use crate::credentials::CredentialStore;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs::OpenOptions,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use zeroize::Zeroizing;
+
+type Fields = BTreeMap<String, Vec<String>>;
+type List = Arc<dyn Fn() -> Result<Fields> + Send + Sync>;
+type Save = Arc<dyn Fn(&str, &str, &str) -> Result<()> + Send + Sync>;
+type Clear = Arc<dyn Fn(&str, &str) -> Result<()> + Send + Sync>;
+const LIMIT: u64 = 16 << 20;
+const NAME: &str = "messaging_credentials.json";
+const SAVE_ERROR: &str = "Could not save the messaging credential change.";
+const REFRESH_ERROR: &str = "The change was saved. The messaging gateway could not refresh.";
+const RESTART: &str = "The change was saved. Restart messaging to reconnect this adapter.";
+pub(super) const UNAVAILABLE: &str = "Messaging credentials are unavailable.";
+
+#[derive(Clone)]
+pub struct MessagingCredentials {
+    path: PathBuf,
+    definitions: Arc<Fields>,
+    store: Arc<CredentialStore>,
+    writes: Arc<Mutex<()>>,
+}
+
+pub struct OperatorCredentials {
+    path: PathBuf,
+    pub(super) list: List,
+    set: Save,
+    clear: Clear,
+}
+
+fn fields(definition: &Value) -> Vec<String> {
+    definition["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["secret"] == true)
+        .map(|f| text(f, "key").to_owned())
+        .collect()
+}
+
+fn normalize(adapter: &str) -> String {
+    adapter.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn protected(v: &str) -> bool {
+    v.is_empty() || v.starts_with("dpapi:") || v.starts_with("fernet:")
+}
+
+impl MessagingCredentials {
+    pub fn open(profile: impl AsRef<Path>, store: Arc<CredentialStore>) -> Result<Self> {
+        let root = profile.as_ref();
+        ensure!(
+            root.is_absolute() && root.is_dir(),
+            "invalid messaging credential profile"
+        );
+        let path = root.canonicalize()?.join("config").join(NAME);
+        let catalog: Vec<Value> = serde_json::from_str(include_str!("catalog.json"))?;
+        let definitions = catalog
+            .iter()
+            .map(|row| (text(row, "id").to_string(), fields(row)))
+            .collect();
+        Ok(Self {
+            path,
+            definitions: Arc::new(definitions),
+            store,
+            writes: Arc::new(Mutex::new(())),
+        })
+    }
+
+    pub fn operator(&self) -> OperatorCredentials {
+        let (list, set, clear) = (self.clone(), self.clone(), self.clone());
+        OperatorCredentials {
+            path: self.path.clone(),
+            list: Arc::new(move || list.list()),
+            set: Arc::new(move |name, key, secret| set.set(name, key, secret)),
+            clear: Arc::new(move |name, key| clear.clear(name, key)),
+        }
+    }
+
+    pub fn resolver(&self) -> CredentialResolver {
+        let service = self.clone();
+        Arc::new(move |adapter| {
+            ensure!(
+                matches!(adapter, "telegram" | "discord"),
+                "unsupported messaging link"
+            );
+            let key = service.primary(adapter)?;
+            let document = service.read()?;
+            let Some(value) = document["values"][adapter][key]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            else {
+                return Ok(None);
+            };
+            let bytes = service.store.unseal(value)?;
+            let token = std::str::from_utf8(&bytes)
+                .ok()
+                .context("invalid messaging credential")?;
+            Ok(Some(Zeroizing::new(token.to_owned())))
+        })
+    }
+
+    fn primary(&self, adapter: &str) -> Result<&str> {
+        self.definitions
+            .get(adapter)
+            .and_then(|keys| keys.first())
+            .map(String::as_str)
+            .context("unknown messaging credential")
+    }
+
+    fn read(&self) -> Result<Value> {
+        if !store::check(&self.path, false)? {
+            return Ok(json!({"version":2,"values":{}}));
+        }
+        let mut options = OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(&self.path)?;
+        let info = file.metadata()?;
+        ensure!(
+            info.is_file() && info.len() <= LIMIT,
+            "invalid messaging credential file"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            ensure!(
+                info.uid() == unsafe { libc::getuid() }
+                    && info.nlink() == 1
+                    && info.mode() & 0o022 == 0,
+                "untrusted messaging credential file"
+            );
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 == info.len(),
+            "messaging credential file changed"
+        );
+        let mut doc: Value = serde_json::from_slice(&bytes)
+            .ok()
+            .context("invalid messaging credential file")?;
+        ensure!(doc.is_object(), "invalid messaging credentials");
+        if doc.get("values").is_none() {
+            ensure!(
+                doc.get("version").is_none_or(|v| v == 1),
+                "unsupported messaging credentials"
+            );
+            let legacy = doc
+                .as_object_mut()
+                .unwrap()
+                .remove("tokens")
+                .context("missing messaging credentials")?;
+            let mut map = json!({});
+            for (adapter, value) in legacy.as_object().context("invalid legacy credentials")? {
+                ensure!(value.is_string(), "invalid legacy messaging credential");
+                let key = self.primary(adapter).unwrap_or("token");
+                map[adapter][key] = value.clone();
+            }
+            doc["values"] = map;
+        } else {
+            ensure!(
+                doc.get("version").is_none_or(|v| v == 2) && doc.get("tokens").is_none(),
+                "unsupported messaging credentials"
+            );
+        }
+        doc["version"] = 2.into();
+        for settings in doc["values"]
+            .as_object()
+            .context("invalid messaging credentials")?
+            .values()
+        {
+            ensure!(
+                settings
+                    .as_object()
+                    .is_some_and(|v| v.values().all(Value::is_string)),
+                "invalid messaging credential record"
+            );
+        }
+        Ok(doc)
+    }
+
+    pub fn list(&self) -> Result<Fields> {
+        let data = self.read()?;
+        let mut out = BTreeMap::new();
+        for (name, defined) in self.definitions.iter() {
+            let mut keys: Vec<_> = defined
+                .iter()
+                .filter(|key| {
+                    data["values"][name][*key]
+                        .as_str()
+                        .is_some_and(|v| !v.is_empty())
+                })
+                .cloned()
+                .collect();
+            if !keys.is_empty() {
+                keys.sort();
+                out.insert(name.clone(), keys);
+            }
+        }
+        Ok(out)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+        let _guard = self
+            .writes
+            .lock()
+            .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
+        store::check(&self.path, true)?;
+        let guard_path = self
+            .path
+            .with_file_name(".native-messaging-credentials.lock");
+        store::check(&guard_path, false)?;
+        let lock = store::private_file(&guard_path, false)?;
+        lock.try_lock().context("messaging credential store busy")?;
+        let mut doc = self.read()?;
+        let before = doc.clone();
+        change(&mut doc["values"])?;
+        if doc == before {
+            return Ok(());
+        }
+        for fields in doc["values"].as_object().unwrap().values() {
+            ensure!(
+                fields
+                    .as_object()
+                    .is_some_and(|m| m.values().all(|v| v.as_str().is_some_and(protected))),
+                "unprotected messaging credential"
+            );
+        }
+        let bytes = serde_json::to_vec_pretty(&doc)?;
+        ensure!(
+            bytes.len() as u64 <= LIMIT,
+            "messaging credentials too large"
+        );
+        let dir = self
+            .path
+            .parent()
+            .context("invalid messaging credential path")?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        ensure!(
+            self.read()? == before,
+            "messaging credentials changed during save"
+        );
+        file.persist(&self.path)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+
+    pub fn set(&self, adapter: &str, field: &str, value: &str) -> Result<()> {
+        let name = normalize(adapter);
+        let key = if field.is_empty() {
+            self.primary(&name)?
+        } else {
+            field.trim()
+        };
+        ensure!(
+            self.definitions
+                .get(&name)
+                .is_some_and(|keys| keys.iter().any(|item| item == key)),
+            "invalid messaging credential field"
+        );
+        let encrypted = self.store.seal(value.trim())?;
+        self.update(|values| {
+            values[&name][key] = encrypted.encoded().into();
+            Ok(())
+        })
+    }
+
+    pub fn clear(&self, adapter: &str, field: &str) -> Result<()> {
+        let name = normalize(adapter);
+        let keys = self
+            .definitions
+            .get(&name)
+            .context("invalid messaging credential adapter")?;
+        ensure!(
+            !keys.is_empty() && (field.is_empty() || keys.iter().any(|item| item == field)),
+            "invalid messaging credential field"
+        );
+        self.update(|values| {
+            let Some(m) = values.get_mut(&name).and_then(Value::as_object_mut) else {
+                return Ok(());
+            };
+            m.retain(|key, _| {
+                if field.is_empty() {
+                    !keys.contains(key)
+                } else {
+                    key != field
+                }
+            });
+            if m.is_empty() {
+                values.as_object_mut().unwrap().remove(&name);
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Gateway {
+    pub fn with_credentials(self, hooks: OperatorCredentials) -> Result<Self> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
+            ensure!(
+                hooks.path == state.config.with_file_name(NAME)
+                    && state.credentials.is_none()
+                    && !state
+                        .transports
+                        .values()
+                        .any(|weak| weak.strong_count() > 0),
+                "messaging credential authority unavailable"
+            );
+            state.credentials = Some(hooks);
+        }
+        Ok(self)
+    }
+}
+
+pub(super) struct Change {
+    wire: Value,
+    valid: bool,
+    value: Option<Zeroizing<String>>,
+}
+
+impl Change {
+    pub(super) fn parse(msg: &Value) -> Self {
+        let operation = text(msg, "type");
+        let adapter = normalize(text(msg, "adapter"));
+        let field = text(msg, "field").trim();
+        let valid = msg.get("field").is_none_or(Value::is_string)
+            && msg.get("adapter").is_some_and(Value::is_string)
+            && (text(msg, "field").is_empty() || !field.is_empty());
+        let value = if operation == "messaging:credential:set" {
+            msg.get("value")
+                .or_else(|| msg.get("token"))
+                .and_then(Value::as_str)
+                .map(|v| Zeroizing::new(v.trim().to_owned()))
+        } else {
+            None
+        };
+        let wire = json!({"type":operation,"request_id":text(msg,"request_id"),"adapter":adapter,"field":field});
+        Self { wire, valid, value }
+    }
+
+    fn save(&self, state: &State) -> Result<()> {
+        let hooks = state.credentials.as_ref().context(UNAVAILABLE)?;
+        let name = text(&self.wire, "adapter");
+        let field = text(&self.wire, "field");
+        let fields = fields(
+            state
+                .catalog
+                .iter()
+                .find(|row| row["id"] == name)
+                .context("unknown messaging credential")?,
+        );
+        ensure!(
+            self.valid
+                && !fields.is_empty()
+                && (field.is_empty() || fields.iter().any(|key| key == field)),
+            "invalid messaging credential"
+        );
+        if self.wire["type"] == "messaging:credential:set" {
+            let secret = self
+                .value
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .context("empty messaging credential")?;
+            (hooks.set)(
+                name,
+                if field.is_empty() { &fields[0] } else { field },
+                secret,
+            )
+        } else {
+            (hooks.clear)(name, field)
+        }
+    }
+
+    pub(super) fn apply(self, state: &mut State) -> Vec<Value> {
+        let accepted = self.save(state).is_ok();
+        let name = text(&self.wire, "adapter");
+        let mut stopped = false;
+        if accepted {
+            let rev = state
+                .credential_revisions
+                .entry(name.to_owned())
+                .or_default();
+            *rev = rev.wrapping_add(1);
+            if let Some(binding) = state
+                .transports
+                .get(name)
+                .and_then(std::sync::Weak::upgrade)
+            {
+                stopped = binding.health.snapshot().0;
+                binding.health.disable();
+            }
+            state.failed.remove(name);
+        }
+        let mut snapshot = config::public(state);
+        let error = if !accepted {
+            SAVE_ERROR
+        } else if snapshot.get("credential_error").is_some() {
+            REFRESH_ERROR
+        } else if stopped {
+            RESTART
+        } else {
+            ""
+        };
+        let mut replies = if accepted {
+            vec![snapshot.clone()]
+        } else {
+            vec![]
+        };
+        replies.extend(config::write_result(&self.wire, accepted, error));
+        if !error.is_empty() {
+            snapshot["credential_error"] = error.into();
+            replies.push(snapshot);
+        }
+        replies
+    }
+}

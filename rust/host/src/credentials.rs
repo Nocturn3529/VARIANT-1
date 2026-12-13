@@ -54,7 +54,7 @@ impl CredentialStore {
         Ok(SealedToken(Zeroizing::new(self.0.seal(value.as_bytes())?)))
     }
 
-    fn unseal(&self, token: &str) -> Result<Zeroizing<Vec<u8>>> {
+    pub(crate) fn unseal(&self, token: &str) -> Result<Zeroizing<Vec<u8>>> {
         if token.len() > 524_288 {
             return Err(CredentialError::InvalidToken);
         }

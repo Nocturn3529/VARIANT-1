@@ -560,3 +560,109 @@ assert tools.read_file('approved.txt') == 'after'
     assert_eq!(fs::read_to_string(f.cwd.join("approved.txt"))?, "after");
     f.close().await
 }
+
+#[tokio::test]
+async fn catalog_inspection_is_read_only_and_changes_require_a_retired_owner() -> Result<()> {
+    let Some(f) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    let services = &f.tools;
+    let db = rusqlite::Connection::open(f.temp.path().join("data/astb/kernel-mounts.sqlite3"))?;
+    let data_version = || db.query_row("PRAGMA data_version", [], |r| r.get::<_, u64>(0));
+    let before = data_version()?;
+    let disabled = json!({"run_command":"blocked_by_operator"});
+    let skills = json!({"items":[{"name":"fixture"}]});
+    let inventory = || services.tools_state("alpha", skills.clone(), json!({}), &disabled);
+    let first = inventory()?;
+    assert_eq!(first, inventory()?);
+    assert_eq!(first["type"], "tools");
+    assert_eq!(first["skills"], skills);
+    assert_eq!(first["catalog"]["source"], "absent");
+    assert_eq!(first["catalog"]["exists"], false);
+    assert_eq!(first["catalog"]["mutation_effective_enabled"], false);
+    let item = |name: &str| {
+        first["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(item("read_file")["available"], true);
+    assert_eq!(
+        item("apply_patch")["disabled_reason"],
+        "approval_unavailable"
+    );
+    assert_eq!(
+        item("run_command")["disabled_reason"],
+        "blocked_by_operator"
+    );
+    assert_eq!(item("run_command")["available"], false);
+    let blocked = first["catalog"]["catalog_index"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["alias"] == "run_command")
+        .unwrap();
+    assert_eq!(blocked["enabled"], false);
+    assert_eq!(blocked["disabled_reason"], "blocked_by_operator");
+    let global = services.tools_state("", json!([]), json!({}), &json!({}))?;
+    assert!(global["catalog"].is_null());
+    assert!(services
+        .tools_state("alpha", json!([]), json!({}), &json!({"glob":false}))
+        .is_err());
+    assert!(services.catalog_status("childchat_other").is_err());
+    assert!(services
+        .catalog_prompt("worker:other", "read_file", true)
+        .is_err());
+    assert!(services.catalog_top_k("alpha", "read_file", 0).is_err());
+    let hits = services.catalog_top_k("alpha", "read_file", 2)?;
+    assert_eq!(hits[0]["alias"], "read_file");
+    assert_eq!(f.manager.status("alpha")?["state"], "absent");
+    assert_eq!(data_version()?, before);
+    let selected = services.select("alpha", "build")?;
+    let revision = selected["mount_revision"].as_u64().unwrap();
+    let release = selected["catalog_release_id"].as_str().unwrap();
+    let projected = services.catalog_prompt("alpha", "please select operate", false)?;
+    assert_eq!(projected["auto_mounted"], false);
+    assert_eq!(projected["selected_category_id"], "build");
+    assert_eq!(projected["mount_revision"], revision);
+    assert_eq!(services.catalog_status("beta")?["source"], "absent");
+    assert_eq!(inventory()?["catalog"]["selected_category_id"], "build");
+    let generation = f.manager.generation("alpha")?;
+    f.invoke("", "selection", "resident=41").await?;
+    assert!(services
+        .catalog_reset("alpha", generation, release, revision)
+        .is_err());
+    assert!(services
+        .catalog_rebase("alpha", generation, release, revision, release)
+        .is_err());
+    f.invoke("", "retained", "assert resident==41").await?;
+    assert_eq!(
+        f.manager.release_idle("alpha", generation).await?["status"],
+        "closed"
+    );
+    let next = f.manager.generation("alpha")?;
+    assert!(services
+        .catalog_reset("alpha", generation, release, revision)
+        .is_err());
+    assert!(services
+        .catalog_reset("alpha", next, release, revision + 1)
+        .is_err());
+    assert!(services
+        .catalog_reset("alpha", next, "not-the-pinned-release", revision)
+        .is_err());
+    assert!(services
+        .catalog_rebase("alpha", next, release, revision, "wrong-target")
+        .is_err());
+    assert_eq!(inventory()?["catalog"]["mount_revision"], revision);
+    let changed = services.catalog_reset("alpha", next, release, revision)?;
+    assert_eq!(changed["mount_revision"], revision + 1);
+    assert!(services
+        .catalog_reset("alpha", next, release, revision)
+        .is_err());
+    assert!(services.catalog_status("alpha")?["selected_category_id"].is_null());
+    assert_eq!(services.catalog_status("beta")?["source"], "absent");
+    f.close().await
+}

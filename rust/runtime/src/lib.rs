@@ -15,6 +15,7 @@ pub mod extensions;
 pub mod files;
 pub mod identity;
 pub mod kernel;
+pub mod mcp_registry;
 pub mod mutation;
 pub mod mutation_worker;
 pub mod output;

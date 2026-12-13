@@ -143,7 +143,7 @@ impl CapsuleStore<'_> {
         cursor(&db, &ctx.chat_id)
     }
 
-    fn legacy_pointer(&self, db: &Connection, chat: &str) -> Result<Option<String>> {
+    pub(super) fn legacy_pointer(&self, db: &Connection, chat: &str) -> Result<Option<String>> {
         let established: f64 = db.query_row(
             "SELECT established FROM kernel_capsule_authority WHERE singleton=1",
             [],

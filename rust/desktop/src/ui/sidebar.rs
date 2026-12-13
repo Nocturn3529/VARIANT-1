@@ -42,7 +42,34 @@ impl Desktop {
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.change(None)
         }
-        let project = area(73., 31.);
+        let jobs = area(73., 31.);
+        let automation = ui.interact(jobs, Id::unique("automations"), Sense::click());
+        if automation.hovered() || automation.has_focus() {
+            p.rect_filled(jobs, 5., EDGE);
+        }
+        symbol(&p, jobs.left_center() + vec2(15., 0.), Icon::Clock, MUTED);
+        label(
+            &p,
+            jobs.left_center() + vec2(31., 0.),
+            "Automations",
+            13.5,
+            PAPER,
+        );
+        automation.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Automations"));
+        #[cfg(feature = "smoke")]
+        self.manager
+            .targets
+            .insert("Automations".into(), jobs.center());
+        if automation
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .clicked()
+        {
+            self.menu = false;
+            self.settings = false;
+            self.tasks.open();
+            ui.ctx().request_repaint();
+        }
+        let project = area(107., 31.);
         let current = self
             .deck
             .sessions
@@ -86,7 +113,7 @@ impl Desktop {
             self.menu = false;
             self.manager.focus_path = true;
         }
-        let search = area(115., 33.);
+        let search = area(149., 33.);
         p.rect_filled(search, 6., INK);
         symbol(
             &p,

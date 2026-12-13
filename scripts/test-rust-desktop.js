@@ -26,6 +26,7 @@ const {values} = parseArgs({
     capabilities: {type: 'boolean'},
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
+    automations: {type: 'boolean'},
     catalog: {type: 'boolean'},
     captures: {type: 'string'},
   },
@@ -396,11 +397,12 @@ async function main() {
     'Use one tool scenario at a time'
   );
   assert.ok(!(values.browser && agentBrowser), 'Use one browser scenario at a time');
-  if (values.manage)
+  if (values.manage || values.automations)
     assert.ok(
       !values.tools && !values.capabilities && !values.questions && !agentBrowser,
-      'Run chat management without tools'
+      'Run chat or automation management without tools'
     );
+  assert.ok(!(values.automations && values.manage), 'Use one management scenario at a time');
   if (values.tools || values.capabilities || values.screenshots)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   const profile = createSmokeProfile({});
@@ -450,6 +452,7 @@ async function main() {
   }
   let provider, child, exit;
   const calls = [];
+  const automationModels = [];
   const pages = [];
   const nonce = randomUUID();
   const probe = http.createServer((request, response) => {
@@ -472,6 +475,7 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
     if (values.manage) {
       const folder = path.join(out, 'Violet project');
       await fs.mkdir(folder);
@@ -498,6 +502,10 @@ async function main() {
       completionFor(body) {
         if (tools) return tools.completionFor(body);
         const message = body.messages.findLast((row) => row.role === 'user');
+        if (values.automations && JSON.stringify(message?.content || '').includes('Summarize the notes and list any open questions.')) {
+          automationModels.push(body.model);
+          return {content: 'Amber notes only. No open questions.'};
+        }
         if (scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
       },
     });
@@ -582,6 +590,9 @@ async function main() {
           scenarios.map((row) => row.model),
           'Expected one prompt in each model route'
         );
+      if (values.automations)
+        assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
+          'The paused schedule should run only once on explicit request with its saved model');
       if (values.browser || agentBrowser) {
         const expected = agentBrowser
           ? [
@@ -604,6 +615,7 @@ async function main() {
           'conversation.png',
           ...(values.questions ? ['questions.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
+          ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values.catalog ? ['favorites.png', 'default.png'] : []),
         ]) {
           const capture = path.join(out, name);
@@ -651,9 +663,11 @@ async function main() {
         agentBrowser,
         screenshots: !!values.screenshots,
         manage: !!values.manage,
+        automations: !!values.automations,
+        automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: 3 + Number(!!values.questions) + (values.manage ? 2 : 0) + (values.catalog ? 2 : 0),
+        captures: 3 + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) + (values.catalog ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

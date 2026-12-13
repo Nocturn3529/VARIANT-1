@@ -324,9 +324,9 @@ class SessionRuntimeRegistry:
         )
         return record
 
-    def advance_kernel_generation(self, chat_id: str) -> int:
+    def advance_kernel_generation(self, chat_id: str, *, generation_floor: int = 0) -> int:
         clean = self._chat_id(chat_id)
-        record = self.repository.advance_kernel_generation(clean)
+        record = self.repository.advance_kernel_generation(clean, generation_floor=generation_floor)
         self._emit(
             "runtime:kernel_generation",
             status="ok",

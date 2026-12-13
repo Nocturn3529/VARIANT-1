@@ -1,4 +1,5 @@
-use super::{append, has_fts, schema, state, trimmed, SessionReader, Snapshot};
+use super::{append, gateway, has_fts, schema, state, trimmed, SessionReader, Snapshot};
+use crate::gateway::RouteKey;
 use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -46,7 +47,7 @@ pub(crate) fn id(prefix: &str) -> Result<String> {
     Ok(format!("{prefix}_{:032x}", u128::from_be_bytes(bytes)))
 }
 
-fn fixed_id(prefix: &str, key: &str) -> String {
+pub(super) fn fixed_id(prefix: &str, key: &str) -> String {
     let digest = format!("{:x}", Sha256::digest(key.as_bytes()));
     format!("{prefix}_{}", &digest[..32])
 }
@@ -63,13 +64,21 @@ pub(super) fn resolve(db: &Connection, sid: &str) -> Result<SessionHead> {
     ).optional()?.context("unknown session")
 }
 
-fn create(writer: &mut Writer, title: &str, request: &str, default: &Value) -> Result<SessionHead> {
+fn create(
+    writer: &mut Writer,
+    title: &str,
+    request: &str,
+    default: &Value,
+    channel: Option<&RouteKey>,
+) -> Result<SessionHead> {
     let request = trimmed(request);
     ensure!(
         request.chars().count() <= 512,
         "request_id exceeds 512 characters"
     );
-    let (cid, bid) = if request.is_empty() {
+    let (cid, bid) = if let Some(route) = channel {
+        gateway::identity(route)?
+    } else if request.is_empty() {
         (id("conv")?, id("branch")?)
     } else {
         let cid = fixed_id("conv", &format!("chat:new\0{request}"));
@@ -86,7 +95,10 @@ fn create(writer: &mut Writer, title: &str, request: &str, default: &Value) -> R
     ).optional()?;
     let fresh = prior.is_none();
     let sid = if let Some(sid) = prior {
-        ensure!(!request.is_empty(), "conversation identity collision");
+        ensure!(
+            channel.is_some() || !request.is_empty(),
+            "conversation identity collision"
+        );
         sid
     } else {
         let title = if title.is_empty() {
@@ -118,19 +130,28 @@ fn create(writer: &mut Writer, title: &str, request: &str, default: &Value) -> R
                 stamp
             ],
         )?;
-        tx.execute(
-            "INSERT INTO conversation_reflog(reflog_id,conversation_id,branch_id,operation,actor,created_at)
-             VALUES(?,?,?,'branch.created','system',?)", params![id("reflog")?,cid,bid,stamp],
-        )?;
+        if let Some(route) = channel {
+            gateway::bind(&tx, route, stamp)?;
+        } else {
+            tx.execute(
+                "INSERT INTO conversation_reflog(reflog_id,conversation_id,branch_id,operation,actor,created_at)
+                 VALUES(?,?,?,'branch.created','system',?)", params![id("reflog")?,cid,bid,stamp],
+            )?;
+        }
         sid
     };
     let head = resolve(&tx, &sid)?;
+    if let Some(route) = channel {
+        gateway::verify(&tx, &head, route)?;
+    }
     if fresh && !default.is_null() {
         let record = model_record(default)?;
         state::set(&tx, &head, "model_route", &record)?;
     }
     tx.commit()?;
-    writer.active = sid;
+    if channel.is_none() {
+        writer.active = sid;
+    }
     Ok(head)
 }
 
@@ -234,7 +255,22 @@ impl SessionStore {
         route: &Value,
     ) -> Result<SessionHead> {
         let mut writer = self.lock()?;
-        create(&mut writer, title, request_id, route)
+        create(&mut writer, title, request_id, route, None)
+    }
+
+    pub fn create_gateway(&self, route: &RouteKey, default_route: &Value) -> Result<SessionHead> {
+        route.validate()?;
+        let mut title = route.adapter.clone();
+        title[..1].make_ascii_uppercase();
+        title.push_str(": ");
+        title.push_str(&route.conversation_id);
+        let suffix = route
+            .message_thread_id
+            .map(|n| format!(" (topic {n})"))
+            .unwrap_or_default();
+        let title = append::normalized(&title, 120 - suffix.len()) + &suffix;
+        let mut writer = self.lock()?;
+        create(&mut writer, &title, "", default_route, Some(route))
     }
 
     pub fn active(&self) -> Result<SessionHead> {
@@ -249,6 +285,8 @@ impl SessionStore {
         let sid = writer.db.query_row(
             "SELECT b.runtime_chat_id FROM conversation_branch b JOIN conversation c ON c.conversation_id=b.conversation_id
              WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL AND b.runtime_chat_id<>''
+             AND b.conversation_id NOT IN (SELECT conversation_id FROM conversation_reflog
+                 WHERE actor='gateway' AND operation='branch.created')
              ORDER BY c.archived, c.pinned DESC, max(c.updated_at,b.updated_at) DESC, b.runtime_chat_id LIMIT 1",
             [], |row| row.get::<_, String>(0),
         ).optional()?;
@@ -258,7 +296,7 @@ impl SessionStore {
                 writer.active = sid;
                 Ok(head)
             }
-            None => create(&mut writer, DEFAULT_TITLE, "", route),
+            None => create(&mut writer, DEFAULT_TITLE, "", route, None),
         }
     }
 
@@ -369,6 +407,10 @@ impl SessionStore {
     ) -> Result<SessionHead> {
         self.mutate(&expected.session_id, |tx, head| {
             ensure!(head == expected, "session head changed");
+            ensure!(
+                !gateway::marked(tx, head)?,
+                "gateway session requires authenticated ingress"
+            );
             action(tx)?;
             resolve(tx, &expected.session_id)
         })

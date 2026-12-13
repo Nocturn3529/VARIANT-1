@@ -27,7 +27,15 @@ impl KernelTarget {
 
 impl KernelManager {
     pub fn continuity_status(&self, chat: &str) -> Result<Value> {
-        self.ledger()?.capsules()?.continuity_status(chat)
+        let ledger = self.ledger()?;
+        let store = ledger.capsules()?;
+        let mut status = store.continuity_status(chat)?;
+        if let Some(recovery) =
+            store.legacy_recovery(&ledger.root, chat, &status["latest_checkpoint"], None)?
+        {
+            status["legacy_recovery"] = recovery;
+        }
+        Ok(status)
     }
 
     pub fn configure_continuity(&self, chat: &str, options: &Value) -> Result<Value> {
@@ -45,6 +53,7 @@ impl KernelManager {
             self.generation(chat)? == generation,
             "stale kernel generation"
         );
+        self.ledger()?.check_legacy_generation(chat, generation)?;
         let registry = self.registry()?;
         let slot = registry.sessions.get(chat).context("kernel chat missing")?;
         ensure!(slot.generation == generation, "stale kernel generation");
@@ -191,7 +200,15 @@ impl KernelManager {
                     ctx.chat_id = source.clone();
                 }
                 let key = reference.clone();
-                work(&ledger, move |store| store.inspect(&ctx, &key)).await?;
+                let root = ledger.root.clone();
+                let explicit = matches!(mode, Restore::Explicit(_));
+                work(&ledger, move |store| {
+                    if explicit {
+                        store.check_explicit_recovery(&root, &ctx.chat_id, &key)?;
+                    }
+                    store.inspect(&ctx, &key)
+                })
+                .await?;
                 *slot = Some(manager.launch(&ledger, &req, binding, None).await?);
             }
             let worker = slot.as_mut().context("kernel disappeared")?;

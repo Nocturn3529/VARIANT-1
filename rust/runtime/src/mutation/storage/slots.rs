@@ -368,23 +368,55 @@ impl Storage {
         })
     }
 
+    fn reset_all(db: &Connection, runtime: &mut Lease) -> Result<Value> {
+        let mut rows = Vec::new();
+        for slot in slots(db, runtime)? {
+            rows.push(transition(db, runtime, &slot, "reset", Some(0))?);
+        }
+        Ok(
+            json!({"ok":true,"reset_slots":rows.len(),"results":rows,"mount_revision":runtime.mount_revision,"overlay_revision":runtime.overlay_revision}),
+        )
+    }
+
+    pub(crate) fn reset_chat(db: &Connection, chat: &str, generation: u64) -> Result<Value> {
+        ensure!(!db.is_autocommit(), "mutation reset requires a transaction");
+        let mut runtime = current(db, chat, false)?;
+        ensure!(
+            generation != 0 && runtime.generation <= generation,
+            "stale_kernel_generation"
+        );
+        if runtime.generation != generation {
+            db.execute(
+                "INSERT INTO mutation_authority(chat_id,generation) VALUES(?1,?2)
+                ON CONFLICT(chat_id) DO UPDATE SET generation=excluded.generation",
+                params![chat, generation],
+            )?;
+            runtime.generation = generation;
+        }
+        let auth = super::authority(db, chat)?;
+        if auth["effective_write_enabled"] != true {
+            return Ok(
+                json!({"ok":true,"preserved":true,"reset_slots":0,"reason":if auth["write_enabled"]==true{"frozen_by_host"}else{"disabled_by_chat"}}),
+            );
+        }
+        Self::reset_all(db, &mut runtime)
+    }
+
     pub fn reset(
         &self,
         lease: &Lease,
         slot: Option<&str>,
         check: impl FnOnce(&[Value]) -> Result<()>,
     ) -> Result<Value> {
-        self.write(|db|{
-            guard(db,lease,false)?;
-            let mut runtime=lease.clone();
-            let result=if let Some(slot)=slot{
-                transition(db,&mut runtime,slot,"reset",Some(0))?
-            }else{
-                let mut rows=Vec::new();
-                for slot in slots(db,lease)?{rows.push(transition(db,&mut runtime,&slot,"reset",Some(0))?);}
-                json!({"ok":true,"reset_slots":rows.len(),"results":rows,"mount_revision":runtime.mount_revision,"overlay_revision":runtime.overlay_revision})
+        self.write(|db| {
+            guard(db, lease, false)?;
+            let mut runtime = lease.clone();
+            let result = if let Some(slot) = slot {
+                transition(db, &mut runtime, slot, "reset", Some(0))?
+            } else {
+                Self::reset_all(db, &mut runtime)?
             };
-            check(&projections(db,&runtime)?)?;
+            check(&projections(db, &runtime)?)?;
             Ok(result)
         })
     }

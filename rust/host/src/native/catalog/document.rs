@@ -9,6 +9,18 @@ use zeroize::Zeroizing;
 
 const MAX_SIZE: u64 = 64 * 1024 * 1024;
 
+#[cfg(test)]
+#[path = "tests/document.rs"]
+mod tests;
+
+struct SettingsLock(File);
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn regular(path: &Path, lock: bool) -> Result<Option<File>> {
     match fs::symlink_metadata(path) {
         Ok(info) => ensure!(info.is_file(), "invalid settings target"),
@@ -61,7 +73,7 @@ fn read(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>> {
     Ok(Some(bytes))
 }
 
-pub(super) fn load(dir: &Path) -> Result<Value> {
+pub(in crate::native) fn load(dir: &Path) -> Result<Value> {
     if directory(dir)? {
         if let Some(bytes) = read(&dir.join("llm_config.json"))? {
             let settings = parse_payload(&bytes)?;
@@ -72,18 +84,22 @@ pub(super) fn load(dir: &Path) -> Result<Value> {
     Ok(json!({}))
 }
 
-fn lock(dir: &Path) -> Result<File> {
+fn lock(dir: &Path) -> Result<SettingsLock> {
     ensure!(directory(dir)?, "missing settings directory");
-    let mut guard =
+    let file =
         regular(&dir.join("llm_config.json.lock"), true)?.context("missing settings lock")?;
-    guard.try_lock()?;
-    if guard.metadata()?.len() == 0 {
-        guard.write_all(b"0")?;
+    file.try_lock()?;
+    let mut guard = SettingsLock(file);
+    if guard.0.metadata()?.len() == 0 {
+        guard.0.write_all(b"0")?;
     }
     Ok(guard)
 }
 
-pub(super) fn inspect<T>(dir: &Path, read_settings: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
+pub(in crate::native) fn inspect<T>(
+    dir: &Path,
+    read_settings: impl FnOnce(&Value) -> Result<T>,
+) -> Result<T> {
     let _guard = lock(dir)?;
     let path = dir.join("llm_config.json");
     let before = read(&path)?.context("missing settings")?;
@@ -95,12 +111,15 @@ pub(super) fn inspect<T>(dir: &Path, read_settings: impl FnOnce(&Value) -> Resul
     Ok(value)
 }
 
-pub(super) fn update<T>(dir: &Path, apply: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
+pub(in crate::native) fn update<T>(
+    dir: &Path,
+    apply: impl FnOnce(&mut Value) -> Result<T>,
+) -> Result<T> {
     let _guard = lock(dir)?;
     let path = dir.join("llm_config.json");
     let before = read(&path)?.context("missing settings")?;
     let mut settings = parse_payload(&before)?;
-    ensure!(settings["cloud"].is_object(), "invalid cloud settings");
+    ensure!(settings.is_object(), "invalid model settings");
     let result = apply(&mut settings)?;
     let bytes = Zeroizing::new(serde_json::to_vec_pretty(&settings)?);
     ensure!(

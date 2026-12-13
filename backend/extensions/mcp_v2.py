@@ -151,6 +151,8 @@ def preserve_content(result: Any) -> McpResult:
 
 
 def transport_spec(value: Mapping[str, Any]) -> dict[str, Any]:
+    if "credential_refs" in value:
+        raise McpV2Error("MCP credential references require the native host")
     spec = dict(value); transport = str(spec.get("transport") or "stdio").lower()
     aliases = {"http": "streamable_http", "streamable-http": "streamable_http", "legacy_sse": "sse"}
     transport = aliases.get(transport, transport)

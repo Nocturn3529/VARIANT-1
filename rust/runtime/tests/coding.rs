@@ -237,6 +237,51 @@ fn frozen_review_evidence_is_scoped_and_changes_block_approval() -> Result<()> {
 }
 
 #[test]
+fn interrupted_recipe_stops_the_batch_and_preserves_the_outcome() -> Result<()> {
+    let f = Fixture::new()?;
+    let coding = &f.runtime;
+    let review = coding.start_review(&f.id, &json!({}), &owner())?;
+    let id = field(&review, "review_id");
+    f.recipe("must_not_run", "edit", Duration::from_secs(5))?;
+    coding.register_recipe(CheckRecipe::new(
+        "missing",
+        vec![f
+            .project
+            .join("never-installed-fixture")
+            .display()
+            .to_string()],
+    ))?;
+    let manifest = json!({"review_id":id,"recipes":["missing","must_not_run"]});
+    let early = coding.run_check_job(&manifest, &owner(), &|| true)?;
+    assert_eq!(early["status"], "cancelled");
+    assert_eq!(early["progress"]["current"], 0);
+    assert_eq!(early["progress"]["total"], 2);
+    assert_eq!(early["progress"]["passed"], false);
+    assert!(coding.checks(id, &owner())?.is_empty());
+    let checks = std::cell::Cell::new(0);
+    let cancelled = coding.run_check_job(&manifest, &owner(), &|| {
+        checks.set(checks.get() + 1);
+        checks.get() == 2
+    })?;
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["progress"]["current"], 1);
+    let reply = coding.run_check_job(&manifest, &owner(), &|| false)?;
+    assert_eq!(reply["status"], "unknown_effect", "{reply}");
+    let reference = field(&reply, "result_ref");
+    let result: Value = serde_json::from_slice(&f.artifacts.read_bytes_scoped(reference, "chat")?)?;
+    assert_eq!(result["status"], "unknown_effect");
+    assert_eq!(result["checks"].as_array().unwrap().len(), 1);
+    assert_eq!(result["checks"][0]["state"], "unknown_effect");
+    assert_eq!(result["passed"], false);
+    assert_eq!(coding.checks(id, &owner())?.len(), 2);
+    assert_eq!(
+        fs::read_to_string(f.project.join("story.txt"))?,
+        "start\nend\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn recipe_checks_run_under_shared_execution_and_publish_scoped_job_results() -> Result<()> {
     let f = Fixture::new()?;
     let coding = &f.runtime;

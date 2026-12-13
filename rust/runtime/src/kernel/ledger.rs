@@ -1,14 +1,14 @@
-use super::{CellRequest, CellResult, KernelConfig};
-use crate::artifacts::ArtifactStore;
+use super::{legacy, CellRequest, CellResult, KernelConfig};
+use crate::artifacts::{files::Directory, ArtifactStore};
 use crate::execution_store::normalize_scope;
 use crate::identity::birth;
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -74,6 +74,7 @@ impl Ownership {
         for path in paths {
             let mut name = path.as_os_str().to_owned();
             name.push(".owner.lock");
+            legacy::regular(Path::new(&name))?;
             let mut options = OpenOptions::new();
             options.create(true).read(true).write(true).truncate(false);
             #[cfg(unix)]
@@ -81,7 +82,11 @@ impl Ownership {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
             }
-            let mut file = options.open(name)?;
+            let mut file = options.open(&name)?;
+            ensure!(
+                legacy::regular(Path::new(&name))?,
+                "missing kernel owner lock"
+            );
             file.try_lock()
                 .context("kernel storage is already owned or inaccessible")?;
             let mut bytes = Vec::new();
@@ -120,6 +125,7 @@ impl Drop for Ownership {
 
 pub(super) struct Ledger {
     pub(super) db: Mutex<Connection>,
+    pub(super) root: PathBuf,
     pub(super) checkpoint_enabled: bool,
     pub(super) restore_on_boot: bool,
     pub(super) checkpoint_reasons: Option<Vec<String>>,
@@ -133,21 +139,26 @@ impl Ledger {
             config.root.is_absolute() && !config.instance_id.trim().is_empty(),
             "invalid kernel storage identity"
         );
-        fs::create_dir_all(&config.root)?;
-        let base = config.root.canonicalize()?;
+        let root = Directory::open(&config.root, true)?;
+        let base = root.path.clone();
         let db_path = base.join("kernel-cells.sqlite3");
         let scratch = base.join("kernels");
-        for path in [&db_path, &scratch] {
-            ensure!(
-                !path.is_symlink(),
-                "kernel storage cannot be a symbolic link"
-            );
+        legacy::database(&base, "kernel-cells.sqlite3")?;
+        if scratch.try_exists()? {
+            root.child("kernels", false)?;
         }
         let owner = Ownership::acquire(&scratch, &db_path, &config.instance_id)?;
-        fs::create_dir_all(&scratch)?;
-        let conn = Connection::open(db_path)?;
+        root.child("kernels", true)?;
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
         conn.busy_timeout(Duration::from_secs(10))?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        conn.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
+        )?;
         conn.execute_batch(include_str!("ledger.sql"))?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS kernel_admission_origin ON kernel_cell_admission(
@@ -162,6 +173,7 @@ impl Ledger {
             restore_on_boot: config.restore_on_boot,
             checkpoint_reasons: config.checkpoint_reasons.clone(),
             artifacts: Arc::new(ArtifactStore::open(base.join("artifacts"))?),
+            root: base,
             owner,
         };
         store.recover()?;
@@ -178,16 +190,30 @@ impl Ledger {
         let pending = {
             let conn = self.connection()?;
             let mut rows = conn.prepare(
-                "SELECT a.instance_id,a.payload_json FROM kernel_cell_admission a LEFT JOIN kernel_cell_ledger l
+                "SELECT a.instance_id,a.payload_json,a.execution_id FROM kernel_cell_admission a LEFT JOIN kernel_cell_ledger l
                  ON a.execution_id=l.execution_id WHERE l.execution_id IS NULL ORDER BY a.created_at"
             )?;
             let pending = rows.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?;
             pending.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (instance, raw) in pending {
+        for (instance, raw, execution_id) in pending {
             let record: Value = serde_json::from_str(&raw)?;
+            if record["execution_id"] != execution_id
+                || instance.is_empty()
+                || record["storage_owner"]["instance_id"]
+                    .as_str()
+                    .is_some_and(|id| id != instance)
+                || (self.owner.identity["instance_id"] == instance
+                    && !self.owner.retired.contains(&instance))
+            {
+                continue;
+            }
             if !self.owner.retired.contains(&instance) && !dead(&record["storage_owner"]) {
                 continue;
             }
@@ -203,26 +229,53 @@ impl Ledger {
         Ok(())
     }
 
-    pub fn next_generation(&self, chat: &str) -> Result<u64> {
-        let prior: u64 = self.connection()?.query_row(
-            "SELECT MAX(previous) FROM (
+    fn durable_generation(db: &Connection, chat: &str) -> Result<(u64, u64)> {
+        Ok(db.query_row(
+            "SELECT MAX(previous),COALESCE((SELECT generation FROM kernel_generation_watermark WHERE chat_id=?1),0) FROM (
                 SELECT COALESCE(MAX(kernel_generation),0) AS previous FROM kernel_cell_ledger WHERE chat_id=?1
                 UNION ALL SELECT generation FROM kernel_generation_watermark WHERE chat_id=?1
                 UNION ALL SELECT COALESCE(MAX(json_extract(payload_json,'$.kernel_generation')),0)
                     FROM kernel_cell_admission WHERE json_extract(payload_json,'$.chat_id')=?1
-             )", [chat], |row| row.get(0))?;
-        ensure!(prior < i64::MAX as u64, "kernel generation exhausted");
+             )", [chat], |row| Ok((row.get(0)?,row.get(1)?)))?)
+    }
+
+    pub fn next_generation(&self, chat: &str) -> Result<u64> {
+        let legacy = legacy::generation(&self.root, chat)?;
+        let (durable, watermark) = Self::durable_generation(&*self.connection()?, chat)?;
+        let imported = if watermark == 0 {
+            self.capsules()?.imported_generation(chat)?
+        } else {
+            0
+        };
+        let prior = durable.max(legacy).max(imported);
+        ensure!(prior < i64::MAX as u64 - 1, "kernel generation exhausted");
         Ok(prior + 1)
     }
 
+    pub(super) fn check_legacy_generation(&self, chat: &str, generation: u64) -> Result<()> {
+        ensure!(
+            legacy::generation(&self.root, chat)? < generation,
+            "stale legacy kernel generation"
+        );
+        Ok(())
+    }
+
     pub fn begin_generation(&self, chat: &str, generation: u64) -> Result<()> {
-        let inserted = self.connection()?.execute(
+        self.check_legacy_generation(chat, generation)?;
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        ensure!(
+            Self::durable_generation(&tx, chat)?.0 < generation,
+            "stale kernel generation"
+        );
+        let inserted = tx.execute(
             "INSERT INTO kernel_generation_watermark(chat_id,generation) VALUES (?1,?2)
             ON CONFLICT(chat_id) DO UPDATE SET generation=excluded.generation
             WHERE kernel_generation_watermark.generation < excluded.generation",
             params![chat, generation],
         )?;
         ensure!(inserted == 1, "stale kernel generation");
+        tx.commit()?;
         Ok(())
     }
 
@@ -254,11 +307,13 @@ impl Ledger {
     }
 
     pub(super) fn preflight(&self, request: &CellRequest) -> Result<()> {
+        self.check_legacy_generation(&request.chat_id, request.generation)?;
         let db = self.connection()?;
         Self::check_fresh(&db, request)
     }
 
     pub fn admit(&self, request: &CellRequest) -> Result<Value> {
+        self.check_legacy_generation(&request.chat_id, request.generation)?;
         let scope = normalize_scope(&request.namespace["work_scope"])?;
         ensure!(
             scope["chat_id"] == "" || scope["chat_id"] == request.chat_id,
@@ -281,7 +336,13 @@ impl Ledger {
             "source_ref":source, "source_sha256":sha(&source)?,
         });
         let mut db = self.connection()?;
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let generation: u64 = tx.query_row(
+            "SELECT generation FROM kernel_generation_watermark WHERE chat_id=?",
+            [&request.chat_id],
+            |row| row.get(0),
+        )?;
+        ensure!(generation == request.generation, "stale kernel generation");
         Self::check_fresh(&tx, request)?;
         tx.execute(
             "INSERT INTO kernel_cell_admission(execution_id,instance_id,payload_json,created_at) VALUES (?,?,?,?)",

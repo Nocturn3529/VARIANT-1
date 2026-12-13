@@ -1,4 +1,5 @@
-mod document;
+pub(super) mod document;
+mod local;
 #[cfg(test)]
 mod tests;
 
@@ -7,7 +8,9 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use variant1_host::models::{CatalogModel, ChatClient, ChatProfile, ModelAccess, ModelCatalog};
+use variant1_host::models::{
+    CatalogModel, ChatClient, ChatProfile, LocalEngine, ModelAccess, ModelCatalog,
+};
 
 pub(super) type Rejection = (&'static str, &'static str);
 pub(super) const SAVE_FAILED: Rejection = (
@@ -16,6 +19,8 @@ pub(super) const SAVE_FAILED: Rejection = (
 );
 
 pub(super) struct Catalog {
+    pub(super) local: LocalEngine,
+    local_settings: Arc<Mutex<[u8; 32]>>,
     models: ModelCatalog,
     action_surface: Value,
     dir: PathBuf,
@@ -32,12 +37,17 @@ fn build(settings: &Value, access: Option<&ModelAccess>) -> Result<ModelCatalog>
 }
 
 impl Catalog {
-    pub(super) fn load(profile: &Path) -> Result<Self> {
+    pub(super) fn load_from(profile: &Path, app_root: &Path) -> Result<Self> {
         let key = std::env::var_os("VARIANT1_RUST_MODEL_CREDENTIALS").map(PathBuf::from);
-        Self::open(profile, key.as_deref())
+        Self::open_from(profile, app_root, key.as_deref())
     }
 
+    #[cfg(test)]
     fn open(profile: &Path, key: Option<&Path>) -> Result<Self> {
+        Self::open_from(profile, profile, key)
+    }
+
+    fn open_from(profile: &Path, app_root: &Path, key: Option<&Path>) -> Result<Self> {
         let dir = profile.canonicalize()?.join("config");
         let mut settings = document::load(&dir)?;
         let access = key
@@ -45,8 +55,17 @@ impl Catalog {
             .transpose()?
             .map(Arc::new);
         let models = build(&settings, access.as_deref())?;
+        let local = LocalEngine::new(&settings, app_root, profile)
+            .or_else(|_| LocalEngine::unavailable(profile))?;
+        let default = if settings["mode"] == "local" || settings.get("mode").is_none() {
+            json!({"mode":"local"})
+        } else {
+            models.default.clone()
+        };
         Ok(Self {
-            current: RwLock::new(models.default.clone()),
+            local,
+            local_settings: Arc::new(Mutex::new(local::digest(&settings)?)),
+            current: RwLock::new(default),
             writer: Arc::default(),
             action_surface: settings["action_surface"].take(),
             models,
@@ -56,14 +75,26 @@ impl Catalog {
     }
 
     pub(super) fn default_route(&self) -> Value {
-        self.current.read().unwrap().clone()
+        let route = self.current.read().unwrap().clone();
+        if route["mode"] == "local" {
+            local::default(&self.local).unwrap_or(Value::Null)
+        } else {
+            route
+        }
     }
 
     pub(super) fn action_surface(&self) -> &Value {
         &self.action_surface
     }
 
+    pub(super) fn settings_writer(&self) -> Arc<Mutex<()>> {
+        self.writer.clone()
+    }
+
     pub(super) fn profile_for(&self, route: &Value) -> Option<ChatProfile> {
+        if route["mode"] == "local" {
+            return self.local.profile_for(local::requested(route)?);
+        }
         self.models.profile_for(route)
     }
 
@@ -79,13 +110,17 @@ impl Catalog {
         route: &Value,
         chat_id: &str,
     ) -> Result<ChatProfile> {
+        ensure!(
+            route["mode"] != "local",
+            "local request requires an engine lease"
+        );
         let profile = self.profile_for(route).context("unavailable route")?;
         if !profile.needs_credential() {
             return Ok(profile);
         }
         let access = self.access.clone().context("missing credentials")?;
         let dir = self.dir.clone();
-        let writer = self.writer.clone();
+        let writer = self.settings_writer();
         let route = route.clone();
         let chat = chat_id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -103,11 +138,35 @@ impl Catalog {
         self.models.resolve(route)
     }
 
+    pub(super) fn provider_profile(&self, id: &str) -> Option<&Value> {
+        self.models
+            .providers
+            .as_array()?
+            .iter()
+            .find(|row| row["id"] == id)
+    }
+
     pub(super) fn providers_for(&self, route: &Value) -> Value {
-        self.models.providers_for(route)
+        let mut providers = self.models.providers_for(route);
+        if let (Some(rows), Some(local)) = (
+            providers.as_array_mut(),
+            self.local.provider(field(route, "model")),
+        ) {
+            if route["mode"] == "local" {
+                rows.insert(0, local)
+            } else {
+                rows.push(local)
+            }
+        }
+        providers
     }
 
     pub(super) fn normalized_route(&self, route: &Value) -> Option<Value> {
+        if route["mode"] == "local" {
+            let mut target = self.local.projection_route(local::requested(route)?)?;
+            target.as_object_mut()?.remove("wire_identity");
+            return Some(target);
+        }
         self.models.normalized_route(route)
     }
 
@@ -154,7 +213,7 @@ impl Catalog {
                     "Use the local model picker to load a model.",
                 ));
             }
-            return Err((
+            return local::default(&self.local).ok_or((
                 "model_unavailable",
                 "Load a local model before choosing it.",
             ));
@@ -210,6 +269,17 @@ impl Catalog {
     }
 
     fn select(&self, settings: &mut Value, route: &Value) -> Result<Value> {
+        if route["mode"] == "local" {
+            ensure!(
+                self.local.status()["switching"] == false
+                    && local::digest(settings)? == *self.local_settings.lock().unwrap()
+                    && local::default(&self.local).as_ref() == Some(route),
+                "local model changed"
+            );
+            settings["mode"] = "local".into();
+            return Ok(route.clone());
+        }
+        ensure!(settings["cloud"].is_object(), "invalid cloud settings");
         let provider = field(route, "provider");
         let effective = build(settings, self.access.as_deref())?;
         let before = self.profile_for(route).context("unavailable route")?;

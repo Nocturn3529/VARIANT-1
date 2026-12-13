@@ -6,6 +6,7 @@ pub enum Icon {
     Sidebar,
     Folder,
     Plus,
+    Clock,
     Search,
     Gear,
     Model,
@@ -34,6 +35,11 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
         );
     };
     match icon {
+        Icon::Clock => {
+            p.circle_stroke(center, 6.5, stroke);
+            line(0., -3.5, 0., 0.);
+            line(0., 0., 3., 1.5);
+        }
         Icon::Folder => {
             line(-6., -5., -1., -5.);
             line(-1., -5., 1., -3.);

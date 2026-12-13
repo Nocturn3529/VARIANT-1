@@ -6,6 +6,8 @@ mod fonts;
 mod jobs;
 pub use jobs::KERNEL_JOBS;
 mod ledger;
+mod legacy;
+pub use legacy::legacy_runtime;
 mod notebook;
 mod resources;
 mod worker;

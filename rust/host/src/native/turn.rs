@@ -24,7 +24,7 @@ pub(super) struct Run {
 pub(super) struct Admission {
     native: Arc<Native>,
     sid: String,
-    run: Run,
+    pub(super) run: Run,
     pub(super) out: mpsc::Sender<Value>,
 }
 
@@ -43,14 +43,24 @@ struct Start {
 
 impl Admission {
     pub fn reserve(native: &Arc<Native>, sid: &str, peer: &Peer, ticket: &str) -> Result<Self> {
+        Self::reserve_for(native, sid, &peer.id, &peer.out, ticket)
+    }
+
+    pub(super) fn reserve_for(
+        native: &Arc<Native>,
+        sid: &str,
+        owner: &str,
+        out: &mpsc::Sender<Value>,
+        ticket: &str,
+    ) -> Result<Self> {
         ensure!(!sid.is_empty(), "session required");
         let run = Run {
             images: Default::default(),
             id: secret()?,
             finalizing: false,
             admission: secret()?,
-            owner: peer.id.clone(),
-            out: peer.out.clone(),
+            owner: owner.to_owned(),
+            out: out.clone(),
             ticket: ticket.into(),
             model_route: Value::Null,
             cancel: watch::channel(false).0,
@@ -65,7 +75,7 @@ impl Admission {
             native: native.clone(),
             sid: sid.into(),
             run,
-            out: peer.out.clone(),
+            out: out.clone(),
         })
     }
 
@@ -111,11 +121,10 @@ impl Admission {
                 let route = s
                     .model_route(&sid)?
                     .context("explicit model selection required")?;
-                let profile = native
+                let projection_route = native
                     .catalog
-                    .profile_for(&route)
+                    .projection_route(&route)
                     .context("route unavailable")?;
-                let projection_route = profile.projection_route(field(&route, "provider"), "");
                 let mut projection = s.provider_projection(&head, &projection_route)?;
                 let Value::Array(mut history) = projection["messages"].take() else {
                     anyhow::bail!("invalid session projection");
@@ -137,6 +146,9 @@ impl Admission {
                 if !prepared.attachments.is_empty() {
                     user["attachments"] = Value::Array(prepared.attachments);
                 }
+                let system =
+                    native.chat_instructions(&s, &sid, &input.text, &mut prepared.content)?;
+                history.insert(0, system);
                 let mut prompt = json!({"role":"user"});
                 prompt["content"] = prepared.content;
                 history.push(prompt);
@@ -175,7 +187,7 @@ impl Admission {
                 return;
             }
         };
-        let user_index = history.len() - 1;
+        let user_index = history.len() - 2;
         {
             let mut runs = self.native.active.lock().unwrap();
             let Some(active) = runs.get_mut(&self.sid).filter(|run| run.id == self.run.id) else {
@@ -228,16 +240,15 @@ impl Admission {
         let snapshot_route = self
             .native
             .catalog
-            .profile_for(&route)
-            .filter(|_| complete)
-            .map(|profile| profile.projection_route(field(&route, "provider"), ""));
+            .projection_route(&route)
+            .filter(|_| complete);
         let durable = self
             .native
             .db(move |s| {
                 let head =
                     s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt)?;
                 if let Some(route) = snapshot_route {
-                    let mut safe = variant1_host::models::without_attachments(&history);
+                    let mut safe = variant1_host::models::without_attachments(&history[1..]);
                     if let Some(row) = safe.get_mut(user_index).filter(|row| row["role"] == "user")
                     {
                         row["content"] = Value::String(display);
@@ -285,8 +296,30 @@ impl Native {
         let text = field(msg, "text");
         let rejection = |error: &str| {
             json!({"type":"chat:rejected","session_id":sid,
-            "ticket_id":ticket,"request_id":msg["request_id"],"error":error})
+            "client_id":msg["client_id"],"ticket_id":ticket,"request_id":msg["request_id"],"error":error})
         };
+        let bound = |key: &str| msg.get(key).is_some_and(|v| !v.is_null() && v != "");
+        if bound("admission_id") || bound("run_id") || bound("delivery") {
+            let matches = self.active.lock().unwrap().get(sid).is_some_and(|run| {
+                !run.finalizing
+                    && !run.ticket.is_empty()
+                    && (!bound("admission_id") || msg["admission_id"] == run.admission)
+                    && (!bound("run_id") || msg["run_id"] == run.id)
+            });
+            let error = if matches {
+                "active_input_unavailable"
+            } else {
+                "stale_run"
+            };
+            return send(&peer.out,json!({"type":"chat:queue_rejected","accepted":false,"error":error,
+                "session_id":sid,"client_id":msg["client_id"],"ticket_id":ticket,"request_id":msg["request_id"]})).await;
+        }
+        if msg
+            .get("resume")
+            .is_some_and(|v| !v.is_null() && v != false)
+        {
+            return send(&peer.out, rejection("resume_unavailable")).await;
+        }
         if sid.is_empty()
             || (!msg["text"].is_null() && !msg["text"].is_string())
             || (text.is_empty()
@@ -298,6 +331,13 @@ impl Native {
             || ticket.chars().count() > 96
         {
             return send(&peer.out, rejection("Invalid or unsupported chat input.")).await;
+        }
+        if !self.interactive_chat(sid).await {
+            return send(
+                &peer.out,
+                rejection("Chat unavailable for interactive turns."),
+            )
+            .await;
         }
         let Ok(guard) = Admission::reserve(self, sid, peer, ticket) else {
             return send(&peer.out, rejection("Chat is busy.")).await;

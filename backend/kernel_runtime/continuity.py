@@ -166,19 +166,9 @@ class KernelContinuityCoordinator:
             "reason": "checkpoint_absent",
             "capsule_ref": None,
         }
-        if checkpoint is None:
-            self._persist_auto_restore_outcome(base)
-            return
+        checkpoint = checkpoint or {}
         checkpoint_status = str(checkpoint.get("status") or "")
         capsule_ref = str(checkpoint.get("capsule_ref") or "")
-        if checkpoint_status != "captured" or not capsule_ref:
-            self._persist_auto_restore_outcome({
-                **base,
-                "reason": f"checkpoint_{checkpoint_status or 'invalid'}",
-                "checkpoint_reason": str(checkpoint.get("reason") or "")[:500],
-                "checkpoint_evidence_ref": checkpoint.get("evidence_ref"),
-            })
-            return
         outcome = {
             **base,
             "status": "restoring",
@@ -187,6 +177,25 @@ class KernelContinuityCoordinator:
             "checkpoint_evidence_ref": checkpoint.get("evidence_ref"),
         }
         try:
+            try:
+                self.manager.cell_ledger.verify_native_checkpoint(chat_id, checkpoint)
+            except Exception as exc:
+                raise KernelCapsuleError(
+                    "auto_restore_native_checkpoint_unverified",
+                    "The native continuity record does not verify this checkpoint. "
+                    "Inspect the capsule before an explicit restore.",
+                ) from exc
+            if not checkpoint:
+                self._persist_auto_restore_outcome(base)
+                return
+            if checkpoint_status != "captured" or not capsule_ref:
+                self._persist_auto_restore_outcome({
+                    **base,
+                    "reason": f"checkpoint_{checkpoint_status or 'invalid'}",
+                    "checkpoint_reason": str(checkpoint.get("reason") or "")[:500],
+                    "checkpoint_evidence_ref": checkpoint.get("evidence_ref"),
+                })
+                return
             manifest = self._load_capsule_manifest(
                 runtime_chat_id=chat_id,
                 capsule_ref=capsule_ref,
@@ -580,7 +589,12 @@ class KernelContinuityCoordinator:
         current.pop("evidence_ref", None)
         current.pop("persistence", None)
         try:
-            previous = self._recoverable_checkpoint(self.durable_checkpoint_outcome(chat_id))
+            prior = self.durable_checkpoint_outcome(chat_id)
+            if prior and not self.manager.cell_ledger.checkpoint_predecessor_allowed(
+                chat_id, str(prior.get("evidence_ref") or ""),
+            ):
+                prior = None
+            previous = self._recoverable_checkpoint(prior)
             if previous:
                 current["previous_recoverable"] = previous
             if current.get("status") == "captured":
@@ -2111,6 +2125,48 @@ class KernelContinuityCoordinator:
             force=True,
         )
 
+    def _handoff_checkpoint(
+        self, lease: KernelLease, manifest: KernelCapsuleManifest, outcome: dict[str, Any],
+    ) -> None:
+        manager = self.manager
+        chat_id = lease.chat_id
+        if not manager.cell_ledger.native_generation(chat_id):
+            return
+        owner = manager._storage_owner
+        lock = os.stat(manager.cell_ledger.path + ".owner.lock", follow_symlinks=False)
+        if (manager._leases.get(chat_id) is not lease or lease._closed
+                or lease.state != "ready" or lease._auto_restore_error is not None
+                or lease.process is None or lease.process.poll() is not None
+                or not owner._streams or any(stream.closed for stream in owner._streams)
+                or not any(os.path.samestat(os.fstat(stream.fileno()), lock) for stream in owner._streams)
+                or owner.identity["instance_id"] != manager.instance_id
+                or manager.registry.ensure_runtime(chat_id).kernel_generation != lease.generation):
+            raise RuntimeError("stale kernel handoff owner")
+        if (manifest.runtime_chat_id != chat_id or manifest.kernel_generation != lease.generation
+                or manifest.artifact_ref != outcome["capsule_ref"]
+                or manifest.artifact_ref != "artifact://sha256/" + canonical_digest(manifest.to_payload())
+                or self._latest_capsules.get(chat_id) is not manifest):
+            raise RuntimeError("invalid kernel handoff capsule")
+        self._load_capsule_manifest(
+            runtime_chat_id=chat_id, capsule_ref=manifest.artifact_ref, verify_values=True,
+        )
+        for kind, field in (
+            ("kernel_checkpoint_attempt", "attempt_ref"),
+            ("kernel_checkpoint_outcome", "evidence_ref"),
+        ):
+            ref = outcome[field]
+            receipt = self._read_small_scoped_json(chat_id, ref, expected_kind=kind)
+            if (ref != "artifact://sha256/" + canonical_digest(receipt)
+                    or receipt.get("runtime_chat_id") != chat_id
+                    or receipt.get("kernel_generation") != lease.generation
+                    or receipt.get("capsule_ref") != manifest.artifact_ref
+                    or receipt.get("boundary") != outcome.get("boundary")):
+                raise RuntimeError("invalid kernel handoff receipt")
+        manager.cell_ledger.handoff_native_checkpoint(
+            dict(owner.identity), chat_id, lease.generation, manifest.cell_sequence,
+            manifest.cell_execution_id, outcome["attempt_ref"], outcome["evidence_ref"],
+        )
+
     async def _checkpoint_lease(
         self,
         lease: KernelLease,
@@ -2130,6 +2186,7 @@ class KernelContinuityCoordinator:
             "reason": "boundary_not_configured",
             "capsule_ref": None,
         }
+        manifest = None
         policy = self._effective_checkpoint_policy(lease.chat_id)
         configured = bool(force) or selected_reason in set(policy.reasons)
         if configured and not force and not policy.enabled:
@@ -2168,6 +2225,15 @@ class KernelContinuityCoordinator:
                     message=str(exc)[:500],
                 )
         outcome = self._persist_checkpoint_outcome(outcome)
+        if manifest is not None and outcome.get("status") == "captured":
+            try:
+                self._handoff_checkpoint(lease, manifest, outcome)
+            except Exception as exc:
+                outcome["native_handoff"] = {"status": "failed", "error": str(exc)[:500]}
+                self.manager.emit(
+                    "kernel:checkpoint_handoff", status="failed", chat_id=lease.chat_id,
+                    kernel_generation=int(lease.generation), reason=str(exc)[:500],
+                )
         self.manager.emit(
             "kernel:checkpoint_outcome",
             status=str(outcome["status"]),

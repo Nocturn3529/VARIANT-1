@@ -1,0 +1,542 @@
+use crate::deck::{Deck, string};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub const FREQUENCIES: [(&str, &str); 5] = [
+    ("daily", "Daily"),
+    ("weekdays", "Weekdays"),
+    ("weekly", "Weekly"),
+    ("interval", "Interval"),
+    ("cron", "Cron"),
+];
+
+pub const DAYS: [(&str, &str); 7] = [
+    ("mon", "Monday"),
+    ("tue", "Tuesday"),
+    ("wed", "Wednesday"),
+    ("thu", "Thursday"),
+    ("fri", "Friday"),
+    ("sat", "Saturday"),
+    ("sun", "Sunday"),
+];
+
+fn uid() -> String {
+    Uuid::new_v4().to_string()
+}
+
+fn model(route: &Value) -> String {
+    let id = string(&route["model"]);
+    let provider = if route["mode"] == "local" {
+        "local"
+    } else {
+        route["provider"].as_str().unwrap_or_default()
+    };
+    if id.is_empty() || provider.is_empty() {
+        return String::new();
+    }
+    let base = format!("{id} · {provider}");
+    match route["reasoning_effort"].as_str().filter(|s| !s.is_empty()) {
+        Some(e) => format!("{base} · {e}"),
+        None => match route["reasoning_enabled"].as_bool() {
+            Some(true) => format!("{base} · Reasoning on"),
+            Some(false) => format!("{base} · Reasoning off"),
+            None => base,
+        },
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Fields {
+    pub name: String,
+    pub prompt: String,
+    pub frequency: String,
+    pub time: String,
+    pub day: String,
+    pub seconds: String,
+    pub cron: String,
+    pub skip: bool,
+}
+
+impl Fields {
+    fn read(row: &Value) -> Self {
+        let tr = &row["trigger"];
+        Self {
+            name: string(&row["name"]),
+            prompt: string(&row["prompt"]),
+            frequency: string(&tr["type"]),
+            time: tr["time"].as_str().unwrap_or("09:00").into(),
+            day: tr["day"].as_str().unwrap_or("mon").to_ascii_lowercase(),
+            seconds: match &tr["seconds"] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                _ => "3600".into(),
+            },
+            cron: string(&tr["expr"]),
+            skip: row["misfire_policy"] == "skip",
+        }
+    }
+    pub fn supported(&self) -> bool {
+        FREQUENCIES.iter().any(|(kind, _)| self.frequency == *kind)
+    }
+    fn trigger(&self) -> Result<Value, &'static str> {
+        let kind = self.frequency.as_str();
+        match kind {
+            "interval" => {
+                let seconds = self
+                    .seconds
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|s| *s >= 60)
+                    .ok_or("Use a whole number of seconds, at least 60.")?;
+                Ok(json!({"type":kind,"seconds":seconds}))
+            }
+            "cron" => {
+                let expr = self.cron.trim();
+                if expr.is_empty() || expr.len() > 1024 || !expr.is_ascii() {
+                    return Err("Enter a cron expression, such as 0 9 * * 1-5.");
+                }
+                Ok(json!({"type":kind,"expr":expr}))
+            }
+            "daily" | "weekdays" | "weekly" => {
+                let time = self.time.trim();
+                let digits = |s: &str, max: u8| {
+                    s.len() == 2
+                        && s.bytes().all(|b| b.is_ascii_digit())
+                        && s.parse::<u8>().is_ok_and(|n| n <= max)
+                };
+                if !time
+                    .split_once(':')
+                    .is_some_and(|(h, m)| digits(h, 23) && digits(m, 59))
+                {
+                    return Err("Use 24-hour time, such as 09:30 or 17:00.");
+                }
+                let mut result = json!({"type":kind,"time":time});
+                if kind == "weekly" {
+                    if !DAYS.iter().any(|(d, _)| self.day == *d) {
+                        return Err("Choose a day of the week.");
+                    }
+                    result["day"] = json!(self.day);
+                }
+                Ok(result)
+            }
+            _ => Err("This trigger can only be viewed here."),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Task {
+    pub id: String,
+    pub fields: Fields,
+    pub schedule: String,
+    pub enabled: bool,
+    pub model: String,
+    pub invalid: bool,
+    pub busy: bool,
+    create_id: String,
+}
+
+impl Task {
+    fn parse(row: &Value) -> Option<Self> {
+        let id = row["id"].as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let fields = Fields::read(row);
+        Some(Self {
+            id: id.into(),
+            schedule: if fields.supported() {
+                string(&row["schedule"])
+            } else if fields.frequency == "webhook" {
+                "Webhook".into()
+            } else {
+                "Other trigger".into()
+            },
+            fields,
+            enabled: row["enabled"] == true,
+            invalid: row["schedule_error"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            model: model(&row["model_route"]),
+            busy: row["runtime"]["busy"] == true,
+            create_id: string(&row["create_request_id"]),
+        })
+    }
+}
+
+pub struct Run {
+    pub task: String,
+    pub status: String,
+    pub summary: String,
+    pub finished: f64,
+}
+
+pub struct Editor {
+    pub fields: Fields,
+    pub original: Option<Task>,
+    pub enable: bool,
+    pub model: String,
+    create_id: String,
+    chat_id: String,
+    route: Value,
+}
+
+impl Editor {
+    fn save(&self, deck: &Deck) -> Result<Value, &'static str> {
+        let f = &self.fields;
+        if f.name.trim().is_empty() || f.prompt.trim().is_empty() {
+            return Err("Enter a name and instructions.");
+        }
+        let trigger = f.trigger()?;
+        let policy = if f.skip { "skip" } else { "latest" };
+        if let Some(task) = &self.original {
+            let mut out = json!({"type":"automation:update","id":task.id});
+            let before = &task.fields;
+            if f.name != before.name {
+                out["name"] = f.name.trim().into();
+            }
+            if f.prompt != before.prompt {
+                out["prompt"] = json!(f.prompt);
+            }
+            if f.skip != before.skip {
+                out["misfire_policy"] = policy.into();
+            }
+            if before.trigger().as_ref() != Ok(&trigger) || task.invalid {
+                out["trigger"] = trigger;
+            }
+            if out.as_object().unwrap().len() == 2 {
+                return Err("No changes to save.");
+            }
+            return Ok(out);
+        }
+        if !deck.ready()
+            || deck.active != self.chat_id
+            || self.model.is_empty()
+            || deck.current().is_none_or(|chat| chat.route != self.route)
+        {
+            return Err("Choose a model in the chat and reopen the form.");
+        }
+        Ok(
+            json!({"type":"automation:add","name":f.name.trim(),"prompt":f.prompt,
+            "create_request_id":self.create_id,"trigger":trigger,"enabled":self.enable,
+            "misfire_policy":policy}),
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Action {
+    Run,
+    Pause,
+    Resume,
+    Remove,
+}
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Run => "Run now",
+            Self::Pause => "Pause",
+            Self::Resume => "Resume",
+            Self::Remove => "Delete",
+        }
+    }
+}
+
+struct Pending {
+    action: String,
+    key: String,
+    sent: Instant,
+}
+
+#[derive(Default)]
+pub struct Automations {
+    pub open: bool,
+    pub tasks: Vec<Task>,
+    pub runs: Vec<Run>,
+    pub history: bool,
+    pub editor: Option<Editor>,
+    pub confirm: Option<(Action, Task)>,
+    pub notice: &'static str,
+    pub error: &'static str,
+    pub loaded: bool,
+    pending: Option<Pending>,
+    refresh: bool,
+}
+
+impl Automations {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.history = false;
+        self.loaded = false;
+        self.refresh = true;
+        self.notice = "";
+        self.error = "";
+    }
+    pub fn close(&mut self) {
+        if self.editor.is_none() && self.confirm.is_none() {
+            *self = Self::default();
+        }
+    }
+    pub fn cancel(&mut self) {
+        self.editor = None;
+        self.confirm = None;
+        self.error = "";
+        self.notice = "";
+    }
+    pub fn edit(&mut self, task: Option<Task>, deck: &Deck) {
+        self.cancel();
+        let fields = task
+            .as_ref()
+            .map(|t| t.fields.clone())
+            .unwrap_or_else(|| Fields::read(&json!({"trigger":{"type":"daily"}})));
+        let route = deck.current().map(|c| c.route.clone()).unwrap_or_default();
+        let label = task
+            .as_ref()
+            .map(|t| t.model.clone())
+            .unwrap_or_else(|| model(&route));
+        self.editor = Some(Editor {
+            fields,
+            original: task,
+            model: label,
+            route,
+            enable: false,
+            create_id: uid(),
+            chat_id: deck.active.clone(),
+        });
+    }
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub fn refresh(&mut self) {
+        self.error = "";
+        self.notice = "";
+        self.refresh = true;
+    }
+    fn request(&mut self, mut msg: Value) -> Value {
+        let key = uid();
+        msg["request_id"] = json!(key);
+        self.pending = Some(Pending {
+            key,
+            action: msg["type"]
+                .as_str()
+                .unwrap()
+                .split_once(':')
+                .unwrap()
+                .1
+                .into(),
+            sent: Instant::now(),
+        });
+        msg
+    }
+    pub fn submit(&mut self, deck: &Deck) -> Option<Value> {
+        if self.busy() || !self.loaded || self.refresh || deck.epoch == 0 || !self.open {
+            return None;
+        }
+        self.error = "";
+        self.notice = "";
+        let previous = self
+            .confirm
+            .as_ref()
+            .map(|(_, t)| t)
+            .or_else(|| self.editor.as_ref()?.original.as_ref());
+        if previous.is_some_and(|task| !self.tasks.contains(task)) {
+            self.error = "This automation changed. Reopen it to review the latest version.";
+            return None;
+        }
+        let cmd = if let Some(editor) = &self.editor {
+            match editor.save(deck) {
+                Ok(v) => v,
+                Err(e) => {
+                    self.error = e;
+                    return None;
+                }
+            }
+        } else {
+            let (action, task) = self.confirm.as_ref()?;
+            if !task.fields.supported() {
+                return None;
+            }
+            match action {
+                Action::Run if !task.busy => json!({"type":"automation:run","id":task.id}),
+                Action::Remove => json!({"type":"automation:remove","id":task.id}),
+                Action::Pause if task.enabled => {
+                    json!({"type":"automation:update","enabled":false,"id":task.id})
+                }
+                Action::Resume if !task.enabled && !task.invalid => {
+                    json!({"type":"automation:update","enabled":true,"id":task.id})
+                }
+                _ => return None,
+            }
+        };
+        Some(self.request(cmd))
+    }
+    pub fn tick(&mut self, online: bool) -> Option<Value> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.sent.elapsed() >= Duration::from_secs(12))
+        {
+            self.interrupted();
+        }
+        if !online || !self.open || self.busy() || !self.refresh {
+            return None;
+        }
+        self.refresh = false;
+        let command = if self.history {
+            json!({"type":"automations:history","limit":100})
+        } else {
+            json!({"type":"automation:list"})
+        };
+        Some(self.request(command))
+    }
+    fn interrupted(&mut self) {
+        let Some(request) = self.pending.take() else {
+            return;
+        };
+        match request.action.as_str() {
+            "list" | "history" => self.error = "Could not refresh. Try again.",
+            _ => {
+                self.confirm = None;
+                self.error = if request.action == "run" {
+                    "Run unconfirmed. Check history before trying again."
+                } else {
+                    "Change unconfirmed. Check the saved schedule before trying again."
+                };
+                self.loaded = false;
+                self.refresh = true;
+            }
+        }
+    }
+    pub fn offline(&mut self) {
+        self.interrupted();
+        self.confirm = None;
+        self.loaded = false;
+        self.refresh = true;
+    }
+    pub fn failed(&mut self, cmd: &Value) -> bool {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| cmd["request_id"] == p.key)
+        {
+            self.interrupted();
+            return true;
+        }
+        false
+    }
+    pub fn receive(&mut self, msg: &Value) {
+        let kind = msg["type"].as_str().unwrap_or_default();
+        let pending = self.pending.as_ref();
+        let key = msg["request_id"].as_str().unwrap_or_default();
+        let matches = pending.is_some_and(|p| p.key == key);
+        if kind == "automations" {
+            if !self.open {
+                return;
+            }
+            if key.is_empty() {
+                if !self.loaded || self.busy() {
+                    return;
+                }
+            } else if !matches || pending.is_none_or(|p| p.action != "list") {
+                return;
+            }
+            let Some(items) = msg["items"].as_array() else {
+                return;
+            };
+            self.tasks = items.iter().filter_map(Task::parse).collect();
+            self.loaded = true;
+            if !key.is_empty() {
+                self.pending = None;
+            }
+            if self.editor.as_ref().is_some_and(|e| {
+                e.original.is_none() && self.tasks.iter().any(|t| t.create_id == e.create_id)
+            }) {
+                self.cancel();
+                self.notice = "Automation saved.";
+            }
+            return;
+        }
+        let Some(pending) = pending else {
+            return;
+        };
+        if kind == "automations:history"
+            && pending.action == "history"
+            && (matches || key.is_empty())
+        {
+            let Some(rows) = msg["items"].as_array() else {
+                return;
+            };
+            self.runs = rows
+                .iter()
+                .filter_map(|row| {
+                    Some(Run {
+                        task: row["automation_id"].as_str()?.into(),
+                        status: string(&row["status"]),
+                        summary: string(&row["summary"]),
+                        finished: row["finished_at"].as_f64().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            self.pending = None;
+            return;
+        }
+        if !matches || msg["action"] != pending.action {
+            return;
+        }
+        if kind == "automation:error" {
+            if pending.action == "run" || msg["error"] == "automation_not_found" {
+                self.confirm = None;
+            }
+            self.error = match msg["error"].as_str().unwrap_or_default() {
+                "automation_not_found" => "This automation no longer exists.",
+                "automation_create_conflict" => {
+                    "This draft was saved earlier. Review it in the list."
+                }
+                "automation_run_unknown" => "Run unconfirmed. Check history before trying again.",
+                "automation_executor_unavailable" => "The scheduler is unavailable.",
+                "automation_model_route_unavailable" => "The selected model is unavailable.",
+                reason if reason.to_lowercase().contains("cron") => "Check the cron expression.",
+                _ => "Request failed. Check the schedule and model, then try again.",
+            };
+            self.pending = None;
+            return;
+        }
+        if kind != "automation:accepted" {
+            return;
+        }
+        let message = match pending.action.as_str() {
+            "add"
+                if self
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| msg["create_request_id"] == e.create_id)
+                    && msg["id"].as_str().is_some_and(|id| !id.is_empty()) =>
+            {
+                "Automation created."
+            }
+            "update" => "Changes saved.",
+            "remove" => "Automation deleted.",
+            "run"
+                if self
+                    .confirm
+                    .as_ref()
+                    .is_some_and(|(_, task)| msg["id"] == task.id)
+                    && msg["job_id"].as_str().is_some_and(|id| !id.is_empty()) =>
+            {
+                "Run accepted. Check history for the result."
+            }
+            _ => return,
+        };
+        self.pending = None;
+        self.cancel();
+        self.notice = message;
+        self.refresh = true;
+    }
+}
+
+#[cfg(test)]
+#[path = "automation_tests.rs"]
+mod tests;

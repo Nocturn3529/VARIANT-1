@@ -1,8 +1,13 @@
 mod bindings;
+mod control;
+mod direct;
+mod dispatch;
 mod ledger;
+mod pool;
 mod protocol;
 mod transport;
 
+use crate::mcp_registry::McpRegistry;
 use crate::{
     artifacts::canonical,
     bridge::{Cancellation, InvokeFuture},
@@ -11,7 +16,9 @@ use crate::{
 use anyhow::{anyhow, bail, ensure, Context, Result};
 pub use bindings::descriptor;
 use bindings::{compact, conclude, pack, scope};
+use dispatch::Invocation;
 use ledger::Ledger;
+use pool::{Endpoint, Slot};
 use protocol::Session;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -34,19 +41,24 @@ const MAX_SESSIONS: usize = 64;
 
 pub type Resolver = Arc<dyn Fn(&str) -> Result<Vec<Value>> + Send + Sync>;
 pub type PluginCall = Arc<dyn Fn(ToolCall, Value, Cancellation) -> InvokeFuture + Send + Sync>;
-type Pool = HashMap<(String, String), Arc<AsyncMutex<Option<Session>>>>;
+type Pool = HashMap<(String, String), Slot>;
 
 #[derive(Clone)]
 pub struct Connectors {
     inner: Arc<Inner>,
+    admission: Option<Arc<Cancellation>>,
     plugins: Option<(Resolver, PluginCall)>,
 }
 
 struct Inner {
+    root: std::path::PathBuf,
+    registry: Option<McpRegistry>,
+    changes: AsyncMutex<()>,
     resolve: Resolver,
     ledger: Ledger,
     key: [u8; 32],
     sessions: Mutex<Pool>,
+    admissions: Mutex<HashMap<String, std::sync::Weak<Cancellation>>>,
     active: Mutex<HashMap<String, Cancellation>>,
     closed: watch::Sender<bool>,
 }
@@ -156,13 +168,18 @@ impl Connectors {
         getrandom::fill(&mut key).map_err(|_| anyhow!("connector identity unavailable"))?;
         Ok(Self {
             inner: Arc::new(Inner {
+                root: data_root.to_path_buf(),
+                registry: None,
+                changes: AsyncMutex::new(()),
                 resolve,
                 key,
                 ledger: Ledger::open(data_root)?,
                 sessions: Mutex::default(),
+                admissions: Mutex::default(),
                 active: Mutex::default(),
                 closed: watch::channel(false).0,
             }),
+            admission: None,
             plugins: None,
         })
     }
@@ -186,8 +203,11 @@ impl Connectors {
                 let service = service.clone();
                 Box::pin(async move { service.run(call, cancel).await })
             },
-            move |call| control.control(call, false).unwrap_or(false),
-        )
+            move |call| control.cancel_control(call, false).unwrap_or(false),
+        )?;
+        let live = self.clone();
+        registry.connector_catalog = Some(Arc::new(move |chat| live.cached_catalog(chat)));
+        Ok(())
     }
 
     pub async fn shutdown(&self) -> Result<()> {
@@ -200,12 +220,9 @@ impl Connectors {
                 .map_err(|_| anyhow!("MCP session registry unavailable"))?,
         );
         let mut closing = JoinSet::new();
-        for session in sessions.into_values() {
-            closing.spawn(async move {
-                if let Some(current) = session.lock().await.take() {
-                    current.close().await
-                }
-            });
+        for slot in sessions.into_values() {
+            slot.revoked.cancel();
+            closing.spawn(slot.close());
         }
         while let Some(item) = closing.join_next().await {
             item?;
@@ -213,10 +230,43 @@ impl Connectors {
         Ok(())
     }
 
+    fn scoped(&self, chat: &str) -> Result<Self> {
+        ensure!(
+            !chat.is_empty()
+                && chat.len() <= 512
+                && chat.trim() == chat
+                && !chat.chars().any(char::is_control),
+            "invalid MCP chat"
+        );
+        let mut admissions = self
+            .inner
+            .admissions
+            .lock()
+            .map_err(|_| anyhow!("MCP admissions unavailable"))?;
+        ensure!(!*self.inner.closed.borrow(), "connector service closed");
+        admissions.retain(|_, entry| entry.strong_count() > 0);
+        let entry = admissions.entry(chat.to_owned()).or_default();
+        let token = entry.upgrade().unwrap_or_default();
+        *entry = Arc::downgrade(&token);
+        let mut scoped = self.clone();
+        scoped.admission = Some(token);
+        Ok(scoped)
+    }
+
+    fn detached(&self) -> bool {
+        *self.inner.closed.borrow() || self.admission.as_ref().is_some_and(|t| t.is_cancelled())
+    }
+
     async fn stop(&self, cancel: &Cancellation) {
         let mut closed = self.inner.closed.subscribe();
         tokio::select! {
             _=cancel.cancelled()=>{},
+            _=async {
+                match &self.admission {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            }=>{},
             _=closed.wait_for(|v|*v)=>{}
         }
     }
@@ -262,7 +312,7 @@ impl Connectors {
         })
     }
 
-    fn control(&self, call: &ToolCall, signal: bool) -> Result<bool> {
+    fn cancel_control(&self, call: &ToolCall, signal: bool) -> Result<bool> {
         ensure!(
             call.args["handle"]["kind"] == "mcp" && call.args["method"] == "cancel",
             "expected MCP cancellation"
@@ -286,7 +336,11 @@ impl Connectors {
     }
 
     async fn run(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
-        if *self.inner.closed.borrow() || cancel.is_cancelled() {
+        self.scoped(&call.chat_id)?.run_scoped(call, cancel).await
+    }
+
+    async fn run_scoped(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
+        if self.detached() || cancel.is_cancelled() {
             return Err(cancelled());
         }
         let mut result = if call.alias == "connectors" {
@@ -298,7 +352,7 @@ impl Connectors {
         } else {
             only(&call.args, &["handle", "method", "arguments"])?;
             if call.args["method"] == "cancel" {
-                return Ok(json!(self.control(&call, true)?));
+                return Ok(json!(self.cancel_control(&call, true)?));
             }
             let payload = self.verify(&call)?;
             if call.args["handle"]["kind"] == "plugin" {
@@ -324,102 +378,6 @@ impl Connectors {
             _=self.stop(cancel)=>Err(cancelled()),
             rows=spawn_blocking(move||resolver(&chat))=>rows?.map_err(|_|anyhow!("connector inventory unavailable")),
         }
-    }
-
-    async fn servers(
-        &self,
-        call: &ToolCall,
-        cancel: &Cancellation,
-    ) -> Result<BTreeMap<String, Value>> {
-        let mut rows = BTreeMap::new();
-        for row in self.resolve(&self.inner.resolve, call, cancel).await? {
-            let id = required(&row, "id")?;
-            ensure!(id.len() <= 512, "MCP server identifier too long");
-            if let Some(descriptor) = row.get("descriptor") {
-                ensure!(
-                    row["kind"] == "mcp_server" && descriptor["id"] == id,
-                    "invalid MCP server contribution"
-                );
-                required(&row, "package_digest")?;
-            }
-            ensure!(
-                rows.insert(id.to_owned(), row).is_none(),
-                "duplicate MCP server identifier"
-            );
-        }
-        let mut sessions = self
-            .inner
-            .sessions
-            .lock()
-            .map_err(|_| anyhow!("MCP session registry unavailable"))?;
-        sessions.retain(|(chat, id), session| {
-            chat != &call.chat_id || rows.contains_key(id) || Arc::strong_count(session) > 1
-        });
-        Ok(rows)
-    }
-
-    async fn session(
-        &self,
-        call: &ToolCall,
-        row: &Value,
-        cancel: &Cancellation,
-    ) -> Result<OwnedMutexGuard<Option<Session>>> {
-        let key = (call.chat_id.clone(), required(row, "id")?.to_owned());
-        let authority = digest(json!([scope(call), row]))?;
-        let slot = {
-            let mut pool = self
-                .inner
-                .sessions
-                .lock()
-                .map_err(|_| anyhow!("MCP session registry unavailable"))?;
-            ensure!(!*self.inner.closed.borrow(), "connector service closed");
-            if pool.len() >= MAX_SESSIONS && !pool.contains_key(&key) {
-                let idle = pool
-                    .iter()
-                    .find(|(_, v)| Arc::strong_count(v) == 1)
-                    .map(|(k, _)| k.clone())
-                    .context("MCP session limit reached")?;
-                pool.remove(&idle);
-            }
-            pool.entry(key).or_default().clone()
-        };
-        let mut guard = tokio::select! {
-            biased;
-            _=self.stop(cancel)=>return Err(cancelled()),
-            lock=slot.lock_owned()=>lock
-        };
-        if call.args["method"] == "invoke"
-            && guard
-                .as_ref()
-                .is_none_or(|session| session.authority != authority)
-        {
-            if let Some(session) = guard.take() {
-                session.close().await
-            }
-            return Err(stale());
-        }
-        let prior = guard.take();
-        let connect = async {
-            let mut current = match prior {
-                Some(session) if session.authority == authority => session,
-                old => {
-                    if let Some(session) = old {
-                        session.close().await
-                    }
-                    let generation = self.inner.ledger.generation().await?;
-                    Session::open(row, &call.cwd, authority, generation).await?
-                }
-            };
-            current.refresh().await?;
-            Ok::<_, anyhow::Error>(current)
-        };
-        let session = tokio::select! {
-            biased;
-            _=self.stop(cancel)=>return Err(cancelled()),
-            result=timeout(DEADLINE,connect)=>result.context("MCP refresh timed out")?.map_err(|_|anyhow!("MCP connection or catalog refresh failed"))?,
-        };
-        *guard = Some(session);
-        Ok(guard)
     }
 
     async fn search(&self, call: &ToolCall, cancel: &Cancellation) -> Result<Value> {
@@ -627,64 +585,24 @@ impl Connectors {
         if row["lease"] != lease {
             return Err(stale());
         }
-        let (rpc, params) = protocol::invocation(&row, args)?;
-        let refreshed = self.servers(call, cancel).await?.remove(server_id);
-        if refreshed.as_ref() != Some(&config) {
-            if let Some(session) = guard.take() {
-                session.close().await
-            }
-            return Err(stale());
-        }
-        let key = digest(json!([call.chat_id, server_id, request_id]))?;
         let mut owner = call.owner.clone();
         if let Some(scope) = owner["scope"].as_object_mut() {
             scope.remove("kernel_generation");
         }
-        let fingerprint = digest(json!([
-            owner,
-            call.cwd,
-            config,
-            kind,
-            name,
-            lease["schema_digest"],
-            rpc,
-            params
-        ]))?;
-        if cancel.is_cancelled() || *self.inner.closed.borrow() {
-            return Err(cancelled());
-        }
-        let mut result =
-            if let Some(result) = self.inner.ledger.reserve(key.clone(), fingerprint).await? {
-                result
-            } else {
-                let mut session = guard.take().ok_or_else(stale)?;
-                let result = tokio::select! {
-                    biased;
-                    _=self.stop(cancel)=>None,
-                    result=timeout(DEADLINE,session.invoke(rpc,params))=>Some(result)
-                };
-                match result {
-                    Some(Ok(Ok(value))) => {
-                        *guard = Some(session);
-                        self.inner
-                            .ledger
-                            .settle(key, value)
-                            .await
-                            .map_err(|_| uncertain())?
-                    }
-                    _ => {
-                        if !matches!(result, Some(Ok(_))) {
-                            session.cancel().await
-                        }
-                        session.close().await;
-                        return Err(if result.is_none() {
-                            cancelled()
-                        } else {
-                            uncertain()
-                        });
-                    }
-                }
-            };
+        let mut result = self
+            .invoke_once(
+                &mut guard,
+                Invocation {
+                    endpoint: Endpoint::tool(call),
+                    config: &config,
+                    lease: &lease,
+                    request: request_id,
+                    owner,
+                    args,
+                },
+                cancel,
+            )
+            .await?;
         drop(active);
         if raise && result["is_error"] == true {
             return Err(err(
@@ -699,7 +617,9 @@ impl Connectors {
             .filter(|s| !s.is_empty())
         {
             let mut session = guard.take().ok_or_else(stale)?;
+            let revoked = session.revoked.clone();
             let refreshed = tokio::select! {
+                _=revoked.cancelled()=>false,
                 _=self.stop(cancel)=>false,
                 answer=timeout(DEADLINE,session.refresh())=>matches!(answer,Ok(Ok(())))
             };
@@ -710,6 +630,7 @@ impl Connectors {
                 }
                 *guard = Some(session);
             } else {
+                session.close().await;
                 result["next_capability_status"] = json!("refresh_failed");
             }
         }

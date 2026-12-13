@@ -23,7 +23,7 @@ pub struct CatalogModel {
     controls: Controls,
 }
 
-struct Rule {
+pub(super) struct Rule {
     provider: Pattern,
     model: Pattern,
     adapter: Pattern,
@@ -38,7 +38,7 @@ fn normalized(s: &str) -> String {
     s.trim().to_lowercase().replace('\\', "/")
 }
 
-fn rules(settings: &Value) -> Result<Vec<Rule>> {
+pub(super) fn rules(settings: &Value) -> Result<Vec<Rule>> {
     let rows = settings
         .get("action_surface")
         .or_else(|| settings.get("astb"))
@@ -71,14 +71,14 @@ fn rules(settings: &Value) -> Result<Vec<Rule>> {
     Ok(rules)
 }
 
-fn qualified(rules: &[Rule], provider: &str, profile: &ChatProfile) -> bool {
+pub(super) fn qualified(rules: &[Rule], provider: &str, model: &str, adapter: &str) -> bool {
     let provider = normalized(provider);
-    let model = normalized(profile.model());
+    let model = normalized(model);
     let mut found = false;
     for rule in rules {
         if rule.provider.matches(&provider)
             && rule.model.matches(&model)
-            && rule.adapter.matches(profile.adapter())
+            && rule.adapter.matches(adapter)
         {
             if !rule.accepted {
                 return false;
@@ -185,7 +185,7 @@ impl Group {
         let name = profile.model();
         if self.entries.contains_key(name)
             || (!profile.is_loopback() && !profile.needs_credential())
-            || !qualified(rules, id, &profile)
+            || !qualified(rules, id, name, profile.adapter())
         {
             return;
         }

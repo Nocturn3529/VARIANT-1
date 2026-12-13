@@ -214,15 +214,25 @@ impl Mount {
             "mount_conflict: stale category mount"
         );
         let rows = storage.overlays(&self.chat, Some(self.revision))?;
-        self.catalog.0.layout.validate_overlays(&rows)?;
-        let mut report = self.catalog.mutation_report(&self.chat)?;
+        let report = self.catalog.mutation_report(&self.chat)?;
         storage.check(&lease, false)?;
+        self.apply_overlays(rows, report, lease.overlay_revision)
+    }
+
+    pub(super) fn apply_overlays(
+        &mut self,
+        rows: Vec<Value>,
+        report: Value,
+        revision: u64,
+    ) -> Result<()> {
+        self.catalog.0.layout.validate_overlays(&rows)?;
         let auth = &report["authority"];
         let enabled = auth["effective_write_enabled"] == true;
         self.document["session"]["mutation_write_enabled"] = auth["write_enabled"].clone();
-        self.document["session"]["mutation_authority_revision"] = lease.revision.into();
-        self.document["session"]["overlay_revision"] = lease.overlay_revision.into();
-        self.document["mutation"] = report.take();
+        self.document["session"]["mutation_authority_revision"] =
+            auth["authority_revision"].clone();
+        self.document["session"]["overlay_revision"] = revision.into();
+        self.document["mutation"] = report;
         if !enabled {
             for entry in self.document["catalog_index"]
                 .as_array_mut()
@@ -237,6 +247,14 @@ impl Mount {
         for row in rows {
             self.project_slot(&row)?;
         }
+        self.document["mount_card"] = Layout::render_card(
+            &self.selected,
+            self.revision,
+            self.document["catalog_index"]
+                .as_array()
+                .context("missing catalog index")?,
+        )
+        .into();
         Ok(())
     }
 
@@ -262,7 +280,7 @@ impl Mount {
         let reference = self.catalog.reference(
             &self.chat,
             self.generation,
-            self.epoch,
+            self.grant_epoch,
             &format!("{MUTATION_HANDLER}:{slot}:{version}"),
         );
         let mut identity = contract::overlay_ref(&layout.release, slot, version);
@@ -290,7 +308,7 @@ impl Mount {
         };
         let old = seed.map(|b| {
             self.catalog
-                .reference(&self.chat, self.generation, self.epoch, b.alias)
+                .reference(&self.chat, self.generation, self.grant_epoch, b.alias)
         });
         let mut adapted = HashSet::new();
         let (projected, discovery) = if let Some(binding) = object {

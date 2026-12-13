@@ -25,15 +25,17 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release --workspace
 cargo test --locked --workspace
-cargo test --locked -p variant1-host -- --ignored
+cargo test --locked -p variant1-host -- --ignored --skip fixture_recipe
 cargo test --locked -p variant1-runtime -- --ignored --skip fixture
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
   node scripts/test-python.js tests/test_rust_host.py tests/test_rust_host_continuity.py \
     tests/test_rust_host_extensions.py tests/test_rust_host_media.py tests/test_rust_host_packaged.py \
+    tests/test_rust_host_boundaries.py tests/test_rust_host_capabilities.py tests/test_rust_host_local.py \
+    tests/test_rust_host_speech.py tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
-The ignored host checks need the local Python environment with SQLite FTS5 and Node. The last Cargo command runs cross-language tests. It skips child-process entry points exercised by their parent tests and the separate packaged fixtures that require a frozen worker.
+The ignored host checks need the local Python environment with SQLite FTS5 and Node. The final two Cargo commands run cross-language tests. Their filters skip helper entry points exercised by parent tests and packaged fixtures that require a frozen worker. The local inference tests compile a small simulator with rustc. They use disposable files and never download weights.
 
 ### Test a relocated installation
 
@@ -90,6 +92,31 @@ To opt in to encrypted API keys, set `VARIANT1_RUST_MODEL_CREDENTIALS` to an abs
 
 The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Each model must pass the profile support rules. A built-in remote provider uses its fixed HTTPS destination. A custom HTTPS endpoint or authenticated loopback endpoint requires an exact `base_url` binding on the credential. The host checks the route, account and credential again before dispatch. A stale or missing credential stops that request. There is no anonymous retry, redirect, proxy, plaintext key import or OAuth login flow. Restart the development host after changing the configured accounts. Local tests use synthetic encrypted keys and loopback servers. Remote HTTPS destinations were validated offline.
 
+### Local inference
+
+The native host scans the profile’s `models/user` folder. Set `local.binary` in `config/llm_config.json` to a trusted llama-server executable and qualify the model in `action_surface.support_matrix`. Changing a session to another installed model can start the server. The host verifies its model identity before accepting a reply, preserves other chats’ pinned routes and rolls back a failed switch. Eject stops a managed server and its children. An externally managed server with `autostart` disabled must report the configured model path on loopback. Its lifetime stays with its operator.
+
+`model:options`, `capabilities:get` and the local inventory are passive. The native implementation does not download, install or upgrade engines. The tests cover simulated startup, failure, cancellation, stale handles, a child left behind after the leader exits, and restart. Real inference still needs validation.
+
+### Opt-in services
+
+Leave the following selections unset when running the offline suite.
+
+- `VARIANT1_RUST_SERVICE_CREDENTIALS` selects an absolute private key file for speech and messaging. Model access has its own selector. A new speech key is bound to its configured endpoint. A changed destination or stale key invalidates the request. An out-of-process credential change can require a restart to refresh the status display.
+- Live messaging also requires `VARIANT1_RUST_MESSAGING=1` at startup and an enabled, authorized Telegram or Discord adapter in the profile. This can contact the provider and deliver replies. The native transport accepts text only and uses a separate conversation per route. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
+- `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
+- A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
+
+### Direct MCP controls
+
+Only the authenticated main window can issue these requests. Include the viewed `chat_id` and `request_id`. Inspect the exact command, destination and inputs before approving a server or a call. A stdio server runs local code.
+
+1. Send `mcp-v2:server` with `action=preview`, a server ID and the proposed spec. Omit the spec to check a saved registration. Pass the returned `spec_digest` as `approved_spec_digest` on connect or reconnect.
+2. Read `mcp-v2:catalog` for a current lease. Preview an `mcp-v2:invoke` request with `preview=true`. This returns a digest without invoking the tool.
+3. After approval, send the identical request with `approved_invoke_digest` set to the returned `invoke_digest` and omit `preview`. The digest binds the chat, workspace, lease, operation, arguments and request identifiers. A changed request needs a new preview. Reuse a receipt to check a lost reply. Never submit a fresh ID to retry an uncertain effect.
+
+A project change disconnects the chat’s servers. No direct server reconnects automatically. Credential references without an authorized resolver remain unavailable.
+
 ### Native services
 
 - Desktop attachments use bounded image decoding and file preparation. The provider sees the prepared input for the current turn. Saved chat history keeps the display text and attachment labels. A large document can leave a staged file in the profile. Browser references are checked against the current tab, owning chat, URL and title.
@@ -108,4 +135,4 @@ The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Ea
 - Peer inbox reads and sends are scoped to the requesting chat. Receiving a note does not start a model turn. Scheduled and manual automations and child assignments use separate headless runtimes. Children inherit a pinned route and workspace, cannot spawn grandchildren and cannot interact with a desktop. Use a fresh explicit restart to rerun a child. Manual automation requests have durable receipts so a reconnect can check the job without another send.
 - Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.
 
-This is a development milestone. Account setup, direct MCP management, the remaining capability catalog, desktop parity and release packaging still need qualification. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.
+This is a development milestone. Account setup, queued and paused input, automatic speech output, the remaining capabilities, desktop parity and release packaging still need qualification. Active-turn input cannot start fresh work after settlement. New provider requests include the current workspace and mounted tools without archiving the temporary prompt in chat history. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.

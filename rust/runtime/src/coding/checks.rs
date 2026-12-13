@@ -222,7 +222,7 @@ impl CodingRuntime {
             if after["head_oid"] != snapshot["head_oid"]
                 || after["fingerprint"] != snapshot["status_fingerprint"]
             {
-                if state != "cancelled" {
+                if !matches!(state, "cancelled" | "unknown_effect") {
                     state = "failed"
                 }
                 if !diagnostic.is_empty() {
@@ -256,21 +256,51 @@ impl CodingRuntime {
         self.review(id, &owner)?;
         let names: Vec<String> = serde_json::from_value(manifest["recipes"].clone())
             .context("invalid check recipe names")?;
+        let total = names.len();
+        ensure!(total != 0, "no check recipes requested");
         let mut runs = Vec::new();
+        let mut interrupted = None;
         for name in names {
-            runs.push(self.run_check(id, &name, &owner, cancel)?);
             if cancel() {
+                interrupted = Some("cancelled");
+                break;
+            }
+            let run = self.run_check(id, &name, &owner, cancel)?;
+            interrupted = match run["state"].as_str() {
+                Some("unknown_effect") => Some("unknown_effect"),
+                Some("cancelled") => Some("cancelled"),
+                Some("passed" | "failed") if cancel() => Some("cancelled"),
+                Some("passed" | "failed") => None,
+                _ => Some("unknown_effect"),
+            };
+            runs.push(run);
+            if interrupted.is_some() {
                 break;
             }
         }
-        let passed = runs.iter().all(|r| r["state"] == "passed");
-        let result = json!({"schema":"variant1.coding-check-result.v1","review_id":id,"checks":runs,"passed":passed});
-        let reference =
-            self.0
-                .artifacts
-                .put_json(&result, "coding_check_result", &access(&owner, id))?;
-        Ok(
-            json!({"result_ref":reference,"progress":{"phase":"complete","current":runs.len(),"total":runs.len(),"message":"Coding checks completed","passed":passed}}),
-        )
+        let passed = interrupted.is_none() && runs.iter().all(|r| r["state"] == "passed");
+        let mut result = json!({"schema":"variant1.coding-check-result.v1","review_id":id,"checks":runs,"passed":passed});
+        let mut reply = json!({"progress":{"phase":"complete","current":runs.len(),"total":total,"message":"Coding checks completed","passed":passed}});
+        if let Some(status) = interrupted {
+            reply["status"] = status.into();
+            result["status"] = status.into();
+            reply["progress"]["phase"] = status.into();
+            reply["progress"]["message"] = if status == "cancelled" {
+                "Coding checks cancelled"
+            } else {
+                "Coding check outcome unconfirmed"
+            }
+            .into();
+        }
+        match self
+            .0
+            .artifacts
+            .put_json(&result, "coding_check_result", &access(&owner, id))
+        {
+            Ok(reference) => reply["result_ref"] = reference.into(),
+            Err(_) if interrupted.is_some() => (),
+            Err(error) => return Err(error),
+        }
+        Ok(reply)
     }
 }
