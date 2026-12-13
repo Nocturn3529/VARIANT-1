@@ -366,7 +366,8 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
     try {
       await fixture.manager.startBackend();
       assert.equal((await fixture.manager.getInfo()).pid, child.pid, 'stale identity retires and a fresh launch is usable');
-      assert.equal(checks, kind === 'legacy' ? 0 : 1);
+      assert.equal(checks, kind === 'legacy' ? 0 : 2,
+        'inspect the previous UI before reuse and independently reverify before signalling');
       assert.deepEqual(fixture.killed, kind === 'owned' ? [process.pid] : [], 'an unrelated PID receives zero signals');
     } finally {
       await fixture.manager.stopBackend();
@@ -533,7 +534,8 @@ async function testQuitCancelsAnInFlightStartupProbe(tempDir) {
     await fixture.manager.stopBackend();
     await starting;
     await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(count, 2, 'only the cancelled startup probe and independent quit check reach the backend');
+    assert.equal(count, 1, 'quit cancels the startup probe and does not adopt an unverified live process');
+    assert.ok(fs.existsSync(portFile), 'the unverified process retains its record');
     assert.deepEqual(fixture.killed, []);
   } finally {
     await fixture.manager.stopBackend();
@@ -1491,6 +1493,7 @@ async function main() {
     await testRestartBudgetNeedsSustainedHealth(tempDir);
     await testBeforeQuitWaitsExactlyOnce();
     await testBeforeQuitCanRetryAfterShutdownFailure();
+    await require('./check-backend-lifecycle')({tempDir, managerFor, writeRecord, listen, closeServer, healthServer, VERSION});
   } finally {
     fs.rmSync(tempDir, {recursive: true, force: true});
   }

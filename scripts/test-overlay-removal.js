@@ -69,12 +69,40 @@ function load(name, electron, resourcesPath, platform = process.platform) {
     app.emit('activate');
     assert.equal(calls.at(-1), 'deck', 'activate opens the workbench, never an avatar');
   }
-  let menu;
+  let menu, release;
+  const app = new EventEmitter(), quitting = [];
+  const signals = Object.assign(new EventEmitter(), {platform:'darwin'});
+  Object.assign(app, {requestSingleInstanceLock: () => true, whenReady: async () => {}, quit() {
+    let prevented = false;
+    app.emit('before-quit', {preventDefault() { prevented = true; }});
+    if (!prevented) app.emit('will-quit');
+  }});
+  app.once('will-quit', () => quitting.push('exit'));
+  load('electron-app-boot.js', {globalShortcut: {register: () => true, unregisterAll() {}}})
+    .registerAppLifecycle({app, signalSource:signals, protocol:{registerFileProtocol() {}}, appRoot:root,
+      initDataDir() {}, setPortFile() {}, configurePermissionHandlers() {}, getUserDataBackendJsonPath: () => 'fixture.json',
+      readSettings: () => ({general:{startHidden:true}}), openDeckWindow: () => quitting.push('opened'),
+      installTray() {}, startBackend() {}, getDeckWindow: () => null, log() {},
+      setQuitting: active => quitting.push(active),
+      stopBackend: () => new Promise(resolve => { quitting.push('stop'); release = resolve; }),
+    });
+  await new Promise(resolve => setImmediate(resolve));
   class Tray {setToolTip() {} setContextMenu(value) {menu = value;} on() {}}
   load('electron-tray.js', {Tray, Menu: {buildFromTemplate: rows => rows},
     nativeImage: {createFromPath: () => ({isEmpty: () => true}), createEmpty: () => ({})},
-  }).createTray({appRoot: root, openDeckWindow() {}, openMonitor() {}, quitApp() {}});
-  assert.ok(menu.some(row => row.label === 'Quit VARIANT-1'));
+  }).createTray({appRoot: root, openDeckWindow() {}, openMonitor() {}, quitApp: () => app.quit()});
+  app.emit('window-all-closed');
+  assert.deepEqual(quitting, [], 'closing a window keeps the tray app running');
+  menu.find(row => row.label === 'Quit VARIANT-1').click();
+  signals.emit('SIGTERM');
+  app.emit('activate');
+  app.emit('second-instance');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(quitting, [true, 'stop'], 'one shutdown and no new windows during teardown');
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(quitting, [true, 'stop', 'exit']);
+  assert.deepEqual(signals.eventNames(), []);
   assert.ok(menu.some(row => row.label === 'Open Main Deck'));
   assert.ok(!menu.some(row => /overlay|avatar|cat/i.test(row.label || '')));
   const handlers = {}, preview = {setPermissionRequestHandler() {}, setPermissionCheckHandler() {}};

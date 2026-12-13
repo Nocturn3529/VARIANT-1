@@ -256,12 +256,14 @@ function ensureAppWindows() {
 }
 
 function openDeckWindow(initialView = 'chat') {
+  if (isQuitting) return null;
   ensureAppWindows().openDeckWindow(initialView);
   deckWindow = ensureAppWindows().getDeckWindow();
   return deckWindow;
 }
 
 function openMonitorWindow() {
+  if (isQuitting) return null;
   ensureAppWindows().openMonitorWindow();
   monitorWindow = ensureAppWindows().getMonitorWindow();
   return monitorWindow;
@@ -301,6 +303,7 @@ registerDeckIpc({
 
 registerAppLifecycle({
   app,
+  signalSource: process,
   protocol,
   appRoot: APP_ROOT,
   initDataDir,

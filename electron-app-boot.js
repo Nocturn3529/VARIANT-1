@@ -342,15 +342,20 @@ function createBeforeQuitHandler({
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     if (cleanupStarted) return;
     cleanupStarted = true;
+    setQuitting(true);
     const finish = async () => {
       try {
-        if (closeDeck && !await closeDeck()) { cleanupStarted = false; return; }
+        if (closeDeck && !await closeDeck()) {
+          cleanupStarted = false;
+          setQuitting(false);
+          return;
+        }
       } catch (error) {
         cleanupStarted = false;
+        setQuitting(false);
         log('deck close failed: ' + String(error?.message || error));
         return;
       }
-      setQuitting(true);
       try {
         if (await stopBackend() === false) throw new Error('the backend is still running');
       } catch (error) {
@@ -369,6 +374,19 @@ function createBeforeQuitHandler({
   };
 }
 
+// Use the same cancellable path as the application menu and tray. In particular,
+// don't exit synchronously while there is an unsaved editor or a backend to stop.
+function registerQuitSignals(app, source) {
+  const signals = source.platform === 'win32'
+    ? ['SIGINT', 'SIGTERM', 'SIGBREAK']
+    : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGUSR2'];
+  const quit = () => app.quit();
+  for (const signal of signals) source.on(signal, quit);
+  app.once('will-quit', () => {
+    for (const signal of signals) source.removeListener(signal, quit);
+  });
+}
+
 /**
  * Wire whenReady + quit hooks.
  *
@@ -383,7 +401,8 @@ function createBeforeQuitHandler({
  * @param {(view?: string) => import('electron').BrowserWindow|null} deps.openDeckWindow
  * @param {() => void} deps.installTray
   * @param {() => void} deps.startBackend
-  * @param {() => void|Promise<void>} deps.stopBackend
+  * @param {() => Promise<boolean>} deps.stopBackend
+  * @param {NodeJS.Process} [deps.signalSource]
  * @param {() => void} [deps.startUpdates]  checks at start and every 24 h; never installs
  * @param {() => import('electron').BrowserWindow|null} deps.getDeckWindow
  * @param {(v: boolean) => void} deps.setQuitting
@@ -425,8 +444,9 @@ function registerAppLifecycle(deps) {
     app.quit();
     return { gotLock: false };
   }
+  let quitting = false;
   app.on('second-instance', () => {
-    focusDeckForSecondInstance(app, openDeckWindow);
+    if (!quitting) focusDeckForSecondInstance(app, openDeckWindow);
   });
 
   try {
@@ -434,6 +454,7 @@ function registerAppLifecycle(deps) {
   } catch (e) { log('webview policy failed: ' + e); }
 
   app.whenReady().then(() => {
+    if (quitting) return;
     registerVariant1Protocol(protocol, appRoot);
     initDataDir();
     setPortFile(getUserDataBackendJsonPath());
@@ -463,17 +484,18 @@ function registerAppLifecycle(deps) {
     } catch (e) { log('globalShortcut failed: ' + e); }
 
     app.on('activate', () => {
+      if (quitting) return;
       const deckWindow = getDeckWindow();
-        if (!deckWindow || deckWindow.isDestroyed()) openDeckWindow('chat');
+      if (!deckWindow || deckWindow.isDestroyed()) openDeckWindow('chat');
     });
   });
 
-  app.on('window-all-closed', () => {
-  });
+  // A window close leaves the tray available. Quit owns process teardown.
+  app.on('window-all-closed', () => {});
 
   app.on('before-quit', createBeforeQuitHandler({
     closeDeck: () => closeDeckBeforeQuit(getDeckWindow()),
-    setQuitting,
+    setQuitting: value => { quitting = value; setQuitting(value); },
     stopBackend,
     unregisterShortcuts: () => globalShortcut.unregisterAll(),
     reportShutdownFailure: reason => dialog.showErrorBox('VARIANT-1 could not quit',
@@ -481,6 +503,7 @@ function registerAppLifecycle(deps) {
     quit: () => app.quit(),
     log,
   }));
+  if (deps.signalSource) registerQuitSignals(app, deps.signalSource);
 
   return { gotLock: true };
 }
@@ -494,6 +517,7 @@ module.exports = {
   createInitDataDir,
   focusDeckForSecondInstance,
   createBeforeQuitHandler,
+  registerQuitSignals,
   closeDeckBeforeQuit,
   registerAppLifecycle,
 };
