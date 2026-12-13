@@ -2,6 +2,7 @@ import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./brows
 import {agentTabRetention, allowedBrowserUrl, getPreviewState, noteBrowserPage, setBrowserViewport, type BrowserPageState} from "./previewStore";
 import {applyBrowserViewport, browserWindowSize, DEFAULT_BROWSER_VIEWPORT, measureBrowserViewport, nextBrowserLayoutFrame, parseBrowserViewport} from "./browserViewport";
 import {downloadsForTab, findStartedDownload, isDownloadCommand, runBrowserDownloadCommand} from "./browserDownloads";
+import {canFill, fillBrowserElement} from "./browserFill";
 import {browserKeyInput} from "./browserKeyboard";
 import {waitForBrowserElement} from "./browserElementWait";
 
@@ -18,6 +19,7 @@ export type WorkbenchWebview = HTMLElement & {
   reload?: () => void | Promise<void>;
   reloadIgnoringCache?: () => void | Promise<void>;
   executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+  insertText?: (text: string) => Promise<void>;
   selectAll?: () => void | Promise<void>;
   sendInputEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   openDevTools?: () => void;
@@ -208,7 +210,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
     }
     const selector = [
       'a[href]','button','input','textarea','select','summary',
-      '[contenteditable="true"]','[role="button"]','[role="link"]',
+      '[contenteditable="true"]','[contenteditable=""]','[contenteditable="plaintext-only"]','[role="button"]','[role="link"]',
       '[role="checkbox"]','[role="radio"]','[role="tab"]','[role="menuitem"]',
       '[role="textbox"]','[role="combobox"]','[role="option"]','[tabindex]'
     ].join(',');
@@ -244,6 +246,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
       || (element.labels?.length ? [...element.labels].map(item => item.innerText).join(' ') : '')
       || element.innerText || (inputType(element) === 'password' ? '' : element.value)
     ).slice(0, 500);
+    const fillable = ${canFill};
     const elements = [];
     for (const element of document.querySelectorAll(selector)) {
       if (elements.length >= maxElements) break;
@@ -260,8 +263,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
       const elementRole = role(element);
       const disabled = element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true';
       const actions = disabled ? ['hover'] : ['click', 'hover', 'keys'];
-      if (!disabled && !element.readOnly && (element.isContentEditable ||
-        ((elementRole === 'textbox' || elementRole === 'combobox') && 'value' in element && inputType(element) !== 'file'))) actions.push('fill');
+      if (fillable(element)) actions.push('fill');
       if (!disabled && element instanceof HTMLSelectElement) actions.push('select');
       elements.push({
         ref, role: elementRole, name: name(element), input_type: inputType(element), actions,
@@ -558,20 +560,7 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   }
   if (action === "fill") {
     const ref = targetRef(command.target || command.backend_ref, handle.epoch);
-    const text = JSON.stringify(String(command.text || ""));
-    await executeElement(ref, `
-      element.focus?.();
-      const value = ${text};
-      const descriptor = Object.getOwnPropertyDescriptor(
-        element.constructor?.['proto' + 'type'], 'value'
-      );
-      if (element.isContentEditable) element.textContent = value;
-      else if (descriptor?.set) descriptor.set.call(element, value);
-      else element.value = value;
-      element.dispatchEvent(new Event('input', {bubbles:true}));
-      element.dispatchEvent(new Event('change', {bubbles:true}));
-      return true;
-    `);
+    await fillBrowserElement(webview, ref, String(command.text ?? ""), executeElement, signal);
     return {ok: true, message: `filled [${ref}]`, state: current()};
   }
   if (action === "select") {
@@ -616,7 +605,12 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     if (!expression) throw new Error("Browser evaluate needs an expression");
     let value: unknown;
     try {
-      value = await execute(expression, true);
+      // A missing argument leaves arbitrary JS intact. Parse JSON as data so even
+      // objects with an own "__proto__" key round-trip without literal semantics.
+      const source = Object.hasOwn(command, "arg")
+        ? `(\n${expression}\n)(JSON.parse(${JSON.stringify(JSON.stringify(command.arg))}))`
+        : expression;
+      value = await execute(source, true);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!(error instanceof BrowserCommandError) && /could not be cloned|could not be serialized/i.test(message)) {
