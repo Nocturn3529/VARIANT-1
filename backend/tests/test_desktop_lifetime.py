@@ -1,6 +1,8 @@
 """Electron can exit before its detached backend has finished shutting down."""
 
 import asyncio
+import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -81,6 +83,38 @@ def test_ui_identity_distinguishes_pid_reuse_from_inspection_failures(monkeypatc
     assert lifecycle._ui_alive(pid, None) is None
     assert lifecycle.desktop_ui_pid({}) is None
     assert lifecycle.desktop_ui_pid({"VARIANT1_UI_PID": "-1"}) is None
+
+
+@pytest.mark.parametrize("platform,code,disconnected", [
+    ("win32", errno.EINVAL, True),
+    ("win32", errno.ENOSPC, False),
+    ("darwin", errno.EINVAL, False),
+    ("linux", errno.EPIPE, True),
+    ("linux", errno.ECONNRESET, True),
+])
+def test_desktop_log_pipe_only_retires_disconnected_writers(monkeypatch, platform, code, disconnected):
+    writes = []
+
+    class FailingFile(io.FileIO):
+        def write(self, data):
+            writes.append(bytes(data))
+            raise OSError(code, os.strerror(code))
+
+    class LogPipe(lifecycle._DesktopLogPipe, FailingFile):
+        pass
+
+    monkeypatch.setattr(lifecycle, "sys", SimpleNamespace(platform=platform))
+    with LogPipe(os.devnull, "wb") as pipe:
+        if disconnected:
+            assert pipe.write(b"first") == 5
+            assert pipe.write(b"next") == 4
+            assert writes == [b"first"]
+        else:
+            for message in (b"first", b"next"):
+                with pytest.raises(OSError) as error:
+                    pipe.write(message)
+                assert error.value.errno == code
+            assert writes == [b"first", b"next"]
 
 
 def test_closed_log_reader_cannot_abort_chat_greeting_or_session_list(server, monkeypatch):

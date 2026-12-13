@@ -6,6 +6,7 @@ Port-file handshake and FastAPI lifespan start/stop for background workers.
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import io
 import json
@@ -26,7 +27,10 @@ class _DesktopLogPipe(io.FileIO):
         if not self._disconnected:
             try:
                 return super().write(data)
-            except (BrokenPipeError, ConnectionResetError):
+            except OSError as exc:
+                windows_pipe_closed = sys.platform == "win32" and exc.errno == errno.EINVAL
+                if not windows_pipe_closed and not isinstance(exc, (BrokenPipeError, ConnectionResetError)):
+                    raise
                 self._disconnected = True
         return memoryview(data).nbytes
 
