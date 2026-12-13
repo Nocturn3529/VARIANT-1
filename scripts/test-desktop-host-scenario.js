@@ -1,7 +1,9 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const {setTimeout: delay} = require('node:timers/promises');
 const fixture = require('./fixtures/desktop-host.json');
 const {sendMessage} = require('./packaged-chat-scenario');
@@ -66,10 +68,31 @@ function pinnedWorker(record, id, other) {
   });
 }
 
-function createScenario() {
+async function prepareRead(dataDir) {
+  const directory = await fs.mkdtemp(path.join(dataDir, 'desktop-read-'));
+  const filename = path.join(directory, 'नमस्ते-Ω.txt');
+  const large = path.join(directory, 'frame.txt');
+  const prefix = randomUUID() + '\r\nनमस्ते 🪴\r';
+  const text = prefix + '東京 e\u0301\n' + randomUUID();
+  // Keep the file inline while forcing the escaped response across bridge frames.
+  const payload = randomUUID() + '\n' + '"\\中🌍\r\n'.repeat(75_000);
+  const utf8Bytes = Buffer.byteLength(payload);
+  const jsonBytes = Buffer.byteLength(JSON.stringify(payload));
+  assert.ok(utf8Bytes < 1_000_000 && jsonBytes > 1_048_576);
+  await fs.writeFile(filename, text, {flag:'wx', mode:0o600});
+  await fs.writeFile(large, payload, {flag:'wx', mode:0o600});
+  return {
+    filename, large, utf8Bytes, jsonBytes,
+    first: createHash('sha256').update(prefix).digest('hex'),
+    resumed: createHash('sha256').update(text).update(payload).digest('hex'),
+  };
+}
+
+function createScenario(readDir) {
   const turns = [];
   const chats = [];
   const timings = {cold: [], warm: [], switchMs: []};
+  if (readDir) Object.assign(timings, {readFirst: [], readNext: []});
   let failure;
 
   function completionFor(body) {
@@ -81,8 +104,9 @@ function createScenario() {
     const result = body.messages.slice(user + 1).find(row => row.role === 'tool' && row.tool_call_id === turn.id);
     if (!result && !turn.issued) {
       turn.issued = performance.now();
+      const category = turn.phase === 'readFirst' || turn.phase === 'readNext' ? 'build' : 'explore';
       return {content: null, tool_calls: [{
-        id: turn.id, type: 'function', function: {name:'ipython', arguments: JSON.stringify({category:'explore', code:turn.code})},
+        id: turn.id, type: 'function', function: {name:'ipython', arguments: JSON.stringify({category, code:turn.code})},
       }]};
     }
     // A replay must fail the test without asking the worker to run the same cell twice.
@@ -90,8 +114,9 @@ function createScenario() {
     else {
       turn.received = performance.now();
       const match = JSON.stringify(result.content).match(/deck\|([a-z0-9-]+)\|(\d+)\|(\d+)(?:\|([a-z0-9-]+))?/);
-      if (!match || match[1] !== turn.chat.marker || Number(match[2]) !== (turn.phase === 'cold' ? 1 : 2)
-        || match[4] !== turn.page || (turn.chat.pid && turn.chat.pid !== Number(match[3]))) {
+      const length = turn.phase === 'cold' || turn.phase === 'readFirst' ? 1 : 2;
+      if (!match || match[1] !== turn.chat.marker || Number(match[2]) !== length
+        || match[4] !== turn.expected || (turn.chat.pid && turn.chat.pid !== Number(match[3]))) {
         failure = new Error('Incorrect worker receipt for ' + turn.phase);
       } else turn.chat.pid = Number(match[3]);
     }
@@ -102,13 +127,13 @@ function createScenario() {
     if (failure) throw failure;
   }
 
-  async function runCell(client, chat, phase, page) {
+  async function runCell(client, chat, phase, bindings = {}, expected) {
     const nonce = randomUUID();
     const turn = {
       phase, chat, id: 'call_' + nonce, prompt: 'Run desktop check ' + nonce, answer: 'Confirmed ' + nonce,
-      code: (phase === 'cold' ? 'owner = ' + JSON.stringify(chat.marker) + '\n' : '')
-        + (page ? 'fixture_url = ' + JSON.stringify(page.url) + '\n' : '') + fixture.cells[phase],
-      page: page?.marker,
+      code: Object.entries(bindings).map(([key, value]) => key + ' = ' + JSON.stringify(value))
+        .concat(fixture.cells[phase]).join('\n'),
+      expected,
     };
     turns.push(turn);
     const start = performance.now();
@@ -119,7 +144,7 @@ function createScenario() {
     await until(client, "!document.querySelector('[aria-label=\"Stop response\"],.message--assistant.runtime-streaming')", 'turn settlement', check);
     assert.ok(turn.received && chat.pid > 1);
     const sample = {replyMs, toolRoundTripMs: Math.round((turn.received - turn.issued) * 10) / 10};
-    if (page) timings.browser = sample;
+    if (phase === 'browser') timings.browser = sample;
     else timings[phase].push(sample);
   }
 
@@ -139,7 +164,11 @@ function createScenario() {
       const id = await until(client, '(' + ready + ') && ' + active + ' !== ' + JSON.stringify(chats.at(-1)?.id || '') + ' && ' + active, 'new chat');
       const chat = {id, marker: randomUUID()};
       chats.push(chat);
-      await runCell(client, chat, 'cold');
+      await runCell(client, chat, 'cold', {owner:chat.marker});
+      if (readDir) {
+        chat.read = await prepareRead(readDir);
+        await runCell(client, chat, 'readFirst', {fixture_file:chat.read.filename}, chat.read.first);
+      }
       await verifyTranscript(client, chat);
     }
     assert.equal(new Set(chats.map(chat => chat.id)).size, count);
@@ -178,9 +207,14 @@ function createScenario() {
       }
       await verifyTranscript(client, chat);
       await runCell(client, chat, 'warm');
+      if (chat.read) await runCell(client, chat, 'readNext', {fixture_large:chat.read.large}, chat.read.resumed);
       await verifyTranscript(client, chat);
     }
-    await runCell(client, chats[0], 'browser', page);
+    if (readDir) {
+      const {utf8Bytes, jsonBytes} = chats[0].read;
+      timings.readFile = {utf8Bytes, jsonBytes, windows:2 * count};
+    }
+    await runCell(client, chats[0], 'browser', {fixture_url:page.url}, page.marker);
     await verifyTranscript(client, chats[0]);
     assert.deepEqual(await inventory(), before, 'A reloaded view must retain its live workers');
     return {workers: before.map(worker => worker.pid), timings};

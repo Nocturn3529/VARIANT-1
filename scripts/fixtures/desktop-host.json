@@ -27,6 +27,27 @@
   "cells": {
     "cold": "import os\nassert 'deck_state' not in globals()\ndeck_state = [owner]\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
     "warm": "deck_state.append('second')\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
+    "readFirst": [
+      "import hashlib",
+      "assert 'VARIANT1_RUST_HOST_SERVICES' not in os.environ",
+      "first = tools.read_file(path=fixture_file, offset=1, limit=2)",
+      "assert type(first).__name__ == 'Variant1FileReadResult' and first.schema == 'variant1.file-read-result.v2'",
+      "assert (first.offset, first.end, first.total_lines, first.next_offset) == (1, 2, 4, 3)",
+      "assert first.complete_file is False and first.selected_sha256 == hashlib.sha256(first.text.encode()).hexdigest()",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), first.selected_sha256, sep='|')"
+    ],
+    "readNext": [
+      "last = tools.read_file(path=fixture_file, offset=first.next_offset, limit=2)",
+      "assert type(last) is type(first) and last.schema == first.schema and last.path == first.path",
+      "assert (last.offset, last.end, last.total_lines, last.next_offset) == (3, 4, 4, None)",
+      "assert last.complete_file is False and last.selected_sha256 == hashlib.sha256(last.text.encode()).hexdigest()",
+      "digest = hashlib.sha256((first.text + last.text).encode())",
+      "assert first.full_sha256 == first.source_sha256 == last.full_sha256 == last.source_sha256 == digest.hexdigest()",
+      "large = tools.read_file(path=fixture_large)",
+      "assert isinstance(large, str)",
+      "digest.update(large.encode())",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), digest.hexdigest(), sep='|')"
+    ],
     "browser": "page = browser.navigate(fixture_url, kind='embedded')\nprint('deck', deck_state[0], len(deck_state), os.getpid(), page.text.strip(), sep='|')"
   }
 }

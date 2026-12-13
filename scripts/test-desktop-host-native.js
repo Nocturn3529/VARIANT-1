@@ -2,6 +2,8 @@
 
 // Run after build:deck. Each invocation owns one disposable profile and one local provider.
 // Set VARIANT1_RUST_KERNEL_SUPERVISOR to the absolute supervisor executable for the opt-in run.
+// --read-file exercises the broker across reload. VARIANT1_RUST_HOST_SERVICES independently
+// selects the absolute path of the host library.
 const assert = require('node:assert/strict');
 const {execFile} = require('node:child_process');
 const {createHash, randomUUID} = require('node:crypto');
@@ -21,17 +23,21 @@ const {resolveBackendLaunch} = require('../electron-backend');
 const {values} = parseArgs({options:{
   chats: {type:'string', default:'2'},
   abrupt: {type:'boolean', default:false},
+  'read-file': {type:'boolean', default:false},
 }});
 const count = Number(values.chats);
 assert.ok(Number.isInteger(count) && count >= 1 && count <= 8, 'Use --chats 1 through 8');
 const supervisor = process.env.VARIANT1_RUST_KERNEL_SUPERVISOR;
 if (supervisor !== undefined) assert.ok(path.isAbsolute(supervisor), 'Expected an absolute supervisor path');
+const services = process.env.VARIANT1_RUST_HOST_SERVICES;
+if (services !== undefined) assert.ok(path.isAbsolute(services), 'Expected an absolute host library path');
 const python = resolveBackendLaunch(path.resolve(__dirname, '..'), null, []).command;
 
 function isolatedEnv() {
   const names = /^(PATH|PATHEXT|SYSTEMROOT|COMSPEC|WINDIR|TEMP|TMP|TMPDIR|LANG|LC_ALL|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS)$/i;
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => names.test(key)));
   if (supervisor) env.VARIANT1_RUST_KERNEL_SUPERVISOR = supervisor;
+  if (services) env.VARIANT1_RUST_HOST_SERVICES = services;
   return {...env, PYTHONDONTWRITEBYTECODE:'1'};
 }
 
@@ -60,6 +66,15 @@ if 'stopped' in data:
     sys.exit()
 backend = psutil.Process(data['backend'])
 assert backend.create_time() == data['started'], 'Backend PID changed'
+services = os.environ.get('VARIANT1_RUST_HOST_SERVICES')
+if services:
+    if sys.platform == 'darwin':
+        import subprocess
+        rows = subprocess.check_output(['/usr/sbin/lsof', '-nP', '-p', str(backend.pid), '-a', '-d', 'txt', '-Fn'], timeout=5)
+        paths = [os.fsdecode(row[1:]) for row in rows.splitlines() if row.startswith(b'n/')]
+    else:
+        paths = [mapping.path for mapping in backend.memory_maps() if os.path.isabs(mapping.path)]
+    assert os.path.realpath(services) in map(os.path.realpath, paths), 'Host library is not mapped by the backend'
 owned = {p.pid:p for p in backend.children(recursive=True)}
 workers = [owned[pid] for pid in data['workers']]
 supervisor = os.environ.get('VARIANT1_RUST_KERNEL_SUPERVISOR')
@@ -174,7 +189,7 @@ async function main() {
   const home = path.dirname(isolated.profile);
   Object.assign(isolated.env, {HOME:home, USERPROFILE:home, XDG_CONFIG_HOME:path.join(home,'config'),
     XDG_CACHE_HOME:path.join(home,'cache'), XDG_DATA_HOME:path.join(home,'data')});
-  const scenario = createScenario();
+  const scenario = createScenario(values['read-file'] ? isolated.dataDir : undefined);
   const marker = randomUUID();
   const server = http.createServer((req, res) => {
     if (req.url !== '/probe') return res.writeHead(404).end();
@@ -188,8 +203,11 @@ async function main() {
     await once(server, 'listening');
     const page = {marker, url:'http://127.0.0.1:' + server.address().port + '/probe'};
     const hash = supervisor && createHash('sha256').update(await fs.readFile(supervisor)).digest('hex');
+    const servicesHash = services && createHash('sha256').update(await fs.readFile(services)).digest('hex');
     const report = await runOnce(isolated, scenario, page);
     if (hash) report.supervisorSha256 = hash;
+    if (services || values['read-file']) report.hostServices = services ? 'rust' : 'python';
+    if (servicesHash) report.hostServicesSha256 = servicesHash;
     console.log(JSON.stringify(report));
   } finally {
     server.close();
