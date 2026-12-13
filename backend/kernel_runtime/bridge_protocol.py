@@ -101,11 +101,11 @@ def decode_frame(raw: bytes) -> dict[str, Any]:
     return value
 
 
-async def read_async_frame(
+async def read_async_body(
     reader: asyncio.StreamReader,
     *,
     max_bytes: int = DEFAULT_MAX_FRAME_BYTES,
-) -> dict[str, Any]:
+) -> bytes:
     try:
         prefix = await reader.readexactly(_LENGTH.size)
     except asyncio.IncompleteReadError as exc:
@@ -115,10 +115,17 @@ async def read_async_frame(
     if size <= 0 or size > limit:
         raise BridgeProtocolError(f"bridge frame length {size} is not admitted")
     try:
-        raw = await reader.readexactly(size)
+        return await reader.readexactly(size)
     except asyncio.IncompleteReadError as exc:
         raise BridgeProtocolError("bridge frame body was truncated") from exc
-    return decode_frame(raw)
+
+
+async def read_async_frame(
+    reader: asyncio.StreamReader,
+    *,
+    max_bytes: int = DEFAULT_MAX_FRAME_BYTES,
+) -> dict[str, Any]:
+    return decode_frame(await read_async_body(reader, max_bytes=max_bytes))
 
 
 async def write_async_frame(

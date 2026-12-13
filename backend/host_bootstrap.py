@@ -52,6 +52,9 @@ def bootstrap_app_host(
 ) -> AppHost:
     """Construct the process services; runtime installation is a separate step."""
     from desktop_fabric.tool import DesktopSurface
+    from rust_host_services import selected_library
+
+    selected_library()
 
     root, data, config = resolve_data_dirs(
         app_root=app_root, data_dir=data_dir, config_dir=config_dir,

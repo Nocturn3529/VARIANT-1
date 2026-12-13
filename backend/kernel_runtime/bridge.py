@@ -15,12 +15,14 @@ from .bridge_protocol import (
     DEFAULT_MAX_FRAME_BYTES,
     BridgeProtocolError,
     UserWaitSignal,
-    read_async_frame,
+    decode_frame,
+    read_async_body,
     sign_envelope,
     verify_envelope,
     write_async_response,
     write_async_frame,
 )
+from .native_bridge import NativeBridge
 from .wire_values import pack_value
 
 
@@ -29,6 +31,7 @@ InvokeHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 @dataclass(frozen=True)
 class _ActiveRequest:
+    owner: asyncio.Task | None
     cancellation: asyncio.Event
     execution_id: str
     outer_tool_call_id: str
@@ -58,6 +61,7 @@ class KernelBridgeServer:
         self.generation = int(generation)
         self.invoke_handler = invoke_handler
         self.max_frame_bytes = max(1024, int(max_frame_bytes))
+        self._native = NativeBridge.selected(self.secret, self.nonce, self.generation, self.max_frame_bytes)
         self.cancellation_capacity = max(64, int(cancellation_capacity))
         self.max_in_flight = max(1, min(int(max_in_flight), 64))
         self.invoke_handler_limits_concurrency = bool(invoke_handler_limits_concurrency)
@@ -68,7 +72,7 @@ class KernelBridgeServer:
         self._active: dict[str, _ActiveRequest] = {}
         self._pending_cancellations: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._active_lock = asyncio.Lock()
-        self._connections: set[asyncio.StreamWriter] = set()
+        self._handlers: set[asyncio.Task] = set()
         self._closing = False
 
     @property
@@ -95,22 +99,22 @@ class KernelBridgeServer:
 
     async def close(self) -> None:
         self._closing = True
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+            server.abort_clients()
         async with self._active_lock:
             for active in self._active.values():
                 active.cancellation.set()
-        server = self._server
-        self._server = None
         if server is not None:
-            server.close()
-            await server.wait_closed()
-        connections = tuple(self._connections)
-        for writer in connections:
-            writer.close()
-        if connections:
-            await asyncio.gather(
-                *(writer.wait_closed() for writer in connections),
-                return_exceptions=True,
-            )
+            await asyncio.wait_for(server.wait_closed(), timeout=5.0)
+        handlers = tuple(self._handlers)
+        for handler in handlers:
+            handler.cancel()
+        if handlers:
+            _, pending = await asyncio.wait(handlers, timeout=5.0)
+            if pending:
+                raise TimeoutError("Kernel bridge handlers did not settle")
 
     async def cancel_execution(self, execution_id: str, *, timeout_s: float) -> bool:
         """Cancel and settle this cell's admitted calls before kernel reuse."""
@@ -191,13 +195,36 @@ class KernelBridgeServer:
                     self._pending_cancellations.pop(key, None)
 
     def _response(self, request_id: str, **fields: Any) -> dict[str, Any]:
-        return sign_envelope(self.secret, {
+        payload = {
             "schema": BRIDGE_SCHEMA,
             "nonce": self.nonce,
             "generation": self.generation,
             "request_id": str(request_id or ""),
             **fields,
+        }
+        return payload if self._native else sign_envelope(self.secret, payload)
+
+    def _failure(self, request_id: str, exc: Exception) -> dict[str, Any]:
+        return self._response(request_id, ok=False, error={
+            "code": "bridge_protocol_error" if isinstance(exc, BridgeProtocolError) else "bridge_host_error",
+            "message": str(exc) or type(exc).__name__,
         })
+
+    async def _receive(self, reader: asyncio.StreamReader) -> dict[str, Any]:
+        body = await asyncio.wait_for(read_async_body(reader, max_bytes=self.max_frame_bytes), timeout=5.0)
+        if self._native is None:
+            return verify_envelope(self.secret, decode_frame(body), expected_nonce=self.nonce)
+        return await self._native.authenticate(body)
+
+    async def _send(self, writer: asyncio.StreamWriter, response: dict[str, Any]) -> None:
+        if self._native is not None:
+            await self._native.write_response(writer, response, self._failure)
+        elif response.get("in_flight") is True:
+            await asyncio.wait_for(
+                write_async_frame(writer, response, max_bytes=self.max_frame_bytes), timeout=5.0,
+            )
+        else:
+            await write_async_response(writer, response, secret=self.secret, max_bytes=self.max_frame_bytes)
 
     async def _dispatch(self, request: dict[str, Any]) -> dict[str, Any]:
         request_id = str(request.get("request_id") or "")
@@ -257,6 +284,7 @@ class KernelBridgeServer:
             if pending == (execution_id, outer_call_id) or self._closing:
                 cancellation.set()
             active = _ActiveRequest(
+                owner=asyncio.current_task(),
                 cancellation=cancellation,
                 execution_id=execution_id,
                 outer_tool_call_id=outer_call_id,
@@ -279,87 +307,58 @@ class KernelBridgeServer:
                 fields[key] = pack_value(fields[key])
         return self._response(request_id, **fields)
 
-    async def _handle(
+    async def _serve(
         self,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
-    ) -> None:
+    ) -> dict[str, Any]:
         request_id = ""
         dispatch = None
-        self._connections.add(writer)
         try:
-            raw = await asyncio.wait_for(
-                read_async_frame(reader, max_bytes=self.max_frame_bytes),
-                timeout=5.0,
-            )
-            request = verify_envelope(
-                self.secret,
-                raw,
-                expected_nonce=self.nonce,
-            )
+            request = await self._receive(reader)
             request_id = str(request.get("request_id") or "")
             dispatch = asyncio.create_task(self._dispatch(request))
             last_wait_notice = 0.0
             while not dispatch.done():
                 await asyncio.wait({dispatch}, timeout=min(0.1, self.wait_heartbeat_s))
-                if reader.at_eof() and not dispatch.done():
-                    abandoned = self._active.get(request_id)
-                    if abandoned is not None:
-                        abandoned.cancellation.set()
+                if dispatch.done():
+                    break
                 active = self._active.get(request_id)
+                if active is None or active.owner is not dispatch:
+                    continue
+                if reader.at_eof():
+                    active.cancellation.set()
                 now = asyncio.get_running_loop().time()
-                if active is not None and now - last_wait_notice >= self.wait_heartbeat_s:
-                    await asyncio.wait_for(write_async_frame(
+                if now - last_wait_notice >= self.wait_heartbeat_s:
+                    await self._send(
                         writer, self._response(
                             request_id, in_flight=True,
                             waiting_for_user=active.user_wait.is_set(),
                         ),
-                        max_bytes=self.max_frame_bytes,
-                    ), timeout=5.0)
+                    )
                     last_wait_notice = now
-            response = await dispatch
-        except asyncio.CancelledError:
-            if dispatch is not None and not dispatch.done():
-                dispatch.cancel()
-                with suppress(asyncio.CancelledError, Exception):
-                    await dispatch
-            self._connections.discard(writer)
-            writer.close()
-            with suppress(Exception):
-                await writer.wait_closed()
-            raise
+            return await dispatch
         except Exception as exc:
-            response = self._response(
-                request_id,
-                ok=False,
-                error={
-                    "code": (
-                        "bridge_protocol_error"
-                        if isinstance(exc, BridgeProtocolError)
-                        else "bridge_host_error"
-                    ),
-                    "message": str(exc) or type(exc).__name__,
-                },
-            )
-        try:
-            with suppress(
-                OSError,
-                ConnectionError,
-                TimeoutError,
-                asyncio.CancelledError,
-            ):
-                await write_async_response(
-                    writer, response, secret=self.secret,
-                    max_bytes=self.max_frame_bytes,
-                )
+            return self._failure(request_id, exc)
         finally:
             if dispatch is not None and not dispatch.done():
                 dispatch.cancel()
                 with suppress(asyncio.CancelledError, Exception):
                     await dispatch
-            self._connections.discard(writer)
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        handler = asyncio.current_task()
+        if self._closing or handler is None:
+            writer.transport.abort()
+            return
+        self._handlers.add(handler)
+        try:
+            response = await self._serve(reader, writer)
+            await self._send(writer, response)
             writer.close()
-            try:
-                await writer.wait_closed()
-            except Exception:
-                pass
+            await asyncio.wait_for(writer.wait_closed(), timeout=5.0)
+        except OSError:
+            pass
+        finally:
+            self._handlers.discard(handler)
+            writer.transport.abort()
