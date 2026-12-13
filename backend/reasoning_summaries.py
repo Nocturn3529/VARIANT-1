@@ -60,14 +60,16 @@ def readable_responses_reasoning_delta(event: dict) -> str:
 
 def extract_readable_thought_parts(delta: dict, plaintext):
     """Read only plaintext aliases and typed text or summary fields."""
-    if isinstance(plaintext, str) and plaintext:
+    direct = isinstance(plaintext, str) and bool(plaintext)
+    if direct:
         yield plaintext, "provider_reasoning"
-        return
     details = delta.get("reasoning_details")
     for part in details if isinstance(details, list) else ():
         if not isinstance(part, dict):
             continue
-        if part.get("type") == "reasoning.text" and isinstance(part.get("text"), str):
+        # The direct alias covers reasoning.text, but the same frame may
+        # also carry a distinct summary with different chunk boundaries.
+        if not direct and part.get("type") == "reasoning.text" and isinstance(part.get("text"), str):
             yield part["text"], "provider_reasoning"
         elif part.get("type") == "reasoning.summary" and isinstance(part.get("summary"), str):
             yield part["summary"], "provider_summary"
@@ -116,6 +118,7 @@ class ReasoningBuffer:
         self.summary_sink = summary_sink
         self.events = {}
         self._returned: dict[str, _ReturnedText] = {}
+        self._published: set[str] = set()
 
     async def returned_thought(self, delta, source="provider_reasoning"):
         """Publish the plaintext display channel of one eligible provider attempt."""
@@ -159,11 +162,32 @@ class ReasoningBuffer:
                 if event["status"] != "running":
                     return
                 stream.next_update = time.monotonic() + 0.075
-                await emit_summary_event(self.summary_sink, event)
+                await self._publish(event)
                 if self.events[stream.identity] is event:
                     return
         finally:
             stream.delivery = None
+
+    async def _publish(self, event):
+        """Stream the first channel immediately. A second may be its echo."""
+        identity = event["summary_id"]
+        # Only the buffer decoding an attempt owns returned text. An outer
+        # buffer relays independent retries and must never pair their events.
+        if self._returned and identity not in self._published and len(self.events) > 1:
+            first = next(iter(self.events.values()))
+            first_source = first.get("source", "provider_summary")
+            source = event.get("source", "provider_summary")
+            if first_source != source and first["status"] == event["status"]:
+                left, right = first["text"], event["text"]
+                # The same text can arrive in entirely different chunk sizes.
+                # Hold a possible mirror until it diverges. At finish only an
+                # exact match is suppressed, so a shorter summary still survives.
+                if left and right and left == right:
+                    return
+                if left and right and event["status"] == "running" and (left.startswith(right) or right.startswith(left)):
+                    return
+        self._published.add(identity)
+        await emit_summary_event(self.summary_sink, event)
 
     async def summary_event(self, event):
         identity = str(event.get("summary_id") or "")
@@ -179,7 +203,7 @@ class ReasoningBuffer:
         if prior and prior["status"] in {"discarded", "cancelled"} and event["status"] != prior["status"]:
             return
         self.events[identity] = dict(event)
-        await emit_summary_event(self.summary_sink, event)
+        await self._publish(event)
 
     async def finish(self, status):
         pending = [stream.delivery for stream in self._returned.values() if stream.delivery is not None]

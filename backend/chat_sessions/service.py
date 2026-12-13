@@ -250,6 +250,24 @@ def _provider_summary_steps(value: Any) -> list[dict]:
     ], limit=SUMMARY_STEP_LIMIT)
 
 
+def _distinct_provider_steps(steps: list[dict]) -> list[dict]:
+    """Pair old dual-channel echoes within a single completed model call."""
+    unmatched = {}
+    result = []
+    for item in steps:
+        segment, detail = item.get("segment"), item.get("detail")
+        if segment and detail and item["status"] == "done":
+            key = (segment, detail)
+            source = item["source"]
+            previous, count = unmatched.get(key, (source, 0))
+            if count and previous != source:
+                unmatched[key] = (previous, count - 1)
+                continue
+            unmatched[key] = (source, count + 1)
+        result.append(item)
+    return result
+
+
 def _text_segment_steps(value: Any) -> list[dict]:
     """Narration between tool steps, saved by the backend for each model call."""
 
@@ -365,14 +383,16 @@ class ChatSessionService:
         run_rows = {}
         for row in projected:
             if row.get("role") == "assistant":
-                summaries = [
-                    *_provider_summary_steps(row.get("provider_summaries")),
-                    *_text_segment_steps(row.get("text_segments")),
-                ]
-                if summaries:
-                    identities = {item["id"] for item in summaries}
+                thoughts = _provider_summary_steps(row.get("provider_summaries"))
+                narration = _text_segment_steps(row.get("text_segments"))
+                if thoughts or narration:
+                    # Old renderer annotations can contain both IDs even when
+                    # the projected transcript only needs the first channel.
+                    identities = {item["id"] for item in thoughts + narration}
                     steps = [item for item in row.get("steps") or [] if item.get("id") not in identities]
-                    row["steps"] = sorted([*steps, *summaries], key=lambda item: float(item.get("ts") or 0))
+                    if thoughts:
+                        row["provider_summaries"] = thoughts = _distinct_provider_steps(thoughts)
+                    row["steps"] = sorted([*steps, *thoughts, *narration], key=lambda item: float(item.get("ts") or 0))
             if row.get("role") == "assistant" and row.get("run_id"):
                 owner = str(row.get("run_chat_id") or chat_id)
                 if owner:

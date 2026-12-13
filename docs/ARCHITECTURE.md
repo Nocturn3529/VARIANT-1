@@ -205,6 +205,13 @@ Provider-reported cost, including zero, takes precedence over catalog estimates
 through telemetry, request manifests and durable usage accounting. Estimates
 remain distinct from billed cost; absent cost remains unknown.
 
+Some providers send the same display text as both reasoning and a summary.
+The first channel streams immediately. The backend waits to show a matching
+second channel until the text diverges or the call ends with two different
+texts. Each retry and each model call keeps its own identity. Reopening an
+older chat pairs identical completed rows from opposite channels within the
+same model segment. This display step leaves the stored conversation intact.
+
 Snapshot Resume retains the graph identity, while newly claimed inputs,
 delivery receipts and native settlements use the current admission's run ID.
 Active-input display reads snapshot owner identity under the registry lock,
