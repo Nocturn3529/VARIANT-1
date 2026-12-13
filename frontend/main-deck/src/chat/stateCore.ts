@@ -75,6 +75,22 @@ export function retainChatDraft(id:string,text:string,title="New chat"):void {
   else {sessions.set(id,{...current,draft});revisions.set(id,(revisions.get(id)||0)+1);}
 }
 
+// A moved composer can arrive before this renderer has opened the chat.
+export type ChatDraft = Pick<ChatState, "draft" | "attachments" | "references"> & {composing: boolean};
+
+export function restoreChatDraft(id: string, input: ChatDraft): void {
+  const current = getCachedChatState(id) || {...initialChatState(), sessionId: id};
+  const {draft, references, attachments, composing} = input;
+  const update = {draft, references, attachments, goal: {...current.goal, composing}};
+  if (id === state.sessionId) patchChatState(update);
+  else {
+    const next = {...current, ...update};
+    revokeRemovedAttachmentUrls(current, next);
+    sessions.set(id, next);
+    revisions.set(id, (revisions.get(id) || 0) + 1);
+  }
+}
+
 export function activateChatState(id: string): void {
   if (state.sessionId === id) { focusTurnSession(id); return; }
   const prior = state;

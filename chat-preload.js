@@ -2,6 +2,7 @@
 const {contextBridge,ipcRenderer,webUtils}=require('electron');
 contextBridge.exposeInMainWorld('variant1Deck',{
   nativeWindowControls: process.platform === 'darwin',
+  chatWindowDraft: update => ipcRenderer.invoke('chat-window:draft', update),
   getBackendInfo:()=>ipcRenderer.invoke('chat-window:backendInfo'),
   getBackendStatus:()=>ipcRenderer.invoke('chat-window:backendStatus'),
   openMainWindow:()=>ipcRenderer.invoke('chat-window:openMain'),

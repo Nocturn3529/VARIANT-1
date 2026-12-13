@@ -4,7 +4,7 @@ import {SurfaceDocumentContext} from "../ui/SurfaceDocument";
 import {ToastHost} from "../ui/ToastHost";
 import {Icon} from "../ui/Icon";
 import {navigateTo} from "../state/appStore";
-import {switchSession} from "../state/sessionStore";
+import {focusChat} from "./chatViewStore";
 import {usePaneChatOwner} from "./usePaneChatOwner";
 import {notifyToast} from "../state/toastStore";
 import {useSurfaceDocument} from "../ui/SurfaceDocument";
@@ -22,9 +22,7 @@ function NativeIdentity({id, title, chatId}: {id: string; title: string; chatId:
     aria-label="Go to owning chat" title={`Go to owning chat · ${owner.label}\n${chatId}${owner.root ? "\n" + owner.root : ""}`}
     onClick={() => {
       navigateTo("chat");
-      switchSession(chatId);
-      void window.variant1Deck?.controlNativeWindow?.("deck", "focus");
-      window.focus();
+      focusChat(chatId);
     }}>{owner.title}{owner.project && <span> · {owner.project}</span>}</button>}</div>;
 }
 

@@ -98,7 +98,9 @@ function persistedTabs(): PreviewTab[] {
   }
 }
 
-const restored = persistedTabs();
+// A restored tab has one identity even if an old snapshot lists it twice.
+// Distinct browser tabs may of course have the same URL.
+const restored = [...new Map(persistedTabs().map(tab => [tab.id, tab])).values()];
 const store = createExternalStore<PreviewState>({
   tabs: restored,
   selectedId: "",

@@ -13,3 +13,5 @@ export {HistoryMatchNavigation} from "../chat/HistoryMatchNavigation";
 export {ComposerContextPanel} from "../chat/ComposerContextPanel";
 export {ComposerTools} from "../chat/ComposerTools";
 export {default as ModelPickerMenu} from "../chat/ModelPickerMenu";
+export {PaneMenu} from "../workbench/PaneMenu";
+export {TerminalPanel} from "../context/TerminalPanel";

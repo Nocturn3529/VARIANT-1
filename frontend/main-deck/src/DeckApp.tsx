@@ -1,4 +1,4 @@
-import {installChatWindowInventory,useChatWindows} from "./workbench/chatWindowStore";
+import {installChatWindowInventory,useChatWindows,chatIsDetached} from "./workbench/chatWindowStore";
 import {detachedChatId,isDockedChat} from "./runtime/viewIdentity";
 import {StartupCover} from "./ui/StartupCover";
 import {ChatDestination} from "./ChatDestination";
@@ -146,7 +146,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
   const nativeWindows = useNativeWindows();
   const app = useAppState();
   const chat = useChatSelection(
-    state => ({title: state.title, turnActive: state.turnActive}),
+    state => ({title: state.title, turnActive: state.turnActive, id: state.sessionId}),
     shallowChatSelection,
   );
   const updatesModalOpen = useUpdatesModalOpen();
@@ -190,7 +190,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
       if (primaryShortcut(event) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (requestNewSession()) focusMainComposer();
-      } else if (event.key === "Escape" && chat.turnActive) {
+      } else if (event.key === "Escape" && chat.turnActive && !chatIsDetached(chat.id || "")) {
         const target = event.target as HTMLElement | null;
         if (ownerDocument.querySelector(".runtime-session-menu, .composer-command-menu, .model-picker, .context-meter-menu") || target?.closest("[role='menu'], [role='listbox'], [popover]")) return;
         event.preventDefault(); cancelChatTurn();
@@ -199,7 +199,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     const documents = [document, ...Object.values(nativeWindows).flatMap(record => record.document ? [record.document] : [])];
     documents.forEach(owner => owner.addEventListener("keydown", key));
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key));
-  }, [app.view, chat.turnActive, nativeWindows]);
+  }, [app.view, chat.turnActive, chat.id, nativeWindows]);
 
   const settingsOpen = app.view === "settings";
   const settings = settingsOpen && <LazySurface label="Settings" onDismiss={closeSettings} fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></LazySurface>;

@@ -107,3 +107,14 @@ export function allocateTracks(tracks: readonly Track[], available: number, weig
   }
   return sizes;
 }
+
+/** Use the same widths, heights and one-pixel sashes for the deck and its drop preview. */
+export function splitTracks(node: SplitNode, context: TrackContext, available: number) {
+  const items = childTracks(node, node.orientation, context);
+  const sashes = Math.max(0, items.filter(item => item.track.max > 0).length - 1);
+  const sizes = allocateTracks(items.map(item => item.track), available - sashes,
+    items.map(item => node.weights[item.index] || 1));
+  const overflow = available > 0 && sizes.reduce((a, b) => a + b, sashes) > available + 1;
+  if (items.length === 1 && items[0].track.max && !overflow) sizes[0] = available;
+  return {items, sizes, overflow};
+}

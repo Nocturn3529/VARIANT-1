@@ -47,7 +47,12 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   listChatWindows:()=>ipcRenderer.invoke('chat-window:list'),
   manageChatWindow:(id,action)=>ipcRenderer.invoke('chat-window:manage',id,action),
   onChatWindowsChanged:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('chat-window:changed',listener);return()=>ipcRenderer.removeListener('chat-window:changed',listener);},
-  openChatWindow:(id,title)=>ipcRenderer.invoke("chat-window:open",id,title),
+  openChatWindow: (id, title, draft) => ipcRenderer.invoke("chat-window:open", id, title, draft),
+  onReturnChatDraft: callback => {
+    const listener = (_event, id, draft) => callback(id, draft);
+    ipcRenderer.on("chat-window:return-draft", listener);
+    return () => ipcRenderer.removeListener("chat-window:return-draft", listener);
+  },
   captureWorkbenchPreview: id => ipcRenderer.invoke('workbench:browser:capture', id),
   controlNativeWindow: (id, action, size) => ipcRenderer.invoke('workbench:window:control', String(id), String(action), size),
   bindWorkbenchBrowser: (tabId, guestId, operationId) => ipcRenderer.invoke('workbench:browser:bind', tabId, guestId, operationId),

@@ -1,3 +1,6 @@
+import {createPortal} from "react-dom";
+import {dropAt} from "./dropGuide";
+import {dockChat, focusDetachedChat, useChatWindows} from "./chatWindowStore";
 import {ChatViewPane,PersistentChatViews} from "./ChatViewPane";
 import {useChatViews,chatViewId} from "./chatViewStore";
 import {getSessionState,useSessionState} from "../state/sessionStore";
@@ -7,10 +10,6 @@ import {terminalShortcut} from "./terminalShortcuts";
 import {chatPaneId,paneOwner} from "./workbenchStore";
 import {usePaneChatOwner} from "./usePaneChatOwner";
 import {openDirectoryPreview, previewPaneTitle, selectedBrowserId} from "./previewStore";
-import {workbenchBrowserTargets} from "./browserBridge";
-import {addBrowserReference} from "../chat/composer";
-import {getChatState} from "../chat/stateCore";
-import {navigateTo} from "../state/appStore";
 import {Icon, type IconName} from "../ui/Icon";
 import {
   Fragment,
@@ -27,26 +26,20 @@ import {
   type ReactNode,
 } from "react";
 import {ChatDestination} from "../ChatDestination";
-import {TerminalPanel} from "../context/TerminalPanel";
 import {LazySurface} from "../ui/LazySurface";
 import {getTerminalSnapshot, killTerminal, openNewTerminal, selectTerminal} from "../context/terminalStore";
 import {HistoryRail} from "../shell/HistoryRail";
 import {useAppState} from "../state/appStore";
-import {PopupMenu} from "../ui/PopupMenu";
-import {SurfaceDocumentContext, useSurfaceDocument} from "../ui/SurfaceDocument";
+import {useSurfaceDocument} from "../ui/SurfaceDocument";
 import {NativeSurface} from "./NativeSurface";
 import {closeNativeWindow, hasNativeWindow, nativePaneKey, useNativeWindows} from "./nativeWindowStore";
 import {useAppearance} from "../state/appearanceStore";
-import {allocateTracks, childTracks, isSidePane, paneSide, trackFor, type TrackContext} from "./trackModel";
+import {splitTracks, childTracks, isSidePane, paneSide, trackFor, type TrackContext} from "./trackModel";
 import type {RuntimeApi} from "../types";
 import {
-  closeSiblingPreviews,
-  closePreview,
-  previewCloseCandidates,
   getPreviewState,
   openBrowser,
   selectOrOpenBrowser,
-  keepBrowserTab,
   agentTabRetention,
   takeBackgroundPlacement,
   usePreviewState,
@@ -75,21 +68,22 @@ import {
   noteHoveredGroup,
   PANE,
   reopenLastClosed,
-  reorderWorkbenchPane,
   revealPane,
   revealPreviewPane,
   placePreviewPaneInBackground,
   selectPane,
   setWorkbenchEditMode,
   setWorkbenchSplitWeights,
-  setWorkbenchTabStrip,
   toggleGroupMinimized,
   togglePane,
   useWorkbenchState,
   type WorkbenchState,
 } from "./workbenchStore";
-import {allPaneIds,findGroupOfPane, isChatPane, paneDropPosition, type DropPosition, type GroupNode, type LayoutNode, type SplitNode} from "./layoutModel";
+import {allPaneIds,findGroupOfPane, isChatPane, type GroupNode, type LayoutNode, type SplitNode} from "./layoutModel";
 
+import type {MenuState} from "./PaneMenu";
+const PaneMenu = lazy(() => import("../deferred/destinations").then(module => ({default: module.PaneMenu})));
+const TerminalPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.TerminalPanel})));
 const FilesPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.FilesPanel})));
 const ReviewPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.ReviewPanel})));
 const PreviewPane = lazy(() => import("../deferred/destinations").then(module => ({default: module.PreviewPane})));
@@ -119,27 +113,10 @@ const AGENT_TAB_TITLE: Record<AgentTabState, string> = {
   handoff: "Kept for the next task",
 };
 
-function mentionInChat(tabId: string): void {
-  const tab = workbenchBrowserTargets().find(row => row.id === tabId);
-  if (!tab || !addBrowserReference({tabId, title: tab.title, url: tab.url}, tab.owner_chat_id)) return;
-  keepBrowserTab(tabId);
-  navigateTo("chat");
-  requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>("#composer-input")?.focus());
-}
-
 function agentTabState(tab: PreviewTab): AgentTabState | undefined {
   if (tab.origin !== "agent") return undefined;
   return agentTabRetention(tab) || "temporary";
 }
-
-type MenuState = {
-  ownerDocument: Document;
-  x: number;
-  y: number;
-  groupId: string;
-  paneId: string;
-  visiblePreviews: string[];
-} | null;
 
 const PREVIEW_PREFIX = "preview:";
 
@@ -153,10 +130,7 @@ function SplitView({node, renderNode, context}: {
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState(0);
-  const items = childTracks(node, node.orientation, context);
-  const weights = items.map(item => node.weights[item.index] || 1);
-  const dockedCount = items.filter(item => item.track.max > 0).length;
-  const sizes = allocateTracks(items.map(item => item.track), available - Math.max(0, dockedCount - 1), weights);
+  const {items, sizes, overflow} = splitTracks(node, context, available);
   const startRef = useRef<{pointerId: number; at: number; coordinate: number; sizes: number[]} | null>(null);
   const resizeFrame=useRef(0),pendingResize=useRef<{at:number;sizes:number[];delta:number}|null>(null);
   useEffect(()=>()=>{if(resizeFrame.current)cancelAnimationFrame(resizeFrame.current);pendingResize.current=null;flushWorkbenchLayout();},[]);
@@ -204,7 +178,6 @@ function SplitView({node, renderNode, context}: {
     document.body.classList.remove("workbench-resizing");
   }
 
-  const overflow = available > 0 && sizes.reduce((total, size) => total + size, Math.max(0, dockedCount - 1)) > available + 1;
   return <div ref={host} className={`workbench-split workbench-split--${node.orientation}${overflow ? " is-overflowing" : ""}`} data-split-id={node.id}>
     {items.map(({child, track}, index) => <Fragment key={child.id}>
       <div className="workbench-split__child" data-split-child={child.id}
@@ -252,7 +225,6 @@ function GroupView({
   descriptors,
   visible, active,
   dragging,
-  setDragging,
   openMenu,
   parentAxis = "column",
   floating,
@@ -266,7 +238,6 @@ function GroupView({
   visible: string[];
   active: string;
   dragging: string;
-  setDragging: (id: string) => void;
   openMenu: (event: ReactMouseEvent, groupId: string, paneId: string) => void;
   parentAxis?: "row" | "column";
   floating?: WorkbenchState["floating"][string];
@@ -280,7 +251,6 @@ function GroupView({
   const dragStart = useRef<{x: number; y: number; left: number; top: number} | null>(null);
   const background = !visible.length && !!active;
   const descriptor = active ? descriptors.get(active) : null;
-  const [dropPosition, setDropPosition] = useState<DropPosition | "">("");
   const isFloating = !!floating && !compact && !native;
   useEffect(() => {
     if (native && !visible.length && !background) closeNativeWindow(nativePaneKey(node.id));
@@ -314,28 +284,8 @@ function GroupView({
     || (node.tabStrip !== "never" && (visible.length > 1 || !descriptor.tabless)));
 
   function startDrag(event: ReactDragEvent, paneId: string) {
-    setDragging(paneId);
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("application/x-variant1-pane", paneId);
-  }
-
-  function drop(event: ReactDragEvent<HTMLDivElement>): void {
-    event.preventDefault();
-    const paneId = dragging || event.dataTransfer.getData("application/x-variant1-pane");
-    if (paneId && paneId !== active) moveWorkbenchPane(paneId, node.id, locateDrop(event));
-    setDropPosition("");
-    setDragging("");
-  }
-
-  function locateDrop(event: ReactDragEvent<HTMLElement>): DropPosition {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / Math.max(1, rect.width);
-    const y = (event.clientY - rect.top) / Math.max(1, rect.height);
-    if (x < 0.22) return "left";
-    if (x > 0.78) return "right";
-    if (y < 0.22) return "top";
-    if (y > 0.78) return "bottom";
-    return "center";
   }
 
   return <section
@@ -350,14 +300,6 @@ function GroupView({
     onPointerDown={() => noteActiveGroup(node.id)}
     onPointerEnter={() => noteHoveredGroup(node.id)}
     onPointerLeave={() => noteHoveredGroup("")}
-    onDragOver={event => {
-      if (!dragging || dragging === active) return;
-      const position = paneDropPosition(dragging, node, locateDrop(event));
-      if (position) event.preventDefault();
-      setDropPosition(position || "");
-    }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropPosition(""); }}
-    onDrop={drop}
   >
     {isFloating ? <header className="workbench-float-heading">
       <button type="button" className="workbench-float-grip" aria-label={`Move ${descriptor.label} panel; use arrow keys`} onPointerDown={event => {
@@ -378,7 +320,7 @@ function GroupView({
       <button type="button" aria-label={`Hide ${descriptor.label} panel`} onClick={() => { node.panes.forEach(id => hidePane(id)); dockWorkbenchGroup(node.id); }}><Icon name="close"/></button>
     </header> : null}
     {chatTile && !descriptor.tabless ? <header className="workbench-chat-heading" data-chat-tile={active}
-      draggable={!native} onDragStart={event => startDrag(event, active)} onDragEnd={() => setDragging("")}>
+      draggable={!native} onDragStart={event => startDrag(event, active)}>
       <Icon name="grip"/><strong title={descriptor.label}>{descriptor.label}</strong>
       {active !== PANE.workspace && <>
         {window.variant1Deck?.openChatWindow && <button type="button" aria-label={`Open ${descriptor.label} in a new window`} onClick={() => detachWorkbenchPane(active)}><Icon name="popout"/></button>}
@@ -396,15 +338,6 @@ function GroupView({
             data-pane-tab={paneId}
             draggable={!native}
             onDragStart={event => startDrag(event, paneId)}
-            onDragEnd={() => setDragging("")}
-            onDragOver={event => event.preventDefault()}
-            onDrop={event => {
-              event.stopPropagation();
-              const moved = dragging || event.dataTransfer.getData("application/x-variant1-pane");
-              if (moved) reorderWorkbenchPane(node.id, moved, paneId);
-              setDropPosition("");
-              setDragging("");
-            }}
             onAuxClick={event => { if (event.button === 1 && item.close !== "never") closePane(paneId); }}
             onContextMenu={event => openMenu(event, node.id, paneId)}
             key={paneId}
@@ -454,45 +387,7 @@ function GroupView({
         >{pane.render()}</div>;
       })}
     </div>
-    {dragging && dropPosition ? <div className={`workbench-drop workbench-drop--${dropPosition}`} aria-hidden="true"/> : null}
   </section>;
-}
-
-function PaneMenu({menu, close}: {menu: Exclude<MenuState, null>; close: () => void}) {
-  const tabId = previewTabId(menu.paneId);
-  const preview = usePreviewState();
-  const selected = preview.tabs.find(tab => tab.id === tabId);
-  const {others, right} = previewCloseCandidates(tabId, menu.visiblePreviews);
-  const native = hasNativeWindow(nativePaneKey(menu.groupId));
-  const group = findGroupOfPane(getWorkbenchState().layout, menu.paneId);
-  const retainsBrowser = group?.panes.some(id => preview.tabs.some(tab => previewPaneId(tab.id) === id && tab.target.kind === "url"));
-  function action(run: () => void): void { run(); close(); }
-  return <SurfaceDocumentContext.Provider value={menu.ownerDocument}><PopupMenu className="workbench-menu" x={menu.x} y={menu.y} onClose={close}>
-    {menu.paneId !== PANE.workspace && menu.paneId !== PANE.history ? <button role="menuitem" title={retainsBrowser ? "Browser pages stay open when moving between windows" : undefined}
-      onClick={() => action(() => native ? dockWorkbenchGroup(menu.groupId) : detachWorkbenchPane(menu.paneId))}>{native ? "Dock panel" : "Detach panel"}</button> : null}
-    {selected?.target.kind === "url" ? <>
-      <button role="menuitem" onClick={() => action(() => openBrowser("about:blank", {newTab: true,ownerChatId:selected?.ownerChatId}))}>New browser tab</button>
-      <button role="menuitem" disabled={!selected.committedUrl || selected.committedUrl === "about:blank"} onClick={() => action(() => selected.committedUrl && window.variant1Deck?.openExternal?.(selected.committedUrl))}>Open external</button>
-      <button role="menuitem" disabled={(selected.ownerChatId || "") !== (getChatState().sessionId || "")} onClick={() => action(() => mentionInChat(selected.id))}>Mention in chat</button>
-      {selected.origin === "agent" ? <button role="menuitem" title="The tab stays open after the agent's task ends" onClick={() => action(() => keepBrowserTab(selected.id))}>Keep tab</button> : null}
-      <hr/>
-    </> : null}
-    {!native ? <>
-    <button role="menuitem" onClick={() => action(() => moveWorkbenchPane(menu.paneId, menu.groupId, "left"))}>Split left</button>
-    <button role="menuitem" onClick={() => action(() => moveWorkbenchPane(menu.paneId, menu.groupId, "right"))}>Split right</button>
-    <button role="menuitem" onClick={() => action(() => moveWorkbenchPane(menu.paneId, menu.groupId, "top"))}>Split up</button>
-    <button role="menuitem" onClick={() => action(() => moveWorkbenchPane(menu.paneId, menu.groupId, "bottom"))}>Split down</button>
-    <hr/>
-    <button role="menuitem" onClick={() => action(() => setWorkbenchTabStrip(menu.groupId, "never"))}>Hide tab strip</button>
-    <button role="menuitem" onClick={() => action(() => toggleGroupMinimized(menu.groupId))}>Minimize zone</button>
-    </> : null}
-    {tabId ? <>
-      <hr/>
-      <button role="menuitem" disabled={!others.length} onClick={() => action(() => closeSiblingPreviews(tabId, others))}>Close others</button>
-      <button role="menuitem" disabled={!right.length} onClick={() => action(() => closeSiblingPreviews(tabId, right))}>Close to right</button>
-      <button role="menuitem" onClick={() => action(() => closePreview(tabId))}>Close</button>
-    </> : menu.paneId !== PANE.workspace ? <button role="menuitem" onClick={() => action(() => closePane(menu.paneId))}>Hide</button> : null}
-  </PopupMenu></SurfaceDocumentContext.Provider>;
 }
 
 export function Workbench({api}: {api: RuntimeApi | null}) {
@@ -500,13 +395,14 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   const nativeWindows = useNativeWindows();
   const sessions=useSessionState();
   const chatViews=useChatViews();
+  const windows = useChatWindows();
   const projects=useChatProjects();
   const chatId=sessions.displayedSessionId || "";
   const app = useAppState();
   const state = useWorkbenchState();
   const preview = usePreviewState();
   const knownProjects=useRef<Record<string,string>>({});
-  useEffect(()=>{ if(chatId)adoptWorkbenchOwner(chatId); },[chatId]);
+  useLayoutEffect(()=>{ if(chatId)adoptWorkbenchOwner(chatId); },[chatId]);
   useEffect(()=>{
     const root=projects.projects[chatId]?.root;
     if (chatId && root) revealInitialProjectPane(chatId);
@@ -515,7 +411,26 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   },[chatId,projects.projects[chatId]?.root]);
   const previousPreviewIds = useRef<Set<string>>(new Set());
   const [dragging, setDragging] = useState("");
-  const [menu, setMenu] = useState<MenuState>(null);
+  const [guide, setGuide] = useState<ReturnType<typeof dropAt>>(null);
+  const clearDrag = () => { setGuide(null); setDragging(""); };
+  useEffect(() => {
+    if (!dragging) return;
+    const cancel = (event: KeyboardEvent) => { if (event.key === "Escape") clearDrag(); };
+    const outside = (event: DragEvent) => {
+      if (!(event.target as Element)?.closest?.(".workbench")) setGuide(null);
+    };
+    document.addEventListener("dragend", clearDrag, true);
+    document.addEventListener("dragover", outside, true);
+    document.addEventListener("keydown", cancel, true);
+    window.addEventListener("blur", clearDrag);
+    return () => {
+      document.removeEventListener("dragend", clearDrag, true);
+      document.removeEventListener("dragover", outside, true);
+      document.removeEventListener("keydown", cancel, true);
+      window.removeEventListener("blur", clearDrag);
+    };
+  }, [dragging]);
+  const [menu, setMenu] = useState<MenuState | null>(null);
   const [presetId, setPresetId] = useState("default");
 
   useEffect(() => {
@@ -605,16 +520,23 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key));
   }, [preview.tabs, state.editMode, app.view, nativeWindows]);
 
+  const primaryDetached = windows.windows.some(row => row.chat_id === chatId);
+  const checkingWindows = !!api?.onChatWindowsChanged && !!api.listChatWindows && windows.revision < 0 && !windows.error;
   const tiledViews = useMemo(() => {
     const panes = new Set(allPaneIds(state.layout));
-    return chatViews.filter(view => panes.has(chatViewId(view.id)));
-  }, [state.layout, chatViews]);
+    if (!chatId || checkingWindows) return [];
+    return chatViews.filter(view => view.id !== chatId && panes.has(chatViewId(view.id))
+      && !windows.windows.some(row => row.chat_id === view.id));
+  }, [state.layout, chatViews, windows, chatId, checkingWindows]);
   const showChatHeadings = tiledViews.some(view => !state.hidden[chatViewId(view.id)]);
   const descriptors = useMemo(() => {
     const rows = new Map<string, PaneDescriptor>();
     rows.set(PANE.history, {id: PANE.history, label: "Agent sessions", icon: "history", close: "hide", tabless: true, render: () => <div className="history-panel"><HistoryRail/></div>});
-    rows.set(PANE.workspace, {id: PANE.workspace, label: sessions.items.find(s=>s.id===chatId)?.title || "Chat", icon: "kernel", close: "never", tabless: !showChatHeadings, keepAlive: true, render: () => <main className="chat-workspace"><ChatDestination/></main>});
-    for(const view of chatViews) {
+    rows.set(PANE.workspace, {id: PANE.workspace, label: sessions.items.find(s=>s.id===chatId)?.title || "Chat", icon: "kernel", close: "never", tabless: !showChatHeadings, keepAlive: true, render: () => checkingWindows ? null : primaryDetached ? <div className="workbench-chat-away"><Icon name="popout"/>
+      <strong>{sessions.items.find(s => s.id === chatId)?.title || "Chat"}</strong><span>Open in a separate window</span>
+      <div><button onClick={() => focusDetachedChat(chatId)}>Show window</button><button onClick={() => dockChat(chatId)}>Dock here</button></div>
+    </div> : <main className="chat-workspace"><ChatDestination/></main>});
+    for(const view of tiledViews) {
       const title=sessions.items.find(s=>s.id===view.id)?.title || view.title;
       rows.set(chatViewId(view.id),{id:chatViewId(view.id),label:title,icon:"history",close:"close",keepAlive:true,render:()=> <ChatViewPane chatId={view.id} title={title}/>});
     }
@@ -624,7 +546,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       const moreFiles=async()=>{const path=await api?.pickFolder?.();if(path)openDirectoryPreview(path,owner);};
       rows.set(chatPaneId("files",owner), {id:chatPaneId("files",owner),label:"Files",icon:"folder",close:"hide",newTab:()=>void moreFiles(),render:()=> <>{project ? <LazySurface label="Files"><FilesPanel key={project.root} directory={project.root} chatId={owner} onChooseProject={()=>void chooseChatProject(owner)}/></LazySurface> : picker}</>});
       rows.set(chatPaneId("review",owner),{id:chatPaneId("review",owner),label:"Review",icon:"review",close:"hide",render:()=>project ? <LazySurface label="Review"><ReviewPanel key={project.root} directory={project.root} chatId={owner}/></LazySurface> : picker});
-      rows.set(chatPaneId("terminal",owner),{id:chatPaneId("terminal",owner),label:"Terminal",icon:"terminal",close:"hide",render:()=> <TerminalPanel chatId={owner}/>});
+      rows.set(chatPaneId("terminal",owner),{id:chatPaneId("terminal",owner),label:"Terminal",icon:"terminal",close:"hide",render:()=> <LazySurface label="Terminal"><TerminalPanel chatId={owner}/></LazySurface>});
     }
     for (const tab of preview.tabs) {
       rows.set(previewPaneId(tab.id), {
@@ -641,7 +563,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       });
     }
     return rows;
-  }, [api, preview.tabs, preview.pages, sessions.items, projects,chatViews,chatId,showChatHeadings]);
+  }, [api, preview.tabs, preview.pages, sessions.items, projects,tiledViews,chatId,checkingWindows,primaryDetached,showChatHeadings]);
 
   const hidden: Record<string, boolean> = {...state.hidden, [PANE.workspace]: false};
   if (state.historyDrawer && state.overlayPaneId === PANE.history) hidden[PANE.history] = false;
@@ -671,23 +593,27 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     return ids;
   }, [state.layout, state.floating, descriptors, gridHidden, nativeGroups]);
   const focusedContentGroup = dockedContentGroups.length > 1 && dockedContentGroups.includes(state.activeGroupId) ? state.activeGroupId : "";
-  const groupView = (node: GroupNode, parentAxis: "row" | "column", groupHidden = gridHidden) => {
-    const visibility = nativeGroups.has(node.id) ? hidden : groupHidden;
+  const groupView = (node: GroupNode, parentAxis: "row" | "column", drawer = false) => {
+    const visibility = drawer || nativeGroups.has(node.id) ? hidden : gridHidden;
     const visible = node.panes.filter(id => descriptors.has(id) && !visibility[id]);
     const active = visible.includes(node.active) ? node.active : visible[0] || node.panes.find(id => descriptors.get(id)?.browser) || "";
     const owner = active.startsWith("chatview:") ? active.slice("chatview:".length) :
       paneOwner(active) || preview.tabs.find(tab => previewPaneId(tab.id) === active)?.ownerChatId;
-    return <NativeSurface id={nativePaneKey(node.id)} title={descriptors.get(active)?.label || "Panel"} ownerChatId={owner}
-      onBeforeClose={()=>canCloseWorkbenchGroup(node.id)} onClosed={dock => { if(!dock)closeWorkbenchGroup(node.id,true);else if(state.compact && isSidePane(node.active))revealPane(node.active); }}>
-      <GroupView node={node} owner={owner} descriptors={descriptors} visible={visible} active={active} parentAxis={parentAxis}
+    const content = <GroupView node={node} owner={owner} descriptors={descriptors} visible={visible} active={active} parentAxis={parentAxis}
         native={nativeGroups.has(node.id)} floating={state.floating[node.id]} compact={state.compact}
         unfocused={!!focusedContentGroup && focusedContentGroup !== node.id && dockedContentGroups.includes(node.id)}
-        dragging={dragging} setDragging={setDragging}
+        dragging={dragging}
         openMenu={(event, groupId, paneId) => {
           event.preventDefault(); event.stopPropagation();
           setMenu({x:event.clientX, y:event.clientY, groupId, paneId, ownerDocument:event.currentTarget.ownerDocument,
             visiblePreviews:visible.map(previewTabId).filter(Boolean)});
-        }}/>
+        }}/>;
+    // A compact drawer can show Files while a browser from the same tab
+    // group stays in the grid. Only the grid owns the native window slot.
+    if (drawer) return content;
+    return <NativeSurface id={nativePaneKey(node.id)} title={descriptors.get(active)?.label || "Panel"} ownerChatId={owner}
+      onBeforeClose={()=>canCloseWorkbenchGroup(node.id)} onClosed={dock => { if(!dock)closeWorkbenchGroup(node.id,true);else if(state.compact && isSidePane(node.active))revealPane(node.active); }}>
+      {content}
     </NativeSurface>;
   };
   const renderNode = (node: LayoutNode, parentAxis: "row" | "column" = "row"): ReactNode => {
@@ -724,18 +650,51 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     };
   }, [overlayId]);
 
-  return <div onDragStart={event=>setDragging(event.dataTransfer.getData("application/x-variant1-pane"))} onDragEnd={()=>setDragging("")} className={`workbench${state.editMode ? " is-editing" : ""}${overlayId === PANE.history ? " history-mobile-open" : ""}`} style={{"--workbench-titlebar-offset": "0px"} as CSSProperties}>
+  function locate(event: ReactDragEvent<HTMLDivElement>) {
+    return dropAt(event.currentTarget, event.target as Element, event,
+      dragging || event.dataTransfer.getData("application/x-variant1-pane"), context);
+  }
+  return <div onDragStart={event => setDragging(event.dataTransfer.getData("application/x-variant1-pane"))}
+    onDragEnd={clearDrag}
+    onDragOverCapture={event => {
+      if (!dragging) return;
+      const next = locate(event);
+      if (next) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      }
+      setGuide(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+    }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setGuide(null); }}
+    onDropCapture={event => {
+      if (!dragging && !event.dataTransfer.types.includes("application/x-variant1-pane")) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const next = locate(event);
+      clearDrag();
+      if (!next) return;
+      moveWorkbenchPane(next.paneId, next.groupId, next.position, next.before);
+      requestAnimationFrame(() => {
+        const target = document.querySelector<HTMLElement>(`[data-pane-id="${CSS.escape(next.paneId)}"]`);
+        target?.closest(".workbench-group")?.scrollIntoView({block: "nearest", inline: "nearest"});
+      });
+    }}
+    className={`workbench${dragging ? " is-dragging" : ""}${state.editMode ? " is-editing" : ""}${overlayId === PANE.history ? " history-mobile-open" : ""}`} style={{"--workbench-titlebar-offset": "0px"} as CSSProperties}>
     {renderNode(state.layout)}
-    {overlayGroup && overlayId && !hidden[overlayId] ? <>
+    {dragging && guide && createPortal(<>
+      {guide.rect && <div className={`workbench-drop workbench-drop--${guide.position}`} aria-hidden="true" style={guide.rect}/>}
+      {guide.line && <div className="workbench-insertion" aria-hidden="true" style={guide.line}/>}
+    </>, document.body)}
+    {overlayGroup && overlayId && !nativeGroups.has(overlayGroup.id) && !hidden[overlayId] ? <>
       <button className="workbench-overlay-dismiss" tabIndex={-1} aria-label="Dismiss side panel" onClick={() => closeCompactPane()}/>
       <section ref={overlayRef} className={`workbench-side-overlay workbench-side-overlay--${paneSide(state.layout, overlayId)}`} aria-label={`${overlayTitle} panel`}>
         <header className="workbench-overlay-heading"><strong>{overlayTitle}</strong><button aria-label={`Close ${overlayTitle} panel`} onClick={() => closeCompactPane()}><Icon name="close"/></button></header>
-        {groupView({...overlayGroup, panes: overlayGroup.panes.filter(id => paneUsesDrawer(id, state) && !hidden[id]), active: overlayId, minimized: false, tabStrip: "always"}, "column", hidden)}
+        {groupView({...overlayGroup, panes: overlayGroup.panes.filter(id => paneUsesDrawer(id, state) && !hidden[id]), active: overlayId, minimized: false, tabStrip: "always"}, "column", true)}
       </section>
     </> : null}
     <PersistentChatViews views={tiledViews} dragging={!!dragging}/>
     {state.editMode ? <LazySurface label="Layout editor"><LayoutPresetEditor presetId={presetId} setPresetId={setPresetId}/></LazySurface> : null}
-    {menu ? <PaneMenu menu={menu} close={() => setMenu(null)}/> : null}
+    {menu ? <LazySurface label="Panel menu" fallback={null}><PaneMenu menu={menu} close={() => setMenu(null)}/></LazySurface> : null}
   </div>;
 }
 

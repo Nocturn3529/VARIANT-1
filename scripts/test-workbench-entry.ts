@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import {dropBounds, dropEdge} from "../frontend/main-deck/src/workbench/dropGuide";
+import {chatIsDetached, dockChat, ingestChatWindows} from "../frontend/main-deck/src/workbench/chatWindowStore";
 import {allPaneIds,findGroupOfPane,group,split,isLayoutNode,insertAtGroup,movePane,restoreWorkbenchLayout} from "../frontend/main-deck/src/workbench/layoutModel";
 import {allocateTracks, childTracks, COLLAPSED_TRACK, paneInGrid, paneSide, trackFor, type TrackContext} from "../frontend/main-deck/src/workbench/trackModel";
 import {
   __resetWorkbenchForTests, applyWorkbenchPreset, closePane, getWorkbenchState,
   isWorkbenchPaneVisible, revealPane, revealPreviewPane, setWorkbenchCompact,
-  selectPane, closeFocusedPane, reopenLastClosed, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
+  planWorkbenchMove, selectPane, closeFocusedPane, reopenLastClosed, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
   canCloseWorkbenchGroup,closeWorkbenchGroup,setWorkbenchSplitWeights,flushWorkbenchLayout,
   saveWorkbenchPreset,
   resetWorkbenchLayout,
@@ -341,7 +343,61 @@ async function testPreviewGroup() {
   noteDisplayedSession(null);
 }
 
+function testDocking() {
+  const rect = {left: 10, top: 30, width: 1200, height: 720};
+  const zone = (x:number, y:number, stack = true) => dropEdge(rect, {clientX:10+1200*x,clientY:30+720*y}, stack);
+  assert.deepEqual([zone(.04,.1),zone(.88,.5),zone(.95,.02),zone(.8,.98),zone(.5,.5)],
+    ["left","right","top","bottom","center"],"the nearer edge wins in corners");
+  assert.deepEqual([zone(.36,.5,false), zone(.5,.31,false), zone(.5,.5,false)], ["left","top","right"],
+    "dragging chats uses the entire target for splits");
+  const layout = split("row", [group(["history"]), group(["preview:hidden"]),
+    group(["workspace"]), group(["owned:review:s"], {id:"popped"}),
+    split("column", [group(["preview:one"], {id:"page"}),group(["terminal"], {id:"console",minimized:true})])]);
+  const context: TrackContext = {height:720, hidden:{"preview:hidden":true}, compact:false,
+    known:new Set(allPaneIds(layout)),nativeGroups:new Set(["popped"])};
+  assert.equal(dropBounds(layout,"popped",context,rect),null);
+  const preview = dropBounds(layout,"page",context,rect)!;
+  assert.equal(preview.left + preview.width,rect.left + rect.width);
+  assert.equal(preview.height,rect.height - COLLAPSED_TRACK - 1);
+  assert.deepEqual(dropBounds(layout,"console",context,rect),{...preview,top:preview.top+preview.height+1,height:COLLAPSED_TRACK});
+  __resetWorkbenchForTests();
+  noteDisplayedSession("s");
+  adoptWorkbenchOwner("s");
+  const main = findGroupOfPane(getWorkbenchState().layout,"workspace")!;
+  for (const edge of ["center","left","right","top","bottom"] as const) {
+    assert.equal(planWorkbenchMove("chatview:s",main.id,edge),null,"the primary chat cannot split itself");
+    moveWorkbenchPane("chatview:s",main.id,edge);
+  }
+  openChatView("s","Same title");
+  assert.equal(getChatViews().some(row => row.id === "s"),false);
+  openChatView("other","Same title");
+  openChatView("other","Same title");
+  assert.equal(allPaneIds(getWorkbenchState().layout).filter(id=>id==="chatview:other").length,1);
+  assert.equal(getChatViews().filter(row=>row.id==="other").length,1);
+  const second = findGroupOfPane(getWorkbenchState().layout,"chatview:other")!;
+  moveWorkbenchPane("chatview:s",second.id,"bottom");
+  assert.deepEqual(allPaneIds(getWorkbenchState().layout).filter(id=>id==="workspace" || id.startsWith("chatview:")).sort(),
+    ["chatview:other","workspace"]);
+  const native = {chat_id:"other",title:"Same title",focused:true};
+  ingestChatWindows({revision:2,windows:[native]});
+  assert.equal(isWorkbenchPaneVisible("chatview:other"),false);
+  let docked = 0;
+  dockChat("other",()=>{docked++;});
+  ingestChatWindows({revision:1,windows:[]});
+  assert.ok(chatIsDetached("other"));
+  assert.equal(docked,0,"a stale close cannot make a duplicate tile");
+  ingestChatWindows({revision:3,windows:[]});
+  assert.equal(docked,1);
+  assert.ok(isWorkbenchPaneVisible("chatview:other"));
+  noteDisplayedSession("other");
+  adoptWorkbenchOwner("other");
+  assert.equal(findGroupOfPane(getWorkbenchState().layout,"chatview:other"),null);
+  noteDisplayedSession(null);
+  __resetWorkbenchForTests();
+}
+
 export async function run() {
+  testDocking();
   testTerminalShortcuts();
   await testPreviewGroup();
   __resetWorkbenchForTests();

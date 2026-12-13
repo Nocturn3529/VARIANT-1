@@ -6,6 +6,7 @@ import {setMutationWriteEnabled, shallowChatSelection, useChatSelection} from ".
 import {openUpdatesModal} from "../aboutStore";
 import {Icon} from "../ui/Icon";
 import {mutationToggleControlState} from "../chat/mutationControl";
+import {useChatWindows} from "../workbench/chatWindowStore";
 import {useSessionState} from "../state/sessionStore";
 import {useSessionContextState} from "../sessionContextStore";
 import {detachedChatId} from "../runtime/viewIdentity";
@@ -76,6 +77,8 @@ export function DockedChatFooter() {
 export function FooterStatus() {
   const workbench = useWorkbenchState();
   const {runtimeOpen} = useAppState();
+  const primaryId = useSessionState().displayedSessionId;
+  const detached = useChatWindows().windows.some(row => row.chat_id === primaryId);
   const focused = findGroup(workbench.layout, workbench.activeGroupId)?.active;
   const primary = findGroupOfPane(workbench.layout, PANE.workspace)?.active;
   const docked = !detachedChatId() && [focused, primary].find(pane =>
@@ -89,7 +92,7 @@ export function FooterStatus() {
   useLayoutEffect(() => { window.dispatchEvent(new Event(footerChanged)); }, [owner, runtimeOpen]);
   return <div className="section-footer__status">
     <div className="section-footer__session" key={owner} data-footer-chat={owner} data-runtime-open={runtimeOpen}>
-      {owner ? null : <ChatFooterControls open={runtimeOpen} setOpen={setRuntimeOpen}/>}
+      {owner || detached ? null : <ChatFooterControls open={runtimeOpen} setOpen={setRuntimeOpen}/>}
     </div>
     <button type="button" className="footer-version" aria-haspopup="dialog" aria-label={`Open updates for VARIANT-1 v${version}`}
       title="Open updates" onClick={openUpdatesModal}>v{version}<Icon name="chevron"/></button>

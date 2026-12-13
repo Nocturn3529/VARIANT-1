@@ -1,10 +1,10 @@
 import {macKeyboard} from "./keyboardShortcuts";
 import {useChatWindows} from "../workbench/chatWindowStore";
-import {openChatView} from "../workbench/chatViewStore";
+import {focusChat, openChatView} from "../workbench/chatViewStore";
 import {useEffect, useMemo, useRef, useState} from "react";
 import {closePalette, filterPaletteActions, type PaletteAction} from "../state/paletteStore";
 import {navigateTo, revealHistory, selectSettingsCategory} from "../state/appStore";
-import {getSessionState, requestNewSession, switchSession, useSessionState} from "../state/sessionStore";
+import {getSessionState, requestNewSession, useSessionState} from "../state/sessionStore";
 import {SETTINGS_PAGES} from "../state/settingsCatalog";
 import {applyWorkbenchPreset, listWorkbenchPresets, PANE, revealPane} from "../workbench/workbenchStore";
 import {getPreviewState, openBrowser} from "../workbench/previewStore";
@@ -30,7 +30,7 @@ export function PaletteDialog({mode}: {mode: "all" | "windows"}) {
     for(const record of chatWindows.windows) {
       const title=sessions.items.find(s=>s.id===record.chat_id)?.title || record.title;
       items.push({id:`focus-chat:${record.chat_id}`,label:`Focus ${title}`,detail:"Detached chat",group:"Chat windows",icon:"history",run:()=>window.variant1Deck?.manageChatWindow?.(record.chat_id,"focus")});
-      items.push({id:`layout-chat:${record.chat_id}`,label:`Open ${title} in layout`,detail:"Keep the detached view open",group:"Chat windows",icon:"layout",run:()=>openChatView(record.chat_id,title)});
+      items.push({id:`layout-chat:${record.chat_id}`,label:`Dock ${title}`,detail:"Move this chat back into the deck",group:"Chat windows",icon:"layout",run:()=>openChatView(record.chat_id,title)});
       items.push({id:`close-chat:${record.chat_id}`,label:`Close window: ${title}`,group:"Chat windows",icon:"close",run:()=>window.variant1Deck?.manageChatWindow?.(record.chat_id,"close")});
     }
     if (mode === "windows") return items;
@@ -51,7 +51,7 @@ export function PaletteDialog({mode}: {mode: "all" | "windows"}) {
     );
     for (const page of SETTINGS_PAGES) items.push({id: `settings:${page.id}`, label: page.label, detail: page.description, group: "Settings", icon: "settings", run: () => { selectSettingsCategory(page.id); navigateTo("settings"); }});
     for (const layout of listWorkbenchPresets()) items.push({id: `layout:${layout.id}`, label: layout.name, group: "Layouts", icon: "layout", run: () => applyWorkbenchPreset(layout.id)});
-    for (const session of sessions.items) items.push({id: `chat:${session.id}`, label: session.title || "New chat", group: "Chats", icon: "history", detail: session.pinned ? "Pinned conversation" : "Conversation", run: () => { navigateTo("chat"); switchSession(session.id); focusMainComposer(); }});
+    for (const session of sessions.items) items.push({id: `chat:${session.id}`, label: session.title || "New chat", group: "Chats", icon: "history", detail: session.pinned ? "Pinned conversation" : "Conversation", run: () => { navigateTo("chat"); focusChat(session.id); }});
     return items;
   }, [mode, sessions.items, windows,chatWindows.windows]);
   const results = filterPaletteActions(actions, query);

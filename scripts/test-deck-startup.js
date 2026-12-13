@@ -68,6 +68,13 @@ async function run() {
   assert.notEqual(chat, original);
   assert.equal(status(from(original)), null);
   assert.equal(status(from(chat)).terminal, true);
+  const draft = handlers.get('chat-window:draft');
+  await draft(from(chat), {draft: 'window input', composing: false});
+  assert.equal((await draft(from(chat))).draft, 'window input');
+  assert.equal(await draft(from(deck)), null);
+  assert.equal(await draft({...from(chat), senderFrame: {}}), null);
+  assert.equal(await draft(from(original)), null);
+  assert.ok(!JSON.stringify(handlers.get('chat-window:list')(from(deck))).includes('window input'));
   assert.equal(settings({...from(chat), senderFrame: {}}, 'plugins').ok, false);
   assert.equal(settings(from(chat), 'invalid').ok, false);
   assert.equal(settings(from(deck), 'general').ok, true, 'the docked bridge can request settings');

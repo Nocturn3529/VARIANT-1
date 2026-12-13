@@ -1,5 +1,6 @@
 import {setPeerContext,setPeerConnection,ingestPeers,disposePeers} from "./peers/peerStore";
 import {setKernelInventoryContext, setKernelInventoryConnection, ingestKernelInventory} from "./kernelInventoryStore";
+import {bindChatDraft} from "./workbench/chatDraftHandoff";
 import {detachedChatId,installDockedChatBridge} from "./runtime/viewIdentity";
 import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
@@ -371,7 +372,10 @@ window.addEventListener("unhandledrejection", event => {
   api?.log?.(`[deck] unhandledrejection ${message}`);
 });
 
-if(detachedChatId())switchSession(detachedChatId());
+if (detachedChatId()) {
+  void bindChatDraft(api);
+  switchSession(detachedChatId());
+}
 deckRuntime.start();
 if (typeof __VARIANT1_FIXTURES__ !== "undefined" && __VARIANT1_FIXTURES__
   && new URLSearchParams(window.location.search).get("fixture") === "1") {

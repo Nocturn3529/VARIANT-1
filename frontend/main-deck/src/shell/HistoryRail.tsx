@@ -1,5 +1,5 @@
-import {openDetachedChat} from "../workbench/chatWindowStore";
-import {openChatView,chatViewId} from "../workbench/chatViewStore";
+import {dockChat, openDetachedChat, useChatWindows} from "../workbench/chatWindowStore";
+import {focusChat,openChatView,chatViewId,useChatViews} from "../workbench/chatViewStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
 import {macKeyboard} from "../ui/keyboardShortcuts";
 import {Icon} from "../ui/Icon";
@@ -15,8 +15,7 @@ import {
   setSessionArchived,
   setSessionPinned,
   setSessionSearchQuery,
-  switchSession,
-  openHistoryMatch,
+  openHistoryMatch, getSessionState,
   retrySessionNavigation,
   returnToDisplayedSession,
   useSessionState,
@@ -53,6 +52,9 @@ function SessionMenu({
   onRename: () => void;
   onRequestDelete: () => void;
 }) {
+  const primary = useSessionState().displayedSessionId === session.id;
+  const tiled = useChatViews().some(row => row.id === session.id);
+  const detached = useChatWindows().windows.some(row => row.chat_id === session.id);
   const ownerDocument = useSurfaceDocument();
   const ownerWindow = ownerDocument.defaultView || window;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -145,9 +147,13 @@ function SessionMenu({
         items[next]?.focus();
       }}
     >
-      <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"right"))}>Open beside</button>
-      <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"bottom"))}>Open below</button>
-      {window.variant1Deck?.openChatWindow ? <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>{void openDetachedChat(session.id,session.title);})}>Detach chat</button>:null}
+      {detached ? <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title))}>Dock chat</button> : <>
+        {!primary && (tiled ? <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => focusChat(session.id))}>Focus chat</button> : <>
+          <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title, "right"))}>Open beside</button>
+          <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title, "bottom"))}>Open below</button>
+        </>)}
+        {window.variant1Deck?.openChatWindow && <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => void openDetachedChat(session.id, session.title))}>Detach chat</button>}
+      </>}
       <button className="runtime-session-menu__item" role="menuitem" type="button" onClick={rename}>
         Rename
       </button>
@@ -234,8 +240,10 @@ function SessionButton({
       type="button"
       aria-current={active ? "true" : undefined}
       onClick={() => {
-        if (search) openHistoryMatch(search.index);
-        else { switchSession(session.id); focusMainComposer(); }
+        if (search) dockChat(session.id, () => {
+          if (getSessionState().searchResults?.[search.index] === search.hit) openHistoryMatch(search.index);
+        });
+        else focusChat(session.id);
         closeMobileHistory();
       }}
     >

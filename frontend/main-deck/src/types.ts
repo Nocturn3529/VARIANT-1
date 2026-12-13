@@ -1,3 +1,4 @@
+import type {ChatDraft} from "./chat/stateCore";
 import type {BackendStatus} from "./runtime/BackendClient";
 
 export type ProviderInfo = {
@@ -507,7 +508,9 @@ export type RuntimeApi = {
   listChatWindows?:()=>Promise<unknown>;
   onChatWindowsChanged?:(callback:(value:unknown)=>void)=>()=>void;
   manageChatWindow?:(id:string,action:"focus"|"close")=>Promise<{ok:boolean}>;
-  openChatWindow?: (id:string,title:string)=>Promise<{ok:boolean;error?:string}>;
+  openChatWindow?: (id:string,title:string,draft?:ChatDraft)=>Promise<{ok:boolean;error?:string}>;
+  chatWindowDraft?: (update?: Partial<ChatDraft>) => Promise<ChatDraft | null>;
+  onReturnChatDraft?: (receive: (id: string, input: ChatDraft) => void) => () => void;
   getWorkbenchRoot?: () => Promise<{ok?: boolean; path?: string; error?: string}>;
   getWorkbenchGitStatus?: (path: string) => Promise<WorkbenchGitStatus>;
   getWorkbenchGitBranches?: (path:string, options?:{limit?:number}) => Promise<{ok?:boolean;error?:string;branches?:WorkbenchGitBranch[];truncated?:boolean;defaultBaseRef?:string;defaultBaseSource?:string;baseError?:string}>;

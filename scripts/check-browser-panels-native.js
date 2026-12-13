@@ -67,6 +67,27 @@ module.exports = async function checkPanels({restore,win,views,evaluate,command,
     assert.ok((await contents.capturePage()).getSize().width >= 800);
     console.log('Native macOS browser clipped to '+box.width+'px between Files and Review at full page size');
   }
+  // A retained WebContentsView normally sits above every DOM element,
+  // including a drop overlay. Yield it during a drag and keep the guest alive.
+  const guestBefore = (await state('one')).guestId;
+  await evaluate(`(() => {
+    const source = document.querySelector('[data-pane-tab="owned:review:chat-alice"]');
+    const target = document.querySelector('[data-pane-id="preview:one"]');
+    const r = target.getBoundingClientRect();
+    const dataTransfer = new DataTransfer();
+    const drag = type => new DragEvent(type, {bubbles:true,cancelable:true,dataTransfer,
+      clientX:r.left + r.width/2, clientY:r.top + r.height/2});
+    source.dispatchEvent(drag('dragstart'));
+    window.overBrowser = () => target.dispatchEvent(drag('dragover'));
+    window.cancelDrag = () => source.dispatchEvent(drag('dragend'));
+  })()`);
+  await wait(async () => !(await state('one')).visible, 'browser yields the drag surface');
+  await evaluate('window.overBrowser()');
+  await wait(() => evaluate('!!document.querySelector(".workbench-drop--center")'), 'tab group preview above browser');
+  await evaluate('window.cancelDrag()');
+  await wait(async () => (await state('one')).visible, 'browser visible after cancellation');
+  assert.equal((await state('one')).guestId,guestBefore);
+  assert.equal(await evaluate('!!document.querySelector(".workbench-drop")'),false);
   for (const id of ids.slice(1)) await open(id);
   await open('closed');
   await send('close_page','closed');
@@ -85,6 +106,11 @@ module.exports = async function checkPanels({restore,win,views,evaluate,command,
       return host && (host === win) === expectedDock;
     },'correct window for '+id);
   }
+  const popped = views.getGuest((await state('two')).guestId).host;
+  await evaluate('window.e01.detach("two")');
+  assert.equal(views.getGuest((await state('two')).guestId).host, popped);
+  assert.equal(await evaluate('document.querySelectorAll(\'[data-pane-tab="preview:two"]\').length'), 0);
+  assert.equal(await popped.webContents.executeJavaScript('document.querySelectorAll(\'[data-pane-tab="preview:two"]\').length'), 1);
   const sameChat = views.getGuest((await state('two')).guestId).contents;
   // The legacy webview must reach exactly the same in-memory profile.
   const partition = (await state('two')).partition;

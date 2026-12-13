@@ -22,7 +22,24 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
       && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url === target(id))return win;
     return null;
   }
-  ipcMain.handle('chat-window:open',async(event,id,title)=>{
+  // Unsaved input belongs to this window only. Never put it in the shared
+  // window list, a URL or persistent storage. Bind both directions to the
+  // registered webContents, without accepting a chat ID from the child.
+  const drafts = new WeakMap();
+  ipcMain.handle('chat-window:draft', (event, update) => {
+    const win = owned(event);
+    if (!win) return null;
+    const current = drafts.get(win);
+    if (update === undefined) return current || null;
+    if (typeof update?.draft !== 'string' || typeof update.composing !== 'boolean') return null;
+    const attachments = update.attachments ?? current?.attachments ?? [];
+    const references = update.references ?? current?.references ?? [];
+    if (Array.isArray(attachments) && Array.isArray(references)) {
+      drafts.set(win, {draft: update.draft, composing: update.composing, attachments, references});
+    }
+    return null;
+  });
+  ipcMain.handle('chat-window:open',async(event,id,title,draft)=>{
     if(!isTrustedIpcSender(event,getDeckWindow()) || typeof id !== 'string' || !/^[\w.:-]{1,256}$/.test(id))return {ok:false,error:'Invalid chat window request'};
     let win=windows.get(id);
     if (win && !win.isDestroyed()) {
@@ -37,6 +54,7 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
     win=new BrowserWindow({width:680,height:760,minWidth:380,minHeight:400,...windowFrame,show:false,
       title:String(title || 'Chat').slice(0,160),backgroundColor:'#090a0a',autoHideMenuBar:true,
       webPreferences:{preload:path.join(appRoot,'chat-preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}});
+    if (draft) drafts.set(win, draft);
     windows.set(id,win);titles.set(id,String(title || "Chat").slice(0,160));hardenAppWindow(win);
     win.webContents.on("page-title-updated",event=>event.preventDefault());
     win.on("focus",publish);win.on("blur",publish);publish();
@@ -44,6 +62,10 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
     win.webContents.on('will-redirect',(e,url)=>{if(url!==target(id))e.preventDefault();});
     win.once('closed', () => {
       if (windows.get(id) !== win) return;
+      const deck = getDeckWindow();
+      const input = drafts.get(win);
+      drafts.delete(win);
+      if (input && deck && !deck.isDestroyed()) deck.webContents.send('chat-window:return-draft', id, input);
       windows.delete(id);
       titles.delete(id);
       publish();
