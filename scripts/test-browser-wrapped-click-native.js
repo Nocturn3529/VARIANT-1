@@ -26,7 +26,7 @@ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-wrapped-click-'));
     const check=(label,fn)=>{fn();receipt.checks.push(label)};
     app.whenReady().then(async()=>{
       boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
-      session.fromPartition('persist:variant1-preview').on('will-download',(_event,item)=>{
+      session.fromPartition('variant1-preview-unowned').on('will-download',(_event,item)=>{
         downloadCount++;item.setSavePath(${JSON.stringify(path.join(temp,'fixture.download'))});
         item.once('done',(_event,state)=>{receipt.download={state,filename:item.getFilename(),bytes:item.getReceivedBytes()};finishDownload(state)});
       });

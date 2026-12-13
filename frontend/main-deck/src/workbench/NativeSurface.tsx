@@ -19,13 +19,13 @@ function NativeIdentity({id, title, chatId}: {id: string; title: string; chatId:
     updateNativeWindow(id, {title: name});
   }, [id, surface, title, owner.label, owner.title]);
   return <div className="native-window-identity"><strong>{title}</strong>{chatId && <button type="button"
-    aria-label="Go to owning chat" title={`Go to owning chat · ${owner.label}${owner.root ? "\n" + owner.root : ""}`}
+    aria-label="Go to owning chat" title={`Go to owning chat · ${owner.label}\n${chatId}${owner.root ? "\n" + owner.root : ""}`}
     onClick={() => {
       navigateTo("chat");
       switchSession(chatId);
       void window.variant1Deck?.controlNativeWindow?.("deck", "focus");
       window.focus();
-    }}>{owner.label}</button>}</div>;
+    }}>{owner.title}{owner.project && <span> · {owner.project}</span>}</button>}</div>;
 }
 
 export function NativeSurface({id, title, ownerChatId = "", children, onClosed,onBeforeClose}: {

@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const forcedScale = Number(process.argv.find(value=>/^--capture-scale=(?:1|1\.25|1\.5|2)$/.test(value))?.split('=')[1]) || 0;
 const workbenchOnly = process.argv.includes('--workbench');
 const controlsOnly = process.argv.includes('--controls');
+const panelsOnly = process.argv.includes('--panels');
 const popupsOnly = process.argv.includes('--popups');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-browser-host-'));
 const out = require('./native-test-artifacts')(forcedScale ? 'browser-host-'+String(forcedScale).replace('.', '-')+'x' : 'browser-host');
@@ -28,6 +29,8 @@ fs.mkdirSync(out, {recursive: true});
     onNativeWindowClosed:cb=>{const fn=(_,id)=>cb(id);ipcRenderer.on('workbench:window:closed',fn);return()=>ipcRenderer.removeListener('workbench:window:closed',fn)},
     readWorkbenchDirectory:async root=>({ok:true,entries:[{name:'README.md',path:root+'/README.md',directory:false},{name:'changed.ts',path:root+'/changed.ts',directory:false},{name:'src',path:root+'/src',directory:true}]}),
     readWorkbenchFile:async file=>({ok:true,text:'fixture text',editable:true,dataUrl:file.endsWith('.pdf')?'data:application/pdf;base64,JVBERi0xLjQK':''}),
+    getWorkbenchReviewFiles:async root=>({ok:true,root,files:[{path:'changed.ts',status:' M',added:1,removed:1}]}),
+    getWorkbenchReviewDiff:async()=>({ok:true,diff:'@@ -1 +1 @@\\n-const visible = false;\\n+const visible = true;\\n'}),
     getWorkbenchGitStatus:async()=>({ok:true,root:'C:/Example',files:[{path:'README.md',status:' M'},{path:'Variant/changed.ts',status:'A '}]}),
     openExternal:async url=>{opened.push(url);return {ok:true}},
     getWorkbenchRoot:async()=>({ok:false}),log:message=>console.log(message)
@@ -39,19 +42,27 @@ fs.mkdirSync(out, {recursive: true});
     const boot=require(${JSON.stringify(path.join(root,'electron-app-boot.js'))});
     const {createNativePopoutManager}=require(${JSON.stringify(path.join(root,'electron-native-popouts.js'))});
     boot.applyGpuFlags(app); boot.registerVariant1Scheme(protocol);
-    app.setPath('userData',${JSON.stringify(path.join(temp,'profile'))});
+    app.setPath('userData',__dirname+(process.argv.some(arg=>arg.startsWith('--panel-run='))?'/panels':'/profile'));
     const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    const panelRun=process.argv.find(arg=>arg.startsWith('--panel-run='));
+    const restore=panelRun==='--panel-run=restore', portFile=__dirname+'/panel-port';
     const logs=[], previousReceipts=[]; let win, server, cover;
     app.whenReady().then(async()=>{
       boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
       const {controlsPage,checkBrowserControls}=require(${JSON.stringify(path.join(__dirname,'check-browser-controls-native.js'))});
       server=http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end(req.url.split('?')[0]==='/controls' ? controlsPage : '<!doctype html><html><head><title>'+req.url+'</title></head><body style="background:#111;color:white;font:24px monospace"><h1>Native browser '+req.url+'</h1><button id="probe">Local button</button><input aria-label="Local input"><a href="#linked">Linked section</a><div style="position:fixed;left:680px;top:350px;width:40px;height:40px;background:white"> </div></body></html>');});
-      await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+      await new Promise(resolve=>server.listen(restore?Number(fs.readFileSync(portFile,'utf8')):0,'127.0.0.1',resolve));
+      if(panelRun&&!restore)fs.writeFileSync(portFile,String(server.address().port));
       const base='http://127.0.0.1:'+server.address().port;
+      const security=boot.createWindowSecurity({getDeckWindow:()=>win,getMonitorWindow:()=>null,log:message=>logs.push(message)});
+      const {hardenGuestContents}=security;
+      if(panelRun) {
+        security.registerGuestWebviewPolicy();
+        security.configurePermissionHandlers();
+      }
       win=new BrowserWindow({show:false,width:1240,height:820,webPreferences:{preload:${JSON.stringify(path.join(temp,'preload.cjs'))},sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:true,backgroundThrottling:false}});
       const manager=createNativePopoutManager({appRoot:${JSON.stringify(root)},getDeckWindow:()=>win,isTrustedIpcSender:event=>event.sender===win.webContents,hardenAppWindow:()=>{},log:message=>logs.push(message)});
       manager.attach(win);
-      const {hardenGuestContents}=boot.createWindowSecurity({getDeckWindow:()=>win,getMonitorWindow:()=>null,log:message=>logs.push(message)});
       const views=require(${JSON.stringify(path.join(root,'electron-browser-views.js'))}).createBrowserViewManager({getDeckWindow:()=>win,getNativeWindow:manager.getWindow,isTrustedIpcSender:event=>event.sender===win.webContents,hardenGuestContents,log:message=>logs.push(message)});
       require(${JSON.stringify(path.join(root,'electron-browser-capture.js'))}).registerBrowserCapture({getDeckWindow:()=>win,isTrustedIpcSender:event=>event.sender===win.webContents,isNativeHost:manager.isHost,getRetainedGuest:views.getGuest,lendCaptureSurface:views.lendCaptureSurface,log:message=>logs.push(message)});
       win.webContents.on('console-message',event=>{logs.push(event.message);console.log(event.message)});
@@ -80,6 +91,10 @@ fs.mkdirSync(out, {recursive: true});
       await win.loadURL('variant1://app/frontend/main-deck/index.html');
       win.showInactive(); console.log('E01_LOADED');
       await pause(500);
+      if(panelRun) {
+        await require(${JSON.stringify(path.join(__dirname,'check-browser-panels-native.js'))})({restore,win,views,evaluate,command,base,pause});
+        return;
+      }
       async function workbenchChecks() {
         const saved=await evaluate('window.e01.checkWorkbench('+JSON.stringify(base)+')');
         previousReceipts.push(...await evaluate('window.e01.receipts()'));
@@ -252,17 +267,31 @@ fs.mkdirSync(out, {recursive: true});
       if(win&&!win.isDestroyed()) {try{const last=await win.webContents.executeJavaScript('window.e01.receipts()');fs.writeFileSync(${JSON.stringify(path.join(out,'receipts.json'))},JSON.stringify([...previousReceipts,...last],null,2))}catch{}}
       fs.writeFileSync(${JSON.stringify(path.join(out,'native.log'))},logs.join('\\n'));
       if(cover&&!cover.isDestroyed())cover.destroy();
+      if (panelRun && !restore && !process.exitCode) {
+        app.on('window-all-closed',()=>{});
+        app.on('before-quit',boot.createBeforeQuitHandler({
+          closeDeck:()=>boot.closeDeckBeforeQuit(win), setQuitting:()=>{}, stopBackend:async()=>true,
+          unregisterShortcuts:()=>{}, quit:()=>app.quit(), log:console.log,
+        }));
+        app.quit();
+        return;
+      }
       if(server) server.close(); app.exit(process.exitCode||0);
     });
   `);
   const args=forcedScale ? ['--force-device-scale-factor='+forcedScale] : [];
   args.push(path.join(temp,'main.cjs'));
-  const child=spawn(require('electron'),args,{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
-  let output=''; child.stdout.on('data',chunk=>{output+=chunk;process.stdout.write(chunk)}); child.stderr.on('data',chunk=>{output+=chunk;process.stderr.write(chunk)});
-  const timer=setTimeout(()=>child.kill(),60000);
-  const code=await new Promise(resolve=>child.once('exit',resolve)); clearTimeout(timer);
+  let output='';
+  const runs = panelsOnly ? ['setup','restore'] : workbenchOnly || controlsOnly || popupsOnly || forcedScale ? [''] : ['','setup','restore'];
+  for (const run of runs) {
+    const child=spawn(require('electron'),run ? [...args,'--panel-run='+run] : args,{cwd:root,windowsHide:true,stdio:['ignore','pipe','pipe']});
+    child.stdout.on('data',chunk=>{output+=chunk;process.stdout.write(chunk)});
+    child.stderr.on('data',chunk=>{output+=chunk;process.stderr.write(chunk)});
+    const timer=setTimeout(()=>child.kill(),60000);
+    const code=await new Promise(resolve=>child.once('exit',resolve)); clearTimeout(timer);
+    if (code!==0) {process.exitCode=1;break;}
+  }
   fs.writeFileSync(path.join(out,'electron.log'),output);
-  process.exitCode=code===0?0:1;
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{
   if(path.dirname(temp)===path.resolve(os.tmpdir())&&path.basename(temp).startsWith('variant1-browser-host-')) fs.rmSync(temp,{recursive:true,force:true,maxRetries:4,retryDelay:150});
 });

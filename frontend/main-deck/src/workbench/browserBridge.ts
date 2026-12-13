@@ -1,5 +1,5 @@
 import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./browserLifecycle";
-import {agentTabRetention, allowedBrowserUrl, getPreviewState, noteBrowserPage, setBrowserViewport, type BrowserPageState} from "./previewStore";
+import {agentTabRetention, allowedBrowserUrl, browserPartition, selectedBrowserId, getPreviewState, noteBrowserPage, setBrowserViewport, type BrowserPageState} from "./previewStore";
 import {applyBrowserViewport, browserWindowSize, DEFAULT_BROWSER_VIEWPORT, measureBrowserViewport, nextBrowserLayoutFrame, parseBrowserViewport} from "./browserViewport";
 import {downloadsForTab, findStartedDownload, isDownloadCommand, runBrowserDownloadCommand} from "./browserDownloads";
 import {canFill, fillBrowserElement} from "./browserFill";
@@ -7,7 +7,7 @@ import {browserKeyInput} from "./browserKeyboard";
 import {waitForBrowserElement} from "./browserElementWait";
 
 export type WorkbenchWebview = HTMLElement & {
-  getBrowserPresentation?:()=>{visible:boolean;attached:boolean;viewport?:{width:number;height:number}};
+  getBrowserPresentation?:()=>{partition?:unknown;visible:boolean;attached:boolean;viewport?:{width:number;height:number}};
   flushLayout?:(settleTransfer?:boolean)=>Promise<void>;
   loadURL?: (url: string) => Promise<void>;
   getURL?: () => string;
@@ -129,13 +129,31 @@ export function activateWorkbenchBrowser(id: string): void {
   if (handles.has(id)) activeId = id;
 }
 
-export function workbenchBrowserTargets(ownerChatId?: string): Array<BrowserPageState & {id:string; active:boolean; owner_chat_id:string; opened_by:"agent" | "user"; kept?:ReturnType<typeof agentTabRetention>}> {
-  const preview=getPreviewState();
-  return preview.tabs.filter(tab=>tab.target.kind==="url" && (ownerChatId===undefined || (tab.ownerChatId || "")===ownerChatId)).map(tab=>({
-    ...(preview.pages[tab.id] || {title:tab.target.label,url:tab.target.url,canGoBack:false,canGoForward:false,loading:false}),...(handles.has(tab.id) ? state(handles.get(tab.id)!) : {}),
-    id:tab.id,active:tab.id===preview.selectedId,owner_chat_id:tab.ownerChatId || "",
-    opened_by:tab.origin==="agent" ? "agent" : "user", kept:agentTabRetention(tab),
-  }));
+export function workbenchBrowserTargets(ownerChatId?: string) {
+  const preview = getPreviewState();
+  const tabs = preview.tabs.filter(t => t.target.kind === "url" && (ownerChatId === undefined || (t.ownerChatId || "") === ownerChatId));
+  const selections = new Map<string, string | undefined>();
+  return tabs.map(tab => {
+    const owner = tab.ownerChatId || "";
+    if (!selections.has(owner)) selections.set(owner, selectedBrowserId(tabs.filter(t => (t.ownerChatId || "") === owner)));
+    const handle = handles.get(tab.id);
+    const guest = handle?.webview;
+    const presentation = guest?.getBrowserPresentation?.();
+    const partition = presentation?.partition || guest?.getAttribute?.("partition");
+    const rect = !presentation && guest?.getBoundingClientRect?.();
+    const shown = !!guest?.isConnected && !guest.ownerDocument?.hidden
+      && (presentation?.visible ?? !!(rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
+        && guest.ownerDocument?.defaultView?.getComputedStyle(guest).visibility !== "hidden"));
+    return {
+      ...(preview.pages[tab.id] || {title:tab.target.label,url:tab.target.url,canGoBack:false,canGoForward:false,loading:false}),
+      ...(handle ? state(handle) : {}),
+      id:tab.id, active:tab.id === selections.get(owner), owner_chat_id:owner, shown,
+      opened_by:tab.origin === "agent" || tab.openedRunId ? "agent" as const : "user" as const,
+      ...(tab.openedRunId ? {opened_run_id:tab.openedRunId} : {}),
+      ...(owner && partition === browserPartition(owner) ? {storage_scope:"chat_until_quit" as const} : {}),
+      kept:agentTabRetention(tab),
+    };
+  });
 }
 
 export async function waitForWorkbenchBrowser(tabId = "", timeoutMs = 5000, signal?: AbortSignal, visible = false, requireDocument = true): Promise<boolean> {

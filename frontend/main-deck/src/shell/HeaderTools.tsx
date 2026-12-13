@@ -7,7 +7,7 @@ import {navigateTo, revealHistory, useAppState} from "../state/appStore";
 import {openUpdatesModal, useAboutState} from "../aboutStore";
 import {useQuestionChatIds} from "../state/clarificationStore";
 import {useSessionState} from "../state/sessionStore";
-import {openBrowser, usePreviewState} from "../workbench/previewStore";
+import {openBrowser, selectedBrowserId, usePreviewState} from "../workbench/previewStore";
 import {isWorkbenchPaneVisible, PANE, togglePane, useWorkbenchState} from "../workbench/workbenchStore";
 
 type PanelTool = "files" | "terminal" | "review" | "browser";
@@ -37,9 +37,9 @@ export function HeaderTools() {
 
   function toggle(kind: PanelTool): void {
     if (kind === "browser") {
-      const tab = browserTabs[browserTabs.length - 1];
+      const tab = selectedBrowserId(browserTabs);
       if (!tab) openBrowser();
-      else togglePane(`preview:${tab.id}`, "right");
+      else togglePane(`preview:${tab}`, "right");
       return;
     }
     togglePane(kind === "terminal" ? PANE.terminal : kind === "review" ? PANE.review : PANE.files, kind === "terminal" ? "bottom" : "right");

@@ -21,6 +21,9 @@ function harness(dataDir = temporary, getRetainedGuest, fileSystem = fs) {
   vm.runInNewContext(source, {module, require: id => id === 'electron' ? electron : id === 'node:fs' ? fileSystem : require(id), setTimeout, clearTimeout});
   const manager = module.exports.registerBrowserDownloads({getDataDir: () => dataDir, getDeckWindow: () => deck,
     isTrustedIpcSender: event => event.trusted === true, isNativeHost: contents => contents === nativeOwner, getRetainedGuest});
+  manager.watchSession(partition);
+  manager.watchSession(partition);
+  assert.equal(partition.listenerCount('will-download'), 1);
   managers.push(manager);
   return {manager, partition,
     bind: (tab, guest, operation, trusted = true, sender=owner) => handlers.get('workbench:browser:bind')({trusted,sender}, tab, guest, operation),

@@ -180,7 +180,7 @@ async function check() {
     await wait('document.documentElement.dataset.density==="compact" && !!document.querySelector(".history-panel")');
     assert.equal(await run('getComputedStyle(document.querySelector(".message__content")).fontSize'),'13px');
     await run('readingFixture.compact(false); readingFixture.reveal()');
-    await wait('document.querySelector(\'[aria-label="Add output to Observatory / Dashboard rebuild"]:enabled\')');
+    await wait('document.querySelector(\'[aria-label="Add output to Dashboard rebuild · Observatory"]:enabled\')');
     await run('readingFixture.detach()');
     let child;
     for (let i=0;i<100&&!child;i++){child=BrowserWindow.getAllWindows().find(other=>other!==win);if(!child)await pause(35);}
@@ -190,14 +190,14 @@ async function check() {
     await wait('document.querySelector(\'[aria-label="Keep window on top"]\').getAttribute("aria-pressed")==="true"',child);
     await run('readingFixture.switchToB()');
     await wait('readingFixture.state().current==="test-reader-b"');
-    assert.equal(await run('document.title',child),'Terminal · Observatory / Dashboard rebuild — VARIANT-1');
-    await click('Add output to Observatory / Dashboard rebuild',child);
+    assert.equal(await run('document.title',child),'Terminal · Dashboard rebuild · Observatory — VARIANT-1');
+    await click('Add output to Dashboard rebuild · Observatory',child);
     await wait('readingFixture.state().a.includes("full-output-marker") && readingFixture.state().b===""');
     await run(`(() => {const screen=document.querySelector(".xterm-screen"),rect=screen.getBoundingClientRect();
       const where={bubbles:true,cancelable:true,clientX:rect.left+12,clientY:rect.top+7,button:0,detail:2};
       screen.dispatchEvent(new MouseEvent("mousedown",{...where,buttons:1}));document.dispatchEvent(new MouseEvent("mouseup",where));})()`,child);
-    await wait('document.querySelector(\'[aria-label="Add selection to Observatory / Dashboard rebuild"]\')',child);
-    await click('Add selection to Observatory / Dashboard rebuild',child);
+    await wait('document.querySelector(\'[aria-label="Add selection to Dashboard rebuild · Observatory"]\')',child);
+    await click('Add selection to Dashboard rebuild · Observatory',child);
     await run('document.querySelector(".xterm textarea").dispatchEvent(new KeyboardEvent("keydown",{key:"l",ctrlKey:true,bubbles:true,cancelable:true}))',child);
     const state = await run('readingFixture.state()');
     assert.deepEqual(state.a.trim().split(/\r?\n\s*\n/).map(part=>part.trim()),['AlphaMarker full-output-marker','AlphaMarker','AlphaMarker']);

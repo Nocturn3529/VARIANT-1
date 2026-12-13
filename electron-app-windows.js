@@ -2,7 +2,7 @@
 
 
 const path = require('path');
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BaseWindow, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
@@ -252,11 +252,13 @@ function createAppWindows(deps) {
   };
 }
 
-function installMacCloseMenu(getDeckWindow) {
+function installMacCloseMenu(getDeckWindow, focusedBrowser) {
   if (process.platform !== 'darwin') return;
   const close = {label: 'Close Pane or Window', accelerator: 'Command+W', click: (_item, focused) => {
+    const browser = focusedBrowser?.(focused || BaseWindow.getFocusedWindow());
+    focused = browser?.host || focused;
     if (focused && focused === getDeckWindow() && !focused.webContents.isLoadingMainFrame()) {
-      focused.webContents.send('deck:close-focused-pane');
+      focused.webContents.send('deck:close-focused-pane', browser?.tabId);
     } else {
       focused?.close();
     }

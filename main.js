@@ -75,8 +75,8 @@ const updates = createUpdateService({
   },
   prepareInstall: async () => {
     if (!await closeDeckBeforeQuit(deckWindow)) return false;
-    await Promise.allSettled([session.defaultSession, session.fromPartition('persist:variant1-preview')]
-      .flatMap((store) => [store.flushStorageData(), store.cookies.flushStore()]));
+    const store = session.defaultSession;
+    await Promise.allSettled([store.flushStorageData(), store.cookies.flushStore()]);
     await backend.stopBackend();
     const backendStop = await backend.confirmBackendStopped();
     if (!backendStop.stopped) {
@@ -179,6 +179,7 @@ app.on('child-process-gone', (_event, details) => {
 
 let chatWindows = null;
 const security = createWindowSecurity({
+  watchPreviewDownloads: store => browserDownloads.watchSession(store),
   getChatWindows: () => chatWindows?.list() || [],
   getDeckWindow: () => deckWindow,
   getMonitorWindow: () => monitorWindow,
@@ -271,7 +272,7 @@ function openMonitorWindow() {
 
 function installTray() {
   // Dev runs only: a packaged .app keeps its crisp bundle icon in the Dock.
-  installMacCloseMenu(() => deckWindow);
+  installMacCloseMenu(() => deckWindow, browserViews.focusedBrowser);
   applyDockIcon({ app, appRoot: APP_ROOT, log: logToFile });
   tray = createTray({
     appRoot: APP_ROOT,

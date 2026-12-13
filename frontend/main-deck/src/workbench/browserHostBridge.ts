@@ -3,8 +3,8 @@ import type {RuntimeContext} from "../types";
 import {browserCommandDiagnostics, isBrowserRecoveryAction, runWorkbenchBrowserCommand, waitForWorkbenchBrowser, workbenchBrowserTargets} from "./browserBridge";
 import {findStartedDownload, isDownloadCommand} from "./browserDownloads";
 import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./browserLifecycle";
-import {adoptBrowserTab, allowedBrowserUrl, closeAgentRunTabs, closePreview, getPreviewState, markAgentTab, noteAgentRun, noteBrowserShown, openBrowser, reconcileAgentTabs, selectPreview} from "./previewStore";
-import {isWorkbenchPaneDetached,isWorkbenchPaneVisible,revealPreviewPane,rightPanelsHidden} from "./workbenchStore";
+import {adoptBrowserTab, allowedBrowserUrl, closeAgentRunTabs, closePreview, getPreviewState, markAgentTab, noteAgentRun, noteBrowserShown, openBrowser, reconcileAgentTabs, selectedBrowserId, selectPreview} from "./previewStore";
+import {browserDetachedForOwner,isWorkbenchPaneDetached,isWorkbenchPaneVisible,revealPreviewPane,rightPanelsHidden} from "./workbenchStore";
 import {browserKeyInput} from "./browserKeyboard";
 
 let context: RuntimeContext | null = null;
@@ -31,7 +31,7 @@ function dockHidden(tabId: string, owner: string): boolean {
 }
 
 function shownToOwner(tabId: string, owner: string): boolean {
-  return owner === (getSessionState().displayedSessionId || "") && !dockHidden(tabId, owner)
+  return (browserDetachedForOwner(tabId) || owner === (getSessionState().displayedSessionId || "")) && !dockHidden(tabId, owner)
     && isWorkbenchPaneVisible(`preview:${tabId}`);
 }
 
@@ -39,7 +39,7 @@ function showSurface(tabId: string, reason: "opening" | "activation"): boolean {
   const tab = getPreviewState().tabs.find(t => t.id === tabId);
   if (!tab || tab.target.kind !== "url") return false;
   const owner = tab.ownerChatId || "";
-  if (owner !== (getSessionState().displayedSessionId || "")) return false;
+  if (owner !== (getSessionState().displayedSessionId || "") && !browserDetachedForOwner(tabId)) return false;
   if (reason === "activation" && dockHidden(tabId, owner)) return false;
   if (!revealPreviewPane(tabId, {fromAgent: true})) return false;
   selectPreview(tabId);
@@ -71,7 +71,7 @@ async function ensureCommandSurface(command: Record<string, unknown>, signal: Ab
   const tabs = getPreviewState().tabs.filter(tab => tab.target.kind === "url" && (tab.ownerChatId || "") === ownerChatId);
   if (requested && !tabs.some(tab => tab.id === requested)) throw new BrowserCommandError("TAB_NOT_FOUND", "Requested browser tab is not open");
   const tabId = requested || tabs.find(tab => tab.id === agentTabs.get(ownerChatId))?.id
-    || tabs.find(tab => tab.id === getPreviewState().selectedId)?.id || tabs.at(-1)?.id
+    || selectedBrowserId(tabs)
     || openBrowser("about:blank", {newTab: true,ownerChatId,background:true,agentRun: String(command.run_id || "")});
   agentTabs.set(ownerChatId, tabId);
   if (opensBlankTab(tabId, command)) showSurface(tabId, "opening");
@@ -104,7 +104,9 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
     checkBrowserRequest(signal);
     const explicit=String(command.tab_id || command.target_id || "");
     const existing=getPreviewState().tabs.find(t=>t.id===explicit);
-    if(existing && (existing.ownerChatId || "")!==ownerChatId)throw new BrowserCommandError("TAB_NOT_FOUND","Browser tab belongs to another chat");
+    if (existing && (existing.target.kind !== "url" || (existing.ownerChatId || "") !== ownerChatId)) {
+      throw new BrowserCommandError("TAB_NOT_FOUND","Requested browser tab is not in this chat");
+    }
     if (action === "cleanup_run") {
       const closed = closeAgentRunTabs(ownerChatId, runId);
       if (closed.includes(agentTabs.get(ownerChatId) || "")) agentTabs.delete(ownerChatId);
@@ -118,7 +120,10 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
       return {ok: true, marked: markAgentTab(existing.id, mark, runId), target: targets().find(tab => tab.id === existing.id)};
     }
     if (action === "keys") browserKeyInput(command.keys);
-    if (isDownloadCommand(action)) return runWorkbenchBrowserCommand(command, {signal});
+    if (isDownloadCommand(action)) {
+      if (!existing) throw new BrowserCommandError("TAB_NOT_FOUND","Downloads require an open tab in this chat");
+      return runWorkbenchBrowserCommand({...command, tab_id:existing.id}, {signal});
+    }
     if (action === "new_page") {
       const created = Date.now();
       // Present a new page once, before waiting for any network activity.
@@ -132,7 +137,9 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
       const tabId = explicit || openBrowser(url, {newTab: true, ownerChatId, background: !reveal, agentRun: runId});
       if (explicit && !existing) adoptBrowserTab(tabId, url, ownerChatId, !reveal, runId);
       command.tab_id = tabId; agentTabs.set(ownerChatId, tabId);
-      if (reveal) showSurface(tabId, "opening");
+      if (reveal || (!existing && command.internal !== true && ownerChatId && browserDetachedForOwner(tabId))) {
+        showSurface(tabId, "opening");
+      }
       try { await readySurface(tabId, signal); }
       catch (error) {
         const download = await findStartedDownload(tabId, url, created, signal);

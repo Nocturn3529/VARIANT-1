@@ -7,10 +7,10 @@ import {dockAllNativeWindows, nativeWindowPlacements, parseNativePlacements, typ
 import {createExternalStore} from "../state/createModuleStore";
 import {DECK_BREAKPOINT} from "../layout";
 import {getAppearance} from "../state/appearanceStore";
-import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,reopenPreview,selectPreview} from "./previewStore";
+import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,closedPreviewOwner,reopenPreview,selectPreview} from "./previewStore";
 import {isSidePane} from "./trackModel";
 import {browserWindowSize, DEFAULT_BROWSER_VIEWPORT} from "./browserViewport";
-import {closeNativePaneWindows, closeNativeWindow, focusNativeWindow, hasNativeWindow, nativePaneKey, openNativeWindow} from "./nativeWindowStore";
+import {closeNativePaneWindows, closeNativeWindow, focusNativeWindow, nativeSurfaceDocument, hasNativeWindow, nativePaneKey, openNativeWindow} from "./nativeWindowStore";
 import {
   allPaneIds,
   findGroupOfPane,
@@ -275,6 +275,27 @@ const store = createExternalStore<WorkbenchState>({
   overlayPaneId: null,
 });
 
+// Native windows are never restored automatically. Fold any visible popout
+// back into its owner's dock, including when the user hid the dock separately.
+function saveDockedLayout() {
+  if (detachedChatId()) return;
+  const state = store.getState();
+  const hidden = {...state.hidden};
+  let changed = false;
+  for (const pane of allPaneIds(state.layout)) {
+    if (!isWorkbenchPaneDetached(pane, state) || !isWorkbenchPaneVisible(pane, state)) continue;
+    const owner = paneOwner(pane) || getPreviewState().tabs.find(t => `preview:${t.id}` === pane)?.ownerChatId;
+    if (owner && hidden[`right:${owner}`]) {
+      delete hidden[`right:${owner}`];
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { window.localStorage?.setItem(HIDDEN_KEY, JSON.stringify(hidden)); } catch {}
+  }
+}
+if (typeof window !== "undefined") window.addEventListener?.("pagehide", saveDockedLayout);
+
 function persist(state: WorkbenchState): void {
   if(detachedChatId())return;
   try {
@@ -472,6 +493,15 @@ function previewStackAnchor(tabId: string, fromAgent = false): string | undefine
   return tab.target.kind === "directory" && findGroupOfPane(layout, files) ? files : anchor ? `preview:${anchor.id}` : undefined;
 }
 
+export function browserDetachedForOwner(tabId: string): boolean {
+  const {layout} = store.getState();
+  const pane = `preview:${tabId}`;
+  const group = findGroupOfPane(layout, pane) || findGroupOfPane(layout, previewStackAnchor(tabId, true) || "");
+  if (!group || !hasNativeWindow(nativePaneKey(group.id))) return false;
+  const surface = nativeSurfaceDocument(nativePaneKey(group.id));
+  return !!surface && !surface.hidden;
+}
+
 export function revealPreviewPane(tabId: string, {fromAgent = false} = {}): boolean {
   if (!getPreviewState().tabs.some(item => item.id === tabId)) return false;
   const pane = `preview:${tabId}`;
@@ -567,16 +597,22 @@ export function forgetPane(paneId: string): void {
   replace({layout, hidden,lastClosed:state.lastClosed.filter(id=>id!==paneId)});
 }
 
-export function reopenLastClosed(): string | null {
+export function reopenLastClosed(owner = getSessionState().displayedSessionId || "", groupId?: string): string | null {
   const state = store.getState();
-  const paneId = state.lastClosed[state.lastClosed.length - 1];
-  if (!paneId) {
-    const id = reopenPreview();
-    if (id) revealPane(`preview:${id}`, "right");
-    return id ? `preview:${id}` : null;
+  const paneId = [...state.lastClosed].reverse().find(id => {
+    if (id.startsWith("preview:")) return closedPreviewOwner(id.slice(8)) === owner;
+    if (groupId) return false;
+    return id.startsWith("chatview:") ? id.slice(9) === owner : paneOwner(id) === owner;
+  });
+  if (paneId) replace({lastClosed: state.lastClosed.filter(id => id !== paneId)});
+  if (!paneId || paneId.startsWith("preview:")) {
+    const id = reopenPreview(paneId?.slice(8), owner);
+    if (!id) return null;
+    const group = groupId && findGroupById(state.layout, groupId);
+    if (group) revealPane(`preview:${id}`, "right", group.active);
+    else revealPreviewPane(id);
+    return `preview:${id}`;
   }
-  replace({lastClosed: state.lastClosed.slice(0, -1)});
-  if (paneId.startsWith("preview:")) reopenPreview(paneId.slice("preview:".length));
   if (paneId.startsWith("chatview:")) {
     const id = paneId.slice(9);
     revealChatPane(registerChatView(id, getSessionState().items.find(row => row.id === id)?.title || "Chat"));
@@ -724,10 +760,16 @@ function keyboardPanes(group: NonNullable<ReturnType<typeof findGroupOfPane>>, s
   });
 }
 
-export function cycleFocusedGroup(direction: 1 | -1, focusedGroup?: string): string | null {
+// Fallback focus and hover can belong to a different native window.
+function shortcutGroup(state: WorkbenchState, focused?: string, nativeGroup?: string) {
+  const id = nativeGroup || focused || state.hoveredGroupId || state.activeGroupId;
+  if (hasNativeWindow(nativePaneKey(id)) !== !!nativeGroup) return null;
+  return findGroupById(state.layout, id);
+}
+
+export function cycleFocusedGroup(direction: 1 | -1, focusedGroup?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupId = focusedGroup || state.hoveredGroupId || state.activeGroupId;
-  const groupValue = findGroupById(state.layout, groupId);
+  const groupValue = shortcutGroup(state, focusedGroup, nativeGroup);
   if (!groupValue || groupValue.panes.length < 2) return null;
   const visible = keyboardPanes(groupValue, state);
   if (visible.length < 2) return null;
@@ -737,10 +779,9 @@ export function cycleFocusedGroup(direction: 1 | -1, focusedGroup?: string): str
   return paneId;
 }
 
-export function activateFocusedSlot(slot: number, focusedGroup?: string): string | null {
+export function activateFocusedSlot(slot: number, focusedGroup?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupId = focusedGroup || state.hoveredGroupId || state.activeGroupId;
-  const groupValue = findGroupById(state.layout, groupId);
+  const groupValue = shortcutGroup(state, focusedGroup, nativeGroup);
   const panes = groupValue ? keyboardPanes(groupValue, state) : [];
   const paneId = panes[slot - 1];
   if (!groupValue || !paneId) return null;
@@ -757,10 +798,12 @@ function findGroupById(node: LayoutNode, groupId: string): ReturnType<typeof fin
   return null;
 }
 
-export function closeFocusedPane(groupId?: string): string | null {
+export function closeFocusedPane(groupId?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupValue = findGroupById(state.layout, groupId || state.hoveredGroupId || state.activeGroupId);
-  if (!groupValue?.active || groupValue.active === PANE.workspace) return null;
+  const groupValue = shortcutGroup(state, groupId, nativeGroup);
+  if (!groupValue || !keyboardPanes(groupValue, state).includes(groupValue.active)
+    || !isWorkbenchPaneVisible(groupValue.active, state)) return null;
+  if (groupValue.active === PANE.workspace) return null;
   closePane(groupValue.active);
   return groupValue.active;
 }

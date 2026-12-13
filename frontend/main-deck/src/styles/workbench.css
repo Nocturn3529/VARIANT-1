@@ -207,6 +207,18 @@
   white-space: nowrap;
 }
 
+.workbench-owner {
+  flex: none;
+  min-width: 0;
+  padding: 3px 10px 0;
+  font: 500 var(--deck-label-text)/1.25 var(--font-ui);
+  color: var(--deck-text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.workbench-owner span, .native-window-identity button span { color: var(--deck-text-muted); }
+
 .workbench-tab > button:first-child em {
   flex: 0 0 6px;
   width: 6px;

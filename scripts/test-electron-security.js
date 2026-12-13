@@ -41,12 +41,15 @@ const browserPane = fs.readFileSync(path.join(root, 'frontend/main-deck/src/work
 
 assert.match(windowSource, /contextIsolation:\s*true[\s\S]*webviewTag:\s*true[\s\S]*nodeIntegration:\s*false[\s\S]*sandbox:\s*true/,
   'the Deck must expose sandboxed Chromium guests without renderer Node access');
-assert.match(browserPane, /persist:variant1-preview/);
+assert.match(browserPane, /guest\.setAttribute\("partition", browserPartition\(tab\.ownerChatId\)\)/);
+const views = fs.readFileSync(path.join(root, "electron-browser-views.js"), "utf8");
+assert.doesNotMatch(browserPane + views + appBoot, /persist:variant1-preview/);
+assert.match(views, /row\.partition !== partition/);
 assert.match(browserPane, /contextIsolation=yes,nodeIntegration=no,sandbox=yes,webSecurity=yes/);
 assert.doesNotMatch(browserPane, /preload=/,
   'remote guest pages must never receive the app preload');
-assert.match(appBoot, /session\.fromPartition\('persist:variant1-preview'\)/,
-  'the visible browser must have one persistent guest session');
+assert.match(appBoot, /configurePreviewSession\(session\.fromPartition\(partition\)\)/,
+  'each webview must install the preview permission policy');
 assert.match(appBoot, /will-attach-webview/,
   'main must strip guest webPreferences before a webview attaches');
 assert.match(appBoot, /previewAllowed/,
@@ -59,8 +62,8 @@ assert.match(deckIpc, /core\.hooksPath/,
   'workbench git must disable repository hooks in the main process');
 assert.match(mainSource, /registerBrowserDownloads\(/,
   'the application must install its owned download staging handler');
-assert.match(browserDownloads, /session\.fromPartition\('persist:variant1-preview'\)\.on\('will-download'/,
-  'downloads must use the same persistent browser session');
+assert.match(browserDownloads, /previewSession\.on\('will-download', download\)/);
+assert.match(mainSource, /watchPreviewDownloads: store => browserDownloads\.watchSession\(store\)/);
 assert.doesNotMatch(appBoot, /setSaveDialogOptions/,
   'automatic save dialogs must not block download settlement or browser recovery');
 

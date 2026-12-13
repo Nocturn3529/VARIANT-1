@@ -1,3 +1,4 @@
+import {browserPartition} from "./previewStore";
 import {attachRetainedBrowser,retainedBrowser} from "./retainedBrowserView";
 import {retainChatDraft} from "../chat/stateCore";
 import {FilesPanel} from "../context/FilesPanel";
@@ -111,7 +112,7 @@ function BrowserPreview({tab, api}: {tab: PreviewTab; api: RuntimeApi | null}) {
     appliedNavigation.current = retained ? retained.navigationRevision : tab.navigation?.revision || 0;
     guest.className = "workbench-browser__guest";
     if(!retained){
-      guest.setAttribute("partition", "persist:variant1-preview");
+      guest.setAttribute("partition", browserPartition(tab.ownerChatId));
       guest.setAttribute("src", transferUrl.current);
       guest.setAttribute("webpreferences", "contextIsolation=yes,nodeIntegration=no,sandbox=yes,webSecurity=yes");
     }

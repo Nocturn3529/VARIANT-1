@@ -4,7 +4,7 @@ const {isAllowedGuestUrl} = require('./electron-security');
 const {randomUUID} = require('node:crypto');
 
 const guestPreferences = {
-  partition:'persist:variant1-preview', contextIsolation:true, nodeIntegration:false,
+  contextIsolation:true, nodeIntegration:false,
   sandbox:true, webSecurity:true, allowRunningInsecureContent:false, webviewTag:false,
 };
 
@@ -16,7 +16,7 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
   const alive = value => value && !value.isDestroyed();
   function state(row) {
     const wc = row.view.webContents;
-    return {tabId:row.tabId, guestId:wc.id, generation:row.generation, document:row.document,
+    return {tabId:row.tabId, partition:row.partition, guestId:wc.id, generation:row.generation, document:row.document,
       attachmentId:row.attachmentId, url:wc.getURL(), title:wc.getTitle(), loading:wc.isLoading(), ready:row.ready,
       canGoBack:wc.navigationHistory.canGoBack(), canGoForward:wc.navigationHistory.canGoForward(),
       zoomFactor:wc.getZoomFactor(), devToolsOpened:wc.isDevToolsOpened(), visible:row.visible,
@@ -34,6 +34,11 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     if (row.mounted === host) return;
     row.clip.setVisible(false);
     if (alive(row.mounted)) row.mounted.contentView.removeChildView(row.clip);
+    if (row.boundary && row.boundary !== host) {
+      const boundary = row.boundary;
+      row.boundary = null;
+      if (alive(boundary)) boundary.destroy();
+    }
     if (host) host.contentView.addChildView(row.clip);
     row.mounted = host;
     if (alive(paintHost) && host !== paintHost && !paintHost.contentView.children.length) {
@@ -65,13 +70,22 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
   function watchHost(host) {
     if (hosts.has(host)) return;
     hosts.add(host);
+    if (process.platform === 'darwin') {
+      const refresh = () => {
+        for (const row of tabs.values()) {
+          if (row.host === host && row.visible && alive(host)) present(row, row.hiddenClip);
+        }
+      };
+      host.on('show', refresh);
+      host.on('restore', refresh);
+    }
     host.once('closed', () => { hosts.delete(host); for (const row of tabs.values()) if (row.host === host) park(row); });
   }
-  function create(owner, tabId, popup = null) {
-    const view = new WebContentsView(popup ? {webContents:popup} : {webPreferences:{...guestPreferences}});
+  function create(owner, tabId, partition, popup = null) {
+    const view = new WebContentsView(popup ? {webContents:popup} : {webPreferences:{...guestPreferences, partition}});
     const clip = new View();
     clip.addChildView(view); clip.setVisible(false);
-    const row = {owner, tabId, view, clip, host:null, mounted:null, attachmentId:'', generation:++generation,
+    const row = {owner, tabId, partition, view, clip, host:null, mounted:null, attachmentId:'', generation:++generation,
       document:0, ready:false, visible:false, viewport:{width:800,height:480}, bounds:{x:0,y:0,width:0,height:0}};
     tabs.set(key(owner, tabId), row); watchOwner(owner);
     const wc = view.webContents;
@@ -85,13 +99,13 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
         // The workbench closes transient children with their opener. Electron's
         // blanket teardown would also destroy independent noopener links.
         action:'allow', outlivesOpener:true,
-        overrideBrowserWindowOptions:{webPreferences:{...guestPreferences}},
+        overrideBrowserWindowOptions:{webPreferences:{...guestPreferences, partition}},
         createWindow(options) {
           // A regular noopener link is independent and can be reopened like
           // any normal tab. Only a live popup depends on its opener.
           const transient = !!options.webContents.opener || disposition === 'new-window' || url === 'about:blank';
           const id = (transient ? 'popup:' : 'url:') + randomUUID();
-          const child = create(owner, id, options.webContents);
+          const child = create(owner, id, partition, options.webContents);
           if (transient) {
             dependents.add(child);
             child.view.webContents.once('destroyed', () => dependents.delete(child));
@@ -149,19 +163,42 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     row.visible = visible !== false && clipped.width > 0 && clipped.height > 0;
     present(row, row.visible ? clipped : null);
   }
+  // On macOS an oversized native Chromium surface paints outside its parent
+  // View. A borderless child of the same window supplies a real clipping edge.
+  // Keep input and screenshots in the original, unscaled page coordinates.
+  function clippedHost(row, clip, guest) {
+    const parent = row.host;
+    if (process.platform !== 'darwin' || !clip || !parent.isVisible() || parent.isMinimized()
+      || (guest.x >= 0 && guest.y >= 0 && guest.x + guest.width <= clip.width
+        && guest.y + guest.height <= clip.height)) return parent;
+    const origin = parent.getContentBounds();
+    const bounds = {...clip, x:origin.x + clip.x, y:origin.y + clip.y};
+    if (!alive(row.boundary)) {
+      row.boundary = new BaseWindow({parent, ...bounds, show:false, frame:false, hasShadow:false,
+        roundedCorners:false, skipTaskbar:true, movable:false, resizable:false, closable:false,
+        minimizable:false, maximizable:false, fullscreenable:false});
+    } else {
+      const old = row.boundary.getBounds();
+      if (Object.keys(bounds).some(key => old[key] !== bounds[key])) row.boundary.setBounds(bounds, false);
+    }
+    return row.boundary;
+  }
   function present(row, clip) {
     const lent = !clip && row.lent > 0;
     if (lent && !alive(paintHost)) {
       const {x,y} = row.host.getContentBounds();
       paintHost = new BaseWindow({show:false, focusable:false, skipTaskbar:true, frame:false, x, y, ...row.viewport});
     }
-    mount(row, lent ? paintHost : row.host);
-    if (!clip && !lent) row.clip.setVisible(false);
-    const bounds = clip || (lent ? {x:0,y:0,...row.viewport} : row.hiddenClip || {x:0,y:0,width:0,height:0});
     const guest = lent ? {x:0,y:0,...row.viewport} : row.guestBounds || row.view.getBounds();
+    const host = lent ? paintHost : clippedHost(row, clip, guest);
+    mount(row, host);
+    if (!clip && !lent) row.clip.setVisible(false);
+    const bounds = row.boundary ? {...clip,x:0,y:0} : clip
+      || (lent ? {x:0,y:0,...row.viewport} : row.hiddenClip || {x:0,y:0,width:0,height:0});
     if (JSON.stringify(row.view.getBounds()) !== JSON.stringify(guest)) row.view.setBounds(guest);
     if (JSON.stringify(row.clip.getBounds()) !== JSON.stringify(bounds)) row.clip.setBounds(bounds);
     if (clip || lent) row.clip.setVisible(true);
+    if (row.boundary && !row.boundary.isVisible()) row.boundary.showInactive();
     row.view.webContents.setBackgroundThrottling(!clip && !lent);
   }
   async function lease(row, ms) {
@@ -228,7 +265,13 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
         if (!row && input.tabId.startsWith('popup:')) return {ok:false,code:'GUEST_REPLACED',error:'popup_closed'};
         if (!row && !isAllowedGuestUrl(input.url)) throw new Error('invalid_browser_url');
         const created = !row;
-        if (!row) row = create(owner,input.tabId);
+        // In-memory only. The owner stays fixed across attach, Dock and
+        // child windows. Never open the historical shared persistent profile.
+        const chat = input.ownerChatId;
+        if (typeof chat !== 'string' || chat.length > 512) throw new Error('invalid_browser_owner');
+        const partition = chat ? 'variant1-preview-chat-' + Buffer.from(chat, 'utf8').toString('hex') : 'variant1-preview-unowned';
+        if (row && row.partition !== partition) throw new Error('browser_owner_mismatch');
+        if (!row) row = create(owner,input.tabId,partition);
         if (row.host !== host) { park(row); row.host = host; watchHost(host); }
         row.attachmentId = input.attachmentId;
         layout(row,dimensions,input.visible);
@@ -261,7 +304,17 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     }
   }
   ipcMain.handle('workbench:browser:view',command);
-  return {command, lendCaptureSurface, getGuest(id) {
+  // Native guest clicks need not update the Deck document's activeElement.
+  function focusedBrowser(window) {
+    if (!window) return;
+    for (const row of tabs.values()) {
+      if (!row.visible || !alive(row.view.webContents)) continue;
+      if (row.boundary === window || (row.host === window && row.view.webContents.isFocused())) {
+        return {host: row.host, tabId: row.tabId};
+      }
+    }
+  }
+  return {command, lendCaptureSurface, focusedBrowser, getGuest(id) {
     const row = [...tabs.values()].find(row=>row.view.webContents.id === id && alive(row.view.webContents));
     return row ? {contents:row.view.webContents, owner:row.owner, host:row.host, tabId:row.tabId,
       attachmentId:row.attachmentId, visible:row.visible, lent:row.lent > 0, document:row.document} : null;

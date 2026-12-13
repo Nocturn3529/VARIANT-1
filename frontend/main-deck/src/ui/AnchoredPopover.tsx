@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from "react";
+import {useLayoutEffect, useRef, useState, type ReactNode, type RefObject} from "react";
 import {createPortal} from "react-dom";
 
 export function AnchoredPopover({anchor, children, className, id, label, onClose, width = 340, focusSelector}: {
@@ -48,7 +48,9 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
     target?.focus({preventScroll:true});
   },[document,focusSelector]);
 
-  useEffect(() => {
+  // Unsubscribe before a replacement dialog takes focus in its layout
+  // effect. Otherwise that focus event dismisses the new dialog too.
+  useLayoutEffect(() => {
     const view = document.defaultView;
     if (!view) return;
     const within=(target:EventTarget|null) => target instanceof view.Node && (panel.current?.contains(target) || anchor.current?.contains(target));

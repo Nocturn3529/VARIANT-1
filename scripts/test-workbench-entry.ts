@@ -4,7 +4,7 @@ import {allocateTracks, childTracks, COLLAPSED_TRACK, paneInGrid, paneSide, trac
 import {
   __resetWorkbenchForTests, applyWorkbenchPreset, closePane, getWorkbenchState,
   isWorkbenchPaneVisible, revealPane, revealPreviewPane, setWorkbenchCompact,
-  selectPane, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
+  selectPane, closeFocusedPane, reopenLastClosed, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
   canCloseWorkbenchGroup,closeWorkbenchGroup,setWorkbenchSplitWeights,flushWorkbenchLayout,
   saveWorkbenchPreset,
   resetWorkbenchLayout,
@@ -344,6 +344,26 @@ async function testPreviewGroup() {
 export async function run() {
   testTerminalShortcuts();
   await testPreviewGroup();
+  __resetWorkbenchForTests();
+  noteDisplayedSession("close-A");
+  const aFile = openFilePreview("shared.txt", undefined, "close-A");
+  revealPreviewPane(aFile);
+  const aGroup = findGroupOfPane(getWorkbenchState().layout,"preview:"+aFile)!;
+  noteDisplayedSession("close-B");
+  assert.equal(closeFocusedPane(aGroup.id),null, "a stale main group cannot close another chat's preview");
+  const bFile = openFilePreview("shared.txt", undefined, "close-B");
+  revealPreviewPane(bFile);
+  closePane("preview:"+bFile);
+  noteDisplayedSession("close-A");
+  assert.equal(reopenLastClosed(),null, "B's recently closed preview cannot reopen from A");
+  closePane("preview:"+aFile);
+  noteDisplayedSession("close-B");
+  assert.equal(reopenLastClosed(),"preview:"+bFile);
+  assert.ok(!getPreviewState().tabs.some(t=>t.id===aFile));
+  noteDisplayedSession("close-A");
+  assert.equal(reopenLastClosed(),"preview:"+aFile);
+  closePreview(aFile);closePreview(bFile);
+  noteDisplayedSession(null);
   await testEvidenceOrigin();
   await testCommandActivityKeepsTerminalClosed();
   testSizingAndCompactNavigation();

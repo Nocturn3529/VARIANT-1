@@ -128,8 +128,8 @@ assert.doesNotMatch(activityRouting, /appendTerminalOutput/,
 
 assert.match(windows, /webviewTag:\s*true/,
   'the Deck must enable real Chromium preview guests');
-assert.match(boot, /persist:variant1-preview[\s\S]*setPermissionRequestHandler/,
-  'the explicit Browser surface must own one persistent same-user guest partition');
+assert.match(boot, /configurePreviewSession\(previewSession\)[\s\S]*setPermissionRequestHandler/,
+  'each isolated browser partition must have a permission handler');
 assert.match(previewStore, /openPreview[\s\S]*openBrowser[\s\S]*openFilePreview[\s\S]*openOutputPreview/,
   'all dynamic documents must converge on one preview registry');
 assert.match(previewPane, /ownerDocument\.createElement\("webview"\)[\s\S]*Back[\s\S]*Forward[\s\S]*Reload[\s\S]*DevTools[\s\S]*Pop out/,

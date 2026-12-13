@@ -451,7 +451,7 @@ declare global {
 
 export type RuntimeApi = {
   modelSetupOwner?: boolean;
-  onCloseFocusedPane?: (callback: () => void) => () => void;
+  onCloseFocusedPane?: (callback: (tabId?: string) => void) => () => void;
   pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;
   supportsNativeWindows?: boolean;

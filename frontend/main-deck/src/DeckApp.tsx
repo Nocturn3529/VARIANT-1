@@ -22,6 +22,7 @@ import {ToastHost} from "./ui/ToastHost";
 import {requestNewSession} from "./state/sessionStore";
 import {toggleMic} from "./state/micStore";
 import {Workbench} from "./workbench/Workbench";
+import {findGroupOfPane} from "./workbench/layoutModel";
 import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, togglePane, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
 import {NativeSurface} from "./workbench/NativeSurface";
 import {installNativeWindowBridge, nativeUtilityKey, openNativeWindow, useNativeWindows} from "./workbench/nativeWindowStore";
@@ -168,10 +169,17 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     const unsubscribe = api?.onVoiceToggle?.(() => { navigateTo("chat"); toggleMic(); });
     return typeof unsubscribe === "function" ? unsubscribe : undefined;
   }, [api]);
-  useEffect(() => api?.onCloseFocusedPane?.(() => {
+  useEffect(() => api?.onCloseFocusedPane?.(tabId => {
     if (document.querySelector("dialog[open]")) return;
     const focusedGroup = document.activeElement?.closest<HTMLElement>("[data-group-id]")?.dataset.groupId;
-    if (app.view === "chat" && closeFocusedPane(focusedGroup || getWorkbenchState().activeGroupId)) return;
+    const {layout, activeGroupId} = getWorkbenchState();
+    if (tabId) {
+      const group = findGroupOfPane(layout, `preview:${tabId}`);
+      if (group?.active === `preview:${tabId}`) closeFocusedPane(group.id);
+      return;
+    }
+    const target = focusedGroup || activeGroupId;
+    if (app.view === "chat" && (closeFocusedPane(target) || target !== findGroupOfPane(layout, PANE.workspace)?.id)) return;
     api.close?.();
   }), [api, app.view]);
 

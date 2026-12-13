@@ -131,6 +131,7 @@ function createWindowSecurity(deps) {
 
   function hardenGuestContents(contents) {
     if (!contents || contents.isDestroyed?.()) return;
+    if (contents.session && contents.session !== session.defaultSession) configurePreviewSession(contents.session);
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedExternalUrl(url)) {
         shell.openExternal(url).catch(
@@ -159,12 +160,12 @@ function createWindowSecurity(deps) {
         delete webPreferences.preloadURL;
         params.allowpopups = false;
         const partition = String(params.partition || webPreferences.partition || '');
-        if (partition !== 'persist:variant1-preview') {
+        if (!/^variant1-preview-(?:unowned|chat-(?:[a-f0-9]{2}){1,1536})$/.test(partition)) {
           event.preventDefault();
           return;
         }
-        webPreferences.partition = 'persist:variant1-preview';
-        params.partition = 'persist:variant1-preview';
+        configurePreviewSession(session.fromPartition(partition));
+        webPreferences.partition = params.partition = partition;
       });
       contents.on('did-attach-webview', (_event, guest) => {
         hardenGuestContents(guest);
@@ -196,7 +197,13 @@ function createWindowSecurity(deps) {
       return mediaRequest && isTrustedMediaRequest(webContents, requestingOrigin, details);
     });
 
-    const previewSession = session.fromPartition('persist:variant1-preview');
+  }
+
+  const configured = new WeakSet();
+  function configurePreviewSession(previewSession) {
+    if (configured.has(previewSession)) return;
+    configured.add(previewSession);
+    deps.watchPreviewDownloads?.(previewSession);
     const previewAllowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
     previewSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       callback(previewAllowed.has(permission));

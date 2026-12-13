@@ -105,7 +105,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
     ipcRenderer.invoke('workbench:fs:writeFile', localPath, text, expectedMtimeMs, revision)
   ),
   onCloseFocusedPane: callback => {
-    const listener = () => callback();
+    const listener = (_event, tabId) => callback(tabId);
     ipcRenderer.on('deck:close-focused-pane', listener);
     return () => ipcRenderer.removeListener('deck:close-focused-pane', listener);
   },

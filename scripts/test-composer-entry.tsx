@@ -82,30 +82,30 @@ export async function run() {
     assert.equal(host.querySelector("#composer-command-menu"),null);
 
     // D2: @ lists only this chat's browser tabs; choosing one mentions exactly what was shown.
-    await act(async()=>{adoptBrowserTab("mention-a","https://example.test/docs","A",true,"run-m");adoptBrowserTab("mention-b","https://other.test/","A",true);adoptBrowserTab("mention-foreign","https://example.test/foreign","B",true);});
+    await act(async()=>{adoptBrowserTab("url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b","https://example.test/docs","A",true,"run-m");adoptBrowserTab("mention-b","https://other.test/","A",true);adoptBrowserTab("mention-foreign","https://example.test/foreign","B",true);});
     await input(textarea,"Compare @exam");
     const options=()=>Array.from(host.querySelectorAll<HTMLElement>('#composer-command-menu [role="option"]')).map(node=>node.textContent);
     assert.equal(host.querySelector("#composer-command-menu")!.getAttribute("aria-label"),"Browser tabs");
     assert.deepEqual(options(),["Browserhttps://example.test/docs"],"another chat's tabs are never offered");
     await act(async()=>key(textarea,"Enter"));
     assert.equal(getChatState().draft,"Compare ","choosing a tab removes the @ query and does not send");
-    assert.deepEqual(getChatState().references,[{tabId:"mention-a",title:"Browser",url:"https://example.test/docs"}]);
-    assert.equal(getPreviewState().tabs.find(tab=>tab.id==="mention-a")?.origin,undefined,"a mentioned agent tab is kept");
+    assert.deepEqual(getChatState().references,[{tabId:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",title:"Browser",url:"https://example.test/docs"}]);
+    assert.equal(getPreviewState().tabs.find(tab=>tab.id==="url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b")?.origin,undefined,"a mentioned agent tab is kept");
     await input(textarea,"Compare @");
     assert.deepEqual(options(),["Browserhttps://other.test/"],"a mentioned tab is not offered twice");
     await act(async()=>key(textarea,"Escape"));
     await input(textarea,"Compare these");
     await act(async()=>key(textarea,"Enter"));
     const mentioned=commands.filter(command=>command.type==="chat").at(-1)!;
-    assert.deepEqual(mentioned.references,[{kind:"browser_tab",tab_id:"mention-a",owner_chat_id:"A",title:"Browser",url:"https://example.test/docs"}]);
+    assert.deepEqual(mentioned.references,[{kind:"browser_tab",tab_id:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",owner_chat_id:"A",title:"Browser",url:"https://example.test/docs"}]);
     assert.deepEqual(getChatState().references,[]);
-    assert.deepEqual(getChatState().messages.at(-1)!.references,[{tabId:"mention-a",title:"Browser",url:"https://example.test/docs"}],"the transcript bubble keeps the mention");
-    const stored=parseMessage({role:"user",text:"",references:[{tab_id:"mention-a",title:"Docs",url:"https://example.test/docs"}]})!;
-    assert.deepEqual([stored.text,stored.references],["",[{tabId:"mention-a",title:"Docs",url:"https://example.test/docs"}]],"history keeps mention-only rows and their chips");
-    const live=parseMessage({role:"user",text:"Look",attachments:[{kind:"browser_tab",name:"Docs",tab_id:"mention-a",title:"Docs",url:"https://example.test/docs"},{kind:"text",name:"notes.txt"}]})!;
-    assert.deepEqual([live.attachments!.map(item=>item.name),live.references!.map(item=>item.tabId)],[["notes.txt"],["mention-a"]],"live tab attachments become chips, not files");
+    assert.deepEqual(getChatState().messages.at(-1)!.references,[{tabId:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",title:"Browser",url:"https://example.test/docs"}],"the transcript bubble keeps the mention");
+    const stored=parseMessage({role:"user",text:"",references:[{tab_id:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",title:"Docs",url:"https://example.test/docs"}]})!;
+    assert.deepEqual([stored.text,stored.references],["",[{tabId:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",title:"Docs",url:"https://example.test/docs"}]],"history keeps mention-only rows and their chips");
+    const live=parseMessage({role:"user",text:"Look",attachments:[{kind:"browser_tab",name:"Docs",tab_id:"url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b",title:"Docs",url:"https://example.test/docs"},{kind:"text",name:"notes.txt"}]})!;
+    assert.deepEqual([live.attachments!.map(item=>item.name),live.references!.map(item=>item.tabId)],[["notes.txt"],["url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b"]],"live tab attachments become chips, not files");
     await act(async()=>ingestChat(parseChatWsMessage({type:"done",session_id:"A",text:"Compared"})));
-    await act(async()=>{for(const id of ["mention-a","mention-b","mention-foreign"])closePreview(id);setChatState({...getChatState(),messages:[],turnActive:false});});
+    await act(async()=>{for(const id of ["url:7f7e95a0-5be0-48ec-9f99-9bf5c0df360b","mention-b","mention-foreign"])closePreview(id);setChatState({...getChatState(),messages:[],turnActive:false});});
     commands.length=0;
 
 

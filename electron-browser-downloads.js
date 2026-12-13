@@ -1,5 +1,5 @@
 'use strict';
-const {app, ipcMain, session, webContents} = require('electron');
+const {app, ipcMain, webContents} = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -164,10 +164,16 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
     }
     return {ok:false,error:'unknown_download_action'};
   });
-  const ready = app.whenReady().then(() => { if (!disposed) session.fromPartition('persist:variant1-preview').on('will-download', download); });
-  return {ready, waitForFinalizers, dispose() {
+  const sessions = new Set();
+  function watchSession(previewSession) {
+    if (disposed || sessions.has(previewSession)) return;
+    sessions.add(previewSession);
+    previewSession.on('will-download', download);
+  }
+  return {ready:app.whenReady(), watchSession, waitForFinalizers, dispose() {
     disposed=true;clearTimeout(notifyTimer);
-    if (app.isReady()) session.fromPartition('persist:variant1-preview').removeListener('will-download', download);
+    for (const store of sessions) store.removeListener('will-download', download);
+    sessions.clear();
     for (const item of items.values()) item.cancel();
   }};
 }

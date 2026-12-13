@@ -187,9 +187,37 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
   const other = await command({action:'new_page',tab_id:'foreign',owner_chat_id:'other',url:base+'/foreign'});
   assert.equal(other.shown,false);
   assert.notEqual(await group('foreign'),detached);
+  for (const tab_id of [undefined,'foreign','closed']) {
+    assert.equal((await command({action:'downloads',owner_chat_id:owner,tab_id})).code,'TAB_NOT_FOUND');
+  }
   assert.equal(await evaluate('window.e01.displayedChat()'),owner);
   assert.deepEqual((await send('cleanup_run',undefined,{run_id:'test-popup'})).closed,[]);
   assert.equal((await tabs()).filter(tab => tab.kept === 'shown').length,5);
+  const guest = async id => views.getGuest((await state(id)).guestId).contents;
+  const video = await guest('video');
+  assert.equal(video.session.isPersistent(),false);
+  await video.executeJavaScript("localStorage.setItem('fixture','chat A')");
+  assert.equal(await (await guest('login')).executeJavaScript("localStorage.getItem('fixture')"),'chat A');
+  assert.equal(await (await guest('foreign')).executeJavaScript("localStorage.getItem('fixture')"),null);
+
+  await evaluate('window.e01.selectChat("other")');
+  check(await command({action:'activate_page',owner_chat_id:'other',tab_id:'foreign',visible:true}),'foreground B');
+  await until(async () => (await state('foreign')).visible, 'B in main window');
+  assert.deepEqual((await tabs()).filter(t=>t.active).map(t=>t.id),['silent']);
+  const added = await open('fifth',false);
+  assert.equal(added.shown,true);
+  assert.equal(added.target.owner_chat_id,owner);
+  assert.equal(added.target.storage_scope,'chat_until_quit');
+  assert.equal(added.target.opened_run_id,'test-popup');
+  await until(async () => (await guestHost('fifth')) === popout && (await tabs()).some(t=>t.id === 'fifth' && t.active && t.shown),'new tab in background chat popout');
+  assert.equal(await evaluate('window.e01.displayedChat()'),'other');
+  assert.equal(await evaluate('window.e01.closeInMain('+JSON.stringify(detached)+')'),null);
+  assert.equal((await state('foreign')).visible,true);
+  assert.equal((await command({action:'tabs',owner_chat_id:'other'})).tabs.find(t=>t.id==='foreign').active,true);
+  const later = await send('mark_page','fifth',{mark:'handoff',run_id:'later'});
+  assert.equal(later.target.opened_run_id,'test-popup');
+  assert.deepEqual((await send('cleanup_run',undefined,{run_id:'later'})).closed,[]);
+  await evaluate('window.e01.selectChat("popup-owner")');
   await evaluate('window.e01.dock()');
   await until(() => popout.isDestroyed(),'return to the Deck');
   assert.equal((await open('docked',true)).shown,true);

@@ -5,7 +5,8 @@ import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
 import {primaryShortcut} from "../ui/keyboardShortcuts";
 import {terminalShortcut} from "./terminalShortcuts";
 import {chatPaneId,paneOwner} from "./workbenchStore";
-import {openDirectoryPreview, previewPaneTitle} from "./previewStore";
+import {usePaneChatOwner} from "./usePaneChatOwner";
+import {openDirectoryPreview, previewPaneTitle, selectedBrowserId} from "./previewStore";
 import {workbenchBrowserTargets} from "./browserBridge";
 import {addBrowserReference} from "../chat/composer";
 import {getChatState} from "../chat/stateCore";
@@ -106,6 +107,7 @@ type PaneDescriptor = {
   keepAlive?: boolean;
   browser?: boolean;
   agent?: AgentTabState;
+  openedRunId?: string;
 };
 
 type AgentTabState = "temporary" | NonNullable<ReturnType<typeof agentTabRetention>>;
@@ -237,7 +239,15 @@ function SplitView({node, renderNode, context}: {
   </div>;
 }
 
+function PanelOwner({chatId}: {chatId: string}) {
+  const owner = usePaneChatOwner(chatId);
+  return <small className="workbench-owner" title={`${owner.label}\n${chatId}`}>
+    {owner.title}{owner.project && <span> · {owner.project}</span>}
+  </small>;
+}
+
 function GroupView({
+  owner,
   node,
   descriptors,
   visible, active,
@@ -250,6 +260,7 @@ function GroupView({
   native = false,
   unfocused = false,
 }: {
+  owner?: string;
   node: GroupNode;
   descriptors: ReadonlyMap<string, PaneDescriptor>;
   visible: string[];
@@ -374,6 +385,7 @@ function GroupView({
         <button type="button" aria-label={`Close ${descriptor.label} tile`} onClick={() => closePane(active)}><Icon name="close"/></button>
       </>}
     </header> : null}
+    {showTabs && !native && !node.minimized && owner && <PanelOwner chatId={owner}/>}
     {showTabs ? <header className="workbench-tabs" role="tablist" aria-label="Pane tabs">
       <div className="workbench-tabs__scroll">
         {visible.map((paneId, index) => {
@@ -416,7 +428,7 @@ function GroupView({
               <Icon name={item.icon}/>
               <span>{item.label}</span>
               {item.dirty ? <em aria-label="Unsaved changes"/> : null}
-              {item.agent ? <i className="workbench-tab__agent" data-agent-tab={item.agent} title={AGENT_TAB_TITLE[item.agent]} aria-label={AGENT_TAB_TITLE[item.agent]}/> : null}
+              {item.agent ? <i className="workbench-tab__agent" data-agent-tab={item.agent} title={item.openedRunId ? `${AGENT_TAB_TITLE[item.agent]}\nOpening run · ${item.openedRunId}` : AGENT_TAB_TITLE[item.agent]} aria-label={AGENT_TAB_TITLE[item.agent]}/> : null}
             </button>
             {item.close !== "never" ? <button className="workbench-tab__close" aria-label={`Close ${item.label}`} onClick={() => {
               closePane(paneId);
@@ -573,14 +585,14 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         event.preventDefault(); killTerminal(actionChat);
       } else if (command && event.key.toLowerCase() === "w") {
         if ((event.target as HTMLElement | null)?.closest("input,textarea,[contenteditable=true]")) return;
-        event.preventDefault(); closeFocusedPane(strip?.dataset.groupId);
+        event.preventDefault(); closeFocusedPane(strip?.dataset.groupId, groupId);
       } else if (command && event.shiftKey && event.key.toLowerCase() === "t") {
-        event.preventDefault(); reopenLastClosed();
+        event.preventDefault(); reopenLastClosed(actionChat, groupId);
       } else if (event.ctrlKey && event.key === "Tab") {
         event.preventDefault();
-        focusSelectedTab(cycleFocusedGroup(event.shiftKey ? -1 : 1, strip?.dataset.groupId));
+        focusSelectedTab(cycleFocusedGroup(event.shiftKey ? -1 : 1, strip?.dataset.groupId, groupId));
       } else if (command && /^[1-9]$/.test(event.key)) {
-        const selected = activateFocusedSlot(Number(event.key), strip?.dataset.groupId);
+        const selected = activateFocusedSlot(Number(event.key), strip?.dataset.groupId, groupId);
         if (selected) { event.preventDefault(); focusSelectedTab(selected); }
       } else if (command && event.key === "\\") {
         event.preventDefault();
@@ -610,7 +622,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       const owner=session.id, project=projects.projects[owner] !== undefined ? projects.projects[owner] : session.project;
       const picker=<div className="workbench-preview__state"><p>No project selected for this chat.</p><button onClick={()=>void chooseChatProject(owner)}>Choose project folder</button>{projects.errors[owner] ? <p role="alert">{projects.errors[owner]}</p>:null}</div>;
       const moreFiles=async()=>{const path=await api?.pickFolder?.();if(path)openDirectoryPreview(path,owner);};
-      rows.set(chatPaneId("files",owner), {id:chatPaneId("files",owner),label:project?.name || "Files",icon:"folder",close:"hide",newTab:()=>void moreFiles(),render:()=> <>{project ? <LazySurface label="Files"><FilesPanel key={project.root} directory={project.root} chatId={owner} onChooseProject={()=>void chooseChatProject(owner)}/></LazySurface> : picker}</>});
+      rows.set(chatPaneId("files",owner), {id:chatPaneId("files",owner),label:"Files",icon:"folder",close:"hide",newTab:()=>void moreFiles(),render:()=> <>{project ? <LazySurface label="Files"><FilesPanel key={project.root} directory={project.root} chatId={owner} onChooseProject={()=>void chooseChatProject(owner)}/></LazySurface> : picker}</>});
       rows.set(chatPaneId("review",owner),{id:chatPaneId("review",owner),label:"Review",icon:"review",close:"hide",render:()=>project ? <LazySurface label="Review"><ReviewPanel key={project.root} directory={project.root} chatId={owner}/></LazySurface> : picker});
       rows.set(chatPaneId("terminal",owner),{id:chatPaneId("terminal",owner),label:"Terminal",icon:"terminal",close:"hide",render:()=> <TerminalPanel chatId={owner}/>});
     }
@@ -625,7 +637,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         dirty: !!tab.dirty,
         keepAlive: true,
         browser: tab.target.kind === "url",
-        agent: agentTabState(tab),
+        agent: agentTabState(tab), openedRunId: tab.openedRunId,
       });
     }
     return rows;
@@ -667,7 +679,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
       paneOwner(active) || preview.tabs.find(tab => previewPaneId(tab.id) === active)?.ownerChatId;
     return <NativeSurface id={nativePaneKey(node.id)} title={descriptors.get(active)?.label || "Panel"} ownerChatId={owner}
       onBeforeClose={()=>canCloseWorkbenchGroup(node.id)} onClosed={dock => { if(!dock)closeWorkbenchGroup(node.id,true);else if(state.compact && isSidePane(node.active))revealPane(node.active); }}>
-      <GroupView node={node} descriptors={descriptors} visible={visible} active={active} parentAxis={parentAxis}
+      <GroupView node={node} owner={owner} descriptors={descriptors} visible={visible} active={active} parentAxis={parentAxis}
         native={nativeGroups.has(node.id)} floating={state.floating[node.id]} compact={state.compact}
         unfocused={!!focusedContentGroup && focusedContentGroup !== node.id && dockedContentGroups.includes(node.id)}
         dragging={dragging} setDragging={setDragging}
@@ -742,9 +754,9 @@ function findPreviewPaneInLayout(paneId: string): string {
 
 export function toggleWorkbenchPane(id: "files" | "review" | "terminal" | "browser"): void {
   if (id === "browser") {
-    const browser = [...getPreviewTabs()].reverse().find(tab => tab.target.kind === "url");
+    const browser = selectedBrowserId(getPreviewTabs());
     if (!browser) openBrowser();
-    else togglePane(previewPaneId(browser.id), "right");
+    else togglePane(previewPaneId(browser), "right");
     return;
   }
   togglePane(id, id === "terminal" ? "bottom" : "right");
