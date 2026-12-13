@@ -105,7 +105,8 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
     if (isDownloadCommand(action)) return runWorkbenchBrowserCommand(command, {signal});
     if (action === "new_page") {
       const created = Date.now();
-      const background = command.visible !== true;
+      const background = command.visible !== true || rightPanelsHidden(ownerChatId)
+        || ownerChatId !== (getSessionState().displayedSessionId || "");
       const tabId = String(command.tab_id || command.target_id || "") || openBrowser(String(command.url || "about:blank"), {newTab: true,ownerChatId,background,agentRun: runId});
       if (!getPreviewState().tabs.some(tab => tab.id === tabId)) adoptBrowserTab(tabId, String(command.url || "about:blank"),ownerChatId,background,runId);
       command.tab_id = tabId; agentTabs.set(ownerChatId, tabId);

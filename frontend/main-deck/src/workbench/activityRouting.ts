@@ -3,7 +3,7 @@ import {evidenceFilePath} from "../chat/evidence";
 import {notifyToast} from "../state/toastStore";
 import {getSessionState} from "../state/sessionStore";
 import {openBrowser, openFilePreview, selectOrOpenBrowser} from "./previewStore";
-import {PANE, chatPaneId, revealPane, revealPreviewPane} from "./workbenchStore";
+import {PANE, chatPaneId, revealPane, revealPreviewPane, rightPanelsHidden} from "./workbenchStore";
 
 export function paneForTool(tool: string): "review" | "browser" | "terminal" | null {
   const name = String(tool || "").trim();
@@ -26,7 +26,7 @@ export function syncPaneFromActivity(input: {
   const active = event === "tool:start" || event === "tool:activity" || event === "tool:result";
   if (!pane || !active || input.chatId !== (getSessionState().displayedSessionId || "")) return;
   if (pane === "review") revealPane(chatPaneId(PANE.review, input.chatId), "right");
-  else if (pane === "browser") revealPreviewPane(selectOrOpenBrowser(input.chatId));
+  else if (pane === "browser" && !rightPanelsHidden(input.chatId)) revealPreviewPane(selectOrOpenBrowser(input.chatId));
 }
 
 export function canRevealPaneForStep(step: ChatTurnStep): boolean {

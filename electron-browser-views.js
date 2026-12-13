@@ -1,10 +1,17 @@
 'use strict';
-const {BrowserWindow, WebContentsView, View, ipcMain} = require('electron');
+const {BaseWindow, BrowserWindow, WebContentsView, View, ipcMain} = require('electron');
 const {isAllowedGuestUrl} = require('./electron-security');
+const {randomUUID} = require('node:crypto');
+
+const guestPreferences = {
+  partition:'persist:variant1-preview', contextIsolation:true, nodeIntegration:false,
+  sandbox:true, webSecurity:true, allowRunningInsecureContent:false, webviewTag:false,
+};
 
 function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcSender, hardenGuestContents, log = () => {}}) {
   const tabs = new Map(), owners = new Set(), hosts = new Set();
   let generation = 0;
+  let paintHost = null;
   const key = (owner, tabId) => `${owner.id}:${tabId}`;
   const alive = value => value && !value.isDestroyed();
   function state(row) {
@@ -20,14 +27,29 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     try { row.owner.send('workbench:browser:event', {tabId:row.tabId, guestId:row.view.webContents.id, event, details, state:state(row)}); }
     catch (error) { log('[browser-view] event: ' + error.message); }
   }
+  // A fully clipped guest reports a zero viewport on macOS. Paint it in a
+  // never-shown native host for the duration of background work. Keep row.host
+  // as the logical attachment so capture ownership and transfer checks still apply.
+  function mount(row, host) {
+    if (row.mounted === host) return;
+    row.clip.setVisible(false);
+    if (alive(row.mounted)) row.mounted.contentView.removeChildView(row.clip);
+    if (host) host.contentView.addChildView(row.clip);
+    row.mounted = host;
+    if (alive(paintHost) && host !== paintHost && !paintHost.contentView.children.length) {
+      paintHost.destroy();
+      paintHost = null;
+    }
+  }
   function park(row) {
     if (alive(row.view.webContents)) row.view.webContents.setBackgroundThrottling(true);
     row.clip.setVisible(false); row.visible = false;
-    if (alive(row.host)) row.host.contentView.removeChildView(row.clip);
+    mount(row, null);
     row.host = null;
   }
   function destroy(row) {
     clearTimeout(row.leaseTimer);
+    if (tabs.get(key(row.owner, row.tabId)) !== row) return;
     tabs.delete(key(row.owner, row.tabId));
     park(row);
     if (alive(row.view.webContents)) row.view.webContents.close({waitForBeforeUnload:false});
@@ -45,18 +67,40 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     hosts.add(host);
     host.once('closed', () => { hosts.delete(host); for (const row of tabs.values()) if (row.host === host) park(row); });
   }
-  function create(owner, tabId) {
-    const view = new WebContentsView({webPreferences:{partition:'persist:variant1-preview',
-      contextIsolation:true, nodeIntegration:false, sandbox:true, webSecurity:true,
-      allowRunningInsecureContent:false}});
+  function create(owner, tabId, popup = null) {
+    const view = new WebContentsView(popup ? {webContents:popup} : {webPreferences:{...guestPreferences}});
     const clip = new View();
     clip.addChildView(view); clip.setVisible(false);
-    const row = {owner, tabId, view, clip, host:null, attachmentId:'', generation:++generation,
+    const row = {owner, tabId, view, clip, host:null, mounted:null, attachmentId:'', generation:++generation,
       document:0, ready:false, visible:false, viewport:{width:800,height:480}, bounds:{x:0,y:0,width:0,height:0}};
     tabs.set(key(owner, tabId), row); watchOwner(owner);
     const wc = view.webContents;
+    const dependents = new Set();
     hardenGuestContents(wc);
-    wc.setWindowOpenHandler(({url}) => { if (isAllowedGuestUrl(url)) publish(row, 'new-window', {url}); return {action:'deny'}; });
+    wc.setWindowOpenHandler(({url, disposition}) => {
+      if (!isAllowedGuestUrl(url) || !alive(owner)) return {action:'deny'};
+      // A URL replay loses the opener, the initial about:blank document and
+      // form submissions. Keep Chromium's child in the same sandboxed tab host.
+      return {
+        // The workbench closes transient children with their opener. Electron's
+        // blanket teardown would also destroy independent noopener links.
+        action:'allow', outlivesOpener:true,
+        overrideBrowserWindowOptions:{webPreferences:{...guestPreferences}},
+        createWindow(options) {
+          // A regular noopener link is independent and can be reopened like
+          // any normal tab. Only a live popup depends on its opener.
+          const transient = !!options.webContents.opener || disposition === 'new-window' || url === 'about:blank';
+          const id = (transient ? 'popup:' : 'url:') + randomUUID();
+          const child = create(owner, id, options.webContents);
+          if (transient) {
+            dependents.add(child);
+            child.view.webContents.once('destroyed', () => dependents.delete(child));
+          }
+          publish(row, 'popup-opened', {id, url, background:!row.visible || disposition === 'background-tab'});
+          return child.view.webContents;
+        },
+      };
+    });
     wc.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
       if (isMainFrame && !isInPlace) { row.document++; row.ready = false; }
       publish(row, 'did-start-navigation', {url,isInPlace,isMainFrame});
@@ -72,7 +116,15 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     wc.on('console-message', event => {
       publish(row,'console-message',{level:event.level,message:event.message,line:event.lineNumber,sourceId:event.sourceId});
     });
-    wc.once('destroyed', () => { if (tabs.get(key(owner, tabId)) === row) { tabs.delete(key(owner,tabId)); park(row); } });
+    wc.once('destroyed', () => {
+      // The opener can disappear before the renderer has adopted its child.
+      for (const child of dependents) destroy(child);
+      clearTimeout(row.leaseTimer);
+      if (tabs.get(key(owner, tabId)) !== row) return;
+      tabs.delete(key(owner,tabId));
+      park(row);
+      if (popup && alive(owner)) owner.send('workbench:browser:event', {tabId, event:'popup-closed'});
+    });
     return row;
   }
   function geometry(command) {
@@ -99,11 +151,17 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
   }
   function present(row, clip) {
     const lent = !clip && row.lent > 0;
-    const bounds = clip || (lent ? {x:0,y:0,width:1,height:1} : row.hiddenClip || {x:0,y:0,width:0,height:0});
+    if (lent && !alive(paintHost)) {
+      const {x,y} = row.host.getContentBounds();
+      paintHost = new BaseWindow({show:false, focusable:false, skipTaskbar:true, frame:false, x, y, ...row.viewport});
+    }
+    mount(row, lent ? paintHost : row.host);
+    if (!clip && !lent) row.clip.setVisible(false);
+    const bounds = clip || (lent ? {x:0,y:0,...row.viewport} : row.hiddenClip || {x:0,y:0,width:0,height:0});
     const guest = lent ? {x:0,y:0,...row.viewport} : row.guestBounds || row.view.getBounds();
     if (JSON.stringify(row.view.getBounds()) !== JSON.stringify(guest)) row.view.setBounds(guest);
     if (JSON.stringify(row.clip.getBounds()) !== JSON.stringify(bounds)) row.clip.setBounds(bounds);
-    row.clip.setVisible(!!clip || lent);
+    if (clip || lent) row.clip.setVisible(true);
     row.view.webContents.setBackgroundThrottling(!clip && !lent);
   }
   async function lease(row, ms) {
@@ -167,10 +225,11 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
         const host = input.windowId ? getNativeWindow(input.windowId,owner) : BrowserWindow.fromWebContents(owner);
         if (!alive(host)) throw new Error('browser_host_unavailable');
         const dimensions = geometry(input);
+        if (!row && input.tabId.startsWith('popup:')) return {ok:false,code:'GUEST_REPLACED',error:'popup_closed'};
         if (!row && !isAllowedGuestUrl(input.url)) throw new Error('invalid_browser_url');
         const created = !row;
         if (!row) row = create(owner,input.tabId);
-        if (row.host !== host) { park(row); host.contentView.addChildView(row.clip); row.host = host; watchHost(host); }
+        if (row.host !== host) { park(row); row.host = host; watchHost(host); }
         row.attachmentId = input.attachmentId;
         layout(row,dimensions,input.visible);
         if (created) void row.view.webContents.loadURL(input.url).catch(error=>log('[browser-view] initial navigation: '+error.message));

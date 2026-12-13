@@ -7,8 +7,9 @@ import {getSessionState,noteDisplayedSession,ingestSessions} from "../frontend/m
 /** Isolated native diagnostic. Never imported or packaged by the application. */
 import {createRoot} from "react-dom/client";
 import {Workbench} from "../frontend/main-deck/src/workbench/Workbench";
+import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
 import {ingestBrowserHost, setBrowserHostConnection, setBrowserHostContext} from "../frontend/main-deck/src/workbench/browserHostBridge";
-import {detachWorkbenchPane, getWorkbenchState, hidePane, moveWorkbenchPane, PANE, toggleRightPanels} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {detachWorkbenchPane, getWorkbenchState, hidePane, moveWorkbenchPane, PANE, rightPanelsHidden, toggleRightPanels} from "../frontend/main-deck/src/workbench/workbenchStore";
 import {closeNativeWindow,dockAllNativeWindows,installNativeWindowBridge} from "../frontend/main-deck/src/workbench/nativeWindowStore";
 import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
 import {installBrowserDownloads} from "../frontend/main-deck/src/workbench/browserDownloads";
@@ -35,6 +36,8 @@ Object.assign(window, {e01: {
   checkWorkbench,
   displayedChat: () => getSessionState().displayedSessionId,
   toggleRightPanels,
+  rightPanelsHidden,
+  syncPaneFromActivity,
   command(command: Record<string, unknown>) {
     const id = `native-e01-${++next}`;
     return new Promise(resolve => {

@@ -457,6 +457,7 @@ function previewStackAnchor(tabId: string): string | undefined {
   const tab = tabs.find(item => item.id === tabId);
   if (!tab) return undefined;
   const layout = store.getState().layout;
+  if (tab.openerId && findGroupOfPane(layout, `preview:${tab.openerId}`)) return `preview:${tab.openerId}`;
   const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId && findGroupOfPane(layout, `preview:${item.id}`));
   const anchor = candidates.find(item => item.target.kind === tab.target.kind) || candidates[0];
   const files=chatPaneId("files",tab.ownerChatId || "");

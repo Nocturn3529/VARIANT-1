@@ -27,6 +27,7 @@ export type PreviewTab = Readonly<{
   dirty?: boolean;
   navigation?: {revision: number; url: string};
   committedUrl?: string;
+  openerId?: string;
   viewport?: ViewportSize;
   origin?: "agent";
   agentRunId?: string;
@@ -101,7 +102,7 @@ function persist(tabs: readonly PreviewTab[]): void {
   if(detachedChatId())return;
   try {
     window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(
-      tabs.filter(tab => tab.target.kind === "url" || tab.target.kind === "file" || tab.target.kind === "directory")
+      tabs.filter(tab => !tab.openerId && (tab.target.kind === "url" || tab.target.kind === "file" || tab.target.kind === "directory"))
         .map(tab => ({...tab, navigation: undefined, dirty: false, target: {...tab.target, content: undefined}})),
     ));
   } catch {
@@ -252,6 +253,20 @@ export function setBrowserViewport(id: string, viewport: ViewportSize | null): v
   patch({tabs: tabs.map(item => item.id === id ? {...item, viewport: viewport || undefined} : item)});
 }
 
+// Script-opened tabs belong to a live opener. A restored URL would be
+// disconnected from that document and could replay a one-time callback.
+export function adoptBrowserPopup(id: string, openerId: string, raw: unknown, background: boolean): boolean {
+  const state = store.getState();
+  const opener = state.tabs.find(tab => tab.id === openerId && tab.target.kind === "url");
+  const url = safePageUrl(raw);
+  if (!opener || !url || state.tabs.some(tab => tab.id === id)) return false;
+  const tab: PreviewTab = {id, ...(id.startsWith("popup:") ? {openerId} : {}), ownerChatId: opener.ownerChatId,
+    target: {kind: "url", source: url, url, label: "Browser"}};
+  if (background) backgroundPlacements.add(id);
+  patch({tabs:[...state.tabs, tab], ...(background ? {} : {selectedId:id})});
+  return true;
+}
+
 export function adoptBrowserTab(id: string, url: string, ownerChatId = getSessionState().displayedSessionId || "", background = false, agentRun = ""): void {
   const state = store.getState();
   const safe = allowedBrowserUrl(url);
@@ -335,20 +350,27 @@ export function guardEditorUnload(view: Window, confirmDiscard?: (message: strin
 }
 function closeTabs(ids: readonly string[],confirmed=false): boolean {
   if(!confirmed && !canClosePreviewTabs(ids))return false;
-  const state=store.getState(),closing=state.tabs.filter(tab=>ids.includes(tab.id));
+  const state=store.getState();
+  const removed = new Set(ids);
+  // Children are appended after their opener, including nested popups.
+  for (const tab of state.tabs) if (tab.openerId && removed.has(tab.openerId)) removed.add(tab.id);
+  const closing = state.tabs.filter(tab => removed.has(tab.id));
   const index = Math.max(0, state.tabs.findIndex(tab => tab.id === state.selectedId));
-  const tabs = state.tabs.filter(tab => !ids.includes(tab.id));
+  const tabs = state.tabs.filter(tab => !removed.has(tab.id));
+  const opener = state.tabs[index]?.openerId;
   const pages = {...state.pages};
   for (const tab of closing) {
     if(tab.target.kind==="url")destroyRetainedBrowser(tab.id);
     forgetFileDocument(tab.id);
     delete pages[tab.id];
-    closedTabs.push({...tab, dirty: false});
+    backgroundPlacements.delete(tab.id);
+    if (!tab.openerId) closedTabs.push({...tab, dirty: false});
   }
   if (closedTabs.length > 20) closedTabs.splice(0, closedTabs.length - 20);
   patch({
     tabs, pages,
-    selectedId: tabs.some(tab => tab.id === state.selectedId) ? state.selectedId : tabs[Math.min(index, tabs.length - 1)]?.id || "",
+    selectedId: tabs.some(tab => tab.id === state.selectedId) ? state.selectedId
+      : opener && tabs.some(tab => tab.id === opener) ? opener : tabs[Math.min(index, tabs.length - 1)]?.id || "",
   });
   return true;
 }

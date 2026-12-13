@@ -8,6 +8,7 @@ const root = path.resolve(__dirname, '..');
 const forcedScale = Number(process.argv.find(value=>/^--capture-scale=(?:1|1\.25|1\.5|2)$/.test(value))?.split('=')[1]) || 0;
 const workbenchOnly = process.argv.includes('--workbench');
 const controlsOnly = process.argv.includes('--controls');
+const popupsOnly = process.argv.includes('--popups');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-browser-host-'));
 const out = require('./native-test-artifacts')(forcedScale ? 'browser-host-'+String(forcedScale).replace('.', '-')+'x' : 'browser-host');
 fs.mkdirSync(out, {recursive: true});
@@ -50,7 +51,8 @@ fs.mkdirSync(out, {recursive: true});
       win=new BrowserWindow({show:false,width:1240,height:820,webPreferences:{preload:${JSON.stringify(path.join(temp,'preload.cjs'))},sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:true,backgroundThrottling:false}});
       const manager=createNativePopoutManager({appRoot:${JSON.stringify(root)},getDeckWindow:()=>win,isTrustedIpcSender:event=>event.sender===win.webContents,hardenAppWindow:()=>{},log:message=>logs.push(message)});
       manager.attach(win);
-      const views=require(${JSON.stringify(path.join(root,'electron-browser-views.js'))}).createBrowserViewManager({getDeckWindow:()=>win,getNativeWindow:manager.getWindow,isTrustedIpcSender:event=>event.sender===win.webContents,hardenGuestContents:()=>{},log:message=>logs.push(message)});
+      const {hardenGuestContents}=boot.createWindowSecurity({getDeckWindow:()=>win,getMonitorWindow:()=>null,log:message=>logs.push(message)});
+      const views=require(${JSON.stringify(path.join(root,'electron-browser-views.js'))}).createBrowserViewManager({getDeckWindow:()=>win,getNativeWindow:manager.getWindow,isTrustedIpcSender:event=>event.sender===win.webContents,hardenGuestContents,log:message=>logs.push(message)});
       require(${JSON.stringify(path.join(root,'electron-browser-capture.js'))}).registerBrowserCapture({getDeckWindow:()=>win,isTrustedIpcSender:event=>event.sender===win.webContents,isNativeHost:manager.isHost,getRetainedGuest:views.getGuest,lendCaptureSurface:views.lendCaptureSurface,log:message=>logs.push(message)});
       win.webContents.on('console-message',event=>{logs.push(event.message);console.log(event.message)});
       win.webContents.on('render-process-gone',(_,detail)=>console.error('E01_RENDERER_GONE',detail));
@@ -88,6 +90,8 @@ fs.mkdirSync(out, {recursive: true});
         assert.equal(restored.url,saved.url,'reopening the Deck loads the last committed page');
         console.log('Workbench ownership: keyboard, capture, committed URL, file preview kinds and monorepo badges passed');
       }
+      const popupChecks=()=>require(${JSON.stringify(path.join(__dirname,'check-browser-popups-native.js'))})({command,evaluate,base,check,readable,views,win,pause});
+      if (${popupsOnly}) {await popupChecks();return;}
       if (${workbenchOnly}) {await workbenchChecks();return;}
       if (${controlsOnly}) {await checkBrowserControls({command,evaluate,base});return;}
       // The agent shows this tab on purpose; later steps handle it as the user would.
@@ -243,6 +247,7 @@ fs.mkdirSync(out, {recursive: true});
       console.log('E09 native: shared tabs, readable page pixels, viewport requests, in-place expansion, and retained detached/docked sizing passed');
       await workbenchChecks();
       await checkBrowserControls({command,evaluate,base});
+      await popupChecks();
     }).catch(error=>{logs.push(error.stack||String(error));console.error(error);process.exitCode=1;}).finally(async()=>{
       if(win&&!win.isDestroyed()) {try{const last=await win.webContents.executeJavaScript('window.e01.receipts()');fs.writeFileSync(${JSON.stringify(path.join(out,'receipts.json'))},JSON.stringify([...previousReceipts,...last],null,2))}catch{}}
       fs.writeFileSync(${JSON.stringify(path.join(out,'native.log'))},logs.join('\\n'));

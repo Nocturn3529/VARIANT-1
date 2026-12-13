@@ -1,7 +1,8 @@
 import type {RuntimeApi} from "../types";
 import {registerWorkbenchBrowser,type WorkbenchWebview} from "./browserBridge";
 import {BrowserCommandError} from "./browserLifecycle";
-import {noteBrowserPage} from "./previewStore";
+import {adoptBrowserPopup, closePreview, getPreviewState, noteBrowserPage} from "./previewStore";
+import {isWorkbenchPaneVisible} from "./workbenchStore";
 import {nativeSurfaceDocument} from "./nativeWindowStore";
 
 type Attachment={id:string;host:HTMLElement;windowId:string;signature:string;frame:number;timer:ReturnType<typeof setTimeout>|null;cleanup:()=>void;sync:()=>void};
@@ -21,7 +22,21 @@ function listen(api:RuntimeApi) {
   if(eventApi===api)return;
   unsubscribe?.();eventApi=api;
   unsubscribe=api.onWorkbenchBrowserEvent?.(event=>{
-    const browser=browsers.get(event.tabId);if(!browser)return;
+    const browser=browsers.get(event.tabId);
+    if (event.event === "popup-closed") {
+      if (getPreviewState().tabs.some(tab => tab.id === event.tabId && tab.target.kind === "url")) closePreview(event.tabId);
+      return;
+    }
+    if (event.event === "popup-opened") {
+      const id = event.details?.id;
+      if (typeof id !== "string" || !/^(popup|url):/.test(id)) return;
+      const hidden = event.details?.background === true || !isWorkbenchPaneVisible(`preview:${event.tabId}`);
+      if (!browser || !adoptBrowserPopup(id, event.tabId, event.details?.url, hidden)) {
+        void api.workbenchBrowser?.({action:"destroy", tabId:id}).catch(()=>{});
+      }
+      return;
+    }
+    if (!browser) return;
     applyState(event.tabId,browser,{...event.state,...(event.guestId ? {guestId:event.guestId} : {})});
     emit(browser,event.event,event.details);
   }) || null;
