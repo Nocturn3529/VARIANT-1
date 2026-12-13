@@ -549,6 +549,7 @@ class BrowserFabric:
 
     async def _sync_targets(
         self, session_id: str, live_targets: Sequence[Any], *, navigation_target: str = "",
+        preserve_current: bool = False,
     ) -> tuple[TargetRecord, ...]:
         session = self.store.get_session(session_id)
         existing = {item.backend_target_id: item for item in self.store.list_targets(
@@ -588,17 +589,22 @@ class BrowserFabric:
             if backend_id not in seen and record.state != "closed":
                 retired = self.store.update_target(record.target_id, state="closed")
                 self._event(session, "target.closed", retired.to_dict(), target_id=record.target_id)
-        if not active_target_id:
-            current = session.current_target_id
-            active_ids = [item.target_id for item in self.store.list_targets(session_id)]
-            active_target_id = current if current in active_ids else next(iter(active_ids), "")
+        targets = self.store.list_targets(session_id)
+        # A passive inventory may show a different pane from the one bound to
+        # the agent. Decide once, without switching away and back in the store.
+        if (preserve_current or not active_target_id) and any(
+            item.target_id == session.current_target_id for item in targets
+        ):
+            active_target_id = session.current_target_id
+        elif not active_target_id and targets:
+            active_target_id = targets[0].target_id
         if active_target_id != session.current_target_id:
-            session = self.store.update_session(session_id, current_target_id=active_target_id)
-        return self.store.list_targets(session_id)
+            self.store.update_session(session_id, current_target_id=active_target_id)
+        return targets
 
     async def reconcile_current_page(
         self, session_id: str, *, scope: WorkScope | Mapping[str, Any] | None = None,
-        create_if_empty: bool = True,
+        create_if_empty: bool = True, report_failure: bool = True,
     ) -> SessionRecord:
         """Resolve an implicit embedded page from its owner's live inventory.
 
@@ -617,20 +623,17 @@ class BrowserFabric:
             if adapter is None:
                 adapter = self._new_adapter(session, self.store.get_profile(session.profile_id))
                 await self._own_adapter(session_id, adapter)
-            previous = session.current_target_id
             try:
                 inventory = await adapter.targets()
             except BrowserUnavailable as exc:
                 if acquired:
                     await self._close_adapter_owner(session_id, adapter)
-                await self.preferences.connection_failed(session.scope.chat_id, session, exc)
+                if report_failure:
+                    await self.preferences.connection_failed(session.scope.chat_id, session, exc)
                 raise
-            targets = await self._sync_targets(session_id, inventory)
+            targets = await self._sync_targets(session_id, inventory, preserve_current=True)
             if acquired or session.state != "active":
                 self.store.update_session(session_id, state="active", bump_generation=True, last_error="")
-            if (previous and previous != self.store.get_session(session_id).current_target_id
-                    and any(row.target_id == previous for row in targets)):
-                self.store.update_session(session_id, current_target_id=previous)
         if not targets and create_if_empty:
             await self.new_page(session_id, scope=scope, _only_if_empty=True)
         return self.session(session_id, scope=scope)

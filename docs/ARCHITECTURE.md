@@ -696,10 +696,18 @@ The embedded host runs a bare `page.evaluate(expression)` as supplied.
 With `arg`, it calls the supplied function once with one JSON value,
 including an explicit `None` passed as JavaScript `null`.
 
-Native browser moves retain their live pages rather than reloading them.
-Passive readiness updates do not change the browser-selection CAS revision;
-default adoption uses the observed selection epoch, including older state-only
-rows. Browser guests start with normal throttling and become unthrottled after
+Browser readiness describes whether a chat can reach its browser. A confirmed
+tab is `ready` even at `about:blank` or before the host reports its URL.
+An empty inventory is `idle`. Startup can report `connecting`, and a failed
+inventory check reports `connection_failed`. A status check never opens or
+selects a tab. It preserves a sign-in prompt observed on the current document.
+An unchanged result still answers the requesting client without a second
+write or broadcast. Passive checks leave the selection revision unchanged.
+Default adoption uses the observed selection revision, including older
+state-only rows.
+
+Native browser moves retain their live pages. Browser guests start with
+normal throttling and become unthrottled after
 their native attachment is visible; parked or hidden pages return to normal
 throttling without losing their document. This avoids a process-wide rendering
 override and the hidden-creation capture-surface race. Capture waits for paint under a bounded deadline and

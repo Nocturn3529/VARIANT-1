@@ -575,13 +575,13 @@ def _target_ref(value: object) -> str:
     return target
 
 
-def _attach_browser_binding(fabric, session) -> None:
+async def _attach_browser_binding(fabric, session) -> None:
     binding = _browser_binding()
     scope = _browser_scope()
     session = fabric.session(session.session_id, scope=scope)
     preferences = getattr(fabric, 'preferences', None)
     if preferences is not None:
-        preferences.adopt(scope.chat_id, session)
+        await preferences.adopt(scope.chat_id, session)
     resume_url = ""
     for target in fabric.targets(session.session_id):
         if target.target_id == session.current_target_id:
@@ -681,7 +681,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
             current_session_id=str(binding.fabric_session_id or ''),
             fallback=_default_browser_kind(), open_if_needed=open_if_needed,
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return fabric, session
     session_id = requested or str(binding.fabric_session_id or "").strip()
     if session_id:
@@ -694,7 +694,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
                     + ". Omit those creation options to use it, or omit session_id to select another browser."
                 )
             if not conflicts:
-                _attach_browser_binding(fabric, session)
+                await _attach_browser_binding(fabric, session)
                 return fabric, session
         except (BrowserNotFound, BrowserUnavailable, BrowserScopeMismatch, ToolError):
             if requested:
@@ -711,7 +711,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
                     prior.session_id, scope=scope,
                 )
                 if not _session_constraint_conflicts(fabric, session, args):
-                    _attach_browser_binding(fabric, session)
+                    await _attach_browser_binding(fabric, session)
                     return fabric, session
             except (BrowserNotFound, BrowserUnavailable, BrowserScopeMismatch, ToolError):
                 pass
@@ -751,7 +751,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
         scope=scope,
         metadata=metadata,
     )
-    _attach_browser_binding(fabric, session)
+    await _attach_browser_binding(fabric, session)
     return fabric, session
 
 
@@ -770,7 +770,7 @@ async def _observe(fabric, session, args: dict, *, max_chars: int | None = None,
         scope=_browser_scope(),
         idempotency_key=key,
     )
-    _attach_browser_binding(fabric, session)
+    await _attach_browser_binding(fabric, session)
     return observation
 
 
@@ -957,7 +957,7 @@ async def _run_browser_seed(operation: str, args: dict):
             artifact_ref=ref,
             producer="browser_screenshot",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric,
             session,
@@ -993,7 +993,7 @@ async def _run_browser_seed(operation: str, args: dict):
             args,
             producer="browser_click",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric, session, target, result,
             f"clicked [{element.backend_ref}]",
@@ -1016,7 +1016,7 @@ async def _run_browser_seed(operation: str, args: dict):
             args,
             producer="browser_fill",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric, session, target, result,
             f"filled [{element.backend_ref}]",

@@ -53,7 +53,7 @@ class Deck:
         if action in {"downloads", "drain_downloads"}:
             return {"ok": True, "downloads": [], "state": state}
         if action == "read":
-            return {"ok": True, "state": state, "text": "Visible owned page", "elements": []}
+            return {"ok": True, "state": state, "text": "Visible owned page", "elements": row.get("elements", [])}
         if action == "evaluate":
             return {"ok": True, "state": state, "value": {"document_id": target, "url": row["url"]}}
         return {"ok": True, "state": state}
@@ -353,6 +353,9 @@ async def test_live_current_page_survives_other_owned_tab_selection(tmp_path):
         deck.add("chat-a", "selected-by-user")
         current = await fabric.reconcile_current_page(session.session_id, scope=binding.scope)
         assert current.current_target_id == session.current_target_id
+        assert current.revision == session.revision
+        await fabric.preferences.refresh_state("chat-a")
+        assert fabric.session(session.session_id).revision == current.revision
     finally:
         await fabric.shutdown()
 
@@ -401,3 +404,156 @@ async def test_connection_check_clears_missing_tab_notice_without_creating_or_re
         assert set(deck.tabs) == {"foreign", "opened-by-user"}
     finally:
         await second.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("url", ["about:blank", ""])
+async def test_relaunch_confirms_blank_by_inventory_without_reopening_or_republishing(tmp_path, url):
+    deck = Deck()
+    first, binding = setup(tmp_path, deck)
+    try:
+        session = await first.open_session(kind="embedded", scope=binding.scope)
+        # A previous version stored this until the user navigated.
+        first.store.update_browser_preference("chat-a", selection={"mode": "embedded"},
+            state={"state": "connecting", "browser_session_id": session.session_id})
+    finally:
+        await first.shutdown()
+    deck.tabs.clear()
+    deck.add("chat-b", "foreign")
+    deck.add("chat-a", "blank", url)
+    deck.commands.clear()
+    second, _ = setup(tmp_path, deck)
+    second.startup()
+    published = []
+
+    async def publish(value):
+        published.append(value)
+
+    second.preferences.publisher = publish
+    try:
+        prefs = second.preferences
+        ready = await prefs.refresh_state("chat-a")
+        assert ready["state"] == "ready" and not ready["message"] and not ready["actions"]
+        assert ready["revision"] == 1 and ready["browser_session_id"] == session.session_id
+        restored = second.session(session.session_id)
+        assert second.store.get_target(restored.current_target_id).backend_target_id == "blank"
+        assert await prefs.refresh_state("chat-a") == ready
+        assert second.session(session.session_id) == restored
+        assert published == [ready]
+        deck.inventory_error = True
+        failed = await prefs.refresh_state("chat-a")
+        assert failed["state"] == "connection_failed" and "host unavailable" in failed["message"]
+        assert failed["actions"] == ["select_profile"]
+        assert await prefs.refresh_state("chat-a") == failed
+        deck.inventory_error = False
+        assert await prefs.refresh_state("chat-a") == ready
+        del deck.tabs["blank"]
+        idle = await prefs.refresh_state("chat-a")
+        assert idle["state"] == "idle" and idle["revision"] == ready["revision"]
+        assert await prefs.refresh_state("chat-a") == idle
+        assert published == [ready, failed, ready, idle]
+        assert all(c["action"] == "tabs" and c["owner_chat_id"] == "chat-a" for c in deck.commands)
+        assert set(deck.tabs) == {"foreign"}
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_blank_open_adopt_reuse_and_observation_are_ready(tmp_path, explicit):
+    deck = Deck()
+    deck.add("chat-a", "user-tab", "about:blank")
+    fabric, binding = setup(tmp_path, deck)
+    published = []
+
+    async def publish(value):
+        published.append(value["state"])
+
+    fabric.preferences.publisher = publish
+    try:
+        with chat_context(fabric, binding):
+            _, opened = await tools._ensure_session({"kind": "embedded"} if explicit else {})
+            before = fabric.preferences.state("chat-a")
+            assert before["state"] == "ready" and before["browser_session_id"] == opened.session_id
+            _, reused = await tools._ensure_session({})
+            assert reused.session_id == opened.session_id
+            assert fabric.preferences.state("chat-a") == before
+            await tools.browser_read({})
+            assert fabric.preferences.state("chat-a") == before
+            assert published == (["ready"] if explicit else ["connecting", "ready"])
+            assert not any(c["action"] in {"navigate", "new_page", "activate_page"} for c in deck.commands)
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_passive_inventory_respects_login_until_the_document_changes(tmp_path):
+    deck = Deck()
+    deck.add("chat-a", "login", "https://example.test/sign-in")
+    deck.tabs["login"]["elements"] = [{"ref": "b1-1", "role": "textbox", "input_type": "password"}]
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(fabric, binding):
+            await tools.browser_read({})
+            login = fabric.preferences.state("chat-a")
+            assert login["state"] == "login_required"
+            await tools._ensure_session({})
+            assert await fabric.preferences.refresh_state("chat-a") == login
+            deck.tabs["login"].update(url="about:blank", elements=[])
+            ready = await fabric.preferences.refresh_state("chat-a")
+            assert ready["state"] == "ready" and not ready["message"]
+            assert ready["revision"] == login["revision"]
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_late_inventory_cannot_overwrite_newer_profile_selection(tmp_path, failed):
+    deck = Deck()
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        session = await fabric.open_session(kind="embedded", scope=binding.scope)
+        prefs = fabric.preferences
+        await prefs.set_selection("chat", "chat-a", {"mode": "embedded"}, 0)
+        adapter = fabric._adapters[session.session_id]
+        targets = adapter.targets
+
+        async def during_refresh():
+            await prefs.set_selection("chat", "chat-a", {"mode": "embedded", "evaluate_enabled": False}, 1)
+            deck.inventory_error = failed
+            return await targets()
+
+        adapter.targets = during_refresh
+        state = await prefs.refresh_state("chat-a")
+        assert state["state"] == "idle" and state["revision"] == 2
+        assert state["selection"]["evaluate_enabled"] is False and "browser_session_id" not in state
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first_fails", [False, True])
+async def test_two_windows_checking_same_selection_use_latest_host_result(tmp_path, first_fails):
+    deck = Deck()
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        session = await fabric.open_session(kind="embedded", scope=binding.scope)
+        adapter = fabric._adapters[session.session_id]
+        targets = adapter.targets
+        failures = iter([first_fails, not first_fails])
+
+        async def check():
+            deck.inventory_error = next(failures)
+            await asyncio.sleep(0)  # Queue the second check behind the session lock.
+            return await targets()
+
+        adapter.targets = check
+        prefs = fabric.preferences
+        first, second = await asyncio.gather(prefs.refresh_state("chat-a"), prefs.refresh_state("chat-a"))
+        assert first["state"] == ("connection_failed" if first_fails else "ready")
+        assert second["state"] == ("ready" if first_fails else "connection_failed")
+        assert prefs.state("chat-a") == second
+        assert first["revision"] == second["revision"] == 0
+    finally:
+        await fabric.shutdown()
