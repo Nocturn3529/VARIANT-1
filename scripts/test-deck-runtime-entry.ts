@@ -93,6 +93,8 @@ import {
   conversationTimelineEntry,
 } from "../frontend/main-deck/src/chat/ConversationTimeline";
 import {applySession} from "../frontend/main-deck/src/chat/session";
+import {setChatConnection} from "../frontend/main-deck/src/chat/connection";
+import {checkPendingMutation} from "../frontend/main-deck/src/chat/mutationSync";
 import {
   getChatState,
   getComposerRevision,
@@ -1143,6 +1145,7 @@ function testMutationToggleProtocolStoreAndSnapshots(): void {
     getChatState().mutationTogglePending,
     "a same-revision snapshot is not proof that the pending command settled",
   );
+  assert.equal(getChatState().runtime?.mutationEnabled, true, "the confirmed value remains visible until an authoritative reply");
   ingestChat({
     type: "chat:session",
     session: {
@@ -1190,6 +1193,73 @@ function testMutationToggleProtocolStoreAndSnapshots(): void {
     null,
     "same-session snapshots also settle commands after a turn starts",
   );
+  turnController.end({status: "complete", force: true});
+}
+
+function testMutationSettlementAndRecovery(): void {
+  __resetTurnStoreForTests();
+  const sent: Array<Record<string, unknown>> = [];
+  const id = "mutation-recovery";
+  setChatContext({send(command) { sent.push(command); return true; }, notify() {}, isOpen: () => true});
+  setChatState({...initialChatState(), connected: true, sessionId: id, runtime: mutationRuntime()});
+  const receive = (message: Record<string, unknown>) => ingestChat(parseChatWsMessage(message));
+  const run = {session_id: id, source: "chat", admission_id: "old-admission", run_id: "old-run"};
+  const idle = {busy: false, mutation_enabled: false, mutation_toggle_available: true, mutation_authority_revision: 7};
+  const busy = {...idle, busy: true, active_admission_id: run.admission_id, active_run_id: run.run_id,
+    mutation_toggle_available: false, mutation_toggle_reason: "Finish the current task"};
+  receive({type: "start", ...run});
+  receive({type: "chat:runtime", id, runtime: busy});
+  assert.equal(setMutationWriteEnabled(true), false);
+  receive({type: "done", ...run, text: "Finished"});
+  sent.length = 0;
+  receive({type: "run:settled", ...run, status: "complete"});
+  assert.ok(sent.some(message => message.type === "chat:runtime:get" && message.id === id));
+  receive({type: "chat:runtime", id, runtime: idle});
+  receive({type: "chat:runtime", id, runtime: busy});
+  receive({type: "chat:session", session: {id, messages: [], runtime: busy}});
+  assert.equal(getChatState().runtime?.mutationToggleAvailable, true, "an old busy snapshot cannot restore the lock or hide the control");
+  assert.equal(setMutationWriteEnabled(true), true);
+  const first = getChatState().mutationTogglePending!;
+  receive({type: "chat:runtime:mutation:set:rejected", id, enabled: true, error: "no identity"});
+  assert.equal(getChatState().mutationTogglePending?.requestId, first.requestId);
+  checkPendingMutation();
+  const read = sent.at(-1)!;
+  assert.equal(read.type, "chat:runtime:get");
+  assert.ok(read.request_id);
+  receive({type: "chat:runtime", id, request_id: "mutation-check-other", runtime: idle});
+  assert.equal(getChatState().mutationTogglePending?.requestId, first.requestId);
+  receive({type: "chat:runtime", id, request_id: read.request_id, runtime: idle});
+  assert.equal(getChatState().mutationTogglePending, null, "a correlated read releases a lost rejection");
+  assert.equal(sent.filter(row => row.type === "chat:runtime:mutation:set").length, 1, "recovery never reissues the write");
+  assert.equal(setMutationWriteEnabled(true), true);
+  const second = getChatState().mutationTogglePending!;
+  const success = {type: "chat:runtime:mutation:set:done", id, enabled: true, effective_enabled: true, authority_revision: 8};
+  receive({...success, request_id: first.requestId});
+  assert.equal(getChatState().mutationTogglePending?.requestId, second.requestId);
+  receive({...success, request_id: second.requestId});
+  receive({type: "chat:runtime", id, runtime: idle});
+  assert.equal(getChatState().runtime?.mutationAuthorityRevision, 8);
+  assert.equal(getChatState().runtime?.mutationEnabled, true, "an older snapshot cannot roll back the saved switch");
+
+  assert.equal(setMutationWriteEnabled(false), true);
+  const beforeReconnect = sent.length;
+  setChatConnection("offline");
+  setChatConnection("connected");
+  const afterReconnect = sent.slice(beforeReconnect);
+  assert.equal(afterReconnect.some(row => row.type === "chat:runtime:mutation:set"), false);
+  const recheck = afterReconnect.find(row => row.type === "chat:runtime:get" && row.request_id);
+  assert.ok(recheck, "reconnect asks for the saved state");
+  receive({type: "chat:runtime", id, request_id: recheck.request_id, runtime: {...idle, mutation_authority_revision: 9}});
+  assert.equal(getChatState().mutationTogglePending, null);
+  assert.equal(getChatState().runtime?.mutationEnabled, false);
+  resetWireStatus("chat");
+  setChatState({...getChatState(), connected: true});
+
+  receive({type: "chat:runtime", id, runtime: {...busy, active_admission_id: "next", active_run_id: "next-run",
+    mutation_authority_revision: 9, mutation_enabled: false}});
+  receive({type: "run:settled", ...run, status: "complete"});
+  assert.equal(turnController.snapshot().runId, "next-run");
+  assert.equal(setMutationWriteEnabled(true), false, "a late settlement cannot unlock a queued successor");
   turnController.end({status: "complete", force: true});
 }
 
@@ -2180,6 +2250,7 @@ export async function run(): Promise<void> {
   testMutationToggleProtocolStoreAndSnapshots();
   testRunSettlementProtocol();
   testMutationToggleControlReasons();
+  testMutationSettlementAndRecovery();
   testTurnReceiptHelpers();
   testWireStatusColdStart();
   testWorkbenchLayoutHelpers();

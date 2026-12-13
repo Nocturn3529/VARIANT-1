@@ -2,6 +2,7 @@ import type {RefObject} from "react";
 import {requestSessionContext, type SessionContextState} from "../sessionContextStore";
 import {AnchoredPopover} from "../ui/AnchoredPopover";
 import {Icon} from "../ui/Icon";
+import {contextUsage} from "./contextUsage";
 import {formatTokenCount} from "./receipt";
 
 const CONTEXT_METER_SEGMENTS = 30;
@@ -20,8 +21,8 @@ export function ComposerContextPanel({context, sessionId, buttonRef, onClose, do
   onClose: () => void;
   dominantCategory: string;
 }) {
-  const measured = context.status === "ready" && !!context.contextLimitTokens;
-  const filledSegments = context.percentUsed > 0
+  const {ready, measured, projected, source, percent} = contextUsage(context);
+  const filledSegments = measured && context.percentUsed > 0
     ? Math.max(1, Math.ceil(context.percentUsed * CONTEXT_METER_SEGMENTS / 100))
     : 0;
   const categorizedTokens = context.categories.reduce(
@@ -43,10 +44,12 @@ export function ComposerContextPanel({context, sessionId, buttonRef, onClose, do
   return <AnchoredPopover anchor={buttonRef} className="context-meter-menu" id="context-meter-menu" label="Session context details" onClose={onClose} width={380}>
       <header className="context-meter-menu__header deck-section__header">
         <span>
-          <small>Session context</small>
-          <strong>{measured ? `${context.percentUsed.toFixed(1)}% used` : context.status === "ready" ? "Window unknown" : "Awaiting measurement"}</strong>
+          <small>{source}</small>
+          <strong>{measured ? `${percent} used` : ready ? "Window unknown" : "Awaiting measurement"}</strong>
         </span>
-        <b>{formatContextTokens(context.usedTokens)} / {formatContextTokens(context.contextLimitTokens)}</b>
+        <b title={ready ? `${context.usedTokens.toLocaleString()} input tokens` : undefined}>
+          {ready ? formatContextTokens(context.usedTokens) : "—"} / {formatContextTokens(context.contextLimitTokens)}
+        </b>
       </header>
       <div className="context-meter-total" aria-hidden="true">
         {segments.map((category, index) => <i
@@ -56,17 +59,17 @@ export function ComposerContextPanel({context, sessionId, buttonRef, onClose, do
         />)}
       </div>
       <div className="context-meter-summary">
-        <span>{context.status === "ready"
-          ? `${formatContextTokens(context.availableTokens)} tokens before reply reserve`
-          : "Waiting for the first model request"}</span>
-        <span>{context.cachedInputTokens
-          ? `${formatTokenCount(context.cachedInputTokens)} cached`
-          : context.measurement.replaceAll("_", " ")}</span>
+        <span>{measured ? `${formatContextTokens(context.availableTokens)} free before reply reserve`
+          : ready ? "Capacity unknown" : "Waiting for the first model request"}</span>
+        {context.cachedInputTokensReported && context.cachedInputTokens > 0
+          ? <span>{formatTokenCount(context.cachedInputTokens)} cached</span> : null}
       </div>
       <div className="context-meter-budget" aria-label="Context budget">
         <div><span>Context window</span><b>{context.contextLimitTokens ? formatContextTokens(context.contextLimitTokens) : "Unknown"}</b></div>
-        <div><span>Reply reserve</span><b>{formatContextTokens(context.outputReserveTokens)}</b></div>
-        <div><span>Input headroom after reply reserve</span><b>{context.contextLimitTokens ? formatContextTokens(Math.max(0, context.contextLimitTokens - context.usedTokens - context.outputReserveTokens)) : "Unknown"}</b></div>
+        <div><span>Reply reserve</span><b>{ready ? formatContextTokens(context.outputReserveTokens) : "—"}</b></div>
+        <div><span>Input headroom after reply reserve</span><b>{measured && context.availableTokens !== null ? formatContextTokens(Math.max(0, context.availableTokens - context.outputReserveTokens)) : "Unknown"}</b></div>
+        {ready && <small>{projected ? "Estimated from this chat until the selected model reports usage."
+          : "This measures one model request. New turns can omit earlier tool output while keeping your messages."}</small>}
         {!context.contextLimitTokens ? <small>Projection uses a conservative budget until this route has context metadata or an explicit override.</small> : null}
       </div>
       <div className="context-meter-breakdown" aria-label="Context breakdown">
@@ -85,6 +88,10 @@ export function ComposerContextPanel({context, sessionId, buttonRef, onClose, do
           <strong>{category.percent.toFixed(1)}%</strong>
         </div>)}
       </div>
-      <footer className="context-meter-menu__footer"><span>{context.connected ? "Latest model request" : "Last known measurement"}</span><button type="button" disabled={!context.connected} onClick={()=>requestSessionContext(sessionId)}><Icon name="refresh"/>Refresh</button></footer>
+      <footer className="context-meter-menu__footer">
+        <span>{!context.connected ? "Offline" : !ready ? "Session context" : projected ? "Projected usage"
+          : context.capturedAt ? `Measured at ${new Date(context.capturedAt * 1000).toLocaleTimeString()}` : "Latest model request"}</span>
+        <button type="button" disabled={!context.connected} onClick={()=>requestSessionContext(sessionId)}><Icon name="refresh"/>Refresh</button>
+      </footer>
     </AnchoredPopover>;
 }

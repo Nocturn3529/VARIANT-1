@@ -35,6 +35,7 @@ import {ingestComposerGoal} from "./goals";
 import {recordRecoveryNotice,dismissRecoveryNotice} from "./recovery";
 import {ingestAgentTeam,ingestAgentWorkEvent,ingestAgentChanged} from "./agentTeam";
 import {noteChildActivity} from "./childActivity";
+import {cancelMutationCheck, checkPendingMutation, refreshAfterTurn} from "./mutationSync";
 import {requestSessionContext} from "../sessionContextStore";
 import {applyRuntimeSnapshot, applySession} from "./session";
 import {ingestExecutionState,reconcileInitialSubmission,settleMissedTurn} from "./executionRecovery";
@@ -216,51 +217,36 @@ function ingestOwnedChat(message: ChatWsMessage) {
       return;
 
     case "chat:runtime":
-      applyRuntimeSnapshot(message.id, message.runtime);
+      applyRuntimeSnapshot(message.id, message.runtime, message.request_id);
       return;
 
     case "chat:session:error":
       if (message.operation !== "chat:session:delete") notifyChat(message.error || "Could not update session");
       return;
 
-    case "chat:runtime:mutation:set:done": {
-      const current = getChatState();
-      if (current.sessionId && message.id && current.sessionId !== message.id) return;
-      const pending = current.mutationTogglePending;
-      const ownsRequest = !!pending && (
-        !message.request_id || pending.requestId === message.request_id
-      );
-      if (pending && !ownsRequest) return;
-      patchChatState({
-        mutationTogglePending: ownsRequest ? null : pending,
-        runtime: current.runtime ? {
-          ...current.runtime,
-          mutationEnabled: message.enabled,
-          mutationEffectiveEnabled: message.effective_enabled,
-          mutationAuthorityRevision: message.authority_revision,
-        } : current.runtime,
-      });
-      if (ownsRequest) {
-        notifyChat(
-          message.enabled
-            ? "Mutation authoring is on for this chat"
-            : "Mutation authoring is off; activated session tools remain available",
-        );
-      }
-      return;
-    }
-
+    case "chat:runtime:mutation:set:done":
     case "chat:runtime:mutation:set:rejected": {
-      const current = getChatState();
-      if (current.sessionId && message.id && current.sessionId !== message.id) return;
-      const pending = current.mutationTogglePending;
-      const ownsRequest = !!pending && (
-        !message.request_id || pending.requestId === message.request_id
-      );
-      if (ownsRequest) patchChatState({mutationTogglePending: null});
-      if (ownsRequest || !pending) {
+      const {sessionId, runtime, mutationTogglePending: pending} = getChatState();
+      if (!sessionId || message.id !== sessionId || !pending || pending.requestId !== message.request_id) return;
+      cancelMutationCheck(sessionId);
+      if (message.type === "chat:runtime:mutation:set:rejected") {
+        patchChatState({mutationTogglePending: null});
         notifyChat(message.error || "Mutation authority change was rejected");
+        sendChat({type: "chat:runtime:get", id: sessionId});
+        return;
       }
+      if (!runtime || message.authority_revision < runtime.mutationAuthorityRevision || message.enabled !== pending.enabled) {
+        checkPendingMutation();
+        return;
+      }
+      patchChatState({
+        mutationTogglePending: null,
+        runtime: {...runtime, mutationEnabled: message.enabled, mutationEffectiveEnabled: message.effective_enabled,
+          mutationAuthorityRevision: message.authority_revision, mutationToggleReason: ""},
+      });
+      notifyChat(message.enabled
+        ? "Mutation authoring is on for this chat"
+        : "Mutation authoring is off. Activated session tools remain available.");
       return;
     }
 
@@ -503,6 +489,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       if(state.initialSubmission)confirmInitialAdmission();
       finishStream(message);
       finishQueueContinuation(message);
+      refreshAfterTurn(false);
       return;
 
     case "run:settled":
@@ -514,6 +501,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       }
       applySettledReceipt(message.receipt, message.session_id, message.run_id);
       requestSessionContext(message.session_id || getChatState().sessionId, getChatState().sessionId === getDisplayedChatState().sessionId);
+      if (message.session_id && message.session_id === state.sessionId) refreshAfterTurn(true);
       if (!sharedTurnActive()) setSubtitle("Connected locally", "ready");
       emit();
       return;
@@ -568,6 +556,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
         activeTurnId: null,
         initialSubmission: undefined,
       });
+      refreshAfterTurn(false);
       notifyChat(err);
       setSubtitle("Connected locally", "ready");
       emit();

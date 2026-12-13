@@ -115,6 +115,7 @@ export type PendingActiveInput = DeliveryCheck & {
 
 export type MutationTogglePending = {
   requestId: string;
+  readId?: string;
   enabled: boolean;
   baseRevision: number;
 };

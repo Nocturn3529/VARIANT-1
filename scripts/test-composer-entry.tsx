@@ -10,7 +10,7 @@ import {addChatFiles,invalidatePendingChatAttachments} from "../frontend/main-de
 import {sendUserMessage,setChatDelivery,setMutationWriteEnabled,submitUserInput} from "../frontend/main-deck/src/chat/composer";
 import {__resetSessionStoreForTests, noteDisplayedSession, setSessionConnection, setSessionContext} from "../frontend/main-deck/src/state/sessionStore";
 import {__resetTurnStoreForTests,turnController} from "../frontend/main-deck/src/state/turnStore";
-import {__resetSessionContextStoreForTests,changeSessionSettings,getContextForSession,ingestSessionContext,setSessionContextConnection,setSessionContextContext} from "../frontend/main-deck/src/sessionContextStore";
+import {__resetSessionContextStoreForTests,changeSessionSettings,getContextForSession,ingestSessionContext,requestSessionContext,setSessionContextConnection,setSessionContextContext} from "../frontend/main-deck/src/sessionContextStore";
 import {ingestChat} from "../frontend/main-deck/src/chat/ingest";
 import {parseMessage} from "../frontend/main-deck/src/chat/messages";
 import {parseChatWsMessage} from "../frontend/main-deck/src/protocol";
@@ -262,6 +262,35 @@ export async function run() {
     assert.ok(budgetRows[0]!.includes("Context window"));
     assert.ok(budgetRows[1]!.includes("Reply reserve"));
     assert.ok(budgetRows[2]!.includes("768"),"headroom subtracts reply reserve instead of calling it the model window");
+    const meter = host.querySelector<HTMLButtonElement>("#context-meter-button")!;
+    assert.equal(meter.textContent,"48.8%", "the summary can be computed from input and window counts");
+    const snapshot = {type:"chat:context",session_id:"A",route:"local",provider:"local",model:"C:/models/A/shared.gguf",
+      status:"ready",context_limit_tokens:128000,measurement:"provider_reported",used_tokens:62368,captured_at:100};
+    await act(async()=>ingestSessionContext(snapshot));
+    assert.equal(meter.textContent,"48.7%");
+    assert.match(meter.title,/Last model input/);
+    const refresh = () => {
+      requestSessionContext("A");
+      return commands.filter(item=>item.type==="chat:context").at(-1)!.request_id;
+    };
+    const first = refresh(), latest = refresh();
+    assert.ok(first && latest && first !== latest);
+    await act(async()=>{
+      ingestSessionContext({...snapshot,request_id:first,used_tokens:30,captured_at:105});
+      ingestSessionContext({...snapshot,used_tokens:10,captured_at:90});
+      ingestSessionContext({...snapshot,status:"empty",used_tokens:0,captured_at:null});
+    });
+    assert.equal(meter.textContent,"48.7%", "empty and older refreshes preserve the last reading");
+    assert.match(meter.title,/Last known input/);
+    await act(async()=>ingestSessionContext({...snapshot,request_id:latest,used_tokens:4354,captured_at:110}));
+    assert.equal(meter.textContent,"3.4%", "the next model request can legitimately be smaller");
+    assert.equal(getContextForSession("A").availableTokens,123646);
+    await act(async()=>ingestSessionContext({...snapshot,used_tokens:30,captured_at:120}));
+    assert.equal(meter.textContent,"<0.1%");
+    await act(async()=>ingestSessionContext({...snapshot,measurement:"estimated_projection",model:"C:/models/B/shared.gguf",captured_at:null}));
+    assert.match(meter.title,/Projected input/);
+    await act(async()=>ingestSessionContext({...snapshot,status:"empty",captured_at:null,used_tokens:0}));
+    assert.equal(meter.textContent,"Context","switching models invalidates the previous measurement");
     await act(async()=>{host.querySelector<HTMLButtonElement>('#context-meter-button')!.click();await pause();});
     await act(async()=>{host.querySelector<HTMLButtonElement>('#model-button')!.click();await pause();});
     const catalog=commands.filter(command=>command.type==="model:options").at(-1)!;

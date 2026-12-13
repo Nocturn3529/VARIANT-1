@@ -20,6 +20,8 @@ import {
 } from "./stateCore";
 import {invalidatePendingChatAttachments} from "./attachments";
 import {stopSpeech} from "./speech";
+import {mutationToggleControlState} from "./mutationControl";
+import {watchMutationChange} from "./mutationSync";
 import {modelBlockReason, getContextForSession} from "../sessionContextStore";
 import {queueAdmissionPending} from "./inputQueue";
 import {parseGoalCommand} from "./goalCommand";
@@ -43,8 +45,9 @@ function attachmentOnlyDisplayText(items: ChatMessage["attachments"]): string {
 
 export function setMutationWriteEnabled(enabled: boolean, expectedSessionId = getChatState().sessionId): boolean {
   const state = getChatState();
-  if (!state.sessionId || state.sessionId!==expectedSessionId || state.mutationTogglePending || getSessionState().pendingAction) return false;
-  if(getContextForSession(state.sessionId).settingsPending)return false;
+  if (!state.sessionId || state.sessionId !== expectedSessionId || getSessionState().pendingAction) return false;
+  const toggle = mutationToggleControlState({...state, pending: state.mutationTogglePending});
+  if (!toggle.visible || toggle.disabled || getContextForSession(state.sessionId).settingsPending) return false;
   const requestId = newMutationRequestId();
   const baseRevision = Math.max(0, state.runtime?.mutationAuthorityRevision || 0);
   patchChatState({mutationTogglePending: {
@@ -64,6 +67,7 @@ export function setMutationWriteEnabled(enabled: boolean, expectedSessionId = ge
     notifyChat("Could not update mutation authority — still connecting");
     return false;
   }
+  watchMutationChange(state.sessionId, requestId);
   notifyChat(`Turning mutation authoring ${enabled ? "on" : "off"} for this chat`);
   return true;
 }

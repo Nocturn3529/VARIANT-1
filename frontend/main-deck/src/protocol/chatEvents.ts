@@ -90,6 +90,7 @@ export type ChatRuntimeActionDoneMessage = Readonly<{
 export type ChatRuntimeMessage = Readonly<{
   type: "chat:runtime";
   id: string;
+  request_id?: string;
   runtime: Record<string, unknown>;
 }>;
 
@@ -434,6 +435,7 @@ export function parseChatWsMessage(
       return {
         type: "chat:runtime",
         id: str(row.id),
+        ...(row.request_id ? {request_id: str(row.request_id)} : {}),
         runtime: row.runtime && typeof row.runtime === "object"
           ? row.runtime as Record<string, unknown>
           : {},

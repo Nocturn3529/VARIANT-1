@@ -27,7 +27,8 @@ let pendingSetting:Record<string,unknown>|null=null;
 const context={isOpen:()=>true,notify() {},send(command:Record<string,unknown>){
   commands.push(command);
   queueMicrotask(()=>{
-    if(command.type==="chat:context") ingestSessionContext({type:"chat:context",session_id:command.id,status:"ready",route:routes.mode,...routes,
+    if(command.type==="chat:context") ingestSessionContext({type:"chat:context",session_id:command.id,request_id:command.request_id,
+      status:"ready",measurement:"provider_reported",route:routes.mode,...routes,
       cached_input_tokens:3200,cached_input_tokens_reported:true,used_tokens:14200,context_limit_tokens:128000,available_tokens:113800,percent_used:11.1,
       categories:[{id:"messages",label:"Messages",tokens:9000,percent:7},{id:"tools",label:"Tools",tokens:3500,percent:2.7},{id:"memory",label:"Memory",tokens:1700,percent:1.4}]});
     if(command.type==="model:options") ingestSessionContext({type:"model:options",session_id:command.id,request_id:command.request_id,providers:models});
@@ -69,7 +70,20 @@ const fixture={commands,seed,
       disk:{utilization_pct:23,read_bytes_per_second:134217728,write_bytes_per_second:1048576,response_time_ms:1.4},
       gpus:Array.from({length:count},(_,index)=>({index,utilization_pct:16,temperature_c:42,power_draw_w:76,vram_used_mb:8128,vram_total_mb:12288}))});
   },
-  setMutation(enabled:boolean){setChatState({...getChatState(),runtime:{...getChatState().runtime!,mutationEnabled:enabled,mutationEffectiveEnabled:enabled}});},
+  startToolTurn(){
+    ingestChat(parseChatWsMessage({type:"start",session_id:"A",source:"chat",admission_id:"tool-admission",run_id:"tool-run"}));
+    ingestChat(parseChatWsMessage({type:"chat:runtime",id:"A",runtime:{busy:true,active_admission_id:"tool-admission",active_run_id:"tool-run",
+      mutation_enabled:false,mutation_toggle_available:false,mutation_toggle_reason:"Finish the active turn first."}}));
+  },
+  finishToolTurn(){
+    const ids={session_id:"A",source:"chat",admission_id:"tool-admission",run_id:"tool-run"};
+    ingestChat(parseChatWsMessage({type:"done",...ids,text:"Tool work completed."}));
+    const before=commands.length;
+    ingestChat(parseChatWsMessage({type:"run:settled",...ids,status:"complete"}));
+    const read=commands.slice(before).find(command=>command.type==="chat:runtime:get" && command.id==="A");
+    if(read)ingestChat(parseChatWsMessage({type:"chat:runtime",id:read.id,request_id:read.request_id,
+      runtime:{busy:false,mutation_enabled:false,mutation_toggle_available:true}}));
+  },
   acknowledgeMutation(){const command=[...commands].reverse().find(item=>item.type==="chat:runtime:mutation:set")!;
     ingestChat(parseChatWsMessage({type:"chat:runtime:mutation:set:done",id:command.id,request_id:command.request_id,enabled:command.enabled,effective_enabled:command.enabled,authority_revision:(getChatState().runtime?.mutationAuthorityRevision||0)+1}));
   },

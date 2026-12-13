@@ -87,7 +87,11 @@ async function native(){
     await check("document.querySelector('#composer').dataset.expanded==='true' && document.activeElement.id==='composer-input'",'expanded editor receives focus');
     pressKey('Escape');
     await until("document.querySelector('#composer').dataset.expanded==='false'",'Escape returns to the compact editor');
-    await run('window.composerFixture.setMutation(false)');await delay(60);await click('.footer-mutation');
+    await run('window.composerFixture.startToolTurn()');
+    await until("document.querySelector('.footer-mutation')?.disabled",'a tool turn blocks mutation changes');
+    await run('window.composerFixture.finishToolTurn()');
+    await until("document.querySelector('.footer-mutation')?.disabled===false",'settlement rechecks the tool lock');
+    await click('.footer-mutation');
     await check(`(()=>{const b=document.querySelector('.footer-mutation');return b.disabled && b.getAttribute('aria-pressed')==='false' && b.textContent.includes('Turning on')})()`,'Mutation keeps the confirmed state while the request is pending');
     await run('window.composerFixture.acknowledgeMutation()');
     await until("document.querySelector('.footer-mutation')?.getAttribute('aria-pressed')==='true'",'confirmed activation');
@@ -129,6 +133,8 @@ async function native(){
     win.setSize(850,680);await delay(180);await check(within,'all controls remain available in a narrow chat panel');await check(footerFits,'footer controls fit the narrower window');await capture('composer-narrow');
     await click('#context-meter-button');await until(`!!document.querySelector('#context-meter-menu')`,'context panel');
     await check(`(()=>{const r=document.querySelector('#context-meter-menu').getBoundingClientRect();return r.top>=7&&r.left>=7&&r.right<=innerWidth-7&&r.bottom<=innerHeight-7})()`,'context panel is bounded to the viewport');
+    await check("document.querySelector('#context-meter-button').title.includes('Last model input') && document.querySelector('#context-meter-menu').textContent.includes('one model request')",'context describes usage for one model input');
+    await check("(()=>{const panel=document.querySelector('#context-meter-menu');return panel.scrollHeight<=panel.clientHeight+1})()",'the full context breakdown and Refresh are visible together');
     await capture('context-narrow');
     await run(`document.querySelector('#context-meter-menu').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
     await until(`!document.querySelector('#context-meter-menu')`,'context closed');

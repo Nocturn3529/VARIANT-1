@@ -30,6 +30,7 @@ import {
   useSessionContextState,
   type SessionContextState,
 } from "../sessionContextStore";
+import {contextUsage} from "./contextUsage";
 import {ClarificationCard} from "./ClarificationCard";
 import {getSessionState,useSessionState} from "../state/sessionStore";
 import {addBrowserReference, removeBrowserReference, setChatDelivery, submitUserInput} from "./composer";
@@ -184,7 +185,7 @@ function ContextMeter({
   onToggle: () => void;
   onClose: () => void;
 }) {
-  const measured=context.status==="ready" && !!context.contextLimitTokens;
+  const usage = contextUsage(context);
   const dominantCategory = context.categories.reduce(
     (dominant, category) => category.tokens > dominant.tokens ? category : dominant,
     context.categories[0],
@@ -198,8 +199,8 @@ function ContextMeter({
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-controls="context-meter-menu"
-      aria-label={measured ? `Session context: ${context.percentUsed.toFixed(0)}% used` : context.status === "ready" ? "Session context: window unknown" : "Session context: awaiting measurement"}
-      title="Session context"
+      aria-label={usage.description}
+      title={usage.description}
       disabled={!sessionId}
       onClick={onToggle}
     >
@@ -208,10 +209,10 @@ function ContextMeter({
         data-context-category={dominantCategory}
         aria-hidden="true"
         style={{
-          "--context-fill": `${context.percentUsed * 3.6}deg`,
+          "--context-fill": `${usage.measured ? context.percentUsed * 3.6 : 0}deg`,
         } as CSSProperties}
       ><i /></span>
-      <span>{measured ? `${context.percentUsed.toFixed(0)}%` : "Context"}</span>
+      <span>{usage.measured ? usage.percent : "Context"}</span>
     </button>
     {open ? <LazySurface fallback={null} label="Session context" onDismiss={onClose}>
       <ComposerContextPanel context={context} sessionId={sessionId} buttonRef={buttonRef} onClose={onClose} dominantCategory={dominantCategory}/>

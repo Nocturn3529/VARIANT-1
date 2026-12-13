@@ -11,6 +11,7 @@ import {
   turnApi,
   withCachedChatState,
 } from "./stateCore";
+import {cancelMutationCheck, checkPendingMutation} from "./mutationSync";
 import {refreshInputQueue} from "./inputQueue";
 import {disconnectComposerGoal,refreshComposerGoal} from "./goals";
 import {refreshAgentTeam} from "./agentTeam";
@@ -24,7 +25,8 @@ const refreshPauseOnReconnect=createReconnectRefresh(()=>{
     withCachedChatState(chat.sessionId,refreshInputQueue);
     withCachedChatState(chat.sessionId,refreshComposerGoal);
     withCachedChatState(chat.sessionId,refreshAgentTeam);
-    if(chat.turnActive && !chat.initialSubmission)sendChat({type:"chat:runtime:get",id:chat.sessionId});
+    if (chat.mutationTogglePending) withCachedChatState(chat.sessionId, checkPendingMutation);
+    else if((chat.turnActive || chat.runtime?.busy) && !chat.initialSubmission)sendChat({type:"chat:runtime:get",id:chat.sessionId});
     else if(chat.inputQueue.continuation && chat.sessionId===getChatState().sessionId)sendChat({type:"chat:session:get",id:chat.sessionId});
   }
 });
@@ -37,6 +39,7 @@ export function setChatConnection(status: string) {
     invalidateRecoveryNotices();
     const chats=new Map([getChatState(),...cachedChatStates()].map(chat=>[chat.sessionId,chat]));
     for(const chat of chats.values()) if(chat.sessionId) {
+      if (chat.mutationTogglePending) cancelMutationCheck(chat.sessionId);
       if(chat.initialSubmission) withCachedChatState(chat.sessionId,()=>patchChatState({
         initialSubmission:{...chat.initialSubmission!,uncertain:true,checkFailed:false,readId:undefined,readAt:undefined},
       }));
@@ -80,7 +83,6 @@ export function setChatConnection(status: string) {
       connected: false,
       stopPending: false,
       pause: getChatState().pause,
-      mutationTogglePending: null,
       subtitle,
       subtitleState: "offline",
     });
