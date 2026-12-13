@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
 import socket
 import sys
 import threading
@@ -313,6 +314,29 @@ def test_dispose_process_tree_always_closes_when_termination_fails():
         dispose_process_tree(job)
     assert job.terminate_calls == 1
     assert job.close_calls == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("denied", [False, True])
+def test_dispose_signals_each_owned_group_once_and_reports_real_errors(monkeypatch, denied):
+    owner = OwnedProcessTree()
+    owner._pgids.update({4210, 4211})
+    calls = []
+
+    def signal_group(group, sig):
+        calls.append((group, sig))
+        if denied and group == 4210:
+            raise PermissionError("first signal refused")
+
+    monkeypatch.setattr(os, "killpg", signal_group)
+    if denied:
+        with pytest.raises(PermissionError, match="first signal refused"):
+            dispose_process_tree(owner)
+    else:
+        assert dispose_process_tree(owner)
+    assert not owner.active
+    assert dispose_process_tree(owner)
+    assert sorted(calls) == [(4210, signal.SIGKILL), (4211, signal.SIGKILL)]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Object integration")
