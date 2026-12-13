@@ -98,6 +98,28 @@ async function native(){
     await check(`(()=>{const b=document.querySelector('.footer-mutation'),s=getComputedStyle(b);return !b.disabled && b.textContent.includes('On') && !b.querySelector('.deck-switch__track') && s.boxShadow==='none' && !b.getAnimations({subtree:true}).some(a=>a instanceof CSSAnimation)})()`,'confirmed Mutation is a quiet text button');
     await click('#model-button');await until(`!!document.querySelector('[data-model-option]')`,'models loaded');
     await check(`document.activeElement?.getAttribute('aria-label')==='Search models'`,'model search receives keyboard focus');
+    const capturePicker=async name=>{
+      await delay(180);
+      const rect=await run(`(()=>{const r=document.querySelector('#model-menu').getBoundingClientRect();return {x:Math.floor(r.x)-6,y:Math.floor(r.y)-6,width:Math.ceil(r.width)+12,height:Math.ceil(r.height)+12}})()`);
+      fs.writeFileSync(path.join(output,name+'.png'),(await win.webContents.capturePage(rect)).toPNG());
+    };
+    await run('window.composerFixture.largeCatalog()');
+    await until("document.querySelector('[data-model-option]')?.dataset.modelOption==='kimi-k3.1-pro'",'large provider catalog ready');
+    await click('.model-picker__favorite');
+    await click('.model-picker__options-trigger');
+    const pickerFits=`(()=>{const p=document.querySelector('#model-menu'),r=p.getBoundingClientRect();return r.x>=0&&r.y>=0&&r.right<=innerWidth&&r.bottom<=innerHeight&&[p,...p.querySelectorAll('.model-picker__row,.model-picker__effort-menu,.model-picker__body')].every(e=>e.scrollWidth<=e.clientWidth+1)})()`;
+    await check(pickerFits,'large picker and reasoning levels fit at desktop size');
+    await check(`document.querySelector('.model-picker__effort-menu [aria-pressed=true]')?.textContent==='High'`,'OpenCode Go shows the confirmed effort');
+    await capturePicker('catalog');
+    const previous=win.getContentSize();
+    win.setContentSize(435,610);await delay(210);
+    await check(pickerFits,'provider filters and effort options fit a compact window');
+    await check(`getComputedStyle(document.querySelector('.model-picker__compact')).display!=='none'`,'narrow catalog has a compact filter');
+    await capturePicker('catalog-compact');
+    win.setContentSize(...previous);await delay(180);
+    await click('[aria-label="Refresh models"]');
+    await until("!!document.querySelector('[data-model-option=reasoning-fixture]')",'small catalog refreshed');
+    await run("document.querySelector('.model-picker__search input').focus()");
     await win.webContents.insertText('reasoning-fixture');
     await until(`document.querySelectorAll('[data-model-option]').length===1 && document.querySelector('[data-model-option]').textContent.includes('Reasoning model')`,'typing immediately filters models');
     await click('.model-picker__options-trigger');

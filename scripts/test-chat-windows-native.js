@@ -33,6 +33,7 @@ app.whenReady().then(async()=>{
   socket.on('message',raw=>{const m=JSON.parse(String(raw));frames.push({role,...m});
    if(m.type==='kernel:inventory:get')send({type:'kernel:inventory:result',request_id:m.request_id,items:[{chat_id:sid,title:sid,state:'ready',generation:1,busy:true,current_cell:sid==='chat-b'?{label:'Working with data'}:null,queued_cells:sid==='chat-b'?2:0}]});
    if(m.type==='chat:sessions')send({type:'chat:sessions',active_id:'main-a',items:[{id:'main-a',title:'Main chat',project:{root:'C:/Example/Project',name:'Project'}},{id:'chat-b',title:'Detached chat'},{id:'chat-c',title:'Third chat'}]});
+   if(m.type==='model:options')send({type:'model:options',session_id:m.id,request_id:m.request_id,providers:[{id:'local',name:'Local',mode:'local',models:['fixture']}]});
    if(m.type==='chat:context')send({type:'chat:context',session_id:m.id,status:'ready',cached_input_tokens:m.id==='chat-b'?460:0,cached_input_tokens_reported:true});
    if(m.type==='chat:runtime:mutation:set')send({type:'chat:runtime:mutation:set:done',id:m.id,request_id:m.request_id,enabled:m.enabled,effective_enabled:m.enabled,authority_revision:1});
    if(m.type==='chat:session:get')send({type:'chat:session',session:session()});
@@ -158,8 +159,13 @@ app.whenReady().then(async()=>{
  assert.equal(await child.webContents.executeJavaScript('typeof window.variant1Deck.installUpdate'), 'undefined');
  peer.socket.send(JSON.stringify({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{supported:true,installed:false}}));
  peer.socket.send(JSON.stringify({type:'chat:context',session_id:'chat-b',route:'local',model:'fixture',model_configured:true}));
- await wait(child,'!!document.querySelector(".composer-engine button")');
- await child.webContents.executeJavaScript('document.querySelector(".composer-engine button").click()');
+ await wait(child,'document.querySelector("#model-button")?.title.includes("fixture")');
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".composer-engine")'),false);
+ await child.webContents.executeJavaScript('document.querySelector("#model-button").click()');
+ await wait(child,'!!document.querySelector(".model-picker__provider[data-filter$=local]")');
+ await child.webContents.executeJavaScript('document.querySelector(".model-picker__provider[data-filter$=local]").click()');
+ await wait(child,'!!document.querySelector(".model-picker__engine")');
+ await child.webContents.executeJavaScript('document.querySelector(".model-picker__engine").click()');
  await wait(child,'!!document.querySelector(".settings-rail")');
  await child.webContents.executeJavaScript('[...document.querySelectorAll(".settings-rail button")].find(b=>b.textContent.includes("About")).click()');
  await wait(child,'[...document.querySelectorAll("button")].some(b=>b.textContent==="Open updates")');

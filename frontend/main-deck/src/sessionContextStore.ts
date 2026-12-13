@@ -2,6 +2,7 @@ import type {WsCommand} from "./protocol";
 import {createModuleStore} from "./state/createModuleStore";
 import {registerChatProjectionCleanup,registerChatProjectionRetention} from "./state/chatProjectionLifecycle";
 import type {RuntimeContext} from "./types";
+import {readModelRoute, rememberModel, type NewChatModel} from "./chat/modelCatalog";
 
 export type SessionContextCategory = Readonly<{
   id: string;
@@ -17,6 +18,7 @@ export type ComposerModelOption = Readonly<{
   vision: boolean;
   selectable: boolean;
   reasoningEfforts: string[];
+  reasoningSupported?: boolean;
   defaultReasoningEffort?: string;
   reasoningMandatory?: boolean;
   reasoningDefaultEnabled?: boolean;
@@ -62,6 +64,8 @@ export type SessionContextState = Readonly<{
   modelOptionsError: string;
   modelOptionsRequestId: string;
   modelProviders: ComposerModelProvider[];
+  newChatModel?: NewChatModel;
+  localModel?: string;
   settingsPending: Readonly<{requestId:string;operation:"mode:set"|"reasoning:effort:set";label:string;checking:boolean}> | null;
   settingsError: string;
   settingsErrorLabel: string;
@@ -205,6 +209,8 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
     modelOptionsError: existing.modelOptionsError,
     modelOptionsRequestId: existing.modelOptionsRequestId,
     modelProviders: existing.modelProviders,
+    newChatModel: existing.newChatModel,
+    localModel: existing.localModel,
     settingsPending: existing.settingsPending,
     settingsError: existing.settingsError,
     settingsErrorLabel: existing.settingsErrorLabel,
@@ -239,8 +245,8 @@ function parseModelProviders(value: unknown): ComposerModelProvider[] {
       const model = value as Record<string, unknown>;
       const modelId = String(model.id || "").trim();
       if (!modelId) return [];
-      const efforts = Array.isArray(model.reasoning_efforts) ? model.reasoning_efforts.filter(
-        (effort): effort is string => typeof effort === "string" && !!effort && !(model.reasoning_mandatory === true && effort === "none"),
+      const efforts = model.reasoning_supported !== false && Array.isArray(model.reasoning_efforts) ? model.reasoning_efforts.filter(
+        (effort): effort is string => typeof effort === "string" && !!effort && !(model.reasoning_mandatory === true && ["none","off"].includes(effort)),
       ) : [];
       return [{
         id: modelId,
@@ -249,10 +255,11 @@ function parseModelProviders(value: unknown): ComposerModelProvider[] {
         vision: !!model.vision,
         selectable: model.selectable !== false,
         reasoningEfforts: efforts,
+        reasoningSupported: model.reasoning_supported === true,
         defaultReasoningEffort: typeof model.default_reasoning_effort === "string" && efforts.includes(model.default_reasoning_effort)
           ? model.default_reasoning_effort : undefined,
-        reasoningMandatory: model.reasoning_mandatory === true,
-        reasoningToggle: model.reasoning_toggle === true && model.reasoning_mandatory !== true && !efforts.length,
+        reasoningMandatory: model.reasoning_supported !== false && model.reasoning_mandatory === true,
+        reasoningToggle: model.reasoning_supported !== false && model.reasoning_toggle === true && model.reasoning_mandatory !== true && !efforts.length,
         reasoningDefaultEnabled: typeof model.reasoning_default_enabled === "boolean" ? model.reasoning_default_enabled : undefined,
       } satisfies ComposerModelOption];
     });
@@ -434,6 +441,8 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
     }
     clearSettingsTimer(id);settingsChecks.delete(id);
     const error=String(message.error || (message.status==="rejected" ? "This change could not be applied." : ""));
+    const confirmed = readModelRoute(message.route);
+    if (!error && pending.operation === "mode:set" && confirmed?.model) rememberModel(confirmed);
     updateSettingsState(id,{...settingRoute(message.route,state),settingsPending:null,settingsError:error,settingsErrorLabel:error ? pending.label : ""});
     store.send({type:"chat:runtime:get",id});
     requestSessionContext(id,store.getState().sessionId===id);return;
@@ -448,12 +457,15 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
     if (requestId && requestId !== existing.modelOptionsRequestId) return;
     clearTimeout(modelTimers.get(sessionId));modelTimers.delete(sessionId);
     const failed = message.type === "model:options:error";
+    const defaultRoute = readModelRoute(message.default);
     const next: SessionContextState = {
       ...existing,
       modelOptionsStatus: failed ? "error" : "ready",
       modelOptionsError: failed ? String(message.error || "Could not load the model catalog.") : "",
       modelOptionsRequestId: "",
       modelProviders: failed ? existing.modelProviders : parseModelProviders(message.providers),
+      newChatModel: failed ? existing.newChatModel : defaultRoute && {...defaultRoute, automatic: message.default_source === "fallback"},
+      localModel: failed ? existing.localModel : typeof message.local_model === "string" ? message.local_model : "",
     };
     cache.set(sessionId, next);
     if (store.getState().sessionId === sessionId) store.replaceState(next);
@@ -469,6 +481,13 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
 
 export function getSessionContextState(): SessionContextState {
   return store.getState();
+}
+
+export function acceptNewChatModel(model: NewChatModel): void {
+  // The default is global. An acknowledgement must never overwrite the
+  // current session's model or reset its context measurement.
+  for (const [id, state] of cache) cache.set(id, {...state, newChatModel: model});
+  store.setState({newChatModel: model});
 }
 export function getContextForSession(id: string): SessionContextState {
   return store.getState().sessionId === id ? store.getState() : cache.get(id) || emptyState(id);

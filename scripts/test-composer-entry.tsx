@@ -18,6 +18,7 @@ import {applyRuntimeSnapshot} from "../frontend/main-deck/src/chat/session";
 import {setChatConnection} from "../frontend/main-deck/src/chat/connection";
 import {requestChatPause} from "../frontend/main-deck/src/chat/pause";
 import {resetWireStatus} from "../frontend/main-deck/src/connectionUi";
+import {setContext as setPlatformContext, ingest as platformMessage} from "../frontend/main-deck/src/store";
 import {adoptBrowserTab,closePreview,getPreviewState} from "../frontend/main-deck/src/workbench/previewStore";
 
 const pause=(ms=0)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -311,9 +312,10 @@ export async function run() {
     assert.equal(currentOption().disabled, false, "a selected GGUF can be reloaded");
     await setPickerPath("c:\\MODELS\\a\\shared.gguf");
     assert.equal(currentOption().dataset.modelOption, "C:/models/A/shared.gguf");
-    await act(async()=>document.querySelector<HTMLButtonElement>('.model-picker__provider')!.click());
-    assert.equal(document.querySelectorAll('[data-model-option]').length,0,"provider headers actually collapse their models");
-    await act(async()=>document.querySelector<HTMLButtonElement>('.model-picker__provider')!.click());
+    await act(async()=>document.querySelector<HTMLButtonElement>('[data-filter="favorites"]')!.click());
+    assert.equal(document.querySelectorAll('[data-model-option]').length,0,"a fresh favorites filter is empty");
+    await act(async()=>document.querySelector<HTMLButtonElement>('[data-filter="provider:local:local"]')!.click());
+    assert.equal(document.querySelectorAll('[data-model-option]').length,5,"provider filter shows all five local models");
     assert.equal(document.querySelector<HTMLButtonElement>('[aria-label="Unavailable options"]')!.disabled,true);
     await act(async()=>document.querySelectorAll<HTMLButtonElement>('[data-model-option]')[1].dispatchEvent(new MouseEvent("mouseover",{bubbles:true})));
     assert.equal(document.querySelector('.model-picker__effort-menu'),null,"hover does not activate reasoning menus");
@@ -391,6 +393,9 @@ export async function run() {
     assert.deepEqual([plain.model,plain.reasoning_effort,plain.reasoning_enabled],[free,undefined,undefined],"plain selection inherits the new model default");
     await ack(plain,{model:free,reasoning_effort:"high"});
     assert.match(host.querySelector("#model-button")!.textContent!,/High/);
+
+    setPlatformContext(context);
+    await checkCatalog(host, commands, free, savedText);
 
     await act(async()=>{setChatDelivery("follow_up");activateChatState("B");setChatState({...getChatState(),connected:true});noteDisplayedSession("B");});
     assert.equal(getChatState().deliveryMode,"steer","delivery choice does not leak between chats");
@@ -497,4 +502,128 @@ export async function run() {
   } finally {
     await act(async()=>root.unmount());disposePeers();setModelSetup({canResume:false,open:false});host.remove();resetWireStatus("chat");__resetChatStoreForTests();__resetSessionStoreForTests();__resetTurnStoreForTests();__resetSessionContextStoreForTests();
   }
+}
+
+async function checkCatalog(host: Element, commands: Array<Record<string,unknown>>, active: string, draft: string) {
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!;
+  const click = (selector: string) => act(async () => {
+    const node = button(selector);
+    assert.ok(node, "Expected " + selector);
+    node.click();
+  });
+  const search = () => document.querySelector<HTMLInputElement>('[aria-label="Search models"]')!;
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[data-model-option]')];
+  const close = () => act(async () => { key(search(), "Escape"); });
+  const id = "kimi-k3.1-pro";
+  const go = {mode:"cloud",provider:"opencode-go",model:id};
+  const defaults = {mode:"cloud",provider:"hermes",model:active};
+  const goButton = '[data-provider="opencode-go"][data-model-option="kimi-k3.1-pro"]';
+  const open = async () => {
+    await click("#model-button");
+    const request = commands.filter(cmd => cmd.type === "model:options").at(-1)!;
+    await act(async () => ingestSessionContext({type:"model:options",session_id:"A",request_id:request.request_id,
+      default:defaults,default_source:"fallback",local_model:"/loaded.gguf",providers:[
+        {id:"hermes",name:"Nous Portal",mode:"cloud",models:[{id:active,reasoning_efforts:["low","high"]},
+          ...Array.from({length:350},(_,i)=>({id:"model-"+i}))]},
+        {id:"openrouter",name:"OpenRouter",mode:"cloud",models:[{id,reasoning_toggle:true},
+          ...Array.from({length:350},(_,i)=>({id:"route-"+i}))]},
+        {id:"opencode-go",name:"OpenCode Go",mode:"cloud",models:[
+          {id,label:"Kimi K3.1 Pro",reasoning_efforts:["low","high","max"],default_reasoning_effort:"max"},
+          {id:"managed",reasoning_supported:true},{id:"mandatory",reasoning_mandatory:true,reasoning_efforts:["off","high"]},
+          {id:"no-reasoning",reasoning_supported:false,reasoning_efforts:["low"]},{id:"disable",selectable:false}]},
+        {id:"local",name:"Local",mode:"local",models:["/loaded.gguf","/other.gguf"]},
+      ]}));
+  };
+  await open();
+  assert.ok(rows().length > 5 && rows().length <= 40,"bound initial DOM across 709 choices");
+  assert.equal(rows()[0].dataset.modelOption,active);
+  assert.match(button(".model-picker__default").textContent!,/Nous Portal.*Auto/);
+  await click(".model-picker__more");
+  assert.equal(rows().length,80);
+  await input(search(),"Go Kimi 3.1");
+  assert.equal(rows().length,1);
+  assert.equal(rows()[0],button(goButton));
+  assert.equal(rows()[0].title,id,"the full ID is available for truncated rows");
+  await click(".model-picker__favorite");
+  await click(".model-picker__options-trigger");
+  assert.deepEqual([...document.querySelectorAll(".model-picker__effort-menu button")].map(node=>node.textContent),["Low","High","Max"]);
+  await close();
+  await open();
+  await click('[data-filter="favorites"]');
+  assert.equal(rows().length,1,"same ID on OpenRouter does not inherit this star");
+  assert.equal(rows()[0].dataset.provider,"opencode-go");
+  await click('[data-filter="recent"]');
+  assert.equal(rows()[0].dataset.modelOption,active,"confirmed switches are recent");
+  assert.equal(rows().some(row=>row.dataset.provider==="opencode-go"),false,"a favorite is not an applied switch");
+  await click('[data-filter="provider:cloud:opencode-go"]');
+  assert.equal(rows().length,5);
+  assert.equal(button(".model-picker__managed").textContent,"Managed");
+  assert.equal(button('[data-model-option="no-reasoning"]').parentElement!.querySelector(".model-picker__options-trigger"),null);
+  assert.equal(button('[data-model-option="disable"]').disabled,true);
+  await click('[aria-label="mandatory options"]');
+  assert.equal(button(".model-picker__effort-menu").textContent!.includes("Off"),false);
+  await click(".model-picker__default button");
+  await close();
+  await open();
+  assert.equal(button(".model-picker__default").dataset.editing,"false","Escape abandons editing the global setting");
+  await click(".model-picker__default button");
+  await click('[data-filter="provider:local:local"]');
+  assert.equal(button('[data-model-option="/other.gguf"]').disabled,true);
+  assert.equal(button('[data-model-option="/loaded.gguf"]').disabled,false);
+  await click('[data-filter="all"]');
+  await input(search(),"opencode kimi");
+  await act(async () => {key(search(),"Enter");});
+  const lastDefault = () => commands.filter(cmd=>cmd.type==="mode:set" && cmd.scope==="default").at(-1)!;
+  const save = lastDefault();
+  assert.deepEqual([save.provider,save.model,save.id,save.mode],[go.provider,id,undefined,"cloud"]);
+  assert.ok(save.request_id);
+  assert.ok(button(goButton).disabled);
+  await act(async()=>platformMessage({type:"mode:ack",status:"applied",request_id:"wrong",route:go}));
+  assert.ok(button(goButton).disabled);
+  await act(async()=>platformMessage({type:"mode:ack",status:"rejected",request_id:save.request_id,error:"Provider disconnected"}));
+  assert.match(button(".model-picker__error").textContent!,/Provider disconnected/);
+  await click(goButton);
+  const retry = lastDefault();
+  assert.notEqual(retry.request_id,save.request_id);
+  await act(async()=>platformMessage({type:"mode:ack",status:"applied",request_id:retry.request_id,route:go}));
+  assert.match(button(".model-picker__default").textContent!,/OpenCode Go.*Kimi K3.1 Pro/);
+  assert.equal(getContextForSession("A").model,active);
+  assert.equal(getContextForSession("A").settingsPending,null);
+  assert.equal(host.querySelector("textarea")!.value,draft);
+  await input(search(),"route 349");
+  await act(async () => {key(search(),"ArrowDown");});
+  assert.equal(document.activeElement, rows()[0]);
+  assert.equal(rows()[0].dataset.modelOption,"route-349","search can reach the last unmounted choice");
+  await click(".model-picker__default button");
+  await click('[data-filter="provider:local:local"]');
+  await click('[data-model-option="/loaded.gguf"]');
+  const local = lastDefault();
+  assert.equal(local.mode,"local");
+  assert.equal(local.model,undefined,"a default never requests loading a different local file");
+  await act(async()=>setSessionContextConnection("offline"));
+  await act(async()=>setSessionContextConnection("connected"));
+  assert.ok(commands.some(cmd=>cmd.type==="config:get"));
+  await act(async()=>platformMessage({type:"config",mode:"local"}));
+  assert.equal(getContextForSession("A").newChatModel?.model,"/loaded.gguf");
+  assert.equal(getContextForSession("A").model,active,"reconciling a lost ack keeps the existing chat pinned");
+  await input(search(),"Go kimi");
+  await click(".model-picker__options-trigger");
+  await click(".model-picker__effort-menu button");
+  const switchToGo = commands.filter(cmd=>cmd.type==="mode:set").at(-1)!;
+  assert.deepEqual([switchToGo.scope,switchToGo.id,switchToGo.provider,switchToGo.model,switchToGo.reasoning_effort],
+    ["session","A","opencode-go",id,"low"]);
+  await act(async()=>ingestSessionContext({type:"session:settings:ack",session_id:"A",operation:"mode:set",
+    request_id:switchToGo.request_id,status:"applied",route:{...go,reasoning_effort:"low"}}));
+  assert.match(button("#model-button").textContent!,/Low/);
+  await open();
+  await click(".model-picker__options-trigger");
+  await click(".model-picker__effort-menu button:last-child");
+  const level = commands.filter(cmd=>cmd.type==="reasoning:effort:set").at(-1)!;
+  assert.deepEqual([level.id,level.effort],["A","max"]);
+  await act(async()=>ingestSessionContext({type:"session:settings:ack",session_id:"A",operation:level.type,
+    request_id:level.request_id,status:"applied",route:{...go,reasoning_effort:"max"}}));
+  assert.match(button("#model-button").textContent!,/Max/);
+  await open();
+  await close();
+  console.log("Large model catalog, exact stars and recent switches, keyboard search, model-specific reasoning and independently acknowledged defaults passed");
 }

@@ -12,3 +12,4 @@ export {LayoutPresetEditor} from "../workbench/LayoutPresetEditor";
 export {HistoryMatchNavigation} from "../chat/HistoryMatchNavigation";
 export {ComposerContextPanel} from "../chat/ComposerContextPanel";
 export {ComposerTools} from "../chat/ComposerTools";
+export {default as ModelPickerMenu} from "../chat/ModelPickerMenu";

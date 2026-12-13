@@ -21,6 +21,8 @@ const chatDestination = [
   read('frontend/main-deck/src/ChatDestination.tsx'),
   read('frontend/main-deck/src/chat/ChatComposer.tsx'),
   read('frontend/main-deck/src/chat/ModelPicker.tsx'),
+  read('frontend/main-deck/src/chat/ModelPickerMenu.tsx'),
+  read('frontend/main-deck/src/chat/modelCatalog.ts'),
 ].join('\n');
 const pipeline = read('backend/chat_pipeline.py');
 const chatStream = read('backend/chat_stream.py');

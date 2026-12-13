@@ -61,6 +61,22 @@ function seed(active=false) {
   root.render(<><AppearanceBindings/><DeckApp key={++version} api={{nativeWindowControls:window.variant1Deck?.nativeWindowControls}}/></>);
 }
 const fixture={commands,seed,
+  largeCatalog() {
+    const route = {mode:"cloud",provider:"opencode-go",model:"kimi-k3.1-pro"};
+    const levels = {reasoning_efforts:["low","high","max"],default_reasoning_effort:"max"};
+    const many = (count:number) => Array.from({length:count},(_,i)=>({id:"catalog/model-"+i}));
+    ingestSessionContext({type:"chat:context",session_id:"A",route:"cloud",...route,reasoning_effort:"high"});
+    ingestSessionContext({type:"model:options",session_id:"A",default:route,default_source:"fallback",providers:[
+      {id:"opencode-go",name:"OpenCode Go",mode:"cloud",models:[
+        {id:route.model,...levels}, {id:"deepseek-v4-pro",reasoning_efforts:["high","max"]},
+        {id:"glm-5.2",reasoning_efforts:["high","max"]}, {id:"iceman-contributor-free",reasoning_supported:true},
+        {id:"grok-4.7",reasoning_efforts:["low","medium","high","xhigh"]},
+        {id:"minimax-m2.7",reasoning_supported:true}, {id:"qwen4-max",reasoning_efforts:["off","low","high","xhigh"]},
+      ]},
+      {id:"hermes",name:"Nous Portal",mode:"cloud",models:[{id:"qwen/qwen4-max:free",...levels},...many(260)]},
+      {id:"openrouter",name:"OpenRouter",mode:"cloud",models:[{id:"moonshotai/kimi-k3.1-pro",...levels},...many(430)]},
+    ]});
+  },
   system(density:"comfortable"|"compact",count=1) {
     setAppearance({density});
     selectOverviewTab("system");

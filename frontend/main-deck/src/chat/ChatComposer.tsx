@@ -38,7 +38,6 @@ import type {ChatBrowserReference} from "./types";
 import {keepBrowserTab, usePreviewState} from "../workbench/previewStore";
 import {workbenchBrowserTargets} from "../workbench/browserBridge";
 import {useAppState} from "../state/appStore";
-import {openLocalEngine, useLocalEngine} from "../localEngine";
 import {getComposerRevision,turnApi} from "./stateCore";
 import {keepUnsentCopy, retryDeliveryCheck} from "./executionRecovery";
 import {currentPause,requestChatPause} from "./pause";
@@ -278,9 +277,7 @@ export function ChatComposer() {
   const missingModel=(!turnActive || goalComposing) ? modelBlockReason(composerContext) : "";
   const pendingSetting=composerContext.settingsPending;
   const resumeSetup = useModelSetup().canResume && (!turnActive || goalComposing);
-  const engine=useLocalEngine();
   const setupLabel = resumeSetup ? "Open model setup without sending your draft" : undefined;
-  const engineNote=!resumeSetup && composerContext.route==="local" && engine.missing;
   const pauseControl=currentPause();
   const paused=pauseControl?.state==="paused" && pauseControl.synced;
   const pauseUnknown=pauseControl?.synced===false;
@@ -295,9 +292,7 @@ export function ChatComposer() {
     ? waitingForMessage.checkFailed ? "" :
       waitingForMessage.uncertain ? "Checking whether your message was received…" : "Waiting for the task to start…"
     : stopPending ? "Stopping task…" : pauseStatus ||
-    (pendingSetting ? "Waiting for model confirmation" : resumeSetup ? "Choose a model to send your first message." : missingModel ||
-      (!turnActive && !engineNote && composerContext.route==="local" && composerContext.modelConfigured===false
-        ? "Local model is not loaded. Check the selection in Settings → Local models." : ""));
+    (pendingSetting ? "Waiting for model confirmation" : resumeSetup ? "Choose a model to send your first message." : missingModel);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const zoneRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -531,13 +526,6 @@ export function ChatComposer() {
     <ActivityDock queueTarget={turnActive && !goalComposing ? queueTarget : null}/>
     <ComposerGoalStatus/>
     <GoalReplaceDialog/>
-    {engineNote ? <div className="composer-engine" role="status">
-      <i className="composer-engine__dot" aria-hidden="true"/>
-      <span>{engine.installing !== null
-        ? `Installing the local engine… ${engine.installing}%`
-        : "Local models need the llama.cpp engine."}</span>
-      {engine.installing === null ? <button type="button" onClick={openLocalEngine}>Install the local engine</button> : null}
-    </div> : null}
     <div className="composer" id="composer" data-expanded={expanded} data-running={turnActive} data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"} data-mutation={runtime?.mutationEffectiveEnabled ? "on" : undefined}>
       {composerContext.settingsError && !modelMenuOpen ? <SettingNotice
         label={composerContext.settingsErrorLabel}
