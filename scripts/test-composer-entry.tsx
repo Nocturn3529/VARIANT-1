@@ -111,7 +111,8 @@ export async function run() {
     // The compact, expanded and setup states share one draft. Opening setup must never send it.
     await input(textarea,"Keep this draft");
     textarea.setSelectionRange(2, 5);
-    await click(".composer-expand");
+    assert.equal(host.querySelector(".composer-expand,.composer-mention,.composer-slash,.composer-divider"),null);
+    await click("#attach-button");await choose("Expand editor");
     assert.equal(host.querySelector("#composer")!.getAttribute("data-expanded"),"true");
     assert.equal(document.activeElement,textarea);
     assert.deepEqual([textarea.selectionStart,textarea.selectionEnd],[2,5]);
@@ -150,14 +151,14 @@ export async function run() {
       await click("#attach-button");await choose("Attach folder");
       const folder=getChatState().attachments[0];
       assert.deepEqual([folder.name,folder.kind,folder.path,folder.mime],["notes","path","/workspace/notes","inode/directory"]);
-      await click(".composer-slash");await choose("/system-status");
+      await click("#attach-button");await choose("Commands");await choose("/system-status");
       const status=commands.filter(row=>row.type==="chat").at(-1)!;
       assert.deepEqual([status.text,status.attachments],["/system-status",undefined]);
       assert.equal(getChatState().draft,"Keep this draft");
       assert.deepEqual(getChatState().attachments,[folder]);
       await act(async()=>ingestChat(parseChatWsMessage({type:"done",session_id:"A",text:"System status"})));
       await input(textarea,"/workspace/review.ts");
-      await click(".composer-slash");await choose("/system-status");
+      await click("#attach-button");await choose("Commands");await choose("/system-status");
       const failed=commands.filter(row=>row.type==="chat").at(-1)!;
       assert.notEqual(failed.request_id,status.request_id);
       await act(async()=>ingestChat(parseChatWsMessage({...reject,client_id:getChatState().clientId,request_id:failed.request_id})));
@@ -199,7 +200,7 @@ export async function run() {
     assert.equal(getChatState().draft.trim(),"Ask");
     assert.ok(host.querySelector('[aria-label="Remove mention @Beta"]'),"a rejected chat restores the removable peer");
     await click('[aria-label="Remove mention @Beta"]');
-    await click(".composer-mention");
+    await click("#attach-button");await choose("Mention a peer or tab");
     const search=document.querySelector<HTMLInputElement>('.composer-tools input')!;
     assert.equal(document.activeElement,search);
     await input(search,"be");
@@ -207,7 +208,7 @@ export async function run() {
     assert.equal(getChatState().attachments[0]?.kind,"peer");
     assert.equal(document.activeElement,textarea);
     await click('[aria-label="Remove mention @Beta"]');
-    await click(".composer-mention");await choose("Open Peers");
+    await click("#attach-button");await choose("Open Peers");
     assert.ok(document.querySelector(".peer-dialog[open]"),"the mention picker still reaches the independent peer inbox");
     await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="Close peers"]')!.click());
     await act(async()=>{disposePeers();setChatState({...getChatState(),messages:[],turnActive:false});});

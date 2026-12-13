@@ -63,7 +63,7 @@ app.whenReady().then(async()=>{
  const route={source:'chat',session_id:'trace-fixture',admission_id:'fixture-admission',run_id:'fixture-run'};
  const emit=frame=>sockets.forEach(socket=>socket.send(JSON.stringify({...route,...frame})));
  emit({type:'start'});
- const summary={type:'thinking',summary_id:'summary_0123456789abcdef0123456789abcdef',summary_source:'provider_reasoning',ts:Date.now()};
+ const summary={type:'thinking',segment:1,summary_id:'summary_0123456789abcdef0123456789abcdef',summary_source:'provider_reasoning',ts:Date.now()};
  emit({...summary,status:'running',summary_revision:1,text:'**Inspecting the browser**'});
  await wait('!!document.querySelector(".trace-entry.is-running .trace-thought-content strong")');
  await run('window.liveThought=document.querySelector(".trace-entry.is-running .trace-thought-content")');
@@ -76,9 +76,11 @@ app.whenReady().then(async()=>{
  const shell=await run('(()=>{const style=s=>getComputedStyle(document.querySelector(s));const probe=document.createElement("span");probe.style.color="var(--deck-line-soft)";document.body.append(probe);const line=getComputedStyle(probe).color;probe.remove();return {title:style(".titlebar").borderBottomWidth,footer:style(".section-footer").borderTopWidth,history:style(".history-panel").borderRightWidth,subtleSash:style(".workbench-sash").backgroundColor===line};})()');
  assert.deepEqual(shell,{title:'0px',footer:'0px',history:'0px',subtleSash:true},'the resting split uses the shared subtle divider and the surrounding shell has no extra borders');
  emit({...summary,status:'done',summary_revision:3,text:${JSON.stringify("**Browser connection checked**\n\nI’ll open a fresh browser page in this chat.")}});
+ emit({...summary,summary_source:'provider_summary',summary_id:'summary_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',status:'done',summary_revision:3,text:${JSON.stringify("**Browser connection checked**\n\nI’ll open a fresh browser page in this chat.")}});
  emit({type:'tool:activity',event:'tool:start',tool:'ipython',call_id:'fixture-live-cell',status:'running',args_preview:JSON.stringify({code:"page = browser.navigate('https://example.com')"})});
  await wait('!!document.querySelector(".trace-entry.is-running .trace-progress")');
  assert.equal(await run('window.liveThought.isConnected'),true,'completed thought retains its preview');
+ assert.equal(await run('document.querySelectorAll(".chat-turn--live .trace-entry--thought").length'),1,'two provider channels render one live thought');
  assert.equal(await run('document.querySelectorAll("[data-trace-id=summary_0123456789abcdef0123456789abcdef]").length'),1,'routed provider summary appears once');
  await run('document.querySelector(".trace-entry.is-running").scrollIntoView({block:"center"})');
  await capture('chat-traces-working.png');
@@ -118,7 +120,8 @@ app.whenReady().then(async()=>{
  const retained=chosen('t.querySelector(".trace-entry--thought button")?.ariaExpanded==="true" && t.querySelector(".tool-run button.trace-entry__disclosure")?.ariaExpanded==="true" && t.querySelector(".peer-send-trace")?.open');
  assert.equal(await run(retained),true,'explicit thought, tool and peer disclosures survive done');
  const saved={role:'assistant',text:'The page is ready.',run_id:route.run_id,peer_sent:[peer],steps:[
-   {id:summary.summary_id,kind:'thinking',source:summary.summary_source,status:'done',summary_revision:3,label:'Thought',detail:'Browser connection checked.'},
+   {id:summary.summary_id,kind:'thinking',segment:1,source:summary.summary_source,status:'done',summary_revision:3,label:'Thought',detail:'Browser connection checked.'},
+   {id:'summary_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',kind:'thinking',segment:1,source:'provider_summary',status:'done',summary_revision:3,label:'Thought',detail:'Browser connection checked.'},
    {id:call.call_id+'-first',call_id:'fixture-live-cell',kind:'tool',tool:'ipython',label:'Python',status:'ok',args_preview:'{"code":"page.read()"}',result_preview:'Page ready'},
    {id:call.call_id,call_id:call.call_id,kind:'tool',tool:'ipython',label:'Python',status:'ok',args_preview:'{"code":"request.wait()"}',result_preview:'Reply received'}]};
  transcript=[...transcript,{role:'user',text:'Check with Reader.'},saved];
@@ -126,6 +129,7 @@ app.whenReady().then(async()=>{
  const session=messages=>({type:'chat:session',session:{id:'trace-fixture',title:'Inspect the browser',messages,runtime:{busy:false}}});
  emit(session([]));await wait('!document.querySelector(".turn-timeline")');
  emit(session(transcript));await wait(retained);
+ assert.equal(await run(chosen('t.querySelectorAll(".trace-entry--thought").length===1')),true,'reopened thoughts stay paired with their original disclosure');
  assert.equal(await run(chosen('t.querySelectorAll(".peer-send-trace").length===1 && !t.querySelector(".trace-progress")')),true);
  assert.equal(await run(chosen('t.querySelector(".peer-send-trace summary").textContent.includes("Reply received")')),true);
  const widths=await run(chosen('({row:t.querySelector(".peer-send-trace summary").getBoundingClientRect().width,timeline:t.querySelector(".turn-timeline").clientWidth,border:getComputedStyle(t.querySelector(".peer-send-trace")).borderTopWidth})'));
@@ -209,6 +213,26 @@ app.whenReady().then(async()=>{
  const bounds=await run('(()=>{const r=document.querySelector("#runtime-session-menu").getBoundingClientRect();return {top:r.top,bottom:innerHeight-r.bottom,left:r.left,right:innerWidth-r.right};})()');
  assert.ok(Object.values(bounds).every(gap=>gap>=8),'settled session menu gutters: '+JSON.stringify(bounds));
  await capture('history-menu-bounds.png');
+ await run('document.querySelector(".history-item__menu").click()');
+ const scrollFrame=frame=>emit({...frame,run_id:'scroll-run',admission_id:'scroll-admission'});
+ scrollFrame({type:'start'});
+ scrollFrame({type:'token',token:'Reading the file.\\n\\n'.repeat(55)});
+ await wait('!!document.querySelector(".runtime-streaming")');
+ await run('window.vp=document.querySelector(".messages-scroll"); window.gap=()=>vp.scrollHeight-vp.clientHeight-vp.scrollTop;void 0');
+ await wait('vp.scrollHeight > vp.clientHeight+600 && Math.abs(gap())<1');
+ await run('vp.scrollTo({top:vp.scrollTop-6,behavior:"instant"})');
+ await pause(240);
+ assert.ok(Math.abs(await run('gap()')-6)<1,'a small upward gesture must not snap back to the end');
+ const reading=await run('vp.scrollTop');
+ scrollFrame({type:'token',token:'Another line.\\n\\n'.repeat(6)});
+ await wait('document.querySelector(".runtime-streaming")?.textContent.includes("Another line") && gap()>50');
+ assert.equal(await run('vp.scrollTop'),reading,'streamed content leaves the reading position alone');
+ await run('vp.scrollTop=vp.scrollHeight');
+ await wait('Math.abs(gap())<1');
+ await pause(70);
+ scrollFrame({type:'token',token:'More text.\\n\\n'.repeat(6)});
+ await wait('document.querySelector(".runtime-streaming")?.textContent.includes("More text") && Math.abs(gap())<1');
+ scrollFrame({type:'done',text:'Finished.'});
  fs.writeFileSync(${JSON.stringify(path.join(out,"native-checks.json"))},JSON.stringify({anonymousMain:true,thoughtsVisible:true,codeStyle,compactFits:true,correlatedWait:true,replyReceipt:true,disclosuresRetained:true,keyboardToggle:true,peerRowWidths:widths,thinkingOffProgress:expected},null,2));
  console.log('Native chat traces passed streaming, peer wait and reply, saved disclosure choices, keyboard toggles, compact layout and reduced motion.');
 }).catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>{for(const socket of sockets)socket.terminate();if(server)server.close();app.exit(process.exitCode||0);});

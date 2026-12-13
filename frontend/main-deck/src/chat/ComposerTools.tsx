@@ -7,7 +7,7 @@ import {addChatPathAttachment, addPeerMention} from "./attachments";
 import {useComposerPeers} from "./composerMentions";
 import type {ChatAttachment} from "./types";
 
-export type ComposerTool = "add" | "mentions" | "commands";
+type ComposerTool = "add" | "mentions" | "commands";
 type Tab = {id: string; title: string; url: string};
 
 async function pickFolder(chatId: string) {
@@ -23,9 +23,11 @@ async function pickFolder(chatId: string) {
   }
 }
 
-export function ComposerTools({tool, chatId, anchor, goal, tabs, attachments, onClose, onFiles, onPeerDialog,
+export function ComposerTools({chatId, anchor, goal, running, expanded, onToggleEditor, tabs, attachments, onClose, onFiles, onPeerDialog,
   onCommand, onTab, onFinish}: {
-  tool: ComposerTool;
+  running: boolean;
+  expanded: boolean;
+  onToggleEditor: () => void;
   chatId: string;
   anchor: RefObject<HTMLButtonElement | null>;
   goal: boolean;
@@ -38,11 +40,11 @@ export function ComposerTools({tool, chatId, anchor, goal, tabs, attachments, on
   onCommand: (name: "/goal" | "/system-status") => void;
   onTab: (tab: Tab) => void;
 }) {
-  const [page, setPage] = useState(tool);
+  const [page, setPage] = useState<ComposerTool>("add");
   const [search, setSearch] = useState("");
   const {peers, status} = useComposerPeers(chatId, page === "mentions" ? search : undefined, attachments);
   const matches = tabs.filter(tab => (tab.title + " " + tab.url).toLowerCase().includes(search.toLowerCase()));
-  const title = page === "add" ? "Add to this message" : page === "commands" ? "Commands" : "Mention a peer or tab";
+  const title = running ? "Message tools" : page === "add" ? "Add to this message" : page === "commands" ? "Commands" : "Mention a peer or tab";
   const action = (icon: IconName, name: string, choose: () => void, hint = "", disabled = false) =>
     <button type="button" onClick={choose} disabled={disabled}>
       <Icon name={icon}/><span>{name}</span>{hint && <small>{hint}</small>}
@@ -57,13 +59,14 @@ export function ComposerTools({tool, chatId, anchor, goal, tabs, attachments, on
       items[(index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
     }}>
       <h2>{title}</h2>
-      {page === "add" && <>
+      {page === "add" && !running && <>
         {action("attach", "Attach files", () => {onFinish(); onFiles();}, "", goal)}
         {action("folder", "Attach folder", () => {onFinish(); void pickFolder(chatId);}, "", goal || !window.variant1Deck?.pickFolder)}
         {action("peers", "Mention a peer or tab", () => setPage("mentions"), "@", goal)}
         {action("terminal", "Commands", () => setPage("commands"), "/")}
         {goal && <p>Leave Goal mode to attach context.</p>}
       </>}
+      {page === "add" && action("unfold", expanded ? "Collapse editor" : "Expand editor", onToggleEditor, expanded ? "Esc" : "")}
       {page === "commands" && <>
         {action("goal", "/goal", () => onCommand("/goal"), goal ? "Leave goal mode" : "Set a goal")}
         {action("overview", "/system-status", () => onCommand("/system-status"), "System overview", goal)}

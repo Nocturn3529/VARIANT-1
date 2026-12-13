@@ -40,7 +40,6 @@ import {
 
 const DEFAULT_TURN_HEIGHT = 180;
 const OVERSCAN = 8;
-const NEAR_BOTTOM_PX = 80;
 const FRESH_MESSAGE_MS = 260;
 const EMPTY_FRESH_IDS: ReadonlySet<string> = new Set();
 import {LazySurface} from "../ui/LazySurface";
@@ -487,10 +486,11 @@ export function ChatMessageList() {
   const columnRef = useRef<HTMLDivElement | null>(null);
   const heightsRef = useRef<number[]>([]);
   const stickToBottomRef = useRef(true);
+  const lastFollowTop = useRef(0);
   const turnWasActiveRef = useRef(liveStreaming || liveTurnActive);
   const previousHistoryWindow = useRef(historyWindow);
+  const previousSession = useRef(sessionId);
   const [windowRange, setWindowRange] = useState({start: 0, end: 0, topPad: 0, bottomPad: 0});
-  const [scrollVersion, setScrollVersion] = useState(0);
 
   const total = turns.length;
 
@@ -530,12 +530,11 @@ export function ChatMessageList() {
 
   const recompute = useCallback((forceBottom = false) => {
     const next = computeWindow(forceBottom);
-    setWindowRange({
-      start: next.start,
-      end: next.end,
-      topPad: next.topPad,
-      bottomPad: next.bottomPad,
-    });
+    setWindowRange(previous =>
+      previous.start === next.start && previous.end === next.end &&
+      previous.topPad === next.topPad && previous.bottomPad === next.bottomPad
+        ? previous
+        : {start: next.start, end: next.end, topPad: next.topPad, bottomPad: next.bottomPad});
   }, [computeWindow]);
 
   const turnTop = useCallback((index: number) => {
@@ -557,44 +556,69 @@ export function ChatMessageList() {
   }, [transcriptTurns,turnTop,recompute]);
 
   useLayoutEffect(()=>{
-    if (previousHistoryWindow.current === historyWindow) return;
+    if (previousHistoryWindow.current === historyWindow && previousSession.current === sessionId) return;
+    previousSession.current = sessionId;
     previousHistoryWindow.current = historyWindow;
     heightsRef.current = [];
+    lastFollowTop.current = 0;
     stickToBottomRef.current = !historyWindow && !match;
     recompute(stickToBottomRef.current);
-  }, [historyWindow,match,recompute]);
+  }, [sessionId,historyWindow,match,recompute]);
 
   useLayoutEffect(() => {
-    recompute(stickToBottomRef.current);
-  }, [turns, scrollVersion, recompute]);
-
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    if (stickToBottomRef.current) {
-      scroll.scrollTop = scroll.scrollHeight;
+    const active = liveStreaming || liveTurnActive;
+    if (active && !turnWasActiveRef.current && !match) {
+      lastFollowTop.current = 0;
+      stickToBottomRef.current = true;
     }
-  }, [turns, windowRange]);
+    turnWasActiveRef.current = active;
+    recompute();
+  }, [turns, recompute, liveStreaming, liveTurnActive, match]);
 
-  useEffect(() => {
+  const followEnd = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !stickToBottomRef.current) return;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    const top = scroll.scrollTop;
+    if (end - top >= 1) {
+      // A token may render after a trackpad movement but before its scroll
+      // event. Do not undo that movement while waiting for the event.
+      if (top < lastFollowTop.current) {
+        stickToBottomRef.current = false;
+        return;
+      }
+      scroll.scrollTop = end;
+    }
+    lastFollowTop.current = scroll.scrollTop;
+  }, []);
+
+  useLayoutEffect(followEnd, [turns, windowRange, followEnd]);
+
+  useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
     const onScroll = () => {
-      const near = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= NEAR_BOTTOM_PX;
-      stickToBottomRef.current = near;
-      setScrollVersion(v => v + 1);
+      // Even a small trackpad movement releases follow. Allow only fractional
+      // rounding between scrollTop and the integer viewport measurements.
+      stickToBottomRef.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 1;
+      if (stickToBottomRef.current) lastFollowTop.current = scroll.scrollTop;
+      recompute();
     };
     scroll.addEventListener("scroll", onScroll, {passive: true});
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => setScrollVersion(v => v + 1));
+      ro = new ResizeObserver(() => {
+        followEnd();
+        recompute();
+      });
       ro.observe(scroll);
+      if (columnRef.current && (streaming || turnActive)) ro.observe(columnRef.current);
     }
     return () => {
       scroll.removeEventListener("scroll", onScroll);
       ro?.disconnect();
     };
-  }, []);
+  }, [followEnd, recompute, streaming, turnActive]);
 
   useLayoutEffect(() => {
     const column = columnRef.current;
@@ -613,15 +637,6 @@ export function ChatMessageList() {
     });
     if (changed) recompute(false);
   }, [windowRange, turns, recompute]);
-
-  useEffect(() => {
-    const active = liveStreaming || liveTurnActive;
-    if (active && !turnWasActiveRef.current && !match) {
-      stickToBottomRef.current = true;
-      setScrollVersion(version => version + 1);
-    }
-    turnWasActiveRef.current = active;
-  }, [liveStreaming, liveTurnActive, match]);
 
   const freshStateRef = useRef<{
     session: string | null;

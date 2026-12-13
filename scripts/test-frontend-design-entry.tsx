@@ -86,6 +86,24 @@ export async function run() {
     assert.equal(host.querySelector('.trace-entry__headline')?.textContent,"Inspecting files","folded preview strips formatting markers");
     await act(async () => root.render(<TurnActivity key="child-test" steps={cells} live={false} streamText="" turnStartedAt={100} ownerLabel="Check measurements"/>));
     assert.equal(host.querySelector('.execution-trace__owner')!.textContent, 'Check measurements', 'subagent attribution remains');
+    const reasoning = {...thought, id:"reasoning", summarySource:"provider_reasoning", summaryState:"done",
+      status:"done", segment:1, detail:"**Inspecting files**\n\nRead the configuration."} as const;
+    const echo = {...reasoning, id:"summary", summarySource:"provider_summary"} as const;
+    const different = {...echo, id:"distinct", detail:"**Inspecting files**\n\nCheck the imports."};
+    const paired = [reasoning, echo, cells[0], {...reasoning,id:"again",segment:2}, {...echo,id:"again-summary",segment:2}, different];
+    assert.deepEqual(traceRows(paired).map(row=>row.step.id), ["reasoning", cells[0].id, "again", "distinct"]);
+    assert.match(traceSummary(paired).label, /3 thoughts/);
+    for (const other of [{...echo,segment:2}, {...echo,summaryState:"discarded" as const}, {...reasoning,id:"repeat"}, different]) {
+      assert.equal(traceRows([reasoning, other]).length, 2, "keep independent events and discarded attempts");
+    }
+    assert.equal(traceRows([reasoning, cells[0], echo]).length, 3, "a tool call separates thought events");
+    for (const marker of ["[Preview truncated: 18000 characters total]", "[Summary truncated]", "[Thought truncated]"]) {
+      const detail = "Same visible prefix\n" + marker;
+      assert.equal(traceRows([{...reasoning,detail},{...echo,detail}]).length,2,"matching previews may have different endings");
+    }
+    await act(async () => root.render(<TurnActivity key="stored" steps={paired} live={false} streamText="" turnStartedAt={100}/>));
+    assert.deepEqual([...host.querySelectorAll(".trace-entry--thought .trace-entry__headline")].map(node=>node.textContent),
+      ["Inspecting files", "Read the configuration.", "Check the imports."], "a shared heading does not obscure distinct thoughts");
     const savedThought = 'Supplied thought summary. '.repeat(40);
     assert.equal(parseTurnSteps([{...thought, detail: savedThought}])![0].detail, savedThought, 'reload preserves thought text beyond 400 characters');
     assert.equal(activityPresentation({...cells[0], argsPreview: '{"code":"print(\\"hello\\")\\nnext'}).input, 'print("hello")\nnext');
@@ -299,7 +317,11 @@ export async function run() {
     try {
       Object.defineProperty(window,"innerWidth",{configurable:true,value:1024});Object.defineProperty(window,"innerHeight",{configurable:true,value:768});
       HTMLElement.prototype.getBoundingClientRect=function(){
-        if(this.id==="runtime-session-menu")return {left:0,top:0,right:180,bottom:304,width:180,height:304,x:0,y:0,toJSON(){}};
+        if(this.id==="runtime-session-menu"){
+          // The intro animation temporarily shrinks the painted bounds.
+          Object.defineProperties(this, {offsetWidth:{value:180,configurable:true},offsetHeight:{value:304,configurable:true}});
+          return {left:0,top:0,right:177,bottom:299,width:177,height:299,x:0,y:0,toJSON(){}};
+        }
         if(this.classList.contains("history-item__menu"))return {left:980,top:720,right:1010,bottom:744,width:30,height:24,x:980,y:720,toJSON(){}};
         return bounds.call(this);
       };
@@ -514,6 +536,22 @@ export async function run() {
       host.querySelector("#messages-scroll")?.dispatchEvent(new Event("scroll"));
     });
     assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "refresh/scroll remount does not re-trigger is-fresh");
+
+    // The renderer can receive a token before Chromium delivers a pending scroll event.
+    const viewport=host.querySelector<HTMLElement>("#messages-scroll")!;
+    let contentHeight=1800;
+    Object.defineProperties(viewport,{clientHeight:{value:500},scrollHeight:{get:()=>contentHeight}});
+    await act(async()=>setChatState({...getChatState(),streaming:true,turnActive:true,streamText:"First"}));
+    assert.equal(viewport.scrollTop,1300);
+    viewport.scrollTop-=4;
+    contentHeight+=20;
+    await act(async()=>setChatState({...getChatState(),streamText:"First update"}));
+    assert.equal(viewport.scrollTop,1296,"a token cannot reclaim the first four pixels of a scroll");
+    viewport.scrollTop=1320;
+    await act(async()=>{viewport.dispatchEvent(new Event("scroll"));});
+    contentHeight+=20;
+    await act(async()=>setChatState({...getChatState(),streamText:"First update and more"}));
+    assert.equal(viewport.scrollTop,1340,"returning to the end resumes follow");
 
     console.log("design behavior: ordered/folded traces, failure disclosure, density/motion, palette navigation, queued delivery, seeded geometry, placement validation, correlated delete, two-doc confirm, runtime stages, and fresh-message tracking passed");
   } finally {

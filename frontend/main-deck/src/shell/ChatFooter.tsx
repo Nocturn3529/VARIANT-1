@@ -40,7 +40,7 @@ function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: bo
     <button type="button" className="footer-cache" ref={anchor} data-cache={cacheState} title={cacheDetail}
       aria-label={`Prompt cache ${cacheState}. Open session runtime`} aria-haspopup="dialog" aria-expanded={open}
       onClick={() => setOpen(!open)}>
-      <Icon name="layers"/>Cache {cacheState === "unknown" ? "—" : cacheState}
+      <Icon name="cache"/>Cache {cacheState === "unknown" ? "—" : cacheState}
     </button>
     {open && <LazySurface label="Session runtime" onDismiss={() => setOpen(false)} fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
       sessionId={navigating ? "" : chat.sessionId || ""} cache={measured ? cached : null}
@@ -49,7 +49,7 @@ function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: bo
       aria-pressed={mutation.checked} aria-busy={!!chat.pending || undefined} disabled={!!blocked || mutation.disabled}
       title={blocked || (mutation.disabled ? mutation.title : `${mutation.title}. Turn ${mutation.checked ? "off" : "on"} tool authoring for this chat.`)}
       onClick={() => setMutationWriteEnabled(!mutation.checked, chat.sessionId)}>
-      <Icon name="edit"/>Mutation <span>{mutation.valueText}</span>
+      <Icon name="helix"/>Mutation <span>{mutation.valueText}</span>
     </button>}
   </>;
 }

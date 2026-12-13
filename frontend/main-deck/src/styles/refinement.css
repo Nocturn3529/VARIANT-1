@@ -54,6 +54,8 @@
 .trace-disclosure small, .trace-time { flex: none; color: var(--deck-text-muted); font: 400 var(--deck-text-xs)/1.5 var(--font-mono); white-space: nowrap; font-variant-numeric: tabular-nums; transition: color var(--deck-motion-fast) ease; }
 .trace-disclosure:is(:hover,:focus-visible) :is(small, .trace-time),
 .trace-disclosure:has(.trace-progress) :is(small, .trace-time) { color: var(--deck-text-muted); }
+.trace-entry--thought .trace-entry__headline { max-width: 44ch; }
+.trace-entry--thought .trace-entry__name { flex: none; }
 .trace-entry--thought:not(.is-running) .trace-entry__headline { color: var(--deck-text-faint); transition: color var(--deck-motion-fast) ease; }
 .trace-entry--thought .trace-disclosure:is(:hover,:focus-visible) .trace-entry__headline { color: var(--deck-text-secondary); }
 .trace-entry__name, .execution-trace__counts, .peer-send-trace summary > span {

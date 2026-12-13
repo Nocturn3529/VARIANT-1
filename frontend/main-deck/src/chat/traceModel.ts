@@ -3,7 +3,31 @@ import {currentStepLabel, stepFailed} from "./activityModel";
 import {completedAction} from "./traceLabels";
 import type {ChatTurnStep} from "./types";
 
-export function currentTraceStep(steps: readonly ChatTurnStep[]): ChatTurnStep | null {
+// Older streams can echo a whole thought under another ID on the other
+// provider channel. Keep the first ID for disclosure state and leave the
+// source records intact so a later revision can still make them distinct.
+function visibleTraceSteps(steps: readonly ChatTurnStep[]) {
+  let prior: ChatTurnStep | undefined;
+  return steps.filter(step => {
+    if (step.kind !== "thinking" || !step.detail?.trim()) {
+      prior = undefined;
+      return step.kind !== "thinking";
+    }
+    const candidate = step.summarySource && step.segment &&
+      (step.summaryState === "done" || step.summaryState === "running");
+    if (candidate && prior && prior.segment === step.segment && prior.summarySource !== step.summarySource &&
+        (prior.summaryState === "done" || step.summaryState === "done") && prior.detail === step.detail &&
+        !/(?: characters total\]|\[(?:Thought|Summary) truncated\])$/.test(step.detail)) {
+      prior = undefined;
+      return false;
+    }
+    prior = candidate ? step : undefined;
+    return true;
+  });
+}
+
+export function currentTraceStep(input: readonly ChatTurnStep[]): ChatTurnStep | null {
+  const steps = visibleTraceSteps(input);
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
     if (step.status !== "running" || step.peerInbound || step.peerMessage) continue;
@@ -15,7 +39,8 @@ export function currentTraceStep(steps: readonly ChatTurnStep[]): ChatTurnStep |
 
 export function traceRows(steps: readonly ChatTurnStep[]) {
   let previous: number | null = null;
-  return steps.filter(step => step.kind !== "thinking" || step.detail?.trim()).map(step => {
+  const headings = new Set<string>();
+  return visibleTraceSteps(steps).map(step => {
     const presentation = activityPresentation(step);
     const generation = presentation.generation;
     const boundary = generation !== null && generation !== previous
@@ -26,10 +51,20 @@ export function traceRows(steps: readonly ChatTurnStep[]) {
     const headline = presentation.python
       ? firstLine.replace(/^#\s*/, "") || "Execute Python"
       : currentStepLabel(step, step.status === "running", presentation);
-    return {step, presentation, boundary, headline: headline.length > 96 ? `${headline.slice(0, 95)}…` : headline};
+    // Repeated headings can mask genuinely different steps. Preview the
+    // next nonempty line on subsequent occurrences, keeping the full body.
+    let preview = "";
+    if (step.kind === "thinking") {
+      const detail = (step.detail || "").trimStart();
+      const first = detail.split(/\r?\n/, 1)[0];
+      preview = headings.has(first) ? detail.slice(first.length).trimStart() || detail : detail;
+      headings.add(first);
+    }
+    return {step, presentation, boundary, preview, headline: headline.length > 96 ? `${headline.slice(0, 95)}…` : headline};
   });
 }
-export function traceSummary(steps: readonly ChatTurnStep[]) {
+export function traceSummary(input: readonly ChatTurnStep[]) {
+  const steps = visibleTraceSteps(input);
   const actions = steps.filter(step => step.kind === "tool" || step.kind === "step");
   let cells = 0;
   const errors = actions.filter(stepFailed).length || (steps.some(stepFailed) ? 1 : 0);

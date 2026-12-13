@@ -94,7 +94,7 @@ function TraceEntry({row, live, current, scope, suspended, mutation, waiting}: {
   useEffect(() => { if (thought && running) setSawLive(true); }, [thought, running]);
   const open = choice ?? (failed || (thought && (running || sawLive)));
   const preview = choice === undefined && thought && (running || sawLive);
-  const previewText = useMemo(() => thought ? thoughtPreview(step.detail || "") : "", [thought, step.detail]);
+  const previewText = useMemo(() => thoughtPreview(row.preview), [row.preview]);
   const startedAt = useRef(timeMs(step.startedAt || step.ts) || Date.now());
   const previousFailure = useRef(failed);
   useEffect(() => {

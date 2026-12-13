@@ -249,7 +249,25 @@
 .history-item.active .history-item__menu,
 .history-item:focus-within .history-item__menu,
 .history-item__menu:focus-visible { opacity: 1; pointer-events: auto; }
-.history-item--working::before { display: none; }
+.history-item__status, .history-pulse { display: grid; flex: none; width: 16px; height: 16px; }
+.history-item__status { color: var(--deck-warning); }
+.history-item__status .deck-icon { width: 100%; height: 100%; }
+.history-pulse { grid-template: repeat(3, 4px) / repeat(3, 4px); gap: 2px; color: var(--deck-brand-accent); }
+.history-pulse i { border-radius: 24%; background: currentColor; animation: history-orbit 1280ms infinite; }
+.history-pulse i:nth-child(5) { grid-column: 3; }
+.history-pulse i:nth-child(2) { animation-delay: -1120ms; }
+.history-pulse i:nth-child(3) { animation-delay: -960ms; }
+.history-pulse i:nth-child(5) { animation-delay: -800ms; }
+.history-pulse i:nth-child(8) { animation-delay: -640ms; }
+.history-pulse i:nth-child(7) { animation-delay: -480ms; }
+.history-pulse i:nth-child(6) { animation-delay: -320ms; }
+.history-pulse i:nth-child(4) { animation-delay: -160ms; }
+:root[data-motion="reduced"] .history-pulse i { animation: none; }
+@media (prefers-reduced-motion: reduce) { .history-pulse i { animation: none; } }
+@keyframes history-orbit {
+  0%, 100% { opacity: 1; transform: scale(1.12); }
+  58%, 80% { opacity: .32; transform: scale(.68); }
+}
 .chat-workspace {
   --chat-column: 760px;
   position: relative;
@@ -295,7 +313,7 @@
   white-space: nowrap;
   border: 0;
 }
-.messages-scroll { flex: 1; min-height: 0; overflow: hidden auto; scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: var(--deck-line-strong) transparent; }
+.messages-scroll { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--deck-line-strong) transparent; }
 .message-column {
   width: min(calc(100% - 40px), var(--chat-column));
   margin: 0 auto;

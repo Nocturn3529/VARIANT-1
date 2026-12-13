@@ -175,6 +175,8 @@ async function runNative() {
     token('A', ' continues in background'); await pause(100);
     assert.ok(!(await messages()).includes('A live prefix'));
     assert.equal(await evaluate(`document.querySelectorAll('[data-working="1"]').length`), 2);
+    assert.equal(await evaluate(`document.querySelectorAll('.history-pulse[aria-label="Working"]').length`), 2, 'both the selected row and background row have a working indicator');
+    await screenshot('concurrent-working');
     await select('A'); assert.ok((await messages()).includes('A live prefix continues in background'));
     await select('B'); assert.ok((await messages()).includes('B live prefix'));
     checks.push('Concurrent A/B streams remain in their owning chat; switching preserves both and both working badges.');
@@ -182,6 +184,7 @@ async function runNative() {
     await type('textarea[aria-label="Message VARIANT-1"]', 'Unsent Beta draft');
     for (const id of ['A', 'B']) {const item = question(id, 'question-' + id); pending.set(id, [item]); emit(item);}
     await until('B question', () => evaluate(`document.querySelector('[data-question-chat="B"]') !== null`));
+    await until('two answer indicators', () => evaluate(`document.querySelectorAll('.history-item__question').length===2 && !document.querySelector('.history-pulse')`));
     assert.equal(await evaluate(`document.activeElement?.value`), 'Unsent Beta draft', 'question arrival cannot steal typed composer focus');
     await type('input[aria-label="Your answer"]', 'Beta answer');
     await select('A'); await until('A question', () => evaluate(`!!document.querySelector('[data-question-chat="A"]')`));
@@ -196,6 +199,7 @@ async function runNative() {
     emit({type: 'clarification:response:ack', chat_id: 'B', id: answer.id, request_id: answer.request_id, status: 'resolved'});
     await pause(100); assert.equal(await evaluate(`document.querySelector('[data-question-chat]')?.dataset.questionChat`), 'A');
     checks.push('Questions are chat scoped; typed answers survive navigation/refresh; submission waits for its correlated acknowledgement; late B acknowledgement leaves A visible.');
+    assert.equal(await evaluate(`!!document.querySelector('[data-session-id="B"] .history-pulse') && !!document.querySelector('[data-session-id="A"] .history-item__question')`),true,'only the background chat whose question closed resumes its animation');
 
     await select('B'); await send('Steer Beta', true);
     const steer = last('chat'); assert.equal(steer.session_id, 'B'); assert.equal(steer.admission_id, sessions.get('B').runtime.active_admission_id);
@@ -203,10 +207,12 @@ async function runNative() {
     assert.equal(last('chat:pause').session_id,'B');
     emit({type:'chat:pause_state',...route('B'),pause_revision:2,state:'paused',accepted:true});
     await until('B paused',()=>evaluate(`!!document.querySelector('[aria-label="Resume task"]')`));
+    await until('B static pause indicator',()=>evaluate(`!!document.querySelector('[data-session-id="B"] [aria-label="Paused"]') && !document.querySelector('.history-pulse')`));
     await click('[aria-label="Stop response"]'); await until('Stop B', () => !!last('cancel'));
     assert.equal(last('cancel').session_id, 'B'); assert.equal(sessions.get('A').runtime.busy, true);
     complete('B', 'Beta complete'); await until('B stops', () => evaluate(`!!document.querySelector('[aria-label="Send message"]')`));
     complete('A', 'Alpha complete');
+    await until('cleared activity',()=>evaluate(`!document.querySelector('.history-pulse,.history-item__status')`));
     emit({type: 'chat:appended', session_id: 'A', messages: sessions.get('A').messages});
     await pause(120); assert.equal(await selected('B'), true); assert.ok(!(await messages()).includes('Alpha complete'));
     await send('Beta follow-up after Alpha settled'); assert.equal(last('chat').session_id, 'B');

@@ -47,7 +47,7 @@ app.whenReady().then(async()=>{
  await wait('!!document.querySelector("#composer-input") && !document.querySelector(".startup-cover")');
  assert.ok(await run(${JSON.stringify('!!document.querySelector(\'[aria-label="Message from Review the analysis"]\')')}),'canonical origin renders separately from human messages');
  const openPeers=async()=>{
-   await run("document.querySelector('.composer-mention').click()");
+   await run("document.querySelector('#attach-button').click()");
    await wait("!!document.querySelector('.composer-tools, .peer-dialog')");
    if(await run("!!document.querySelector('.composer-tools')"))
      await run("[...document.querySelectorAll('.composer-tools button')].find(b=>b.querySelector('span')?.textContent==='Open Peers').click()");

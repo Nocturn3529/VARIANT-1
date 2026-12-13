@@ -133,8 +133,8 @@ function SectionFooter({api}: {api: RuntimeApi | null}) {
           const result = await api?.openMonitor?.();
           if (!result?.ok) notifyChat(result?.reason || "Log monitor is available in the desktop app.");
         } catch { notifyChat("Could not open Log monitor."); }
-      }}><Icon name="terminal"/><span>Log monitor</span></button>
-      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><Icon name="overview"/><span>Overview</span></button>
+      }}><Icon name="logMonitor"/><span>Log monitor</span></button>
+      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><Icon name="gauge"/><span>Overview</span></button>
     </div>
     <FooterStatus/>
   </footer>;

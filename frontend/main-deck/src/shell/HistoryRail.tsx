@@ -3,11 +3,10 @@ import {openChatView,chatViewId} from "../workbench/chatViewStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
 import {macKeyboard} from "../ui/keyboardShortcuts";
 import {Icon} from "../ui/Icon";
-import {KernelGlyph} from "../motion/KernelGlyph";
-import {useChatState} from "../chatStore";
+import {getCachedChatState, getDisplayedChatState, subscribe} from "../chat/stateCore";
 import {focusMainComposer, useSurfaceDocument} from "../ui/SurfaceDocument";
 import {createPortal} from "react-dom";
-import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {
   deleteSessionConfirmed,
   renameSession,
@@ -64,13 +63,16 @@ function SessionMenu({
     const menu = menuRef.current;
     if (!menu) return;
     const place = () => {
+      // Use layout dimensions so the opening scale animation cannot eat the edge gutter.
       const rect = menu.getBoundingClientRect();
+      const width = Math.max(menu.offsetWidth, rect.width);
+      const height = Math.max(menu.offsetHeight, rect.height);
       const anchor = returnFocus?.getBoundingClientRect();
       const rawTop = anchor ? anchor.bottom + 4 : position.top;
-      const top = Math.max(8, Math.min(rawTop, ownerWindow.innerHeight - rect.height - 8));
+      const top = Math.max(8, Math.min(rawTop, ownerWindow.innerHeight - height - 8));
       const placement: "top" | "bottom" = anchor && top < anchor.top ? "top" : "bottom";
       const next = {
-        left: Math.max(8, Math.min((anchor?.right ?? position.left) - rect.width, ownerWindow.innerWidth - rect.width - 8)),
+        left: Math.max(8, Math.min((anchor?.right ?? position.left) - width, ownerWindow.innerWidth - width - 8)),
         top,
         placement,
       };
@@ -181,11 +183,29 @@ function SessionMenu({
   );
 }
 
+function SessionActivity({id}: {id: string}) {
+  // Background turns can pause while another conversation is displayed.
+  // Subscribe only to the small status shown here, never to the token stream.
+  const label = useSyncExternalStore(subscribe, () => {
+    if (!getDisplayedChatState().connected) return "Reconnecting";
+    const chat = getCachedChatState(id);
+    if (chat?.stopPending) return "Stopping";
+    if (chat?.pause?.state === "paused") return "Paused";
+    if (chat?.pause?.state === "pausing") return "Pausing";
+    return "Working";
+  });
+  if (label !== "Working") return <span className="history-item__status" role="img" aria-label={label} title={label}>
+    <Icon name={label === "Reconnecting" ? "refresh" : label === "Stopping" ? "stop" : "pause"}/>
+  </span>;
+  return <span className="history-pulse" role="img" aria-label="Working" title="Agent working">
+    <i/><i/><i/><i/><i/><i/><i/><i/>
+  </span>;
+}
+
 function SessionButton({
   session,
   active,
   working,
-  mutation = false,
   hasQuestion = false,
   menuOpen = false,
   onMenu,
@@ -194,7 +214,6 @@ function SessionButton({
   session: SessionSummary;
   active: boolean;
   working: boolean;
-  mutation?: boolean;
   hasQuestion?: boolean;
   menuOpen?: boolean;
   onMenu: (button: HTMLButtonElement) => void;
@@ -220,11 +239,11 @@ function SessionButton({
         closeMobileHistory();
       }}
     >
-      {working ? <KernelGlyph seed={session.id} size={16} phase="running" mutation={mutation}/> : null}
       {search ? <span className="history-item__match"><span className="history-item__title">{title}</span>
         <small>{search.hit.kind === "title" ? "Conversation title" : search.hit.role === "user" ? "Input" : "VARIANT-1"}{search.hit.snippet ? " · " + search.hit.snippet : ""}</small>
       </span> : <span className="history-item__title">{title}</span>}
-      {hasQuestion ? <span className="history-item__question" aria-label="Answer needed" title="Answer needed">?</span> : null}
+      {hasQuestion ? <span className="history-item__question" role="img" aria-label="Answer needed" title="Answer needed">?</span>
+        : working ? <SessionActivity id={session.id}/> : null}
     </button>
     <button
       type="button"
@@ -241,7 +260,6 @@ function SessionButton({
 
 export function HistoryRail() {
   const sessionState = useSessionState();
-  const chat = useChatState();
   const questionChats = useQuestionChatIds();
   const [menuPosition, setMenuPosition] = useState({left: 8, top: 8});
   const [menuTrigger, setMenuTrigger] = useState<HTMLButtonElement | null>(null);
@@ -336,7 +354,6 @@ export function HistoryRail() {
               search={{hit,index}}
               active={sessionState.historyMatch?.index === index && hit.id === sessionState.displayedSessionId}
               working={sessionState.workingSessionIds.includes(hit.id)}
-              mutation={hit.id === chat.sessionId && !!chat.runtime?.mutationEffectiveEnabled}
               hasQuestion={questionChats.includes(hit.id)}
               menuOpen={hit.id === sessionState.openMenuId}
               onMenu={button => openMenu(hit, button)}
@@ -353,7 +370,6 @@ export function HistoryRail() {
                 session={session}
                 active={session.id === sessionState.displayedSessionId}
                 working={sessionState.workingSessionIds.includes(session.id)}
-                mutation={session.id === chat.sessionId && !!chat.runtime?.mutationEffectiveEnabled}
                 hasQuestion={questionChats.includes(session.id)}
                 menuOpen={session.id === sessionState.openMenuId}
                 onMenu={button => openMenu(session, button)}

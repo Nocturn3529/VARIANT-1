@@ -1,6 +1,10 @@
 import type {SVGProps} from "react";
 
 const paths = {
+  logMonitor: "M5 4h14a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm2 5 3 3-3 3m6 0h4",
+  gauge: "M4.2 18a10 10 0 1 1 15.6 0H4.2ZM12 6V4m-7 7H2.5m19 0H19m-7 3 4-6m-3 6a1 1 0 1 1-2 0 1 1 0 1 1 2 0Z",
+  cache: "M3.5 6c0-4.7 17-4.7 17 0s-17 4.7-17 0Zm0 0v12c0 4.7 17 4.7 17 0V6m-17 6c0 4.7 17 4.7 17 0",
+  helix: "M5 2c0 10 14 10 14 20M19 2C19 12 5 12 5 22M5.5 5h13m-10 4h7m-7 6h7m-10 4h13",
   thought: "M9 18h6m-5 3h4M8 14a6 6 0 1 1 8 0c-1 1-1 2-1 2H9s0-1-1-2Z",
   peers: "M3 4h12v9H8l-5 4V4Zm15 4h3v13l-5-4h-5",
   tree: "M12 3v6M5 15v-6h14v6M3 15h4v5H3Zm7 0h4v5h-4Zm7 0h4v5h-4M12 9v6",

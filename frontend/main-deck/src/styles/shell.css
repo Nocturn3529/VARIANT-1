@@ -205,7 +205,8 @@ svg {
 .section-footer__status button:hover:enabled { background: var(--deck-surface-subtle); color: var(--deck-text-primary); }
 .app-shell .section-footer__status button:focus-visible { outline-offset: -2px; }
 .section-footer__status button:disabled { cursor: default; color: var(--deck-text-disabled); }
-.section-footer__status .deck-icon { width: 13px; height: 13px; flex: none; }
+.section-footer .deck-icon { stroke-width: 1.9; }
+.section-footer__status .deck-icon { width: 14px; height: 14px; flex: none; }
 .footer-cache[data-cache="warm"] .deck-icon { color: var(--deck-positive); }
 .footer-cache[data-cache="cold"] .deck-icon { color: var(--deck-warning); }
 .footer-mutation[aria-pressed="true"]:enabled { color: var(--deck-text-secondary); }
@@ -214,7 +215,7 @@ svg {
 .section-footer__session:not(:empty) + .footer-version::before {
   content: ""; position: absolute; inset-inline-start: -4px; height: 10px; border-inline-start: 1px solid var(--deck-line);
 }
-.footer-version .deck-icon { width: 9px; }
+.footer-version .deck-icon { width: 10px; stroke-width: 2.4; }
 .session-runtime > header, .session-runtime dl, .session-runtime__manage { padding: 10px 13px; }
 .session-runtime > header { border-bottom: 1px solid var(--deck-line-soft); }
 .session-runtime h2 { margin: 0; font-size: var(--deck-text-sm); color: var(--deck-text-primary); }

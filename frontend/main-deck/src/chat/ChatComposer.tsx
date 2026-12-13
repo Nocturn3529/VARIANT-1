@@ -49,7 +49,6 @@ import {ComposerGoalStatus,GoalReplaceDialog} from "./ComposerGoal";
 import {queueAdmissionPending} from "./inputQueue";
 import {addPeerMention, invalidatePendingChatAttachments} from "./attachments";
 import {useComposerPeers} from "./composerMentions";
-import type {ComposerTool} from "./ComposerTools";
 import {
   ModelPickerControl,
   reasoningEffortLabel,
@@ -305,9 +304,7 @@ export function ChatComposer() {
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const contextButtonRef = useRef<HTMLButtonElement | null>(null);
   const addButton = useRef<HTMLButtonElement>(null);
-  const mentionButton = useRef<HTMLButtonElement>(null);
-  const commandButton = useRef<HTMLButtonElement>(null);
-  const [tool, setTool] = useState<ComposerTool | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [caret, setCaret] = useState<number | null>(null);
   const [queueTarget, setQueueTarget] = useState<HTMLDivElement | null>(null);
@@ -331,7 +328,7 @@ export function ChatComposer() {
       ? draft.toLowerCase()
       : ""
   );
-  const suggesting = !tool && !modelMenuOpen && !contextMenuOpen && dismissedCommand !== draft && !navigating;
+  const suggesting = !toolsOpen && !modelMenuOpen && !contextMenuOpen && dismissedCommand !== draft && !navigating;
   const commandMatches = slashQuery && suggesting
     ? COMPOSER_COMMANDS.filter(command => command.name.startsWith(slashQuery))
     : [];
@@ -340,7 +337,7 @@ export function ChatComposer() {
   const mentionQuery = suggesting && !slashQuery && !turnActive && !goalComposing && sessionId
     ? /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursor))?.[1] : undefined;
   const {peers} = useComposerPeers(sessionId, mentionQuery, attachments);
-  const tabs = (mentionQuery !== undefined || tool) && sessionId
+  const tabs = (mentionQuery !== undefined || (toolsOpen && !turnActive)) && sessionId
     ? workbenchBrowserTargets(sessionId).filter(tab => !references.some(item => item.tabId === tab.id)) : [];
   const mentionMatches = mentionQuery === undefined ? [] : tabs.filter(tab =>
     `${tab.title} ${tab.url}`.toLowerCase().includes(mentionQuery.toLowerCase())).slice(0, 8);
@@ -356,7 +353,7 @@ export function ChatComposer() {
     if (menuItems.length) document.getElementById(`composer-command-${highlighted}`)?.scrollIntoView?.({block:"nearest"});
   }, [highlighted, menuItems.length]);
   useEffect(() => {setExpanded(false); setCaret(null);}, [sessionId]);
-  useEffect(() => {setTool(null);}, [sessionId, navigating, turnActive, connected, goalComposing]);
+  useEffect(() => {setToolsOpen(false);}, [sessionId, navigating, turnActive, connected, goalComposing]);
   useEffect(() => {
     if (!hasSuggestions) return;
     const outside = (event: PointerEvent) => {
@@ -425,7 +422,7 @@ export function ChatComposer() {
   };
 
   const focusDraft = (position?: number) => {
-    setTool(null);
+    setToolsOpen(false);
     const input = textareaRef.current;
     if (!input || getChatState().sessionId !== sessionId) return;
     input.focus({preventScroll: true});
@@ -435,19 +432,19 @@ export function ChatComposer() {
       if (getChatState().sessionId === sessionId && document.activeElement === input && input.value === target) input.setSelectionRange(position, position);
     });
   };
-  const toggleTool = (next: ComposerTool) => {
+  const toggleTools = () => {
     setContextMenuOpen(false);
     setModelMenuOpen(false);
     setDismissedCommand(draft);
-    setTool(previous => previous === next ? null : next);
+    setToolsOpen(open => !open);
   };
   const chooseCommand = (name: ComposerCommand["name"]) => {
     if (!sessionId || getChatState().sessionId !== sessionId || getSessionState().pendingAction) return;
     if (name === "/goal") {
       setGoalComposing(!goalComposing, sessionId);
-      if (!tool || slashQuery) setChatDraft("", sessionId);
+      if (!toolsOpen || slashQuery) setChatDraft("", sessionId);
       setDismissedCommand("");
-    } else if (tool && !slashQuery) {
+    } else if (toolsOpen && !slashQuery) {
       // The explicit command runs separately so the open draft and its attachments survive.
       if (resumeSetup) openModelSetup();
       else submitUserInput({source:"command", sessionId, text:name});
@@ -673,23 +670,24 @@ export function ChatComposer() {
             }
           }}
         />
-        <button type="button" className="composer-expand" aria-pressed={expanded}
-          title={expanded ? "Collapse editor" : "Expand editor"} aria-label={expanded ? "Collapse editor" : "Expand editor"}
-          onClick={() => {setExpanded(value => !value); focusDraft();}}>
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" aria-hidden="true">
-            <path d={expanded ? "M2 5h3V2m9 3h-3V2m3 9h-3v3m-9-3h3v3" : "M2.5 6V2.5H6m4 0h3.5V6m0 4v3.5H10m-4 0H2.5V10"}/>
-          </svg>
-        </button>
         {draftLength >= draftLimit * .9 ? <div className="composer-length" title={goalComposing ? "Goal character limit" : "Message character limit"}>
           {draftLength.toLocaleString()} / {draftLimit.toLocaleString()}</div> : null}
       </div>
       <div className="composer__toolbar">
-          <div className="composer__primary-tools" role="group" aria-label="Add context">
+          <div className="composer__primary-tools">
             <button type="button" className="composer-icon-button" id="attach-button" ref={addButton}
-              aria-label="Add context" title="Add context" aria-haspopup="dialog" aria-expanded={tool === "add"}
-              disabled={turnActive || navigating || !sessionId} onClick={() => toggleTool("add")}>
+              aria-label={turnActive ? "Message tools" : "Add context"} title={turnActive ? "Message tools" : "Add context"}
+              aria-haspopup="dialog" aria-expanded={toolsOpen} disabled={navigating || !sessionId} onClick={toggleTools}>
               <Icon name="plus"/>
             </button>
+            <PeerControl key={sessionId} chatId={sessionId}>{openPeers =>
+              toolsOpen && sessionId && !navigating && <LazySurface fallback={null} label="Composer tools" onDismiss={() => setToolsOpen(false)}>
+                <ComposerTools chatId={sessionId} goal={goalComposing} running={turnActive} anchor={addButton}
+                  expanded={expanded} onToggleEditor={() => {setExpanded(value => !value); focusDraft();}}
+                  attachments={attachments} tabs={tabs} onClose={() => setToolsOpen(false)} onFinish={focusDraft}
+                  onPeerDialog={openPeers} onFiles={attachFiles} onCommand={chooseCommand} onTab={chooseTab}/>
+              </LazySurface>
+            }</PeerControl>
             <input
               ref={fileInputRef}
               type="file"
@@ -711,7 +709,7 @@ export function ChatComposer() {
               pendingLabel={pendingSetting ? `${pendingSetting.checking ? "Checking" : "Applying"} ${pendingSetting.label}…` : undefined}
               buttonRef={modelButtonRef}
               onToggle={() => {
-                setTool(null);
+                setToolsOpen(false);
                 setContextMenuOpen(false);
                 dismissSettingsError(sessionId || "");
                 setModelMenuOpen(open => !open);
@@ -729,32 +727,11 @@ export function ChatComposer() {
             buttonRef={contextButtonRef}
             onClose={()=>setContextMenuOpen(false)}
             onToggle={() => {
-              setTool(null);
+              setToolsOpen(false);
               setModelMenuOpen(false);
               setContextMenuOpen(open => !open);
             }}
           />
-          <PeerControl key={sessionId} chatId={sessionId}>{(openPeers, peersOpen) => <>
-            <button type="button" className="composer-icon-button composer-mention" ref={mentionButton}
-              aria-label={turnActive || goalComposing ? "Peers" : "Mention a peer or tab"}
-              title={turnActive || goalComposing ? "Open Peers" : "Mention a peer or tab"}
-              aria-haspopup="dialog" aria-expanded={turnActive || goalComposing ? peersOpen : tool === "mentions"} disabled={navigating || !sessionId}
-              onClick={() => turnActive || goalComposing ? openPeers() : toggleTool("mentions")}>
-              <span aria-hidden="true">@</span>
-            </button>
-            {!turnActive && <button type="button" className="composer-icon-button composer-slash" ref={commandButton}
-              aria-label="Commands" title="Commands" aria-haspopup="dialog" aria-expanded={tool === "commands"}
-              disabled={navigating || !sessionId} onClick={() => toggleTool("commands")}>
-              <span aria-hidden="true">/</span>
-            </button>}
-            {tool && sessionId && !turnActive && !navigating && <LazySurface fallback={null} label="Composer tools" onDismiss={() => setTool(null)}>
-              <ComposerTools key={tool} tool={tool} chatId={sessionId} goal={goalComposing}
-                anchor={tool === "add" ? addButton : tool === "commands" ? commandButton : mentionButton}
-                attachments={attachments} tabs={tabs} onClose={() => setTool(null)} onFinish={focusDraft}
-                onPeerDialog={openPeers} onFiles={attachFiles} onCommand={chooseCommand} onTab={chooseTab}/>
-            </LazySurface>}
-          </>}</PeerControl>
-          <i className="composer-divider" aria-hidden="true"/>
             <Tip side="top" label={micPhase === "recording"
               ? "Listening — click to stop"
               : micPhase === "transcribing"
