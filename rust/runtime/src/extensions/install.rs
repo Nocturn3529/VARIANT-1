@@ -11,7 +11,7 @@ use rusqlite::{params, OptionalExtension};
 use semver::Version;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use variant1_execution_hosts::{
     bounded::{run_bounded, Limits},
@@ -46,9 +46,7 @@ impl Extensions {
             cwd: cwd.display().to_string(),
             shell: false,
             transport: Transport::Pipe,
-            env: std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-                .collect(),
+            env: variant1_execution_hosts::inherited_environment().collect(),
             cols: 80,
             rows: 24,
         };
@@ -156,7 +154,26 @@ impl Extensions {
         self.install_checked(path.as_ref(), true, cancelled, None, true)
     }
 
-    pub(super) fn install_checked(
+    fn install_source(&self, path: &Path) -> Result<PathBuf> {
+        let source = Directory::open(path, false)?.path;
+        ensure!(
+            !self.root.starts_with(&source),
+            "extension source contains its destination"
+        );
+        Ok(source)
+    }
+
+    pub fn source_identity(&self, path: &Path) -> Result<Value> {
+        let source = self.install_source(path)?;
+        let (snapshot, manifest) = self.prepare(&source, &|| false)?;
+        Ok(json!({
+            "package_id": manifest.id,
+            "version": manifest.version.to_string(),
+            "package_digest": snapshot.digest
+        }))
+    }
+
+    pub fn install_checked(
         &self,
         path: &Path,
         enable: bool,
@@ -164,11 +181,19 @@ impl Extensions {
         expected: Option<&str>,
         update: bool,
     ) -> Result<Value> {
-        let source = Directory::open(path, false)?.path;
-        ensure!(
-            !self.root.starts_with(&source),
-            "extension source contains its destination"
-        );
+        self.install_selected(path, enable, cancelled, expected, update, None)
+    }
+
+    fn install_selected(
+        &self,
+        path: &Path,
+        enable: bool,
+        cancelled: &dyn Fn() -> bool,
+        expected: Option<&str>,
+        update: bool,
+        mount: Option<(&str, &str)>,
+    ) -> Result<Value> {
+        let source = self.install_source(path)?;
         let (snapshot, manifest) = self.prepare(&source, cancelled)?;
         let hash = &snapshot.digest;
         ensure!(
@@ -177,6 +202,21 @@ impl Extensions {
         );
         let id = &manifest.id;
         let version = manifest.version.to_string();
+        ensure!(
+            mount.is_none_or(|(_, selected)| selected == id),
+            "developer mount package changed"
+        );
+        let consume_mount = |db: &rusqlite::Connection| -> Result<()> {
+            if let Some((chat, _)) = mount {
+                let removed = db.execute(
+                    "DELETE FROM extension_dev_mount_v2
+                     WHERE chat_id=? AND package_id=? AND source_digest=? AND source_path=?",
+                    params![chat, id, hash, source.display().to_string()],
+                )?;
+                ensure!(removed == 1, "developer mount changed during promotion");
+            }
+            Ok(())
+        };
         let current = |db: &rusqlite::Connection| -> Result<Option<String>> {
             if update {
                 let previous:Option<String>=db.query_row("SELECT p.version FROM extension_package_v2 p LEFT JOIN extension_activation_v2 a
@@ -200,6 +240,7 @@ impl Extensions {
             if enable {
                 self.transaction(|db| {
                     check(cancelled)?;
+                    consume_mount(db)?;
                     activate(db, id, hash)?;
                     check(cancelled)
                 })?;
@@ -229,6 +270,7 @@ impl Extensions {
             "out_of_process":true,"build":build});
         self.transaction(|db| {
             check(cancelled)?;
+            consume_mount(db)?;
             if current(db)?.is_some() {
                 if enable {
                     activate(db, id, hash)?;
@@ -333,11 +375,46 @@ impl Extensions {
         let (root, digest) = self
             .dev_path(id, chat)?
             .context("developer mount is unavailable")?;
-        let value = self.install_checked(&root, true, cancelled, Some(&digest), false)?;
-        self.transaction(|db|{
-            db.execute("DELETE FROM extension_dev_mount_v2 WHERE chat_id=? AND package_id=? AND source_digest=?",[chat,id,&digest])?;
-            Ok(())
-        })?;
-        Ok(value)
+        self.install_selected(
+            &root,
+            true,
+            cancelled,
+            Some(&digest),
+            false,
+            Some((chat, id)),
+        )
+    }
+
+    pub fn dev_mount_digest(&self, chat: &str, id: &str) -> Result<String> {
+        let (root, digest) = self
+            .dev_path(id, chat)?
+            .context("developer mount is unavailable")?;
+        let identity = self.source_identity(&root)?;
+        ensure!(
+            identity["package_id"] == id && identity["package_digest"] == digest,
+            "developer mount changed; validate and mount it again"
+        );
+        Ok(digest)
+    }
+
+    pub fn promote_dev_mount_checked(
+        &self,
+        chat: &str,
+        id: &str,
+        digest: &str,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let (root, stored) = self
+            .dev_path(id, chat)?
+            .context("developer mount is unavailable")?;
+        ensure!(stored == digest, "developer mount changed since approval");
+        self.install_selected(
+            &root,
+            true,
+            cancelled,
+            Some(digest),
+            false,
+            Some((chat, id)),
+        )
     }
 }

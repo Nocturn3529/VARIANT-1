@@ -1100,3 +1100,186 @@ fn peer_envelopes_and_agent_traces_retain_their_original_owner_across_forks() {
     assert_eq!(public["messages"][0]["text"], "Peer message");
     assert_eq!(public["messages"][2]["text"], "Visible body\nNext line");
 }
+
+const PYTHON_MUTATION_PREFLIGHT: &str = r#"
+import json, sqlite3
+from pathlib import Path
+from agent_engine.snapshot_utils import mutation_elevation_blocked_by_threads
+from agent_engine.sqlite_snapshot_store import SQLiteRunSnapshotStore
+from chat_sessions import build_chat_sessions
+from session_runtime import SessionRuntimeRepository, RuntimeIdentity
+from session_catalog.profiles import IPYTHON_SCHEMA_REVISION, ACTION_SURFACE, CHAT_GRAPH_REVISION
+
+root = Path.cwd()
+sessions = build_chat_sessions()
+runtime = SessionRuntimeRepository(str(root/'data/astb/astb.sqlite3'))
+store = SQLiteRunSnapshotStore()
+cases = {}
+
+def graph(sid, name, enabled):
+    arguments = {"code":"proposal('🌱')"}
+    call = dict(id='call-1', type='function',
+                function=dict(name='ipython',arguments=json.dumps(arguments)))
+    action = dict(id='call-1', tool='ipython', args=arguments)
+    return dict(thread_id='thread:'+name,run_id='run-'+name,chat_id=sid,source='chat',
+        graph_revision=CHAT_GRAPH_REVISION,state_schema_version=1,action_surface=ACTION_SURFACE,
+        status='running',task=dict(task_id='task-'+name,goal='α',status='running'),
+        provider_tool_schema_revision=IPYTHON_SCHEMA_REVISION,
+        messages=[dict(role='assistant',content='',tool_calls=[call])],
+        session_capabilities=dict(mutation_write_enabled=enabled),
+        main=dict(loop=dict(route='tools',actions=[action])))
+
+def commit(sid, state):
+    thread = state['thread_id']
+    runtime.link_thread(sid,thread,source='chat')
+    head = store.load_head_sync(thread)
+    store.commit_boundary_sync(state, completed_node='model_step', next_node='tool',
+                               expected_head_sequence=head.cursor.sequence if head else None)
+
+blocked = ['off','omitted','nested-off','mismatched-args','wrong-id','bad-json',
+           'wrong-count','route','stale-stop','not-settled','wrong-status',
+           'second-pending','corrupt','tampered','wrong-index','awaiting']
+allowed = ['on','nested-on','completed','superseded','stopped','deleted-ref',
+           'tombstoned','empty','unlinked','tool-result','missing-head','default-id',
+           'no-chat-id','failed','truncated','cancelled','error']
+for name in blocked + allowed:
+    sid = sessions.create_session(name)
+    runtime.ensure_runtime(sid,RuntimeIdentity())
+    state = graph(sid,name,name in {'on','nested-off','mismatched-args','wrong-id',
+                                   'bad-json','wrong-count','route','default-id','no-chat-id',
+                                   'corrupt','tampered','wrong-index'})
+    call = state['messages'][-1]['tool_calls'][0]
+    loop = state['main']['loop']
+    thread = state['thread_id']
+    if name == 'omitted': del state['session_capabilities']
+    if name.startswith('nested-'):
+        state['session_capabilities']['session_capabilities'] = dict(mutation_write_enabled=name=='nested-on')
+    if name == 'mismatched-args': loop['actions'][0]['args'] = {}
+    if name == 'wrong-id': call['id'] = 'call-2'
+    if name == 'default-id':
+        del call['id']
+        loop['actions'][0]['id'] = 'call_0'
+    if name == 'bad-json': call['function']['arguments'] = '{'
+    if name == 'wrong-count': loop['actions'] = []
+    if name == 'route': loop['route'] = 'finalize'
+    if name == 'tool-result':
+        state['messages'].append(dict(role='tool',tool_call_id='call-1',content='ok'))
+    if name == 'no-chat-id': del state['chat_id']
+    if name == 'superseded': commit(sid,state)
+    if name == 'second-pending': commit(sid, graph(sid,'first-on',True))
+    if name in {'completed','failed','truncated','cancelled','error','superseded','awaiting'}:
+        outcome = 'completed' if name in {'superseded','awaiting'} else name
+        state['status'] = state['task']['status'] = outcome
+        if name == 'awaiting': state['status'] = 'awaiting_transcript'
+    if name in {'stopped','stale-stop','wrong-status','not-settled'}:
+        receipt = dict(run_id=state['run_id'] if name!='stale-stop' else 'old',
+                       status='ok' if name=='wrong-status' else 'cancelled',settled=name!='not-settled')
+        assert sessions.set_last_run_receipt(sid,receipt)
+    if name == 'unlinked':
+        store.commit_boundary_sync(state,completed_node='init',next_node='prepare',expected_head_sequence=None)
+    elif name == 'missing-head': runtime.link_thread(sid,thread,source='chat')
+    elif name != 'empty': commit(sid,state)
+    if name == 'deleted-ref': runtime.mark_threads_deleted(sid)
+    if name == 'tombstoned': store.delete_thread_sync(thread)
+    if name in {'corrupt','tampered','wrong-index'}:
+        with sqlite3.connect(store.path) as db:
+            if name=='corrupt':
+                db.execute("UPDATE agent_snapshots SET state_blob=? WHERE thread_id=?",(b'bad',thread))
+            if name=='tampered':
+                db.execute("UPDATE agent_snapshots SET payload_sha256='stale' WHERE thread_id=?",(thread,))
+            if name=='wrong-index':
+                db.execute("UPDATE agent_threads SET status='failed' WHERE thread_id=?",(thread,))
+    denied, why = mutation_elevation_blocked_by_threads(
+        runtime.thread_refs(sid), store, last_run_receipt=sessions.get_last_run_receipt(sid))
+    assert denied == (name in blocked), (name, denied, why)
+    cases[name] = [sid,denied]
+for name in ['child','worker','retired']:
+    sid = sessions.create_session(name)
+    runtime.ensure_runtime(sid,RuntimeIdentity(action_surface='retired' if name=='retired' else ACTION_SURFACE),
+                           creation_saga_state=name+':legacy')
+    cases[name] = [sid,True]
+(root/'mutation.json').write_text(json.dumps(cases),encoding='utf-8')
+"#;
+
+#[test]
+#[ignore = "requires the backend Python environment, with FTS5"]
+fn mutation_preflight_verifies_only_live_linked_heads_with_python_receipts() {
+    let temp = tempdir().unwrap();
+    let path = temp.path();
+    fixture(path);
+    for key in ["VARIANT1_AGENT_SNAPSHOT_DIR", "VARIANT1_AGENT_SNAPSHOT_DB"] {
+        assert!(std::env::var_os(key).is_none(), "unset {key}");
+    }
+    run_python(path, PYTHON_MUTATION_PREFLIGHT, "");
+    let cases: Value =
+        serde_json::from_slice(&std::fs::read(path.join("mutation.json")).unwrap()).unwrap();
+    let store = SessionStore::open(path).unwrap();
+    for (name, case) in cases.as_object().unwrap() {
+        let sid = case[0].as_str().unwrap();
+        let result = store.mutation_preflight(sid);
+        assert_eq!(
+            result.is_err(),
+            case[1].as_bool().unwrap(),
+            "{name}: {result:?}"
+        );
+    }
+    let sid = |name: &str| cases[name][0].as_str().unwrap();
+    assert!(store
+        .mutation_preflight(&format!(" {}", sid("on")))
+        .is_err());
+    assert!(store.mutation_preflight("unknown").is_err());
+    let db = Connection::open(path.join("data/agent/snapshots.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE agent_threads SET head_seq=5 WHERE thread_id='thread:on'",
+        [],
+    )
+    .unwrap();
+    assert!(store.mutation_preflight(sid("on")).is_err());
+    assert!(store.mutation_preflight(sid("nested-on")).is_ok());
+    assert!(store
+        .set_last_run_receipt(
+            sid("off"),
+            &json!({"run_id":"run-off","status":"cancelled","settled":true}),
+            ""
+        )
+        .unwrap());
+    assert!(store.mutation_preflight(sid("off")).is_ok());
+}
+
+#[test]
+fn mutation_preflight_does_not_initialize_a_missing_or_busy_checkpoint_store() {
+    let temp = tempdir().unwrap();
+    let path = temp.path();
+    fixture(path);
+    for key in ["VARIANT1_AGENT_SNAPSHOT_DIR", "VARIANT1_AGENT_SNAPSHOT_DB"] {
+        assert!(std::env::var_os(key).is_none(), "unset {key}");
+    }
+    let store = SessionStore::open(path).unwrap();
+    let linked = store.create("Existing", "").unwrap().session_id;
+    let fresh = store.create("New", "").unwrap().session_id;
+    let runtime_path = path.join("data/astb/astb.sqlite3");
+    let snapshot_path = path.join("data/agent/snapshots.sqlite3");
+    store.mutation_preflight(&fresh).unwrap();
+    assert!(!runtime_path.exists());
+    std::fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
+    let runtime = Connection::open(&runtime_path).unwrap();
+    runtime
+        .execute_batch("CREATE TABLE chat_thread_ref(chat_id,thread_id,created_at,deleted_at);")
+        .unwrap();
+    runtime
+        .execute(
+            "INSERT INTO chat_thread_ref VALUES(?1,'thread:one',0,NULL)",
+            [&linked],
+        )
+        .unwrap();
+    assert!(store.mutation_preflight(&linked).is_err());
+    store.mutation_preflight(&fresh).unwrap();
+    runtime.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(store.mutation_preflight(&fresh).is_err());
+    runtime
+        .execute_batch("ROLLBACK; UPDATE chat_thread_ref SET deleted_at=1")
+        .unwrap();
+    store.mutation_preflight(&linked).unwrap();
+    assert!(!snapshot_path.exists());
+    assert_eq!(store.active().unwrap().session_id, fresh);
+}

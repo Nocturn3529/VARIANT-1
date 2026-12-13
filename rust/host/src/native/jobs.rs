@@ -4,13 +4,50 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::spawn_blocking;
-use variant1_host::workspace::{JobOutcome, WorkService};
+use variant1_host::workspace::{JobContext, JobOutcome, WorkService};
 use variant1_runtime::artifact_tools::publication;
 use variant1_runtime::bridge::Cancellation;
 use variant1_runtime::broker::{ToolCall, ToolRegistry};
-use variant1_runtime::kernel::KernelManager;
+use variant1_runtime::kernel::{KernelManager, KERNEL_JOBS};
+
+async fn deferred_control(ctx: JobContext, kernels: KernelManager) -> JobOutcome {
+    if ctx.job()["attempt"] != 1 {
+        return JobOutcome::UnknownEffect("Inspect the previous kernel control attempt.".into());
+    }
+    for _ in 0..120 {
+        if ctx.cancellation_requested() {
+            return JobOutcome::Cancelled;
+        }
+        let Ok(job) = ctx.current().await else {
+            return JobOutcome::Failed("The kernel control lease expired before dispatch.".into());
+        };
+        if job["cancel_requested"] == true || ctx.cancellation_requested() {
+            return JobOutcome::Cancelled;
+        }
+        match kernels.control_job(&job).await {
+            Ok(value) if value["status"] == "busy" => {
+                tokio::select! {
+                    _=ctx.cancelled()=>return JobOutcome::Cancelled,
+                    _=tokio::time::sleep(Duration::from_millis(250))=>{}
+                }
+            }
+            Ok(value) if matches!(field(&value, "status"), "complete" | "superseded") => {
+                return JobOutcome::Succeeded(value)
+            }
+            _ => return JobOutcome::UnknownEffect(
+                "Kernel control did not confirm completion. Inspect the kernel before retrying."
+                    .into(),
+            ),
+        }
+    }
+    JobOutcome::Failed("The kernel stayed busy for 30 seconds.".into())
+}
 
 pub(super) fn start(work: &WorkService, kernels: &KernelManager) -> Result<()> {
+    for kind in KERNEL_JOBS {
+        let manager = kernels.clone();
+        work.register_job_handler(kind, 2, move |ctx| deferred_control(ctx, manager.clone()))?;
+    }
     let artifacts = kernels.artifacts()?;
     work.register_job_handler(publication::JOB_KIND, 2, move |ctx| {
         let store = artifacts.clone();
@@ -104,6 +141,17 @@ async fn handle(work: WorkService, call: ToolCall, cancel: Cancellation) -> Resu
     let mut job = spawn_blocking(move || reader.job_status(&owner, &key)).await??;
     let revision = job["revision"].as_i64().context("missing job revision")?;
     ensure!(!cancel.is_cancelled(), "job request cancelled");
+    if method == "wait"
+        && supplied <= revision
+        && job["terminal"] != true
+        && scope["kernel_generation"] == call.generation
+        && KERNEL_JOBS.contains(&field(&job, "kind"))
+    {
+        let deferred = work.wait_job(scope, id, Duration::ZERO).await?;
+        if deferred["status"] == "deferred" {
+            return Ok(deferred);
+        }
+    }
     ensure!(
         method == "refresh" || supplied == revision || (method == "cancel" && supplied <= revision),
         "stale work.job handle, call refresh()"

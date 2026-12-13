@@ -208,7 +208,8 @@ fn command(
     cwd: &Path,
     redactions: &mut Vec<String>,
 ) -> Result<SpawnSpec> {
-    let env = settings(spec, "env")?;
+    let mut env = settings(spec, "env")?;
+    env.retain(|key, _| variant1_execution_hosts::child_variable(key));
     for (key, value) in &env {
         if sensitive(key) {
             redactions.push(value.clone())

@@ -157,6 +157,7 @@ impl Browser {
 impl Request<'_> {
     async fn command(&self, mut command: Value) -> Result<Value> {
         let id = secret()?;
+        let modifying = !matches!(field(&command, "action"), "tabs" | "read" | "state");
         let chat = &self.call.chat_id;
         let run = &self.call.run_id;
         command["owner_chat_id"] = json!(chat);
@@ -192,15 +193,17 @@ impl Request<'_> {
             _=self.cancel.cancelled()=>None,
             _=tokio::time::sleep(Duration::from_secs(35))=>None,
         }
-        .context("browser command outcome unknown, inspect the tab before retrying")?;
-        ensure!(
-            self.browser.inside.lock().unwrap().epoch == self.epoch,
-            "browser disconnected, inspect the tab before retrying"
-        );
-        ensure!(
-            result["ok"] == true,
-            "browser command was not confirmed, inspect the tab before retrying"
-        );
-        Ok(result)
+        .filter(|result| {
+            result["ok"] == true && self.browser.inside.lock().unwrap().epoch == self.epoch
+        });
+        result.ok_or_else(|| {
+            if modifying {
+                variant1_runtime::broker::unknown_effect(
+                    "Browser command outcome unknown. Inspect the tab before retrying.",
+                )
+            } else {
+                anyhow::anyhow!("Browser did not confirm the read. Check the connection and tab.")
+            }
+        })
     }
 }

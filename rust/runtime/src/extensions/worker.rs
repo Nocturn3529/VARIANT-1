@@ -123,6 +123,50 @@ impl PluginWorkers {
         false
     }
 
+    pub fn cancel_websocket(
+        &self,
+        chat: &str,
+        request_id: &str,
+        operation_id: &str,
+    ) -> Result<bool> {
+        ensure!(!chat.trim().is_empty(), "chat attachment is required");
+        ensure!(
+            !request_id.trim().is_empty() || !operation_id.trim().is_empty(),
+            "target_request_id or operation_id is required"
+        );
+        let (id, flight) = {
+            let state = self.lock();
+            let id = if request_id.is_empty() {
+                operation_id
+            } else {
+                let Some(owner) = state.aliases.get(request_id) else {
+                    return Ok(false);
+                };
+                if !operation_id.is_empty() && owner != operation_id {
+                    return Ok(false);
+                }
+                owner.as_str()
+            };
+            let Some(flight) = state.pending.get(id) else {
+                return Ok(false);
+            };
+            (id.to_owned(), flight.clone())
+        };
+        if !ledger::websocket_pending(&self.0.extensions, &id, chat)? {
+            return Ok(false);
+        }
+        let state = self.lock();
+        if (!request_id.is_empty() && state.aliases.get(request_id) != Some(&id))
+            || !state
+                .pending
+                .get(&id)
+                .is_some_and(|pending| Arc::ptr_eq(pending, &flight))
+        {
+            return Ok(false);
+        }
+        Ok(!flight.cancel.send_replace(true))
+    }
+
     pub async fn shutdown(&self) {
         let (flights, workers) = {
             let mut state = self.lock();

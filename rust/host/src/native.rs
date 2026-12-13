@@ -1,13 +1,20 @@
 mod browser;
 mod catalog;
+mod children;
 mod clarification;
+mod continuity;
 mod controls;
+mod driver;
 mod execution;
+mod extensions;
 mod integrations;
 mod jobs;
+mod mutation;
+mod policy;
 mod receipts;
 mod settings;
 mod turn;
+mod workers;
 
 use super::{secret, Host};
 use anyhow::{ensure, Context, Result};
@@ -28,7 +35,7 @@ use turn::{Admission, Run};
 use variant1_host::models::ChatClient;
 use variant1_host::peers::PeerService;
 use variant1_host::sessions::SessionStore;
-use variant1_host::workspace::WorkService;
+use variant1_host::workspace::{AutomationService, WorkService};
 use variant1_runtime::broker::{ToolRegistry, ToolRuntime};
 use variant1_runtime::kernel::{KernelConfig, KernelManager};
 
@@ -52,30 +59,38 @@ fn registry(
     integrations: &Integrations,
 ) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::default();
+    children::register(&mut tools, work.clone(), active.clone())?;
     jobs::register(&mut tools, work)?;
     integrations.register(&mut tools)?;
     questions.register(&mut tools)?;
     browser.register(&mut tools)?;
-    tools.register(
-        variant1_host::peers::read_descriptor(),
-        move |call, cancel| {
-            let service = peers.clone();
-            let busy = busy_chats(&active);
-            Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    ensure!(!cancel.is_cancelled(), "peer operation cancelled");
-                    service.read_for_chat(&call.chat_id, &call.args, &busy)
-                })
-                .await?
-            })
-        },
-    )?;
+    tools.register(variant1_host::peers::descriptor(), move |call, cancel| {
+        let service = peers.clone();
+        let busy = busy_chats(&active);
+        Box::pin(async move {
+            let write = matches!(field(&call.args, "operation"), "send" | "reply");
+            tokio::task::spawn_blocking(move || service.invoke(&call, &busy, &cancel))
+                .await
+                .map_err(|_| {
+                    if write {
+                        variant1_runtime::broker::unknown_effect(
+                            "Peer delivery interrupted. Inspect the original request_id.",
+                        )
+                    } else {
+                        anyhow::anyhow!("peer read interrupted")
+                    }
+                })?
+        })
+    })?;
     Ok(tools)
 }
 
 pub struct Native {
     store: SessionStore,
     work: WorkService,
+    policy: policy::Policy,
+    automations: AutomationService,
+    workers: workers::Assignments,
     peers: PeerService,
     questions: Questions,
     browser: Browser,
@@ -109,10 +124,16 @@ async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<()> {
 }
 
 impl Native {
-    pub async fn open(root: &Path, data: &Path, instance: &str, version: &str) -> Result<Self> {
+    pub async fn open(
+        root: &Path,
+        data: &Path,
+        instance: &str,
+        version: &str,
+    ) -> Result<Arc<Self>> {
         let version = version.to_owned();
         let profile = data.to_owned();
-        let kernel = KernelConfig::source(root, data, instance)?;
+        let mut kernel = KernelConfig::source(root, data, instance)?;
+        let app_root = root.to_owned();
         let home = std::env::var_os("VARIANT1_PROJECT_ROOT")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir())
@@ -123,7 +144,7 @@ impl Native {
         let runs = active.clone();
         let browser = Browser::new(active.clone());
         let bridge = browser.clone();
-        let (store, catalog, kernels, work, tools, peers, questions, integrations) =
+        let (store, catalog, kernels, work, tools, peers, questions, integrations, policy) =
             tokio::task::spawn_blocking(move || {
                 let catalog = Catalog::load(&profile)?;
                 let store = SessionStore::open(&profile)?;
@@ -136,24 +157,28 @@ impl Native {
                         .first()
                         .context("missing worker executable")?,
                 )?;
+                let policy = policy::Policy::load(&mut kernel, catalog.action_surface())?;
                 let kernels = KernelManager::open(kernel)?;
                 jobs::start(&work, &kernels)?;
                 let peers = PeerService::open(&profile, &store)?;
                 let questions = Questions::new(work.clone(), runs.clone())?;
-                let tools = ToolRuntime::with_registry(
-                    &profile,
-                    &owner,
-                    &kernels,
-                    registry(
-                        peers.clone(),
-                        runs,
-                        work.clone(),
-                        &questions,
-                        &bridge,
-                        &integrations,
-                    )?,
+                let mut registry = registry(
+                    peers.clone(),
+                    runs,
+                    work.clone(),
+                    &questions,
+                    &bridge,
+                    &integrations,
                 )?;
-                store.active()?;
+                registry.mutation_worker(
+                    variant1_runtime::mutation_worker::MutationWorkerClient::source(
+                        &app_root,
+                        &profile.join("data/astb/mutation-workers"),
+                    )?,
+                );
+                let tools = ToolRuntime::with_registry(&profile, &owner, &kernels, registry)?;
+                tools.set_mutation_allowed(policy.mutation_allowed())?;
+                store.active_with_default(&catalog.default_route())?;
                 Ok::<_, anyhow::Error>((
                     store,
                     catalog,
@@ -163,11 +188,15 @@ impl Native {
                     peers,
                     questions,
                     integrations,
+                    policy,
                 ))
             })
             .await??;
-        work.start().await?;
-        Ok(Self {
+        let automations = AutomationService::open(&work)?;
+        let native = Arc::new(Self {
+            policy,
+            automations,
+            workers: workers::Assignments::default(),
             store,
             work,
             peers,
@@ -178,14 +207,23 @@ impl Native {
             tools,
             waiters: Arc::new(tokio::sync::Semaphore::new(16)),
             home,
-            client: ChatClient::loopback()
-                .map_err(|_| anyhow::anyhow!("could not initialize model transport"))?,
+            client: catalog.client()?,
             catalog,
             active,
             usage: Mutex::default(),
             stopping: watch::channel(false).0,
             drained: tokio::sync::Notify::new(),
-        })
+        });
+        native.register_workers()?;
+        native.register_children()?;
+        native.register_extension_jobs()?;
+        native.work.start().await?;
+        if let Err(error) = native.automations.start().await {
+            let _ = native.stop().await;
+            return Err(error);
+        }
+        native.start_policy();
+        Ok(native)
     }
 
     async fn db<T: Send + 'static>(
@@ -201,9 +239,16 @@ impl Native {
         self.db(move |s| s.head(&sid)).await.is_ok()
     }
 
+    pub async fn wait_for_stop(&self) {
+        let mut stop = self.stopping.subscribe();
+        let _ = stop.wait_for(|value| *value).await;
+    }
+
     pub async fn stop(&self) -> Result<()> {
         self.stopping.send_replace(true);
         self.cancel_owned(None);
+        let policy = self.policy.stop().await;
+        let automation = self.automations.shutdown().await;
         let drain = timeout(Duration::from_secs(8), async {
             loop {
                 let changed = self.drained.notified();
@@ -215,11 +260,14 @@ impl Native {
         })
         .await
         .context("turn shutdown exceeded the deadline");
+        let work = self.work.shutdown().await;
         let kernels = self.kernels.shutdown().await;
         let integrations = self.integrations.shutdown().await;
         let tools = self.tools.clone();
         let cleanup = tokio::task::spawn_blocking(move || tools.shutdown()).await;
-        self.work.shutdown().await?;
+        policy?;
+        automation?;
+        work?;
         cleanup??;
         integrations?;
         kernels?;
@@ -237,14 +285,6 @@ impl Native {
                 run.cancel.send_replace(true);
             }
         }
-    }
-
-    fn snapshot(&self, sid: &str) -> Value {
-        let active = self.active.lock().unwrap();
-        let run = active.get(sid).filter(|run| !run.ticket.is_empty());
-        json!({"chat_id":sid,"kernel":self.kernels.status(sid).unwrap_or_default(),"busy":run.is_some(),"active_run_id":run.map(|r|&r.id),
-            "active_admission_id":run.map(|r|&r.admission),"action_surface":"trusted-local.v1",
-            "mutation_toggle_available":false,"mutation_enabled":false})
     }
 
     pub async fn connect(
@@ -278,7 +318,7 @@ impl Native {
             }
         };
         let reader = async {
-            let default = &self.catalog.default;
+            let default = self.catalog.default_route();
             send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],
                 "provider":default["provider"],"cloud_model":default["model"],"model_ready":!default.is_null(),
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
@@ -319,12 +359,6 @@ impl Native {
         .await
     }
 
-    async fn empty(&self, id: &str) -> Result<bool> {
-        let sid = id.to_owned();
-        self.db(move |s| Ok(s.head(&sid)?.head_node_id.is_empty()))
-            .await
-    }
-
     async fn session(&self, peer: &mut Peer, sid: &str, navigation: Option<&str>) -> Result<()> {
         let id = sid.to_owned();
         let Some(mut current) = self.db(move |s| s.get(&id)).await? else {
@@ -334,10 +368,8 @@ impl Native {
             )
             .await;
         };
-        if current["model_route"].is_null() && self.empty(sid).await? {
-            current["model_route"] = self.catalog.default.clone()
-        }
-        current["runtime"] = self.snapshot(sid);
+        current["session_controls"] = self.policy.snapshot();
+        current["runtime"] = self.snapshot(sid).await;
         peer.viewed = sid.to_owned();
         let mut frame = json!({"type":"chat:session","session":current});
         if let Some(key) = navigation {
@@ -354,6 +386,9 @@ impl Native {
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
         if let Some(owner) = pinned {
+            if kind.starts_with("automation:") || kind == "automations:history" {
+                return send(out, json!({"type":"automation:error","request_id":request,"error":"main_deck_required"})).await;
+            }
             if matches!(kind, "browser:host:register" | "browser:host:result") {
                 return send(
                     out,
@@ -387,6 +422,9 @@ impl Native {
         if matches!(kind, "browser:host:register" | "browser:host:result") {
             return self.browser.receive(peer, msg).await;
         }
+        if kind.starts_with("extension-v2:") || kind.starts_with("mcp-v2:") {
+            return self.extensions(peer, msg).await;
+        }
         if matches!(kind, "clarification:list" | "clarification:response") {
             return self.questions.handle(peer, msg).await;
         }
@@ -398,6 +436,9 @@ impl Native {
             if let Some(reply) = self.peers.handle(msg, pinned, &busy).await {
                 return send(out, reply).await;
             }
+        }
+        if kind.starts_with("automation:") || kind == "automations:history" {
+            return self.automation(peer, msg).await;
         }
         if let Some(reply) = self.work.handle(msg, &peer.viewed).await {
             return send(out, reply).await;
@@ -424,6 +465,13 @@ impl Native {
             }
             "chat:session:annotate" => self.annotate(peer, msg).await,
             "chat:project:set" => self.project(peer, msg).await,
+            "kernel:continuity:get"
+            | "kernel:continuity:set"
+            | "kernel:checkpoint"
+            | "kernel:capsule:create"
+            | "kernel:capsule:inspect"
+            | "kernel:capsule:restore"
+            | "kernel:capsule:fork" => self.continuity(peer, msg).await,
             "kernel:get" | "kernel:history" | "kernel:namespace" => {
                 self.inspect_kernel(peer, msg).await
             }
@@ -434,6 +482,7 @@ impl Native {
             "kernel:release" => self.release(peer, msg).await,
             "chat:session:get" => self.session(peer, id, None).await,
             "chat:session:new" | "chat:session:switch" => self.navigate(peer, msg).await,
+            "chat:runtime:mutation:set" => self.change_mutation(peer, msg).await,
             "chat:runtime:get" => {
                 let chat = [id, sid, &peer.viewed]
                     .into_iter()
@@ -441,10 +490,10 @@ impl Native {
                     .unwrap_or_default();
                 ensure!(self.has_session(chat).await, "missing session");
                 let reply = json!({"type":"chat:runtime","session_id":chat,"id":chat,
-                    "request_id":request,"runtime":self.snapshot(chat)});
+                    "request_id":request,"runtime":self.snapshot(chat).await});
                 send(out, reply).await
             }
-            "model:options" | "chat:context" | "session:settings:get" => {
+            "model:options" | "config:get" | "chat:context" | "session:settings:get" => {
                 self.read_settings(peer, msg).await
             }
             "mode:set" => self.change_model(peer, msg).await,

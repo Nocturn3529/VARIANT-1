@@ -116,6 +116,28 @@ impl KernelManager {
                 reply["status"] = json!("absent");
                 return Ok(reply);
             }
+        }
+        let active = worker.as_mut().context("kernel disappeared")?;
+        let reason = if op == "restart" {
+            "operator_restart"
+        } else {
+            "operator_release"
+        };
+        reply["checkpoint"] = active.checkpoint(&self.ledger()?, reason, false).await?;
+        if active.live()
+            && (reply["checkpoint"]["status"] == "failed"
+                || reply["checkpoint"]["persistence"]["status"] == "failed")
+        {
+            reply["status"] = json!("checkpoint_failed");
+            return Ok(reply);
+        }
+        {
+            let mut registry = self.registry()?;
+            let slot = registry
+                .sessions
+                .get_mut(chat_id)
+                .context("kernel chat missing")?;
+            ensure!(slot.generation == generation, "stale kernel generation");
             slot.advance(op);
         }
         let prior = worker.take().context("kernel disappeared")?;
@@ -145,8 +167,36 @@ impl KernelManager {
             worker.control("list_names", json!({"limit":limit.clamp(1,500)})),
         )
         .await??;
-        result["state"] = json!("ready");
-        result["generation"] = json!(self.generation(chat_id)?);
-        Ok(result)
+        let limit = limit.clamp(1, 500);
+        let data = worker
+            .capsule_call(
+                "capsule_inspect",
+                json!({"limit":limit,"limits":super::capsules::worker_limits()}),
+            )
+            .await?;
+        ensure!(
+            data["schema"] == "variant1.kernel-namespace-worker.v1",
+            "namespace_worker_schema_unsupported"
+        );
+        let text = |value: &Value| {
+            value
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(512)
+                .collect::<String>()
+        };
+        let values:Vec<_>=data["values"].as_array().context("missing namespace rows")?.iter().take(limit)
+            .map(|v|json!({"name":text(&v["name"]),"type":text(&v["type"]),"serializer":text(&v["serializer"]),
+            "bytes":v["bytes"].as_u64(),"size_known_without_serialization":v["size_known_without_serialization"]==true,"sha256":text(&v["sha256"])})).collect();
+        let excluded:Vec<_>=data["excluded"].as_array().context("missing namespace exclusions")?.iter().take(limit-values.len())
+            .map(|v|json!({"name":text(&v["name"]),"type":text(&v["type"]),"reason":text(&v["reason"])})).collect();
+        let generation = worker.context.generation;
+        Ok(
+            json!({"schema":"variant1.kernel-namespace-view.v1","runtime_chat_id":chat_id,"state":"ready",
+            "generation":generation,"kernel_generation":generation,"workspace_fingerprint":worker.monitor.fingerprint(),
+            "names":result["names"].take(),"omitted":result["omitted"].as_u64().unwrap_or_default(),
+            "inspection_mode":"metadata_only","values":values,"excluded":excluded,"truncated":data["truncated"]==true}),
+        )
     }
 }

@@ -1,5 +1,9 @@
 mod descriptors;
+mod headless;
+mod mutations;
 mod receipts;
+mod session;
+pub use headless::worker_runtime_id;
 
 use crate::artifact_tools::{self, ArtifactTools};
 use crate::artifacts::ArtifactStore;
@@ -9,7 +13,7 @@ use crate::commands::{self, Commands};
 use crate::execution::{AdmissionLimits, ExecutionService};
 use crate::execution_store::{normalize_scope, ExecutionStore, DEFAULT_LIVE_SPOOL_BYTES};
 use crate::files::{self, Files, PatchAuthorization};
-use crate::kernel::{CellRequest, KernelManager};
+use crate::kernel::{CellRequest, KernelManager, KernelTarget};
 use anyhow::{bail, ensure, Context, Result};
 use receipts::Receipts;
 use serde_json::{json, Value};
@@ -25,6 +29,21 @@ use tokio::task::{spawn_blocking, JoinSet};
 type Handler = Arc<dyn Fn(ToolCall, Cancellation) -> InvokeFuture + Send + Sync>;
 type Approval = Arc<dyn Fn(&ToolCall) -> bool + Send + Sync>;
 
+#[derive(Debug)]
+struct UnknownEffect(String);
+
+impl std::fmt::Display for UnknownEffect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UnknownEffect {}
+
+pub fn unknown_effect(message: impl Into<String>) -> anyhow::Error {
+    UnknownEffect(message.into()).into()
+}
+
 #[derive(Clone)]
 pub struct ToolCall {
     pub alias: String,
@@ -39,6 +58,8 @@ pub struct ToolCall {
     pub workspace_revision: u64,
     pub workspace_root_ids: Value,
     metadata: Arc<OnceLock<Value>>,
+    route: Option<mutations::Route>,
+    overlay_revision: u64,
 }
 
 impl ToolCall {
@@ -52,6 +73,7 @@ impl ToolCall {
 
 #[derive(Default)]
 pub struct ToolRegistry {
+    worker: Option<crate::mutation_worker::MutationWorkerClient>,
     descriptors: Vec<Value>,
     handlers: HashMap<String, Handler>,
     remote: HashMap<String, (Handler, Approval)>,
@@ -129,6 +151,8 @@ struct Host {
     execution: Arc<ExecutionService>,
     journal: PathBuf,
     catalog: Catalog,
+    headless: Catalog,
+    mutations: Option<mutations::Engine>,
     registry: ToolRegistry,
     receipts: Receipts,
     fanout: usize,
@@ -182,7 +206,30 @@ impl ToolRuntime {
             artifact_tools::descriptor()
         });
         descriptors.append(&mut registry.descriptors);
-        let catalog = Catalog::open(&astb, descriptors.clone())?;
+        if registry.artifact_jobs.is_some() {
+            session::extend(&mut descriptors)?;
+        }
+        let storage = registry
+            .worker
+            .as_ref()
+            .map(|_| crate::mutation::storage::Storage::open(&astb))
+            .transpose()?;
+        let catalog = Catalog::configured(&astb, descriptors.clone(), storage.clone())?;
+        let mutations = registry
+            .worker
+            .take()
+            .zip(storage)
+            .map(|(worker, storage)| {
+                mutations::Engine::new(worker, storage, &catalog, artifacts.clone())
+            });
+        let headless = Catalog::open(
+            &astb,
+            descriptors
+                .iter()
+                .filter(|d| headless::allowed(d))
+                .cloned()
+                .collect(),
+        )?;
         registry.descriptors = descriptors;
         let receipts = Receipts::open(&astb.join("kernel-tool-receipts.sqlite3"))?;
         let recovery = store.reconcile_stale_backends(instance_id)?;
@@ -198,6 +245,8 @@ impl ToolRuntime {
             execution,
             journal,
             catalog,
+            headless,
+            mutations,
             registry,
             receipts,
             fanout: manager.fanout(),
@@ -215,6 +264,7 @@ impl ToolRuntime {
     }
 
     pub fn select(&self, chat_id: &str, category: &str) -> Result<Value> {
+        headless::interactive(chat_id)?;
         ensure!(
             !self.0.closing.load(Ordering::Acquire),
             "tool runtime closed"
@@ -222,10 +272,38 @@ impl ToolRuntime {
         self.0.catalog.select(chat_id, category)
     }
 
+    pub fn capsule_target(
+        &self,
+        chat: &str,
+        cwd: &Path,
+        namespace: &Value,
+    ) -> Result<KernelTarget> {
+        headless::interactive(chat)?;
+        let mut target = KernelTarget::new(
+            chat,
+            self.0.manager.generation(chat)?,
+            cwd,
+            namespace.clone(),
+        );
+        self.prepare(&mut target.0, "")?;
+        Ok(target)
+    }
+
     pub fn prepare(
         &self,
         request: &mut CellRequest,
         category: &str,
+    ) -> Result<Arc<dyn InvokeHandler>> {
+        headless::interactive(&request.chat_id)?;
+        self.prepare_in(request, category, &self.0.catalog, None)
+    }
+
+    fn prepare_in(
+        &self,
+        request: &mut CellRequest,
+        category: &str,
+        catalog: &Catalog,
+        source: Option<&str>,
     ) -> Result<Arc<dyn InvokeHandler>> {
         ensure!(
             !self.0.closing.load(Ordering::Acquire),
@@ -249,7 +327,7 @@ impl ToolRuntime {
             scope["kernel_generation"] == 0 || scope["kernel_generation"] == request.generation,
             "tool scope generation mismatch"
         );
-        let release = self.0.catalog.release_id();
+        let release = catalog.release_id();
         ensure!(
             scope["catalog_release_id"] == "" || scope["catalog_release_id"] == release,
             "tool scope catalog mismatch"
@@ -277,10 +355,10 @@ impl ToolRuntime {
             ("chat", request.chat_id.as_str())
         };
         let owner = json!({"kind":kind,"id":owner,"scope":scope});
-        let mut mount = self
-            .0
-            .catalog
-            .mount(&request.chat_id, category, request.generation)?;
+        let mut mount = catalog.mount(&request.chat_id, category, request.generation)?;
+        if let Some(source) = source {
+            mount.document["worker"] = json!({"source":source,"restricted":true});
+        }
         mount.document["work_scope"] = scope.clone();
         mount.document["workspace_root_ids"] = roots;
         let project_environment = Arc::new(request.namespace["project_environment"].clone());
@@ -302,6 +380,10 @@ impl ToolRuntime {
             workspace_revision: scope["workspace_revision"].as_u64().unwrap_or_default(),
             workspace_root_ids: request.namespace["workspace_root_ids"].clone(),
             metadata: Arc::default(),
+            route: None,
+            overlay_revision: mount.document["session"]["overlay_revision"]
+                .as_u64()
+                .unwrap_or(0),
         };
         let grant = Arc::new(Grant {
             host: self.0.clone(),
@@ -337,7 +419,7 @@ impl InvokeHandler for Invocation {
             && request["ref_id"] == self.0.context.dispatch["ref_id"]
             && matches!(
                 request["args"]["method"].as_str(),
-                Some("cancel" | "close" | "resize" | "signal" | "stop" | "write")
+                Some("cancel" | "close" | "resize" | "signal" | "stop" | "write" | "send")
             )
     }
 
@@ -368,6 +450,22 @@ impl Grant {
         let mut call = self.context.clone();
         call.metadata = Arc::default();
         call.alias = mount.resolve(request)?;
+        call.overlay_revision = mount.document["session"]["overlay_revision"]
+            .as_u64()
+            .unwrap_or(0);
+        if call.alias == crate::mutation::contract::MUTATION_HANDLER {
+            call.route = Some(mutations::Route::new(request)?);
+        }
+        if mount.document["worker"]["restricted"] == true && call.alias == "remote_handle_dispatch"
+        {
+            ensure!(
+                matches!(
+                    request["args"]["handle"]["service"].as_str(),
+                    Some("execution" | "artifacts" | "work")
+                ),
+                "handle service unavailable in this worker"
+            );
+        }
         call.dispatch = mount.dispatch.clone();
         call.args = request["args"].clone();
         call.origin["nested_call_id"] = json!(nested);
@@ -489,7 +587,7 @@ impl Grant {
         Ok(self.execute(call, cancel).await)
     }
 
-    async fn execute(&self, call: ToolCall, cancel: Cancellation) -> Value {
+    async fn execute(self: &Arc<Self>, call: ToolCall, cancel: Cancellation) -> Value {
         let (call, control) = if call.alias == "remote_handle_dispatch"
             && !artifact_tools::handles(&call.args)
         {
@@ -537,8 +635,25 @@ impl Grant {
                 _=cancel.cancelled()=>return failure("cancelled","call cancelled before admission",false),
             };
         }
+        self.admitted(call, cancel).await
+    }
+
+    async fn admitted(self: &Arc<Self>, call: ToolCall, cancel: Cancellation) -> Value {
         if cancel.is_cancelled() || self.host.closing.load(Ordering::Acquire) {
             return failure("cancelled", "tool cancelled before dispatch", false);
+        }
+        if self.host.mutations.is_some()
+            && call.alias != "remote_handle_dispatch"
+            && !self
+                .mount
+                .lock()
+                .is_ok_and(|m| m.document["session"]["overlay_revision"] == call.overlay_revision)
+        {
+            return failure(
+                "stale_category_mount",
+                "session tools changed while queued",
+                false,
+            );
         }
         let state = self.host.clone();
         let admitted = call.clone();
@@ -550,6 +665,7 @@ impl Grant {
         };
         let dangerous = !read_only(&call.alias);
         let artifact = artifact_call(&call);
+        let mutation = mutations::handles(&call);
         let connector = call.alias == "connectors"
             || call.alias == "remote_handle_dispatch"
                 && call.args["handle"]["service"] == "connectors";
@@ -559,7 +675,11 @@ impl Grant {
             Ok(result) => result,
             Err(error) => {
                 let code = commands::error_code(&error);
-                let code = if artifact {
+                let code = if error.is::<UnknownEffect>() {
+                    "unknown_effect"
+                } else if mutation {
+                    crate::mutation::lifecycle::error_code(&error)
+                } else if artifact {
                     artifact_tools::error_code(&error)
                 } else if connector {
                     crate::connectors::error_code(&error)
@@ -569,7 +689,7 @@ impl Grant {
                     code
                 };
                 let unclear =
-                    dangerous && matches!(code, "unknown_effect" | "receipt_persistence_failed");
+                    code == "unknown_effect" || dangerous && code == "receipt_persistence_failed";
                 (failure(code, error, unclear), json!({}))
             }
         };
@@ -599,11 +719,18 @@ impl Grant {
         )
     }
 
-    async fn run(&self, call: ToolCall, cancel: Cancellation) -> Result<(Value, Value)> {
+    async fn run(self: &Arc<Self>, call: ToolCall, cancel: Cancellation) -> Result<(Value, Value)> {
         ensure!(
             !cancel.is_cancelled() && !self.host.closing.load(Ordering::Acquire),
             "call cancelled before dispatch"
         );
+        if session::handles(&call) && self.host.registry.artifact_jobs.is_some() {
+            let result = self.session_control(call, cancel).await?;
+            return Ok((json!({"ok":true,"result":result}), json!({})));
+        }
+        if mutations::handles(&call) {
+            return self.mutation(call, cancel).await;
+        }
         if call.alias == "toolbelt" || call.alias == "session" && call.args["operation"] == "status"
         {
             let shared = self.mount.clone();

@@ -12,6 +12,20 @@ use variant1_kernel_supervisor::repl::{
 
 const CONTROL: &str = "variant1.kernel-supervisor.v1";
 
+fn remove_host_settings(command: &mut Command, keys: impl Iterator<Item = std::ffi::OsString>) {
+    const PREFIX: &[u8] = b"VARIANT1_RUST_";
+    for key in keys {
+        let bytes = key.as_encoded_bytes();
+        if bytes.eq_ignore_ascii_case(b"VARIANT1_SECRETSTORE_KEY")
+            || bytes
+                .get(..PREFIX.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(PREFIX))
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -180,6 +194,7 @@ fn run() -> io::Result<()> {
 
     wait_for_ownership(owner)?;
     let mut command = Command::new(program);
+    remove_host_settings(&mut command, env::vars_os().map(|(key, _)| key));
     command
         .args(args)
         .env("VARIANT1_KERNEL_PARENT_PID", process::id().to_string())
@@ -221,5 +236,42 @@ fn main() -> process::ExitCode {
             eprintln!("VARIANT-1 kernel supervisor: {error}");
             process::ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supervisor_drops_host_settings_without_removing_ownership_or_gate_bindings() {
+        let hidden = [
+            "VarianT1_Rust_Host_Mode",
+            "VARIANT1_RUST_MODEL_CREDENTIALS",
+            "variant1_SECRETSTORE_KEY",
+        ];
+        let retained = [
+            "VARIANT1_KERNEL_GATE_FILE",
+            "VARIANT1_KERNEL_GATE_TOKEN",
+            "VARIANT1_KERNEL_GATE_TIMEOUT_S",
+            "VARIANT1_KERNEL_PARENT_PID",
+            "VARIANT1_BACKEND_INSTANCE_ID",
+            "VARIANT1_KERNEL_BRIDGE_SECRET",
+        ];
+        let mut command = Command::new("fixture");
+        command.envs(
+            hidden
+                .into_iter()
+                .chain(retained)
+                .map(|name| (name, "synthetic")),
+        );
+        remove_host_settings(
+            &mut command,
+            hidden.into_iter().chain(retained).map(Into::into),
+        );
+        for (key, value) in command.get_envs() {
+            assert_eq!(value.is_some(), retained.contains(&key.to_str().unwrap()));
+        }
+        assert_eq!(command.get_envs().count(), hidden.len() + retained.len());
     }
 }

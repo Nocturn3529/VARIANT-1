@@ -9,8 +9,8 @@ use variant1_runtime::extensions::{Extensions, PluginWorkers};
 use variant1_runtime::web_search::WebSearch;
 
 pub(super) struct Integrations {
-    extensions: Extensions,
-    plugins: PluginWorkers,
+    pub(super) extensions: Extensions,
+    pub(super) plugins: PluginWorkers,
     connectors: Connectors,
     search: WebSearch,
 }
@@ -33,7 +33,8 @@ fn search_config(profile: &Path) -> Result<Value> {
 impl Integrations {
     pub(super) fn open(profile: &Path, version: &str, python: &str) -> Result<Self> {
         let root = profile.join("data");
-        let extensions = Extensions::open(&root, version, vec![])?.with_python(python)?;
+        let extensions = Extensions::open(&root, version, vec![profile.join("config/plugins")])?
+            .with_python(python)?;
         let plugins = PluginWorkers::open(extensions.clone())?;
         let servers = extensions.clone();
         let capabilities = extensions.clone();

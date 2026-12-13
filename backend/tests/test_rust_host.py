@@ -230,7 +230,7 @@ def provider(tmp_path):
     from threading import Event, Thread
     from types import SimpleNamespace
 
-    state = SimpleNamespace(calls=[], hold=Event(), release=Event(), tool=None, searches=[])
+    state = SimpleNamespace(calls=[], auth_checks=[], authorization=None, hold=Event(), release=Event(), tool=None, searches=[])
 
     class Provider(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -252,6 +252,8 @@ def provider(tmp_path):
             if self.path != "/v1/chat/completions":
                 return self.send_error(404)
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if state.authorization is not None:
+                state.auth_checks.append(self.headers.get("Authorization") == state.authorization)
             state.calls.append(payload)
             user = next(row["content"] for row in reversed(payload["messages"]) if row["role"] == "user")
             if user == "hold":
@@ -260,9 +262,10 @@ def provider(tmp_path):
             text = "Answer from " + payload["model"]
             delta = {"role": "assistant", "content": text}
             reason = "stop"
-            if state.tool is not None and payload["messages"][-1]["role"] == "user":
+            tool = state.tool(user) if callable(state.tool) else state.tool
+            if tool is not None and payload["messages"][-1]["role"] == "user":
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "type": "function",
-                         "id": "test-call", "function": {"name": "ipython", "arguments": json.dumps(state.tool)}}]}
+                         "id": "test-call", "function": {"name": "ipython", "arguments": json.dumps(tool)}}]}
                 reason = "tool_calls"
             events = [
                 {"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
@@ -1094,3 +1097,521 @@ print(repeat["content"][0]["text"])
             assert len(marker.read_text().splitlines()) == 1
         host.shutdown()
         assert not process.is_running()
+
+
+def automation_result(ws, task, job_id):
+    end = time.monotonic() + 15
+    while time.monotonic() < end:
+        ws.send(json.dumps({"type": "automations:history", "id": task}))
+        report = frame(ws, "automations:history")
+        for row in report["items"]:
+            if row["job_id"] == job_id:
+                return row
+        time.sleep(.05)
+    pytest.fail(f"no automation result for {job_id}: {report}")
+
+
+def test_native_automation_pins_model_isolates_worker_and_reconciles_restart(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send(json.dumps({"type": "automation:add", "name": "Demo", "prompt": "scheduled test",
+                                "trigger": {"type": "interval", "seconds": 3600},
+                                "request_id": "add", "create_request_id": "create"}))
+            task = frame(ws, "automation:accepted", action="add")["id"]
+            ws.send(json.dumps({"type": "mode:set", "id": sid, "scope": "session",
+                                "provider": "custom-fixture", "mode": "cloud", "model": "test-B", "request_id": "change"}))
+            frame(ws, "session:settings:ack", request_id="change", status="applied", session_id=sid)
+            assert not provider.calls
+            provider.tool = {"category": "build", "code": """
+assert callable(tools.read_file) and not hasattr(tools,"apply_patch")
+toolbelt.mount(category="operate")
+assert not hasattr(tools, "ask_user") and "children" not in globals() and "peers" not in globals()
+toolbelt.mount(category="explore")
+assert "browser" not in globals() and "computer" not in globals()
+index = globals().get("index", 0) + 1
+print(session.status()["chat_id"], index)
+"""}
+            for number in (1, 2):
+                request = {"type": "automation:run", "id": task, "request_id": f"manual-{number}"}
+                ws.send(json.dumps(request))
+                job = frame(ws, "automation:accepted", action="run", request_id=request["request_id"])["job_id"]
+                ws.send(json.dumps(request))
+                assert frame(ws, "automation:accepted", action="run")["job_id"] == job
+                row = automation_result(ws, task, job)
+                assert (row["status"], row["summary"]) == ("ok", "Answer from test-A"), row
+                reply = worker_reply(provider)
+                assert reply["status"] == "ok", reply
+                assert reply["text"].strip() == f"worker:automation:{task} {number}"
+                assert len(provider.calls) == number * 2
+                ws.send('{"type":"automation:list"}')
+                runtime = frame(ws, "automations")["items"][0]["runtime"]
+                assert runtime["assignment_state"] == "pinned" and runtime["busy"] is False
+                assert runtime["kernel"]["pid"] > 0 and runtime["kernel"]["state"] == "ready"
+                assert not runtime["mutation_enabled"]
+            provider.tool = {"category": "operate", "code": "assert 'index' not in globals(); print(session.status()['chat_id'])"}
+            submit(ws, sid, "user", "interactive test")
+            assert finish(ws, sid, "user") == "Answer from test-B"
+            assert worker_reply(provider)["text"].strip() == sid
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sid
+            for kind in ("automation:run:get", "automation:run"):
+                ws.send(json.dumps({**request, "type": kind}))
+                ack = frame(ws, "automation:accepted", action="run", request_id=request["request_id"])
+                assert (ack["job_id"], ack["status"]) == (job, "succeeded")
+            assert automation_result(ws, task, job) == row
+        host.shutdown()
+    assert len(provider.calls) == 6
+
+
+def test_native_peers_send_reply_and_read_back_without_waking_recipient(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            first = native_session(ws)
+            ws.send('{"type":"chat:session:new","request_id":"peer"}')
+            second = frame(ws, "chat:session")["navigation"]["effective_id"]
+            provider.tool = {"category": "operate", "code": f"""
+for _ in range(2):
+    sent = peers.send(target_peer_id="chat:{second}", text="Example", message_kind="notice", request_id="note-001")
+print(sent["message_id"])
+"""}
+            submit(ws, first, "send", "notify")
+            finish(ws, first, "send")
+            delivery = worker_reply(provider)
+            assert delivery["status"] == "ok", delivery
+            assert len(provider.calls) == 2
+            provider.tool = {"category": "operate", "code": """
+rows = peers.inbox(direction="incoming", limit=50)["messages"]
+assert len(rows) == 1 and rows[0]["content"] == "Example"
+reply = peers.reply(message_id=rows[0]["message_id"], text="Received", request_id="reply-001")
+print(rows[0]["message_id"])
+"""}
+            submit(ws, second, "receive", "read and reply")
+            finish(ws, second, "receive")
+            received = worker_reply(provider)
+            assert received["status"] == "ok", received["text"]
+            assert received["text"].strip() == delivery["text"].strip()
+            assert len(provider.calls) == 4
+            provider.tool = {"code": """
+receipt = peers.inspect_request(request_id="note-001")
+answers = peers.inbox(direction="incoming")["messages"]
+assert len(answers) == 1
+print(answers[0]["content"])
+"""}
+            submit(ws, first, "confirm", "check reply")
+            finish(ws, first, "confirm")
+            assert worker_reply(provider)["text"].strip() == "Received"
+        host.shutdown()
+    assert len(provider.calls) == 6
+
+
+def test_native_child_assignment_uses_parent_model_and_an_isolated_worker(tmp_path, provider):
+    child = {"category": "operate", "code": """
+from pathlib import Path
+assert "children" not in globals() and "peers" not in globals()
+assert "parent_only" not in globals() and not hasattr(tools, "ask_user")
+assert session.status()["chat_id"].startswith("childchat_")
+print(Path.cwd().name)
+"""}
+    parent = {"category": "operate", "code": """
+import json
+parent_only = True
+task = children.spawn(task="child task", name="first")
+changes = children.wait(targets=[task], timeout_s=5)
+data = task.inspect()
+assert changes["updates"]
+assert data["status"] == "completed", data
+assert data["reported_text"] == "Answer from test-B" and not data["outcome"]["independently_verified"]
+assert 'model_route' not in data
+print(json.dumps([data["parent_chat_id"], data["child_chat_id"]]))
+"""}
+    provider.tool = lambda user: child if user == "child task" else parent
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send(json.dumps({"type": "mode:set", "id": sid, "scope": "session",
+                                "provider": "custom-fixture", "mode": "cloud", "model": "test-B", "request_id": "model"}))
+            frame(ws, "session:settings:ack", request_id="model", status="applied")
+            project = tmp_path / "child-project"
+            project.mkdir()
+            ws.send(json.dumps({"type": "chat:project:set", "chat_id": sid, "root": str(project), "request_id": "project"}))
+            frame(ws, "chat:project:result", request_id="project", ok=True)
+            submit(ws, sid, "delegate", "parent task")
+            finish(ws, sid, "delegate")
+            receipt = worker_reply(provider)
+            assert receipt["status"] == "ok", receipt["text"]
+            owner, worker = json.loads(receipt["text"])
+            assert owner == sid and worker.startswith("childchat_")
+            assert len(provider.calls) == 4
+            assert all(call["model"] == "test-B" for call in provider.calls)
+            result = json.loads(provider.calls[2]["messages"][-1]["content"])
+            assert result["status"] == "ok", result["text"]
+            assert result["chat_id"] == worker and result["text"].strip() == project.name
+            ws.send('{"type":"chat:sessions"}')
+            assert [row["id"] for row in frame(ws, "chat:sessions")["items"]] == [sid]
+            assert [row["chat_id"] for row in inventory(ws)] == [sid]
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sid
+            provider.tool = {"category": "operate", "code": """
+rows = children.list()
+assert len(rows) == 1
+data = rows[0].inspect()
+print(data["child_chat_id"], data["status"])
+"""}
+            submit(ws, sid, "history", "read child")
+            finish(ws, sid, "history")
+            second = worker_reply(provider)
+            assert second["status"] == "ok", second["text"]
+            assert second["text"].strip() == worker + " completed"
+        host.shutdown()
+    assert len(provider.calls) == 6
+
+
+def test_native_default_only_applies_to_new_chats_and_survives_restart(tmp_path, provider):
+    def options(ws, sid):
+        ws.send(json.dumps({"type": "model:options", "id": sid, "request_id": "choices"}))
+        return frame(ws, "model:options", session_id=sid, request_id="choices")
+
+    def choose(ws, model, expected):
+        ws.send(json.dumps({"type": "mode:set", "mode": "cloud", "scope": "default", "provider": "custom-fixture",
+                            "model": model, "request_id": "set-" + model}))
+        return frame(ws, "mode:ack", request_id="set-" + model, status=expected)
+
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            first = native_session(ws)
+            assert options(ws, first)["current"]["model"] == "test-A"
+            choose(ws, "fake", "rejected")
+            with host.ws(f"&view_role=detached_chat&view_chat_id={first}") as secondary:
+                frame(secondary, "hello")
+                assert choose(secondary, "test-B", "rejected")["code"] == "main_deck_required"
+            assert options(ws, first)["default"]["model"] == "test-A"
+            assert choose(ws, "test-B", "applied")["route"]["model"] == "test-B"
+            frame(ws, "config", cloud_model="test-B")
+            ws.send('{"type":"config:get","request_id":"read"}')
+            frame(ws, "config", cloud_model="test-B", request_id="read")
+            selected = options(ws, first)
+            assert (selected["current"]["model"], selected["default"]["model"]) == ("test-A", "test-B")
+            ws.send('{"type":"chat:session:new","request_id":"new"}')
+            second = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert options(ws, second)["current"]["model"] == "test-B"
+            assert not provider.calls
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == second
+            assert options(ws, first)["current"]["model"] == "test-A"
+            assert options(ws, second)["default"]["model"] == "test-B"
+            choose(ws, "test-A", "applied")
+            ws.send('{"type":"chat:session:new","request_id":"new"}')
+            assert frame(ws, "chat:session")["navigation"]["effective_id"] == second
+            assert options(ws, second)["current"]["model"] == "test-B"
+            ws.send('{"type":"chat:session:new","request_id":"third"}')
+            third = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert third not in (first, second) and not provider.calls
+            for sid, chosen in [(first, "test-A"), (second, "test-B"), (third, "test-A")]:
+                submit(ws, sid, sid, "hello")
+                assert finish(ws, sid, sid) == "Answer from " + chosen
+        host.shutdown()
+    assert len(provider.calls) == 3
+
+
+@pytest.mark.parametrize("action", ["send", "cancel"])
+def test_native_child_control_while_provider_is_busy(tmp_path, provider, action):
+    parent = {"category": "operate", "code": f"""
+from pathlib import Path
+import time
+task = children.spawn(task="hold")
+end = time.monotonic() + 6
+while not Path("busy").is_file() and time.monotonic() < end:
+    time.sleep(.025)
+assert Path("busy").is_file()
+if {action!r} == "send":
+    task.send(text="parent update")
+else:
+    task.cancel()
+Path("acted").touch()
+result = task.wait(timeout_s=6).inspect()
+print(result["status"])
+if {action!r} == "send":
+    messages = [r for r in result["messages"] if r["direction"] == "parent_to_child"]
+    assert len(messages) == 1 and messages[0]["consumed_at"]
+"""}
+    provider.tool = lambda user: parent if user == "parent" else None
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            submit(ws, sid, "task", "parent")
+            try:
+                assert provider.hold.wait(6)
+                (tmp_path / "busy").touch()
+                end = time.monotonic() + 6
+                while not (tmp_path / "acted").is_file() and time.monotonic() < end:
+                    time.sleep(.02)
+                assert (tmp_path / "acted").is_file()
+                if action == "send":
+                    provider.release.set()
+                finish(ws, sid, "task")
+                result = worker_reply(provider)
+                assert result["status"] == "ok", result["text"]
+                assert result["text"].strip() == ("completed" if action == "send" else "cancelled")
+                delivered = [r for r in provider.calls if "parent update" in r["messages"][-1].get("content", "")]
+                assert len(delivered) == (1 if action == "send" else 0)
+                assert len(provider.calls) == (4 if action == "send" else 3)
+            finally:
+                provider.release.set()
+        host.shutdown()
+
+
+def runtime_status(ws, sid):
+    ws.send(json.dumps({"type": "chat:runtime:get", "id": sid, "request_id": "runtime"}))
+    return frame(ws, "chat:runtime", id=sid, request_id="runtime")["runtime"]
+
+
+def toggle_mutation(ws, sid, enabled, revision, expected):
+    request = secrets.token_hex(6)
+    ws.send(json.dumps({"type": "chat:runtime:mutation:set", "request_id": request, "id": sid,
+                        "expected_revision": revision, "enabled": enabled}))
+    return frame(ws, f"chat:runtime:mutation:set:{expected}", id=sid, request_id=request)
+
+
+def test_native_mutation_requires_idle_chat_fresh_revision_and_operator_approval(tmp_path, provider):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            state = runtime_status(ws, sid)
+            assert state["mutation_toggle_available"] and not state["mutation_enabled"], state
+            assert state["mutation_authority_revision"] == 0
+            toggle_mutation(ws, sid, "true", 0, "rejected")
+            toggle_mutation(ws, sid, True, False, "rejected")
+            submit(ws, sid, "busy", "hold")
+            frame(ws, "start", ticket_id="busy")
+            try:
+                assert provider.hold.wait(3)
+                assert not runtime_status(ws, sid)["mutation_toggle_available"]
+                assert "active turn" in toggle_mutation(ws, sid, True, 0, "rejected")["error"]
+            finally:
+                provider.release.set()
+            frame(ws, "run:settled", session_id=sid)
+            assert runtime_status(ws, sid)["mutation_toggle_available"]
+            done = toggle_mutation(ws, sid, True, 0, "done")
+            assert done["enabled"] and done["effective_enabled"] and done["authority_revision"] == 1
+            toggle_mutation(ws, sid, False, 0, "rejected")
+            provider.tool = {"category": "build", "code": """
+def add_one(n):
+    return n + 1
+report = toolbelt.synthesize(add_one, slot=7, invoke={"n": 2})
+assert report["installed"] and report["result"] == 3, report
+print(tools.add_one(7))
+"""}
+            submit(ws, sid, "create", "author a tool")
+            finish(ws, sid, "create")
+            result = worker_reply(provider)
+            assert result["status"] == "ok" and result["text"].strip() == "8", result["text"]
+            state = runtime_status(ws, sid)
+            assert state["mutation_enabled"] and len(state["active_slots"]) == 1
+            ws.send('{"type":"chat:session:new","request_id":"separate"}')
+            other = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert not runtime_status(ws, other)["mutation_enabled"]
+            with host.ws(f"&view_role=detached_chat&view_chat_id={other}") as peer:
+                frame(peer, "hello")
+                peer.send(json.dumps({"type": "chat:runtime:mutation:set", "id": sid, "request_id": "foreign",
+                                      "expected_revision": 1, "enabled": False}))
+                frame(peer, "error", error="detached_chat_owner_mismatch")
+            with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as peer:
+                frame(peer, "hello")
+                change = toggle_mutation(peer, sid, False, 1, "done")
+                assert not change["enabled"] and change["authority_revision"] == 2
+            assert not runtime_status(ws, sid)["mutation_enabled"]
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == other
+            state = runtime_status(ws, sid)
+            assert not state["mutation_enabled"] and state["mutation_authority_revision"] == 2
+            provider.tool = {"category": "build", "code": """
+def other(n):
+    return n * 2
+try:
+    toolbelt.synthesize(other, slot=8)
+except RuntimeError:
+    pass
+else:
+    raise AssertionError('write admitted after revocation')
+print(tools.add_one(9))
+"""}
+            submit(ws, sid, "read", "read the tool")
+            finish(ws, sid, "read")
+            assert worker_reply(provider)["text"].strip() == "10", worker_reply(provider)["text"]
+        host.shutdown()
+
+
+def test_native_operator_controls_follow_the_legacy_control_record(tmp_path, provider):
+    import sqlite3
+    path = tmp_path / "data/astb/astb.sqlite3"
+    path.parent.mkdir(parents=True)
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE session_control(singleton INTEGER PRIMARY KEY, state_json TEXT, revision INTEGER, updated_at REAL)")
+        db.execute("INSERT INTO session_control VALUES(1,?,10,?)", (json.dumps({"stop_new_kernels": True, "freeze_mutation": True}), time.time()))
+    db.close()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            state = runtime_status(ws, sid)
+            assert not state["mutation_toggle_available"] and "frozen" in state["mutation_toggle_reason"], state
+            toggle_mutation(ws, sid, True, 0, "rejected")
+            provider.tool = {"category": "build", "code": "from pathlib import Path; Path('operator').open('a').write('i')"}
+            submit(ws, sid, "closed", "disabled")
+            frame(ws, "run:settled", session_id=sid)
+            assert not (tmp_path / "operator").exists()
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE session_control SET state_json=?,revision=11", (json.dumps({"stop_new_kernels": False, "freeze_mutation": False}),))
+            db.close()
+            end = time.monotonic() + 4
+            while not runtime_status(ws, sid)["mutation_toggle_available"] and time.monotonic() < end:
+                time.sleep(.05)
+            assert runtime_status(ws, sid)["mutation_toggle_available"]
+            submit(ws, sid, "open", "enabled")
+            finish(ws, sid, "open")
+            assert (tmp_path / "operator").read_text() == "i"
+        host.shutdown()
+
+
+def test_native_capacity_idle_reaper_and_global_continuity(tmp_path, provider):
+    path = tmp_path / "config" / "llm_config.json"
+    document = json.loads(path.read_bytes())
+    document["action_surface"]["kernel"] = {
+        "max_live_kernels": 1, "idle_lifetime_s": 1.25,
+        "checkpoint": {"enabled": True, "restore_on_boot": True},
+    }
+    path.write_text(json.dumps(document))
+    provider.tool = {"code": "print('ready')"}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send(json.dumps({"type": "kernel:continuity:get", "chat_id": sid, "request_id": "global"}))
+            policy = frame(ws, "kernel:accepted", request_id="global")["result"]["policy"]
+            assert policy["override"] is None
+            assert policy["effective"]["checkpoint_enabled"] and policy["effective"]["restore_on_boot"]
+            submit(ws, sid, "once", "one")
+            finish(ws, sid, "once")
+            first, = inventory(ws)
+            assert first["chat_id"] == sid
+            ws.send('{"type":"chat:session:new","request_id":"another"}')
+            other = frame(ws, "chat:session")["navigation"]["effective_id"]
+            submit(ws, other, "next", "two")
+            finish(ws, other, "next")
+            second, = inventory(ws)
+            assert second["chat_id"] == other and second["pid"] != first["pid"]
+            end = time.monotonic() + 7
+            while inventory(ws) and time.monotonic() < end:
+                time.sleep(.1)
+            assert not inventory(ws)
+            submit(ws, other, "resume", "three")
+            finish(ws, other, "resume")
+            resumed, = inventory(ws)
+            assert resumed["chat_id"] == other and resumed["generation"] > second["generation"]
+        host.shutdown()
+
+
+def test_native_deferred_checkpoint_and_restart_wait_for_idle(tmp_path, provider):
+    def run_cell(code, key):
+        provider.tool = {"category": "build", "code": code}
+        submit(ws, sid, key, key)
+        finish(ws, sid, key)
+        response = worker_reply(provider)
+        assert response["status"] == "ok", response["text"]
+        return response
+
+    def terminal(job):
+        end = time.monotonic() + 6
+        while time.monotonic() < end:
+            ws.send(json.dumps({"type": "work:jobs", "request_id": job}))
+            rows = frame(ws, "work:jobs", request_id=job)["jobs"]
+            receipt = next(row for row in rows if row["job_id"] == job)
+            if receipt["status"] not in ("queued", "leased", "running"):
+                assert receipt["status"] == "succeeded" and receipt["result_ref"], receipt
+                assert receipt["attempt"] == 1
+                return receipt
+            time.sleep(.04)
+        pytest.fail(f"deferred control did not settle: {receipt}")
+
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            first = run_cell("""
+import time
+session.configure_continuity(checkpoint_enabled=True,restore_on_boot=True)
+balance = {"a": 3}
+job = session.checkpoint(reason="fixture",idempotency_key="first")
+time.sleep(.35)
+result = job.wait(timeout_s=1)
+assert result["status"] == "deferred", result
+print(job.id)
+""", "capture")
+            receipt = terminal(first["text"].strip())
+            assert receipt["kind"] == "kernel.checkpoint.v1", receipt
+            second = run_cell("""
+assert session.continuity()["latest_checkpoint"]["status"] == "captured"
+assert balance["a"] == 3
+job = session.restart(idempotency_key="second")
+assert job.wait(timeout_s=1)["status"] == "deferred"
+print(job.id)
+""", "restart")
+            receipt = terminal(second["text"].strip())
+            assert receipt["kind"] == "kernel.restart.v1", receipt
+            third = run_cell('print(balance["a"])', "restore")
+            assert third["text"].strip() == "3" and third["kernel_generation"] > second["kernel_generation"]
+        host.shutdown()
+    assert len(provider.calls) == 6
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows stores use DPAPI rather than Fernet")
+def test_native_explicit_credentials_are_scoped_and_rechecked(tmp_path, provider, monkeypatch):
+    from cryptography.fernet import Fernet
+    key = tmp_path / "test.key"
+    key.write_bytes(Fernet.generate_key())
+    key.chmod(0o600)
+    secret = secrets.token_hex(21)
+    token = "fernet:" + Fernet(key.read_bytes()).encrypt(secret.encode()).decode()
+    config = tmp_path / "config" / "llm_config.json"
+    settings = json.loads(config.read_text())
+    pool = [{"id": "fixture-key", "base_url": provider.origin + "/v1", "secret": token}]
+    settings["cloud"]["credential_pools"] = {"custom-fixture": pool}
+    config.write_text(json.dumps(settings))
+    original = environment
+
+    def selected(profile, owner):
+        return {**original(profile, owner), "VARIANT1_RUST_MODEL_CREDENTIALS": str(key.resolve())}
+
+    monkeypatch.setattr(sys.modules[__name__], "environment", selected)
+    provider.authorization = "Bearer " + secret
+    provider.tool = {"category": "build", "code": """
+import os
+assert "VARIANT1_RUST_MODEL_CREDENTIALS" not in os.environ
+print("private")
+"""}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send(json.dumps({"type": "model:options", "id": sid, "request_id": "choices"}))
+            options = frame(ws, "model:options", request_id="choices")
+            assert options["current"]["model"] == "test-A" and not provider.calls
+            assert secret not in str(options) and token not in str(options)
+            submit(ws, sid, "ok", "first")
+            assert finish(ws, sid, "ok") == "Answer from test-A"
+            assert provider.auth_checks == [True, True]
+            assert worker_reply(provider)["text"].strip() == "private"
+            settings["cloud"]["credential_pools"]["custom-fixture"] = []
+            config.write_text(json.dumps(settings))
+            submit(ws, sid, "changed", "second")
+            frame(ws, "done", session_id=sid, status="error")
+            frame(ws, "run:settled", session_id=sid)
+            assert len(provider.calls) == 2
+        host.shutdown()
+        assert secret not in host.log.read_text() and token not in host.log.read_text()
+    assert all(secret not in str(call) for call in provider.calls)

@@ -1,3 +1,4 @@
+use crate::models::{Change, Choice, ModelKey, Pick, catalog};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -21,6 +22,8 @@ pub struct Summary {
     pub title: String,
     pub project: String,
     pub pinned: bool,
+    pub archived: bool,
+    pub root: String,
 }
 #[derive(Default, Clone)]
 pub struct Line {
@@ -136,7 +139,11 @@ impl Chat {
         let label = model.rsplit('/').next().unwrap_or(&model);
         match self.route["reasoning_effort"].as_str() {
             Some(e) if !e.is_empty() => format!("{label} · {e}"),
-            _ => label.into(),
+            _ => match self.route["reasoning_enabled"].as_bool() {
+                Some(true) => format!("{label} · Reasoning on"),
+                Some(false) => format!("{label} · Reasoning off"),
+                None => label.into(),
+            },
         }
     }
 
@@ -214,77 +221,25 @@ impl Chat {
     }
 }
 
-#[derive(Clone)]
-pub struct Choice {
-    pub provider: String,
-    pub provider_name: String,
-    pub mode: String,
-    pub model: String,
-    pub label: String,
-    pub efforts: Vec<String>,
-    pub disabled_reason: Option<String>,
-    search: String,
-}
-
-impl Choice {
-    pub fn matches(&self, query: &str) -> bool {
-        query
-            .split_whitespace()
-            .all(|word| self.search.contains(word))
-    }
-}
-
-fn catalog(frame: &Value) -> Vec<Choice> {
-    let mut entries = Vec::new();
-    for provider in list(&frame["providers"]) {
-        for model in list(&provider["models"]) {
-            let label = string(&model["label"]);
-            let id = string(&model["id"]);
-            if id.is_empty() {
-                continue;
-            }
-            entries.push(Choice {
-                search: format!(
-                    "{} {} {label} {id}",
-                    string(&provider["name"]),
-                    string(&provider["id"])
-                )
-                .to_lowercase(),
-                provider: string(&provider["id"]),
-                provider_name: string(&provider["name"]),
-                mode: string(&provider["mode"]),
-                label: if label.is_empty() { id.clone() } else { label },
-                model: id,
-                efforts: list(&model["reasoning_efforts"])
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-                disabled_reason: (model["selectable"] == false || provider["configured"] == false)
-                    .then(|| {
-                        model["disabled_reason"]
-                            .as_str()
-                            .unwrap_or("Provider unavailable")
-                            .to_owned()
-                    }),
-            });
-        }
-    }
-    entries
-}
-
 #[derive(Default)]
 pub struct Deck {
+    pub library: crate::library::Library,
     pub questions: crate::questions::Questions,
     pub sessions: Vec<Summary>,
     pub chats: HashMap<String, Chat>,
     pub active: String,
     pub catalog: Vec<Choice>,
+    pub catalog_revision: u64,
     pub notice: String,
     pub epoch: u64,
     client: String,
     catalog_id: String,
     pub switching: Option<(String, Instant)>,
-    pub setting: Option<(String, String, Instant)>,
+    pub setting: Option<Change>,
+    pub default_model: Value,
+    pub automatic_default: bool,
+    pub local_model: String,
+    pub applied: Option<ModelKey>,
     pub workers: HashMap<String, (u64, u64)>,
     inventory_request: Option<String>,
 }
@@ -312,15 +267,27 @@ impl Deck {
         }
         json!({"type":"chat:sessions"})
     }
+    fn clear_catalog(&mut self) {
+        self.catalog.clear();
+        self.catalog_revision = self.catalog_revision.wrapping_add(1);
+        self.default_model = Value::Null;
+        self.local_model.clear();
+        self.automatic_default = false;
+    }
     pub fn offline(&mut self) {
+        self.library.offline();
         self.questions.offline();
         self.epoch = 0;
         self.switching = None;
-        self.setting = None;
+        if self.setting.take().is_some() {
+            self.notice =
+                "The model change was interrupted. Check the selection after reconnecting.".into();
+        }
+        self.applied = None;
         for c in self.chats.values_mut() {
             c.loaded = false;
         }
-        self.catalog.clear();
+        self.clear_catalog();
         self.inventory_request = None;
         self.workers.clear();
     }
@@ -383,23 +350,38 @@ impl Deck {
             json!({"type":"cancel","session_id":self.active,"run_id":turn.run,"admission_id":turn.admission}),
         )
     }
-    pub fn select(&mut self, choice: &Choice, effort: Option<&str>) -> Option<Value> {
-        if !self.ready() || self.current()?.pending.is_some() || choice.disabled_reason.is_some() {
+    pub fn select(&mut self, index: usize, pick: Pick) -> Option<Value> {
+        if !self.ready() || self.current()?.pending.is_some() {
             return None;
         }
-        let request = nonce();
-        let mut cmd = json!({"type":"mode:set","scope":"session","id":self.active,"provider":choice.provider,
-            "mode":choice.mode,"model":choice.model,"request_id":request});
-        if let Some(value) = effort {
-            if !choice.efforts.iter().any(|e| e == value) {
-                return None;
+        let choice = self.catalog.get(index)?;
+        let route = &self.current()?.route;
+        let pick = if pick == Pick::Session && choice.key.matches(route) {
+            if let Some(level) = route["reasoning_effort"]
+                .as_str()
+                .filter(|level| choice.efforts.iter().any(|v| v == level))
+            {
+                Pick::Effort(level.to_owned())
+            } else if let Some(on) = route["reasoning_enabled"]
+                .as_bool()
+                .filter(|_| choice.toggle)
+            {
+                Pick::Toggle(on)
+            } else {
+                pick
             }
-            cmd["reasoning_effort"] = json!(value);
-        }
-        self.setting = Some((self.active.clone(), request, Instant::now()));
+        } else {
+            pick
+        };
+        let (change, cmd) = choice.request(&self.active, pick, &self.local_model)?;
+        self.setting = Some(change);
+        self.notice.clear();
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if self.library.failed(cmd) {
+            return;
+        }
         self.questions.failed(cmd);
         match cmd["type"].as_str() {
             Some("chat") => {
@@ -412,7 +394,16 @@ impl Deck {
                 }
             }
             Some("chat:session:new" | "chat:session:switch") => self.switching = None,
-            Some("mode:set") => self.setting = None,
+            Some("mode:set") => {
+                if !self
+                    .setting
+                    .as_ref()
+                    .is_some_and(|s| cmd["request_id"] == s.request)
+                {
+                    return;
+                }
+                self.setting = None;
+            }
             Some("cancel") => {
                 if let Some(t) = self
                     .chats
@@ -442,7 +433,7 @@ impl Deck {
         if self
             .setting
             .as_ref()
-            .is_some_and(|(_, _, start)| start.elapsed() > Duration::from_secs(15))
+            .is_some_and(|change| change.sent.elapsed() > Duration::from_secs(15))
         {
             self.setting = None;
             self.notice = "Model change was not confirmed. Checking the saved route.".into();
@@ -495,16 +486,30 @@ impl Deck {
                     })
                     .collect();
             }
+            "chat:search:results" | "chat:project:result" => {
+                let Some(refresh) = self.library.ingest(&msg) else {
+                    return vec![];
+                };
+                self.workers.remove(string(&refresh["id"]).as_str());
+                return (refresh["id"] == self.active && self.switching.is_none())
+                    .then_some(refresh)
+                    .into_iter()
+                    .collect();
+            }
+            "error" if self.library.failed(&msg) => {}
             "chat:sessions" => {
                 self.sessions = list(&msg["items"])
-                    .filter(|s| s["id"].is_string() && s["archived"] != true)
+                    .filter(|s| s["id"].as_str().is_some_and(|id| !id.is_empty()))
                     .map(|s| Summary {
                         id: string(&s["id"]),
                         title: string(&s["title"]),
                         pinned: s["pinned"] == true,
+                        archived: s["archived"] == true,
                         project: string(&s["project"]["name"]),
+                        root: string(&s["project"]["root"]),
                     })
                     .collect();
+                self.library.reconcile(&self.sessions);
                 if self.switching.is_none()
                     && (!self.sessions.iter().any(|s| s.id == self.active)
                         || !self.current().is_some_and(|c| c.loaded))
@@ -535,7 +540,7 @@ impl Deck {
                     }
                     self.switching = None;
                     self.active = session_id.clone();
-                    self.catalog.clear();
+                    self.clear_catalog();
                     self.notice.clear();
                 }
                 if self.active == session_id || self.chats.contains_key(&session_id) {
@@ -562,19 +567,51 @@ impl Deck {
                     self.notice = string(&msg["error"])
                 } else {
                     self.catalog = catalog(&msg);
+                    self.catalog_revision = self.catalog_revision.wrapping_add(1);
+                    self.default_model = msg["default"].clone();
+                    self.automatic_default = msg["default_source"] == "fallback";
+                    self.local_model = string(&msg["local_model"]);
                     self.chats.entry(id).or_default().route = msg["current"].clone();
                 }
             }
-            "session:settings:ack"
-                if self.setting.as_ref().is_some_and(|(owner, key, _)| {
-                    owner == &id && msg["request_id"] == *key && msg["operation"] == "mode:set"
+            "session:settings:ack" | "mode:ack"
+                if self.setting.as_ref().is_some_and(|change| {
+                    change.owner == self.active
+                        && msg["request_id"] == change.request
+                        && if change.future {
+                            kind == "mode:ack"
+                        } else {
+                            kind == "session:settings:ack"
+                                && change.owner == id
+                                && msg["operation"] == "mode:set"
+                        }
                 }) =>
             {
-                self.setting = None;
-                if msg["status"] == "applied" {
-                    self.chats.entry(id).or_default().route = msg["route"].clone()
+                let change = self.setting.take().unwrap();
+                if msg["status"] == "applied" && change.target.matches(&msg["route"]) {
+                    if change.future {
+                        self.default_model = msg["route"].clone();
+                        self.automatic_default = false;
+                    } else {
+                        let chat = self.chats.entry(id).or_default();
+                        if !change.target.matches(&chat.route) {
+                            chat.context = None;
+                        }
+                        chat.route = msg["route"].clone();
+                        self.applied = Some(change.target);
+                    }
                 } else {
-                    self.notice = string(&msg["error"])
+                    self.notice = match msg["error"].as_str() {
+                        Some("session_busy") => {
+                            "Wait for the current turn to finish before switching."
+                        }
+                        Some("model_unavailable") => {
+                            "This model is unavailable. Select another model."
+                        }
+                        Some(message) if !message.is_empty() => message,
+                        _ => "Could not confirm the selected model.",
+                    }
+                    .into();
                 }
                 return self.refresh();
             }

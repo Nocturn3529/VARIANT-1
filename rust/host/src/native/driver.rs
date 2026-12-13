@@ -1,0 +1,344 @@
+use super::receipts::Totals;
+use super::turn::Admission;
+use super::{field, secret, send, Native};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::Instant;
+use tokio::sync::{mpsc, watch};
+use variant1_host::models::ToolCall;
+use variant1_host::models::{
+    AssistantTurn, ChatOptions, Disposition, ModelEvent, PreparedChatRequest, ResponseError,
+};
+use variant1_runtime::kernel::CellRequest;
+
+pub(super) struct Worker {
+    pub source: &'static str,
+    pub key: String,
+    pub cwd: PathBuf,
+    pub namespace: Value,
+    pub job: Option<Value>,
+}
+
+enum Surface<'a> {
+    Chat(&'a Admission),
+    Worker(&'a Worker),
+}
+
+pub(super) struct Driver<'a> {
+    native: &'a Native,
+    sid: &'a str,
+    run_id: &'a str,
+    cancel: &'a watch::Sender<bool>,
+    surface: Surface<'a>,
+}
+
+impl<'a> Driver<'a> {
+    pub(super) fn interactive(
+        native: &'a Native,
+        sid: &'a str,
+        run_id: &'a str,
+        cancel: &'a watch::Sender<bool>,
+        chat: &'a Admission,
+    ) -> Self {
+        Self {
+            native,
+            sid,
+            run_id,
+            cancel,
+            surface: Surface::Chat(chat),
+        }
+    }
+    pub(super) fn worker(
+        native: &'a Native,
+        sid: &'a str,
+        run_id: &'a str,
+        cancel: &'a watch::Sender<bool>,
+        worker: &'a Worker,
+    ) -> Self {
+        Self {
+            native,
+            sid,
+            run_id,
+            cancel,
+            surface: Surface::Worker(worker),
+        }
+    }
+    fn chat(&self) -> Option<&'a Admission> {
+        match self.surface {
+            Surface::Chat(chat) => Some(chat),
+            Surface::Worker(_) => None,
+        }
+    }
+
+    async fn request(&self, request: PreparedChatRequest) -> Result<AssistantTurn, ResponseError> {
+        let (tx, mut rx) = mpsc::channel(32);
+        let mut cancel = self.cancel.subscribe();
+        let response = self.native.client.stream(request, tx, async move {
+            let _ = cancel.wait_for(|v| *v).await;
+        });
+        let report = async {
+            while let Some(event) = rx.recv().await {
+                if let ModelEvent::Text(token) = event {
+                    let Some(chat) = self.chat() else { continue };
+                    let mut msg = chat.event("token");
+                    msg["token"] = token.into();
+                    if send(&chat.out, msg).await.is_err() {
+                        self.cancel.send_replace(true);
+                        break;
+                    }
+                }
+            }
+        };
+        let (response, _) = tokio::join!(response, report);
+        eprintln!("[op] level=info source=model event=request_complete");
+        response
+    }
+
+    async fn activity(
+        &self,
+        event: &str,
+        call: &ToolCall,
+        execution: &str,
+        status: &str,
+    ) -> Result<()> {
+        let Some(chat) = self.chat() else {
+            return Ok(());
+        };
+        let mut note = chat.event("activity");
+        note["source"] = "chat".into();
+        note["event"] = event.into();
+        note["tool"] = "ipython".into();
+        note["call_id"] = execution.into();
+        note["outer_tool_call_id"] = call.id.clone().into();
+        note["status"] = status.into();
+        note["title"] = "Python".into();
+        send(&chat.out, note).await
+    }
+
+    async fn run_tool(&self, call: &ToolCall, execution: &str) -> Result<Value> {
+        let category = call
+            .args
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let code = call
+            .args
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let tools = self.native.tools.clone();
+        let assignment = match self.surface {
+            Surface::Chat(_) => None,
+            Surface::Worker(spec) => Some((spec.source, spec.key.clone())),
+        };
+        if code.trim().is_empty() {
+            let chat = self.sid.to_owned();
+            return tokio::task::spawn_blocking(move || match assignment {
+                None => tools.select(&chat, &category),
+                Some((source, key)) => tools.select_worker(&chat, &category, source, &key),
+            })
+            .await?;
+        }
+        let (cwd, mut namespace) = match self.surface {
+            Surface::Chat(_) => self.native.workspace(self.sid).await?,
+            Surface::Worker(spec) => (spec.cwd.clone(), spec.namespace.clone()),
+        };
+        let manager = self.native.kernels.clone();
+        let chat_id = self.sid.to_owned();
+        let run_id = self.run_id.to_owned();
+        let outer_tool_call_id = call.id.clone();
+        let execution_id = execution.to_owned();
+        let code = code.to_owned();
+        let (request, handler) = tokio::task::spawn_blocking(move || {
+            let generation = manager.generation(&chat_id)?;
+            namespace["work_scope"]["kernel_generation"] = generation.into();
+            let mut request = CellRequest {
+                chat_id,
+                run_id,
+                outer_tool_call_id,
+                execution_id,
+                generation,
+                cwd,
+                code,
+                timeout: None,
+                namespace,
+            };
+            let handler = match assignment {
+                None => tools.prepare(&mut request, &category)?,
+                Some((source, key)) => {
+                    tools.prepare_worker(&mut request, &category, source, &key)?
+                }
+            };
+            Ok::<_, anyhow::Error>((request, handler))
+        })
+        .await??;
+        ensure!(!*self.cancel.borrow(), "request cancelled");
+        let (tx, mut events) = mpsc::channel(16);
+        let cell = self
+            .native
+            .kernels
+            .execute(request, handler, self.cancel.subscribe(), tx);
+        let progress = async {
+            let mut last = None;
+            while let Some(event) = events.recv().await {
+                if event["type"] == "done"
+                    || last.is_some_and(|at: Instant| at.elapsed().as_millis() < 250)
+                {
+                    continue;
+                }
+                let Some(chat) = self.chat() else { continue };
+                let mut update = chat.event("activity");
+                update["event"] = "tool:progress".into();
+                update["source"] = "chat".into();
+                update["tool"] = "ipython".into();
+                update["call_id"] = execution.into();
+                update["status"] = "running".into();
+                update["output_type"] = event["type"].clone();
+                let _ = chat.out.try_send(update);
+                last = Some(Instant::now());
+            }
+        };
+        let (result, _) = tokio::join!(cell, progress);
+        eprintln!("[op] level=info source=kernel event=kernel:execution_result");
+        Ok(result?.to_dict())
+    }
+
+    async fn execute(&self, call: &ToolCall, steps: &mut Vec<Value>) -> Result<String> {
+        let execution = secret()?;
+        self.activity("tool:start", call, &execution, "running")
+            .await?;
+        let started = Instant::now();
+        let result = self.run_tool(call, &execution).await;
+        let mut status = match &result {
+            Ok(value) if value["schema"] == "variant1.astb.mount-selection.v1" => "ok",
+            Ok(value) => field(value, "status"),
+            Err(_) => "error",
+        };
+        if status.is_empty() {
+            status = "error";
+        }
+        let mut step = json!({"kind":"tool","tool":"ipython","call_id":execution,"status":status,
+            "label":"Python","duration_ms":started.elapsed().as_millis() as u64});
+        if let Ok(value) = &result {
+            step["result_preview"] =
+                variant1_runtime::display::text(&value["text"], 800, true).into();
+        }
+        steps.push(step);
+        eprintln!("[op] level=info source=tool event=tool:result");
+        self.activity("tool:result", call, &execution, status)
+            .await?;
+        if let Err(error) = &result {
+            if error.to_string() == "select build, explore or operate" {
+                return Ok(json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string());
+            }
+        }
+        let value = result?;
+        ensure!(
+            value["status"] != "unknown_effect" && value["hard_restarted"] != true,
+            "worker did not complete"
+        );
+        Ok(serde_json::to_string(&value)?)
+    }
+
+    async fn child_messages(&self, history: &mut Vec<Value>) -> Result<Vec<Value>> {
+        let Surface::Worker(Worker { job: Some(job), .. }) = self.surface else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .native
+            .child_request(json!({"action":"messages","job":job}))
+            .await?;
+        let mut ids = Vec::new();
+        for row in rows.as_array().context("invalid child inbox")? {
+            ensure!(
+                row["direction"] == "parent_to_child",
+                "invalid parent message"
+            );
+            let message = format!("Message from the parent agent\n{}", field(row, "text"));
+            history.push(json!({"role":"user","content":message}));
+            ids.push(row["message_id"].clone());
+        }
+        Ok(ids)
+    }
+
+    pub(super) async fn generate(
+        &self,
+        route: &Value,
+        history: &mut Vec<Value>,
+        steps: &mut Vec<Value>,
+        totals: &mut Totals,
+    ) -> Result<String> {
+        let mut calls = HashSet::new();
+        let options = ChatOptions {
+            ipython: true,
+            ..ChatOptions::default()
+        };
+        let _pin = self.native.kernels.pin_chat(self.sid)?;
+        let mut incoming = self.child_messages(history).await?;
+        for _ in 0..64 {
+            ensure!(!*self.cancel.borrow(), "request cancelled");
+            let profile = self.native.catalog.request_profile(route, self.sid).await?;
+            ensure!(!*self.cancel.borrow(), "request cancelled");
+            let request = profile
+                .prepare(history, &options)
+                .map_err(|_| anyhow::anyhow!("invalid request"))?;
+            totals.attempts += 1;
+            let tick = Instant::now();
+            let result = self.request(request).await;
+            totals.inference_time += tick.elapsed().as_secs_f64();
+            let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
+            totals.add(&response.usage);
+            if let Surface::Worker(Worker { job: Some(job), .. }) = self.surface {
+                if !incoming.is_empty() {
+                    self.native
+                        .child_request(json!({"action":"ack","job":job,"message_ids":incoming}))
+                        .await?;
+                }
+            }
+            if let Some(tokens) = response
+                .usage
+                .input_tokens
+                .filter(|_| self.chat().is_some())
+            {
+                self.native.usage.lock().unwrap().insert(
+                    self.sid.to_owned(),
+                    (
+                        field(route, "provider").into(),
+                        field(route, "model").into(),
+                        tokens,
+                    ),
+                );
+            }
+            if response.disposition == Disposition::Stop && !response.text.trim().is_empty() {
+                if matches!(self.surface, Surface::Worker(Worker { job: Some(_), .. })) {
+                    history.push(response.assistant_message());
+                    incoming = self.child_messages(history).await?;
+                    if !incoming.is_empty() {
+                        continue;
+                    }
+                }
+                return Ok(response.text);
+            }
+            ensure!(
+                response.disposition == Disposition::Tools
+                    && !response.tool_calls.is_empty()
+                    && response.tool_calls.iter().all(|call| call.valid_ipython()
+                        && !call.id.trim().is_empty()
+                        && calls.insert(call.id.clone())),
+                "malformed, duplicate or incomplete tool request"
+            );
+            history.push(response.assistant_message());
+            for call in response.executable_calls() {
+                ensure!(!*self.cancel.borrow(), "request cancelled");
+                let output = self.execute(call, steps).await?;
+                history.push(call.result_message(&output));
+            }
+            incoming = self.child_messages(history).await?;
+        }
+        anyhow::bail!("model request limit exceeded")
+    }
+}

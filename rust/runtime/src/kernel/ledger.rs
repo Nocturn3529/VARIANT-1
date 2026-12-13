@@ -119,7 +119,10 @@ impl Drop for Ownership {
 }
 
 pub(super) struct Ledger {
-    db: Mutex<Connection>,
+    pub(super) db: Mutex<Connection>,
+    pub(super) checkpoint_enabled: bool,
+    pub(super) restore_on_boot: bool,
+    pub(super) checkpoint_reasons: Option<Vec<String>>,
     pub artifacts: Arc<ArtifactStore>,
     owner: Ownership,
 }
@@ -146,8 +149,18 @@ impl Ledger {
         conn.busy_timeout(Duration::from_secs(10))?;
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
         conn.execute_batch(include_str!("ledger.sql"))?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS kernel_admission_origin ON kernel_cell_admission(
+                json_extract(payload_json,'$.chat_id'),
+                json_extract(payload_json,'$.run_id'),
+                json_extract(payload_json,'$.outer_tool_call_id')
+            )",
+        )?;
         let store = Self {
             db: Mutex::new(conn),
+            checkpoint_enabled: config.checkpoint_enabled,
+            restore_on_boot: config.restore_on_boot,
+            checkpoint_reasons: config.checkpoint_reasons.clone(),
             artifacts: Arc::new(ArtifactStore::open(base.join("artifacts"))?),
             owner,
         };
@@ -213,6 +226,38 @@ impl Ledger {
         Ok(())
     }
 
+    fn check_fresh(db: &Connection, request: &CellRequest) -> Result<()> {
+        let mut query = db.prepare_cached(
+            "SELECT execution_id FROM kernel_cell_admission WHERE execution_id=?1
+             UNION ALL SELECT execution_id FROM kernel_cell_ledger WHERE execution_id=?1
+             UNION ALL SELECT execution_id FROM kernel_cell_admission
+                WHERE json_extract(payload_json,'$.chat_id')=?2 AND json_extract(payload_json,'$.run_id')=?3
+                AND json_extract(payload_json,'$.outer_tool_call_id')=?4
+             UNION ALL SELECT execution_id FROM kernel_cell_ledger
+                WHERE chat_id=?2 AND run_id=?3 AND outer_tool_call_id=?4 LIMIT 1",
+        )?;
+        let prior = query
+            .query_row(
+                params![
+                    request.execution_id,
+                    request.chat_id,
+                    request.run_id,
+                    request.outer_tool_call_id
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?;
+        if let Some(id) = prior {
+            bail!("cell already admitted as {id}; automatic replay is forbidden");
+        }
+        Ok(())
+    }
+
+    pub(super) fn preflight(&self, request: &CellRequest) -> Result<()> {
+        let db = self.connection()?;
+        Self::check_fresh(&db, request)
+    }
+
     pub fn admit(&self, request: &CellRequest) -> Result<Value> {
         let scope = normalize_scope(&request.namespace["work_scope"])?;
         ensure!(
@@ -237,18 +282,7 @@ impl Ledger {
         });
         let mut db = self.connection()?;
         let tx = db.transaction()?;
-        let prior = tx.query_row(
-            "SELECT execution_id FROM kernel_cell_admission WHERE execution_id=?1
-             OR (json_extract(payload_json,'$.chat_id')=?2 AND json_extract(payload_json,'$.run_id')=?3
-                 AND json_extract(payload_json,'$.outer_tool_call_id')=?4)
-             UNION ALL SELECT execution_id FROM kernel_cell_ledger WHERE execution_id=?1
-             OR (chat_id=?2 AND run_id=?3 AND outer_tool_call_id=?4) LIMIT 1",
-            params![request.execution_id,request.chat_id,request.run_id,request.outer_tool_call_id],
-            |row| row.get::<_,String>(0)
-        ).optional()?;
-        if let Some(id) = prior {
-            bail!("cell already admitted as {id}; automatic replay is forbidden");
-        }
+        Self::check_fresh(&tx, request)?;
         tx.execute(
             "INSERT INTO kernel_cell_admission(execution_id,instance_id,payload_json,created_at) VALUES (?,?,?,?)",
             params![request.execution_id,self.owner.identity["instance_id"].as_str(),record.to_string(),now()]

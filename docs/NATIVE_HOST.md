@@ -28,7 +28,8 @@ cargo test --locked --workspace
 cargo test --locked -p variant1-host -- --ignored
 cargo test --locked -p variant1-runtime -- --ignored --skip child_fixture --skip command_fixture --skip ws_fixture
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
-  node scripts/test-python.js tests/test_rust_host.py tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
+  node scripts/test-python.js tests/test_rust_host.py tests/test_rust_host_continuity.py \
+    tests/test_rust_host_extensions.py tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
 The ignored host checks need the local Python environment with SQLite FTS5 and Node. The last Cargo command runs cross-language tests. The skipped fixture functions are child-process entry points exercised by their parent tests.
@@ -65,7 +66,15 @@ After building the workspace, the following macOS checks exercise the Python ser
 
 The Rust listener binds IPv4 loopback, publishes its own PID and desktop owner in the port record, and authenticates the WebSocket and shutdown request. Adapter traffic uses a separate private key. The adapter listens on a Unix domain socket on macOS and Linux and loopback on Windows. The host observes adapter exit and desktop loss. Quit drains turns and stops owned processes.
 
-Native mode accepts qualified model endpoints on explicit loopback addresses. Supported transports include OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini. The fixtures in [test_rust_host.py](../backend/tests/test_rust_host.py) and [test_native_host_providers.py](../backend/tests/test_native_host_providers.py) show the model entries and trusted-local support matrix. Built-in provider fixtures require explicit loopback overrides and `synthetic_auth: true`. They use a fixed test credential. Model selection alone does not send a prompt.
+### Model selection and credentials
+
+By default, native mode accepts qualified endpoints on explicit loopback addresses. Supported transports include OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini. The fixtures in [test_rust_host.py](../backend/tests/test_rust_host.py) and [test_native_host_providers.py](../backend/tests/test_native_host_providers.py) show the model entries and trusted-local support matrix. Built-in provider fixtures use explicit loopback overrides and `synthetic_auth: true` with a fixed test credential.
+
+Changing the default applies to future chats. It leaves the model pinned to each existing chat alone. A model selection or default change sends no prompt. Run the native desktop fixture with `--catalog --manage --relaunch` to check search, favorites, recent models, the saved default and separate routes across a restart.
+
+To opt in to encrypted API keys, set `VARIANT1_RUST_MODEL_CREDENTIALS` to an absolute path. On Unix this must be an existing private Fernet key file owned by the current user, with a single link and a trusted directory chain. Use permissions `0600`. Windows uses current-user DPAPI. Keep this variable unset for the account-free tests. Its value is a path, never the API key.
+
+The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Each model must pass the profile support rules. A built-in remote provider uses its fixed HTTPS destination. A custom HTTPS endpoint or authenticated loopback endpoint requires an exact `base_url` binding on the credential. The host checks the route, account and credential again before dispatch. A stale or missing credential stops that request. There is no anonymous retry, redirect, proxy, plaintext key import or OAuth login flow. Restart the development host after changing the configured accounts. Local tests use synthetic encrypted keys and loopback servers. Remote HTTPS destinations were validated offline.
 
 ### Native services
 
@@ -75,4 +84,12 @@ Native mode accepts qualified model endpoints on explicit loopback addresses. Su
 - The work scheduler runs registered artifact publication jobs. It checks cancellation and lease ownership before storing the result and final job state in one transaction. An existing job handle exposes `refresh()`, `wait()`, `events()` and `cancel()`. Use its returned handle’s `metadata["status"]` for the observed state. After publication, refresh the document before exporting a verified file.
 - The tool registry resolves installed skills, plugin contributions and MCP servers for the calling chat. Extension subprocesses run local code. Use only trusted packages in the test profile. Search reads `config/tools.json` in that profile and is disabled without a configured provider. The local fixture tests use a scripted SearXNG endpoint. Model endpoint restrictions do not restrict network access by tools, browser pages, extensions or Python code.
 
-This is a development milestone. Account setup, background agents, the remaining capability catalog, desktop parity and release packaging still need qualification. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.
+### Worker controls and background work
+
+- Native mode reads `action_surface.kernel` in the profile configuration at startup. This includes concurrency, worker limits, timeouts, idle and absolute lifetimes, and checkpoint defaults. The host polls the existing session control record for operator changes to `stop_new_kernels` and `freeze_mutation`. A missing or unreadable previously observed record closes both gates.
+- Inspect continuity with `session.continuity()`. A chat can opt in with `session.configure_continuity(checkpoint_enabled=True, restore_on_boot=True)`. Save a checkpoint before restarting if you need Python state restored. `session.checkpoint()` and `session.restart()` enqueue work. Waiting in the requesting cell returns a deferred receipt so the cell can finish. Inspect the job after the cell exits. The scheduler rechecks the current lease and retries only a busy response before the operation starts. A lost result never triggers an automatic repeat.
+- Restore and fork operations check ownership, workspace compatibility and generation. A fork also checks the source chat. Mutation starts disabled. The UI must send an explicit idle-chat change with the current revision. A missing snapshot store with outstanding checkpoint references blocks enabling Mutation. Turning authoring off leaves installed tools available.
+- Peer inbox reads and sends are scoped to the requesting chat. Receiving a note does not start a model turn. Scheduled and manual automations and child assignments use separate headless runtimes. Children inherit a pinned route and workspace, cannot spawn grandchildren and cannot interact with a desktop. Use a fresh explicit restart to rerun a child. Manual automation requests have durable receipts so a reconnect can check the job without another send.
+- Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.
+
+This is a development milestone. Account setup, direct MCP management, the remaining capability catalog, desktop parity and release packaging still need qualification. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.

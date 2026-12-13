@@ -1,3 +1,4 @@
+mod automations;
 mod events;
 mod interactions;
 mod jobs;
@@ -6,6 +7,7 @@ mod recovery;
 mod service;
 mod store;
 
+pub use automations::AutomationService;
 pub use jobs::Lease;
 pub use service::{job_metadata, JobCommit, JobContext, JobOutcome, WorkService};
 
@@ -14,6 +16,20 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+pub const NATIVE_EXTENSION_PACKAGE_JOB: &str = "extension.package.native.v2";
+pub const EXTENSION_PACKAGE_JOB: &str = "extension.package.v2";
+
+fn public_kind(kind: &mut Value) {
+    if kind == NATIVE_EXTENSION_PACKAGE_JOB {
+        *kind = EXTENSION_PACKAGE_JOB.into();
+    }
+}
+
+pub fn public_job(mut job: Value) -> Value {
+    public_kind(&mut job["kind"]);
+    job
+}
 
 #[derive(Clone)]
 pub struct WorkReader {
@@ -208,10 +224,22 @@ impl WorkReader {
         if kind != "work:jobs" {
             reply["after_sequence"] = after.into();
             reply["cursor"] = page.cursor.into();
-            reply["events"] = Value::Array(page.events);
+            let events = page
+                .events
+                .into_iter()
+                .map(|mut event| {
+                    if event["aggregate"]["kind"] == "job" {
+                        if let Some(kind) = event["payload"].get_mut("kind") {
+                            public_kind(kind);
+                        }
+                    }
+                    event
+                })
+                .collect();
+            reply["events"] = Value::Array(events);
         }
         if kind != "work:events" {
-            reply["jobs"] = Value::Array(page.jobs);
+            reply["jobs"] = Value::Array(page.jobs.into_iter().map(public_job).collect());
         }
         if kind == "work:get" {
             let mut state = runtime
@@ -221,6 +249,12 @@ impl WorkReader {
                 return Some(error());
             };
             fields.remove("database");
+            if let Some(kinds) = state
+                .pointer_mut("/scheduler/registered_kinds")
+                .and_then(Value::as_array_mut)
+            {
+                kinds.iter_mut().for_each(public_kind);
+            }
             reply["runtime"] = state;
         }
         Some(reply)

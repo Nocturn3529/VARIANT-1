@@ -1,3 +1,5 @@
+mod picker;
+mod sidebar;
 use crate::{
     art::*,
     deck::{Deck, Outcome, Step},
@@ -64,14 +66,10 @@ pub struct Desktop {
     pub browser: crate::browser::Browser,
     pub menu: bool,
     settings: bool,
-    pub filter: String,
-    search: String,
+    pub(super) models: picker::Picker,
+    pub(super) manager: sidebar::Manager,
     animate: bool,
     focus_search: bool,
-    focus_model: bool,
-    highlight: Option<usize>,
-    #[cfg(feature = "smoke")]
-    pub model_rows: Vec<(usize, Rect)>,
     pub composer: Rect,
     pub send: Rect,
     pub model: Rect,
@@ -102,6 +100,7 @@ impl Desktop {
             link: Some(Link::launch(config.clone(), ctx.clone())),
             #[cfg(target_os = "macos")]
             browser: crate::browser::Browser::new(&config.data),
+            models: picker::Picker::load(&config.data),
             config,
             failure: None,
             sidebar: true,
@@ -109,14 +108,9 @@ impl Desktop {
             inspector: false,
             menu: false,
             settings: false,
-            filter: String::new(),
-            search: String::new(),
+            manager: sidebar::Manager::default(),
             animate: true,
             focus_search: false,
-            focus_model: false,
-            highlight: None,
-            #[cfg(feature = "smoke")]
-            model_rows: Vec::new(),
             logo: logo(ctx),
             composer: Rect::NOTHING,
             send: Rect::NOTHING,
@@ -141,7 +135,6 @@ impl Desktop {
         self.post(cmd);
         self.menu = false;
         self.list_only = false;
-        self.filter.clear();
     }
     fn web_open(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -195,6 +188,9 @@ impl Desktop {
                     for cmd in self.deck.ingest(value) {
                         self.post(Some(cmd));
                     }
+                    if let Some(key) = self.deck.applied.take() {
+                        self.models.remember(&self.config.data, key);
+                    }
                     if refresh {
                         let request = self.deck.inventory();
                         self.post(request);
@@ -215,6 +211,13 @@ impl Desktop {
                 }
             }
         }
+        let cmd = self.deck.library.tick(self.deck.epoch > 0);
+        self.post(cmd);
+        if self.deck.library.searching()
+            || self.deck.library.edit.as_ref().is_some_and(|e| e.busy())
+        {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
             || self.deck.questions.waiting()
@@ -225,6 +228,12 @@ impl Desktop {
         }
     }
     fn keyboard(&mut self, ctx: &Context, width: f32) {
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close)
+        }
+        if self.deck.library.edit.is_some() {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.change(None)
         }
@@ -237,16 +246,14 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.settings = !self.settings
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
-            ctx.send_viewport_cmd(ViewportCommand::Close)
-        }
+
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.settings {
                 self.settings = false
             } else if self.menu {
-                self.menu = false
-            } else if !self.search.is_empty() {
-                self.search.clear()
+                self.menu = self.models.back()
+            } else if !self.deck.library.query.is_empty() {
+                self.deck.library.query.clear()
             } else if self.list_only {
                 self.list_only = false
             } else if self.deck.current().is_some_and(|c| c.pending.is_some()) {
@@ -333,155 +340,6 @@ impl Desktop {
             if self.browser.open {
                 self.inspector = false;
             }
-        }
-    }
-
-    fn history(&mut self, ui: &mut Ui, r: Rect) {
-        let p = ui.painter().clone();
-        wordmark(&p, &self.logo, pos2(r.left() + 72., r.top() + 14.), 119.);
-        let area = |y, h| Rect::from_min_size(r.min + vec2(10., y), vec2(r.width() - 20., h));
-        let new = area(39., 31.);
-        let response = ui.interact(new, Id::unique("new-chat"), Sense::click());
-        if response.hovered() {
-            p.rect_filled(new, 5., EDGE);
-        }
-        symbol(&p, new.left_center() + vec2(15., 0.), Icon::Plus, PAPER);
-        label(
-            &p,
-            new.left_center() + vec2(31., 0.),
-            "New chat",
-            13.5,
-            PAPER,
-        );
-        p.text(
-            new.right_center() - vec2(9., 0.),
-            Align2::RIGHT_CENTER,
-            if cfg!(target_os = "macos") {
-                "⌘ N"
-            } else {
-                "Ctrl N"
-            },
-            FontId::proportional(11.),
-            MUTED,
-        );
-        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            self.change(None)
-        }
-        let search = area(83., 33.);
-        p.rect_filled(search, 6., INK);
-        symbol(
-            &p,
-            search.left_center() + vec2(15., 0.),
-            Icon::Search,
-            MUTED,
-        );
-        let field = ui.put(
-            Rect::from_min_max(search.min + vec2(28., 6.), search.max - vec2(4., 4.)),
-            TextEdit::singleline(&mut self.search)
-                .hint_text("Search conversations")
-                .font(FontId::proportional(12.))
-                .frame(Frame::NONE),
-        );
-        if self.focus_search {
-            field.request_focus();
-            self.focus_search = false;
-        }
-        let mut section = sub(
-            ui,
-            Rect::from_min_max(
-                pos2(r.left() + 6., search.bottom() + 18.),
-                r.max - vec2(6., 6.),
-            ),
-            "sidebar",
-        );
-        let query = self.search.trim().to_lowercase();
-        let mut select = None;
-        ScrollArea::vertical()
-            .id_salt("history")
-            .auto_shrink([false, false])
-            .show(&mut section, |ui| {
-                let mut last = String::new();
-                for session in &self.deck.sessions {
-                    if !session.title.to_lowercase().contains(&query) {
-                        continue;
-                    }
-                    let group = if session.pinned {
-                        "Pinned"
-                    } else if !session.project.is_empty() {
-                        &session.project
-                    } else {
-                        "Conversations"
-                    };
-                    if group != last {
-                        if !last.is_empty() {
-                            ui.add_space(10.)
-                        }
-                        ui.horizontal(|ui| {
-                            ui.add_space(9.);
-                            ui.label(
-                                RichText::new(group.to_uppercase())
-                                    .size(10.5)
-                                    .color(MUTED)
-                                    .strong(),
-                            );
-                        });
-                        last = group.into();
-                    }
-                    let (item, hit) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 31.), Sense::click());
-                    let selected = session.id == self.deck.active;
-                    let p = ui.painter();
-                    if selected || hit.hovered() {
-                        p.rect_filled(item, 4., Color32::from_gray(if selected { 35 } else { 29 }));
-                    }
-                    if selected {
-                        p.rect_filled(
-                            Rect::from_center_size(
-                                item.left_center() + vec2(1., 0.),
-                                vec2(2., 18.),
-                            ),
-                            1.,
-                            PAPER,
-                        );
-                    }
-                    if self.deck.questions.pending(&session.id) {
-                        p.text(
-                            item.right_center() - vec2(12., 0.),
-                            Align2::CENTER_CENTER,
-                            "?",
-                            FontId::proportional(15.),
-                            GREEN,
-                        );
-                    } else if self
-                        .deck
-                        .chats
-                        .get(&session.id)
-                        .is_some_and(|c| c.pending.is_some())
-                    {
-                        p.circle_filled(item.right_center() - vec2(12., 0.), 3., GREEN);
-                    }
-                    fit(
-                        p,
-                        Rect::from_min_max(item.min + vec2(10., 0.), item.max - vec2(19., 0.)),
-                        &session.title,
-                        13.,
-                        if selected {
-                            PAPER
-                        } else {
-                            Color32::from_gray(195)
-                        },
-                    );
-                    hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, &session.title));
-                    if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        select = Some(session.id.clone());
-                    }
-                }
-                if !query.is_empty() && last.is_empty() {
-                    ui.weak("No conversations found");
-                }
-            });
-        if let Some(id) = select {
-            self.change(Some(&id));
         }
     }
 
@@ -718,6 +576,7 @@ impl Desktop {
                 .current()
                 .is_some_and(|c| !c.draft.trim().is_empty());
         let enter = engaged
+            && self.deck.library.edit.is_none()
             && !self.menu
             && !self.settings
             && !waiting
@@ -778,11 +637,18 @@ impl Desktop {
             12.5,
             PAPER,
         );
+        if hit.hovered()
+            && let Some(chat) = self.deck.current()
+            && let (Some(provider), Some(model)) = (
+                chat.route["provider"].as_str(),
+                chat.route["model"].as_str(),
+            )
+        {
+            hit.clone().on_hover_text(format!("{provider} · {model}"));
+        }
         if hit.clicked() && ready && !waiting {
             self.menu = !self.menu;
-            self.focus_model = true;
-            self.highlight = None;
-            self.filter.clear();
+            self.models.open();
         }
         self.send =
             Rect::from_center_size(box_rect.right_bottom() - vec2(29., 28.), vec2(35., 35.));
@@ -863,160 +729,6 @@ impl Desktop {
         }
         if self.menu {
             self.picker(ui);
-        }
-    }
-
-    fn picker(&mut self, ui: &mut Ui) {
-        let w = self.composer.width().min(427.);
-        let height = (self.composer.top() - 55.).clamp(132., 396.);
-        let at = pos2(self.composer.left(), self.composer.top() - 7.);
-        let mut choose = None;
-        #[cfg(feature = "smoke")]
-        self.model_rows.clear();
-        let area = Area::new(Id::unique("model picker"))
-            .fade_in(false)
-            .pivot(Align2::LEFT_BOTTOM)
-            .fixed_pos(at)
-            .order(Order::Foreground)
-            .show(ui.ctx(), |ui| {
-                Frame::new()
-                    .fill(Color32::from_gray(24))
-                    .corner_radius(12)
-                    .stroke((1., Color32::from_gray(61)))
-                    .inner_margin(11)
-                    .show(ui, |ui| {
-                        ui.set_width(w - 24.);
-                        let (up, down, enter) = ui.input_mut(|i| {
-                            (
-                                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                                i.consume_key(Modifiers::NONE, Key::Enter),
-                            )
-                        });
-                        let entry = ui.add(
-                            TextEdit::singleline(&mut self.filter)
-                                .font(FontId::proportional(14.))
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Search models or providers"),
-                        );
-                        if self.focus_model {
-                            entry.request_focus();
-                            self.focus_model = false
-                        }
-                        let terms = self.filter.to_lowercase();
-                        let matches = self
-                            .deck
-                            .catalog
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| c.matches(&terms))
-                            .collect::<Vec<_>>();
-                        if entry.changed() || up || down || enter {
-                            let enabled = matches
-                                .iter()
-                                .filter_map(|(i, c)| c.disabled_reason.is_none().then_some(*i))
-                                .collect::<Vec<_>>();
-                            let previous = enabled.iter().position(|i| Some(*i) == self.highlight);
-                            let position = match previous {
-                                _ if entry.changed() => 0,
-                                Some(n) if down => (n + 1).min(enabled.len() - 1),
-                                Some(n) if up => n.saturating_sub(1),
-                                _ => previous.unwrap_or(0),
-                            };
-                            self.highlight = enabled.get(position).copied();
-                            if enter {
-                                choose = self.highlight.map(|i| (i, None));
-                            }
-                        }
-                        let mut last = "";
-                        let current = self.deck.current();
-                        ScrollArea::vertical()
-                            .id_salt(("model-list", &self.deck.active))
-                            .max_height(height - 60.)
-                            .show(ui, |ui| {
-                                for &(idx, choice) in &matches {
-                                    if last != choice.provider {
-                                        ui.add_space(4.);
-                                        ui.label(
-                                            RichText::new(&choice.provider_name)
-                                                .size(11.5)
-                                                .color(MUTED),
-                                        );
-                                        last = &choice.provider;
-                                    }
-                                    let selected = current.is_some_and(|c| {
-                                        c.route["provider"] == choice.provider
-                                            && c.route["model"] == choice.model
-                                    });
-                                    let row = ui.add_enabled(
-                                        choice.disabled_reason.is_none(),
-                                        Button::selectable(
-                                            selected,
-                                            RichText::new(&choice.label).size(13.),
-                                        )
-                                        .min_size(vec2(ui.available_width(), 26.))
-                                        .truncate(),
-                                    );
-                                    if row.clicked() {
-                                        choose = Some((idx, None));
-                                    }
-                                    #[cfg(feature = "smoke")]
-                                    if ui.clip_rect().contains(row.rect.center()) {
-                                        self.model_rows.push((idx, row.rect));
-                                    }
-                                    if self.highlight == Some(idx) {
-                                        ui.painter().rect_stroke(
-                                            row.rect,
-                                            4.,
-                                            (1., GREEN),
-                                            StrokeKind::Inside,
-                                        );
-                                        if entry.changed() || up || down {
-                                            row.scroll_to_me(None);
-                                        }
-                                    }
-                                    row.on_hover_text(
-                                        choice.disabled_reason.as_deref().unwrap_or(&choice.model),
-                                    );
-                                    if selected && !choice.efforts.is_empty() {
-                                        ui.horizontal_wrapped(|ui| {
-                                            for level in &choice.efforts {
-                                                if ui
-                                                    .selectable_label(
-                                                        current.is_some_and(|c| {
-                                                            c.route["reasoning_effort"] == *level
-                                                        }),
-                                                        level,
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    choose = Some((idx, Some(level.clone())));
-                                                }
-                                            }
-                                        });
-                                    }
-                                }
-                                if matches.is_empty() {
-                                    ui.weak(if self.deck.catalog.is_empty() {
-                                        "No configured models"
-                                    } else {
-                                        "No matching models"
-                                    });
-                                }
-                            });
-                    });
-            });
-        if let Some((index, effort)) = choose {
-            let choice = self.deck.catalog[index].clone();
-            let cmd = self.deck.select(&choice, effort.as_deref());
-            self.post(cmd);
-            self.menu = false;
-        } else if area.response.clicked_elsewhere()
-            && !self
-                .model
-                .contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or_default())
-        {
-            self.menu = false;
         }
     }
 }
@@ -1102,6 +814,8 @@ impl eframe::App for Desktop {
     }
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(feature = "smoke")]
+        self.manager.targets.clear();
         let r = ui.max_rect();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
@@ -1154,7 +868,10 @@ impl eframe::App for Desktop {
                     bounds,
                     &self.deck.active,
                     self.deck.title(),
-                    self.settings || self.menu || self.deck.switching.is_some(),
+                    self.settings
+                        || self.menu
+                        || self.deck.switching.is_some()
+                        || self.deck.library.edit.is_some(),
                 );
             } else {
                 self.browser.hide();
@@ -1163,6 +880,7 @@ impl eframe::App for Desktop {
                 self.post(Some(reply));
             }
         }
+        self.manage_chat(&ctx);
         if self.settings {
             Window::new("Settings")
                 .open(&mut self.settings)

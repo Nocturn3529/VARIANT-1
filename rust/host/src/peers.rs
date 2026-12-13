@@ -1,5 +1,5 @@
 mod agent;
-pub use agent::read_descriptor;
+pub use agent::{descriptor, read_descriptor};
 mod discovery;
 mod messages;
 mod send;

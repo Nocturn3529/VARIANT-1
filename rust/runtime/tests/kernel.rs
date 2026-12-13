@@ -388,6 +388,54 @@ async fn worker_exit_preserves_the_effect_and_durable_admission_across_restart()
 }
 
 #[tokio::test]
+async fn cold_replays_cannot_evict_another_chats_only_live_worker() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let mut config = KernelConfig::source(Scratch::app(), scratch.0.path(), "replay")?;
+    config.max_live_kernels = 1;
+    let manager = KernelManager::open(config)?;
+    let first = run(&manager, scratch.cell(&manager, "A", "first", "print(1)")?).await?;
+    assert_eq!(first.status, "ok");
+    let live = run(
+        &manager,
+        scratch.cell(&manager, "B", "second", "unsaved = 42")?,
+    )
+    .await?;
+    assert_eq!(live.status, "ok");
+    assert_eq!(manager.status("A")?["state"], "absent");
+    let mut duplicate_id = scratch.cell(&manager, "C", "third", "raise AssertionError")?;
+    duplicate_id.execution_id = first.execution_id.clone();
+    let mut duplicate_origin = scratch.cell(&manager, "A", "first", "raise AssertionError")?;
+    duplicate_origin.execution_id = "fourth".into();
+    for request in [duplicate_id, duplicate_origin] {
+        let chat = request.chat_id.clone();
+        let error = run(&manager, request).await.unwrap_err();
+        assert!(error.to_string().contains("already admitted"), "{error:#}");
+        assert_eq!(manager.status(&chat)?["state"], "absent");
+        let state = manager.status("B")?;
+        assert_eq!(state["state"], "ready");
+        assert_eq!(state["generation"], live.generation);
+        assert_eq!(state["pid"], live.pid);
+    }
+    let probe = run(
+        &manager,
+        scratch.cell(&manager, "B", "probe", "print(unsaved)")?,
+    )
+    .await?;
+    assert_eq!(probe.text.trim(), "42");
+    assert_eq!(probe.pid, live.pid);
+    assert_eq!(probe.generation, live.generation);
+    manager.shutdown().await?;
+    let unexpected_boots: u64 = scratch.ledger()?.query_row(
+        "SELECT count(*) FROM kernel_generation_watermark WHERE chat_id='C' OR (chat_id='A' AND generation>1)",
+        [], |row| row.get(0),
+    )?;
+    assert_eq!(unexpected_boots, 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cancellation_before_and_after_admission_prevents_late_effects() -> Result<()> {
     let Some(scratch) = Scratch::create()? else {
         return Ok(());

@@ -4,6 +4,8 @@ mod art;
 mod browser;
 mod deck;
 mod host;
+mod library;
+mod models;
 mod questions;
 #[cfg(feature = "smoke")]
 mod smoke;

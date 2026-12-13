@@ -142,13 +142,23 @@ impl Native {
         {
             let active = self.active.lock().unwrap();
             for item in &mut items {
-                item["busy"] = active.contains_key(field(item, "chat_id")).into();
+                item["busy"] = (active.contains_key(field(item, "chat_id"))
+                    || matches!(field(item, "state"), "busy" | "starting")
+                    || self.workers.busy(field(item, "chat_id")))
+                .into();
             }
         }
+        let children = if peer.pinned.is_none() {
+            self.child_request(json!({"action":"capacity"}))
+                .await
+                .unwrap_or(Value::Null)
+        } else {
+            Value::Null
+        };
         send(
             &peer.out,
             json!({"type":"kernel:inventory:result","items":items,
-            "request_id":msg["request_id"],"children_capacity":null}),
+            "request_id":msg["request_id"],"children_capacity":children}),
         )
         .await
     }
@@ -174,6 +184,7 @@ impl Native {
             "closed" | "absent" => "",
             "stale" => "Kernel generation changed. Refresh before closing.",
             "busy" => "Stop the active run before closing this kernel.",
+            "checkpoint_failed" => "Saving the checkpoint failed. The kernel is still running.",
             "invalid" => field(&result, "error"),
             _ => "Kernel cleanup failed. Refresh to inspect its state.",
         };

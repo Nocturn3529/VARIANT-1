@@ -24,6 +24,7 @@ import json,os,sys,pathlib
 root=pathlib.Path.cwd()
 if "MARKER" in os.environ: (root/"launched").touch()
 assert "HOME" not in os.environ and "OPENAI_API_KEY" not in os.environ
+assert not any(k.upper().startswith("VARIANT1_RUST_") or k.upper() == "VARIANT1_SECRETSTORE_KEY" for k in os.environ)
 token=os.environ["FIXTURE_TOKEN"]
 pending=False
 for line in sys.stdin:
@@ -102,7 +103,8 @@ impl Fixture {
         fs::write(&fixture, STDIO)?;
         let servers = Arc::new(Mutex::new(vec![json!({
             "id":"local","transport":"stdio","command":[python,"-I","-u",fixture],
-            "cwd":cwd,"env":{"FIXTURE_TOKEN":"fixture-secret-7342"}
+            "cwd":cwd,"env":{"FIXTURE_TOKEN":"fixture-secret-7342",
+                "vArIaNt1_RuSt_MODEL_CREDENTIALS":"synthetic","variant1_SECRETSTORE_KEY":"synthetic"}
         })]));
         let settings = servers.clone();
         let connectors=Connectors::open(&root.path().join("data"),Arc::new(move|_|Ok(settings.lock().unwrap().clone())))?

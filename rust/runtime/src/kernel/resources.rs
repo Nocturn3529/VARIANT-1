@@ -80,6 +80,14 @@ impl Monitor {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn fingerprint(&self) -> &Value {
+        &self.workspace["workspace_fingerprint"]
+    }
+
+    pub fn touch(&self) {
+        self.state().used = Instant::now();
+    }
+
     pub fn begin(&self, req: &CellRequest) {
         let code = req
             .code
@@ -254,6 +262,16 @@ impl KernelManager {
     pub fn status(&self, chat_id: &str) -> Result<Value> {
         let mut result = json!({"state":"absent","generation":0,"pid":null,
             "runtime_profile":super::worker::profile(&self.0.config.profile)?});
+        if let Ok(mut continuity) = self.continuity_status(chat_id) {
+            for key in [
+                "latest_checkpoint",
+                "latest_recoverable_checkpoint",
+                "latest_capsule",
+                "latest_auto_restore",
+            ] {
+                result[key] = continuity[key].take();
+            }
+        }
         let running = {
             let registry = self.registry()?;
             let Some(session) = registry.sessions.get(chat_id) else {
@@ -355,6 +373,11 @@ impl KernelManager {
 
     async fn evict_candidate(&self, for_capacity: bool) -> Result<bool> {
         let config = &self.0.config;
+        let reason = if for_capacity {
+            "capacity_eviction"
+        } else {
+            "idle_or_absolute_eviction"
+        };
         let (worker, _lease) = {
             let mut registry = self.registry()?;
             let mut candidates = Vec::new();
@@ -388,18 +411,12 @@ impl KernelManager {
             }) else {
                 return Ok(false);
             };
-            registry
-                .sessions
-                .get_mut(&id)
-                .unwrap()
-                .advance(if for_capacity {
-                    "capacity_eviction"
-                } else {
-                    "idle_or_absolute_eviction"
-                });
+            registry.sessions.get_mut(&id).unwrap().advance(reason);
             (locked.take().unwrap(), locked)
         };
-        worker.close(true, config.shutdown_grace).await?;
+        worker
+            .retire_with_checkpoint(&self.ledger()?, reason, config.shutdown_grace)
+            .await?;
         Ok(true)
     }
 }

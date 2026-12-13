@@ -82,10 +82,16 @@ enum Runtime {
     Native(Arc<Native>),
 }
 
-async fn service_exit(child: &mut Option<Child>) -> Result<()> {
-    match child {
-        Some(process) => bail!("service unexpectedly exited ({})", process.wait().await?),
-        None => std::future::pending().await,
+async fn service_exit(runtime: &Runtime, child: &mut Option<Child>) -> Result<()> {
+    match (runtime, child) {
+        (Runtime::Attached { .. }, Some(process)) => {
+            bail!("service unexpectedly exited ({})", process.wait().await?)
+        }
+        (Runtime::Native(native), None) => {
+            native.wait_for_stop().await;
+            bail!("native service stopped unexpectedly")
+        }
+        _ => bail!("service ownership mismatch"),
     }
 }
 
@@ -168,7 +174,7 @@ async fn run(config: Config) -> Result<()> {
                     "native mode requires its own absolute VARIANT1_DATA_DIR"
                 );
                 let native = Native::open(&config.root, &data, &instance, &version).await?;
-                Ok((Runtime::Native(Arc::new(native)), None))
+                Ok((Runtime::Native(native), None))
             }
             _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
         }
@@ -197,7 +203,7 @@ async fn run(config: Config) -> Result<()> {
     let outcome = tokio::select! {
         result = &mut signal => result,
         _ = requested.wait_for(|value| *value) => Ok(()),
-        result = service_exit(&mut child) => result,
+        result = service_exit(&host.runtime, &mut child) => result,
         result = &mut listening => match result {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(err.into()),

@@ -1,7 +1,7 @@
 mod controls;
 
 use super::builtin::{Builtin, PROVIDERS};
-use super::ChatProfile;
+use super::{ChatProfile, ModelAccess};
 use anyhow::{ensure, Context, Result};
 use controls::{Controls, Selection};
 use glob::Pattern;
@@ -89,7 +89,7 @@ fn qualified(rules: &[Rule], provider: &str, profile: &ChatProfile) -> bool {
     found
 }
 
-fn configured_model<'a>(cloud: &'a Value, id: &str) -> Option<&'a str> {
+pub(super) fn configured_model<'a>(cloud: &'a Value, id: &str) -> Option<&'a str> {
     cloud[format!("{id}_model")]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -184,7 +184,7 @@ impl Group {
     ) {
         let name = profile.model();
         if self.entries.contains_key(name)
-            || !profile.is_loopback()
+            || (!profile.is_loopback() && !profile.needs_credential())
             || !qualified(rules, id, &profile)
         {
             return;
@@ -204,13 +204,27 @@ impl Group {
         );
     }
 
-    fn builtin(cloud: &Value, rules: &[Rule], provider: &Builtin) -> Self {
+    fn builtin(
+        settings: &Value,
+        rules: &[Rule],
+        provider: &Builtin,
+        access: Option<&ModelAccess>,
+    ) -> Self {
         let mut group = Self::default();
+        let cloud = &settings["cloud"];
         let id = provider.id;
         let options = &cloud["provider_options"][id];
-        let base = field(options, "base_url");
-        if options["synthetic_auth"] != true
-            || base.is_empty()
+        let base = match options.get("base_url") {
+            Some(Value::String(raw)) if !raw.is_empty() && raw.trim() == raw => {
+                raw.trim_end_matches('/')
+            }
+            None => provider.base,
+            _ => return group,
+        };
+        if (!options.is_null() && !options.is_object())
+            || options
+                .get("synthetic_auth")
+                .is_some_and(|flag| !flag.is_boolean())
             || options.get("enabled").is_some_and(|v| v != true)
             || options
                 .get("profile")
@@ -218,6 +232,18 @@ impl Group {
         {
             return group;
         }
+        let fixed = base == provider.base;
+        let grant = if options["synthetic_auth"] == true {
+            if fixed {
+                return group;
+            }
+            None
+        } else {
+            let Some(grant) = access.and_then(|a| a.grant(settings, id, base, fixed)) else {
+                return group;
+            };
+            Some(grant)
+        };
         let selected = configured_model(cloud, id);
         let fallback = selected.map(Value::from);
         let models = match options.get("models") {
@@ -233,12 +259,23 @@ impl Group {
             else {
                 continue;
             };
-            let Ok(profile) = ChatProfile::builtin_loopback(id, name, base) else {
+            let profile = if fixed {
+                ChatProfile::builtin(id, name)
+            } else {
+                ChatProfile::builtin_loopback(id, name, base)
+            };
+            let Ok(mut profile) = profile else {
                 continue;
             };
-            if let Ok(profile) = profile.with_api_key("variant1-loopback-fixture") {
-                group.add(cloud, rules, id, profile, item);
+            if let Some(grant) = &grant {
+                profile.grant = Some(grant.clone());
+            } else {
+                let Ok(fixture) = profile.with_api_key("variant1-loopback-fixture") else {
+                    continue;
+                };
+                profile = fixture;
             }
+            group.add(cloud, rules, id, profile, item);
         }
         if let Some(name) = selected {
             first(&mut group.rows, name);
@@ -246,8 +283,45 @@ impl Group {
         group
     }
 
-    fn custom(cloud: &Value, rules: &[Rule], id: &str, options: &Value) -> Self {
+    fn custom(
+        settings: &Value,
+        rules: &[Rule],
+        id: &str,
+        options: &Value,
+        access: Option<&ModelAccess>,
+    ) -> Self {
         let mut group = Self::default();
+        let cloud = &settings["cloud"];
+        let configured = ["keys", "credential_pools", "oauth"]
+            .iter()
+            .any(|key| cloud[key].get(id).is_some());
+        if access.is_some()
+            && (options.get("enabled").is_some_and(|v| v != true)
+                || cloud["provider_options"][id]
+                    .get("enabled")
+                    .is_some_and(|v| v != true))
+        {
+            return group;
+        }
+        let grant = if let Some(access) = access.filter(|a| configured || a.configured(id)) {
+            if [options, &cloud["provider_options"][id]]
+                .iter()
+                .any(|row| row.get("synthetic_auth").is_some_and(|flag| flag != false))
+            {
+                return group;
+            }
+            let Some(grant) = access.grant(
+                settings,
+                id,
+                options["base_url"].as_str().unwrap_or_default(),
+                false,
+            ) else {
+                return group;
+            };
+            Some(grant)
+        } else {
+            None
+        };
         let names = std::iter::once(&options["model"]).chain(
             options["models"]
                 .as_array()
@@ -256,7 +330,8 @@ impl Group {
                 .take(MAX_MODELS),
         );
         for name in names.filter_map(Value::as_str).filter(|v| valid_name(v)) {
-            if let Ok(profile) = ChatProfile::custom_endpoint(options, name) {
+            if let Ok(mut profile) = ChatProfile::custom_endpoint(options, name) {
+                profile.grant = grant.clone();
                 group.add(cloud, rules, id, profile, options);
             }
         }
@@ -282,6 +357,10 @@ impl ModelCatalog {
     }
 
     pub fn from_settings(settings: &Value) -> Result<Self> {
+        Self::build(settings, None)
+    }
+
+    pub(super) fn build(settings: &Value, access: Option<&ModelAccess>) -> Result<Self> {
         let rules = rules(settings)?;
         let cloud = &settings["cloud"];
         let mut providers = Vec::new();
@@ -298,7 +377,7 @@ impl ModelCatalog {
                 continue;
             }
             ensure!(seen.insert(id), "duplicate provider identity");
-            let group = Group::custom(cloud, &rules, id, item);
+            let group = Group::custom(settings, &rules, id, item, access);
             if !group.entries.is_empty() {
                 let name = item["name"]
                     .as_str()
@@ -309,7 +388,7 @@ impl ModelCatalog {
             }
         }
         for provider in PROVIDERS {
-            let group = Group::builtin(cloud, &rules, provider);
+            let group = Group::builtin(settings, &rules, provider, access);
             if !group.entries.is_empty() {
                 providers.push(json!({
                     "id":provider.id,"name":provider.name,"mode":"cloud","configured":true,
@@ -364,7 +443,11 @@ impl ModelCatalog {
     }
 
     fn select(&self, route: &Value, restore: bool) -> Option<(&CatalogModel, Selection)> {
-        if route["mode"] != "cloud" {
+        if route["mode"] != "cloud"
+            || ["account_id", "credential_id"]
+                .iter()
+                .any(|key| route.get(key).is_some_and(|v| v != ""))
+        {
             return None;
         }
         let model = self

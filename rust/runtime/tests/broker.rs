@@ -385,3 +385,110 @@ assert await waiting == 'finished'
     assert_eq!(count, 3);
     fixture.close().await
 }
+
+#[tokio::test]
+async fn custom_callback_unknown_effect_reaches_worker_and_ledger() -> Result<()> {
+    let mut registry = ToolRegistry::default();
+    registry.register(
+        json!({"alias":"ask_user","category_id":"operate","signature":"ask_user(question)",
+        "params":{"question":{"type":"string","required":true}}}),
+        |call, _| {
+            Box::pin(async move {
+                call.set_receipt_metadata(json!({"phase":"submitted"}))?;
+                Err(
+                    variant1_runtime::broker::unknown_effect("acknowledgement missing")
+                        .context("offer sent"),
+                )
+            })
+        },
+    )?;
+    let Some(app) = Fixture::new(registry)? else {
+        return Ok(());
+    };
+    let result=app.invoke("operate","uncertain",r#"
+try:
+    tools.ask_user(question="demo")
+except RuntimeError as e:
+    print(e.code, e.receipt["status"], e.receipt["result_metadata"]["phase"], len(e.receipt["receipt_id"]))
+else:
+    raise AssertionError("unacknowledged call reported success")
+"#).await?;
+    assert_eq!(
+        result.text.trim(),
+        "unknown_effect unknown_effect submitted 64"
+    );
+    let db = Connection::open(
+        app.temp
+            .path()
+            .join("data/astb/kernel-tool-receipts.sqlite3"),
+    )?;
+    let status: String = db.query_row(
+        "SELECT status FROM kernel_tool_outcome WHERE code='unknown_effect'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(status, "unknown_effect");
+    drop(db);
+    app.close().await
+}
+
+#[tokio::test]
+async fn headless_workers_are_bound_to_their_keys_and_remain_restricted_after_mount() -> Result<()>
+{
+    use variant1_runtime::broker::worker_runtime_id;
+    let mut registry = ToolRegistry::default();
+    registry.register(
+        json!({"alias":"ask_user","category_id":"operate","signature":"ask_user(question)",
+        "params":{"question":{"type":"string","required":true}}}),
+        |_, _| Box::pin(async move { panic!("interactive action from headless worker") }),
+    )?;
+    let Some(app) = Fixture::new(registry)? else {
+        return Ok(());
+    };
+    let key = "task abc";
+    let id = worker_runtime_id("automation", key)?;
+    assert_eq!(id, "worker:automation:task-abc");
+    assert!(worker_runtime_id("child", "alpha").is_err());
+    assert!(worker_runtime_id("automation", &"x".repeat(500))?.len() <= 240);
+    app.tools.select_worker(&id, "build", "automation", key)?;
+    assert!(app
+        .tools
+        .select_worker(&id, "build", "automation", "task-abc")
+        .is_err());
+    assert!(app.tools.select(&id, "build").is_err());
+    let mut wrong = app.request("cross", "pass")?;
+    assert!(app
+        .tools
+        .prepare_worker(&mut wrong, "build", "automation", key)
+        .is_err());
+    for (source, raw) in [("automation", key), ("child", "childchat_fresh")] {
+        let mut request = app.request(
+            source,
+            r#"
+assert callable(tools.read_file) and not hasattr(tools,"apply_patch")
+toolbelt.mount(category="operate")
+assert not hasattr(tools,"ask_user")
+assert "children" not in globals()
+assert "peers" not in globals()
+toolbelt.mount(category="explore")
+assert "browser" not in globals() and "computer" not in globals()
+toolbelt.mount(category="build")
+print(session.status()["chat_id"])
+"#,
+        )?;
+        request.chat_id = worker_runtime_id(source, raw)?;
+        request.generation = app.manager.generation(&request.chat_id)?;
+        assert!(app.tools.prepare(&mut request, "build").is_err());
+        let handler = app
+            .tools
+            .prepare_worker(&mut request, "build", source, raw)?;
+        assert_eq!(request.namespace["worker"]["restricted"], true);
+        let expected = request.chat_id.clone();
+        let (_sender, cancel) = watch::channel(false);
+        let (tx, _rx) = mpsc::channel(5);
+        let reply = app.manager.execute(request, handler, cancel, tx).await?;
+        assert_eq!(reply.status, "ok", "{}", reply.to_dict());
+        assert_eq!(reply.text.trim(), expected);
+    }
+    app.close().await
+}

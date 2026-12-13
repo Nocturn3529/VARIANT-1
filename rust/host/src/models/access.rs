@@ -1,0 +1,240 @@
+use super::{ChatClient, ChatProfile, ModelCatalog, ResponseError};
+use crate::credentials::{CredentialError, CredentialPools, CredentialStore};
+use reqwest::Url;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const INVALID: CredentialError = CredentialError::InvalidSettings;
+
+fn now() -> Result<u64, CredentialError> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| CredentialError::Unavailable)?
+        .as_secs())
+}
+
+fn snapshot(settings: &Value, provider: &str) -> Result<[u8; 32], CredentialError> {
+    let cloud = &settings["cloud"];
+    let mut hash = Sha256::new();
+    for key in [
+        "credential_pools",
+        "keys",
+        "credential_revisions",
+        "pool_cursors",
+        "pool_strategies",
+        "provider_options",
+        "oauth",
+    ] {
+        serde_json::to_writer(&mut hash, &cloud[key][provider]).map_err(|_| INVALID)?;
+        hash.update([0]);
+    }
+    if provider == "xai" {
+        serde_json::to_writer(&mut hash, &cloud["xai_credential_policy"]).map_err(|_| INVALID)?;
+    }
+    if provider.starts_with("custom-") {
+        let mut rows = cloud["custom_endpoints"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["id"].as_str().is_some_and(|id| id.trim() == provider));
+        let row = rows.next().ok_or(INVALID)?;
+        if row["id"] != provider || rows.next().is_some() {
+            return Err(INVALID);
+        }
+        serde_json::to_writer(&mut hash, row).map_err(|_| INVALID)?;
+    } else if cloud["provider_options"][provider].get("models").is_none() {
+        serde_json::to_writer(
+            &mut hash,
+            &super::catalog::configured_model(cloud, provider),
+        )
+        .map_err(|_| INVALID)?;
+    }
+    let surface = settings
+        .get("action_surface")
+        .or_else(|| settings.get("astb"));
+    serde_json::to_writer(&mut hash, &surface.map(|s| &s["support_matrix"]))
+        .map_err(|_| INVALID)?;
+    Ok(hash.finalize().into())
+}
+
+fn supported_account(cloud: &Value, provider: &str) -> bool {
+    let oauth = &cloud["oauth"][provider];
+    let policy = &cloud["xai_credential_policy"];
+    if provider == "xai" && policy == "api_key_only" {
+        return true;
+    }
+    if provider == "xai"
+        && !policy.is_null()
+        && !matches!(
+            policy.as_str(),
+            Some("" | "subscription_first" | "try_both")
+        )
+    {
+        return false;
+    }
+    (cloud["oauth"].is_null() || cloud["oauth"].is_object())
+        && (oauth.is_null() || oauth.as_object().is_some_and(|row| row.is_empty()))
+}
+
+pub struct ModelAccess {
+    pools: CredentialPools,
+    snapshots: HashMap<String, [u8; 32]>,
+    identity: Arc<()>,
+    selector: PathBuf,
+}
+
+#[derive(Clone)]
+pub(super) struct Grant {
+    identity: Weak<()>,
+    provider: Arc<str>,
+    fixed: bool,
+    consumed: Option<Arc<AtomicBool>>,
+}
+
+impl Grant {
+    pub(super) fn pending(&self) -> bool {
+        self.consumed.is_none()
+    }
+
+    pub(super) fn consume(&self, client: Option<&Weak<()>>) -> bool {
+        client.is_some_and(|value| value.ptr_eq(&self.identity))
+            && self.identity.upgrade().is_some()
+            && self
+                .consumed
+                .as_ref()
+                .is_some_and(|used| !used.swap(true, Ordering::AcqRel))
+    }
+}
+
+impl ModelAccess {
+    pub fn open(settings: &Value, key: &Path) -> Result<Self, CredentialError> {
+        if !key.is_absolute()
+            || key.components().any(|part| part == Component::ParentDir)
+            || !key.symlink_metadata().is_ok_and(|entry| entry.is_file())
+        {
+            return Err(CredentialError::Unavailable);
+        }
+        let store = CredentialStore::open(key)?;
+        let pools = CredentialPools::from_settings(settings, store)?;
+        let mut snapshots = HashMap::new();
+        for name in ["credential_pools", "keys"] {
+            for id in settings["cloud"][name]
+                .as_object()
+                .into_iter()
+                .flat_map(|rows| rows.keys())
+            {
+                if !snapshots.contains_key(id)
+                    && (id.starts_with("custom-")
+                        || ChatProfile::builtin_providers().any(|p| p == id))
+                {
+                    if let Ok(hash) = snapshot(settings, id) {
+                        snapshots.insert(id.to_owned(), hash);
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            pools,
+            snapshots,
+            identity: Arc::new(()),
+            selector: key.to_owned(),
+        })
+    }
+
+    pub fn client(&self) -> Result<ChatClient, ResponseError> {
+        ChatClient::authorized(Arc::downgrade(&self.identity))
+    }
+
+    pub fn catalog(&self, settings: &Value) -> anyhow::Result<ModelCatalog> {
+        ModelCatalog::build(settings, Some(self))
+    }
+
+    pub(super) fn configured(&self, provider: &str) -> bool {
+        self.snapshots.contains_key(provider)
+    }
+
+    pub(super) fn grant(
+        &self,
+        settings: &Value,
+        provider: &str,
+        base: &str,
+        fixed: bool,
+    ) -> Option<Grant> {
+        self.validate(settings, provider, base, fixed, now().ok()?)?;
+        Some(Grant {
+            identity: Arc::downgrade(&self.identity),
+            provider: provider.into(),
+            fixed,
+            consumed: None,
+        })
+    }
+
+    fn validate(
+        &self,
+        settings: &Value,
+        provider: &str,
+        base: &str,
+        fixed: bool,
+        at: u64,
+    ) -> Option<()> {
+        let expected = self.snapshots.get(provider)?;
+        if !supported_account(&settings["cloud"], provider)
+            || snapshot(settings, provider).ok()? != *expected
+            || Url::parse(base).ok()?.as_str().trim_end_matches('/') != base.trim_end_matches('/')
+            || !self.pools.admits_model(provider, base, fixed, at).ok()?
+        {
+            return None;
+        }
+        Some(())
+    }
+
+    pub fn authenticate(
+        &self,
+        settings: &Value,
+        route: &Value,
+        mut profile: ChatProfile,
+        chat: &str,
+    ) -> Result<ChatProfile, CredentialError> {
+        let mut grant = profile.grant.take().filter(Grant::pending).ok_or(INVALID)?;
+        let provider = grant.provider.as_ref();
+        let at = now()?;
+        if !grant.identity.ptr_eq(&Arc::downgrade(&self.identity))
+            || !self
+                .selector
+                .symlink_metadata()
+                .is_ok_and(|entry| entry.is_file())
+            || route["mode"] != "cloud"
+            || route["provider"] != provider
+            || route["model"] != profile.model()
+            || ["account_id", "credential_id"]
+                .iter()
+                .any(|key| route.get(key).is_some_and(|v| v != ""))
+            || chat.trim().is_empty()
+            || chat.len() > 4096
+            || chat.chars().any(char::is_control)
+            || self
+                .validate(settings, provider, profile.base_url(), grant.fixed, at)
+                .is_none()
+        {
+            return Err(CredentialError::StaleLease);
+        }
+        let lease = self
+            .pools
+            .resolve_model(provider, profile.base_url(), at)?
+            .ok_or(CredentialError::Unavailable)?;
+        let target = profile.url().to_owned();
+        let mut profile = lease
+            .with_secret_for(&target, |key| {
+                profile.with_chat_cache(chat)?.with_api_key(key)
+            })?
+            .map_err(|_| CredentialError::InvalidToken)?;
+        grant.consumed = Some(Arc::new(AtomicBool::new(false)));
+        profile.grant = Some(grant);
+        Ok(profile)
+    }
+}

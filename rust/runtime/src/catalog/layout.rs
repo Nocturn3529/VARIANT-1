@@ -159,7 +159,7 @@ pub(super) struct Binding {
     pub category: &'static str,
     pub position: usize,
     pub methods: Vec<Value>,
-    contract: Value,
+    pub(super) contract: Value,
 }
 
 impl Binding {
@@ -335,7 +335,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn compile(descriptors: Vec<Value>) -> Result<Self> {
+    pub fn compile(descriptors: Vec<Value>, authoring: bool) -> Result<Self> {
         let mut registry = HashMap::new();
         for row in descriptors {
             let name = row["alias"]
@@ -349,6 +349,12 @@ impl Layout {
         }
         for mut row in controls() {
             let name = row["alias"].as_str().unwrap().to_owned();
+            if name == "toolbelt" && authoring {
+                row["methods"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(super::authoring::controls());
+            }
             if let Some(extension) = registry.remove(&name) {
                 ensure!(
                     name == "session" && extension["category_id"] == "base",

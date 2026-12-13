@@ -4,6 +4,7 @@ use eframe::egui::{self, *};
 #[derive(Clone, Copy)]
 pub enum Icon {
     Sidebar,
+    Folder,
     Plus,
     Search,
     Gear,
@@ -33,6 +34,14 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
         );
     };
     match icon {
+        Icon::Folder => {
+            line(-6., -5., -1., -5.);
+            line(-1., -5., 1., -3.);
+            line(1., -3., 6., -3.);
+            line(6., -3., 6., 5.);
+            line(6., 5., -6., 5.);
+            line(-6., 5., -6., -5.);
+        }
         Icon::Sidebar | Icon::Dock => {
             frame(14., 12.);
             let x = if matches!(icon, Icon::Sidebar) {

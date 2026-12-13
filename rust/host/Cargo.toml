@@ -12,6 +12,8 @@ crate-type = ["rlib", "cdylib"]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+croner = "3"
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.3"
@@ -29,6 +31,11 @@ tokio-tungstenite = "0.29"
 unicode-casefold = "0.2"
 variant1-kernel-supervisor = { path = "../kernel-supervisor" }
 variant1-runtime = { path = "../runtime" }
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
+fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] }
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

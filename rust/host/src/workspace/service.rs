@@ -12,7 +12,7 @@ use crate::sessions::now;
 use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,6 +20,7 @@ use tokio::sync::{watch, Semaphore};
 use tokio::task::{spawn_blocking, JoinHandle};
 
 struct Inner {
+    profile: PathBuf,
     dispatch: scheduler::Dispatcher,
     reader: WorkReader,
     writer: Mutex<Option<store::Writer>>,
@@ -48,6 +49,7 @@ impl WorkService {
         let reader = WorkReader::from_profile(&profile);
         let writer = store::open(profile.as_ref(), &reader.database)?;
         Ok(Self(Arc::new(Inner {
+            profile: profile.as_ref().canonicalize()?,
             dispatch: scheduler::Dispatcher::new(),
             reader,
             writer: Mutex::new(Some(writer)),
@@ -65,6 +67,10 @@ impl WorkService {
             .0,
             task: tokio::sync::Mutex::new(None),
         })))
+    }
+
+    pub(super) fn automation_profile(&self) -> &Path {
+        &self.0.profile
     }
 
     pub(super) fn access<T>(&self, action: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
@@ -106,6 +112,35 @@ impl WorkService {
         })
     }
 
+    pub fn child(&self, request: &Value) -> Result<Value> {
+        self.write(|db| {
+            variant1_runtime::children::apply(
+                db,
+                request,
+                &|req| {
+                    ensure!(!self.0.dispatch.stopping(), "work service stopping");
+                    jobs::enqueue(db, req)
+                },
+                &|req| {
+                    let chat = store::field(req, "chat_id", 512, true)?;
+                    let id = store::field(req, "job_id", 512, true)?;
+                    let reason = store::field(req, "reason", 4000, false)?;
+                    let job = jobs::cancel(db, chat, id, reason, &Value::Null)?
+                        .context("unknown child job")?;
+                    ensure!(
+                        job["kind"] == variant1_runtime::children::JOB_KIND
+                            && job["owner"]["kind"] == "child"
+                            && job["owner"]["id"] == request["child_id"]
+                            && job["scope"]["chat_id"] == chat
+                            && job["input_manifest"]["generation"] == request["generation"],
+                        "child job owner changed"
+                    );
+                    Ok(job)
+                },
+            )
+        })
+    }
+
     pub fn append_event(&self, event: &Value) -> Result<Value> {
         self.write(|db| events::append(db, event))
     }
@@ -121,10 +156,34 @@ impl WorkService {
         self.access(|db| store::job(db, id))
     }
 
+    pub fn existing_job(
+        &self,
+        chat: &str,
+        kind: &str,
+        owner_kind: &str,
+        owner_id: &str,
+        idempotency_key: &str,
+    ) -> Result<Option<Value>> {
+        ensure!(
+            !chat.is_empty() && !idempotency_key.is_empty(),
+            "a chat and idempotency key are required"
+        );
+        self.access(|db| {
+            let mut query = db.prepare_cached(
+                "SELECT * FROM work_job WHERE chat_id=? AND kind=? AND owner_kind=?
+                 AND owner_id=? AND idempotency_key=?",
+            )?;
+            let mut rows = query.query([chat, kind, owner_kind, owner_id, idempotency_key])?;
+            rows.next()?.map(records::job).transpose()
+        })
+    }
+
     pub fn claim(&self, kinds: &[&str], ttl: Duration) -> Result<Option<Lease>> {
         self.write(|db| {
             ensure!(!self.0.dispatch.stopping(), "work service stopping");
-            jobs::claim(db, &self.0.worker, self.0.capacity, kinds, ttl)
+            jobs::claim(db, &self.0.worker, self.0.capacity, kinds, ttl, |_, _| {
+                Ok(true)
+            })
         })
     }
 
@@ -147,7 +206,30 @@ impl WorkService {
         reason: &str,
         expected_revision: Option<i64>,
     ) -> Result<Option<Value>> {
-        self.write(|db| jobs::cancel(db, chat_id, job_id, reason, &json!(expected_revision)))
+        self.cancel_chat_job(chat_id, job_id, reason, &json!(expected_revision))
+    }
+
+    fn cancel_chat_job(
+        &self,
+        chat: &str,
+        job_id: &str,
+        reason: &str,
+        expected: &Value,
+    ) -> Result<Option<Value>> {
+        self.write(|db| {
+            let job = store::job(db, job_id)?;
+            if chat.is_empty() || job["scope"]["chat_id"] != chat {
+                return Ok(None);
+            }
+            ensure!(
+                expected.is_null() || job["revision"] == super::integer(expected, 0)?,
+                "job revision changed"
+            );
+            if job["scope"] != records::normalized_scope(&json!({"chat_id":chat}))? {
+                return Ok(None);
+            }
+            jobs::cancel(db, chat, job_id, reason, expected)
+        })
     }
 
     pub async fn cancelled(&self, lease: &Lease) {
@@ -256,18 +338,27 @@ impl WorkService {
         if job.is_empty() || request.is_empty() {
             return Ok(reject("request_id_and_job_id_required"));
         }
+        if ["chat_id", "session_id"].iter().any(|key| {
+            msg.get(key).is_some_and(|v| {
+                v.as_str()
+                    .is_none_or(|s| !s.trim().is_empty() && s.trim() != chat_id)
+            })
+        }) {
+            return Ok(reject("job_outside_active_chat"));
+        }
         let service = self.clone();
         let chat = chat_id.to_owned();
         let reason = text(&msg["reason"]);
         let revision = msg["expected_version"].clone();
-        let result = spawn_blocking(move || {
-            service.write(|db| jobs::cancel(db, &chat, &job, &reason, &revision))
-        })
-        .await??;
+        let result =
+            spawn_blocking(move || service.cancel_chat_job(&chat, &job, &reason, &revision))
+                .await??;
         let Some(job) = result else {
             return Ok(reject("job_outside_active_chat"));
         };
-        Ok(json!({"type":"work:accepted","request_id":request,"operation":"job.cancel","job":job}))
+        Ok(
+            json!({"type":"work:accepted","request_id":request,"operation":"job.cancel","job":super::public_job(job)}),
+        )
     }
 
     pub async fn handle(&self, msg: &Value, chat_id: &str) -> Option<Value> {

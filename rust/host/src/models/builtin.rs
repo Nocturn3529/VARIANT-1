@@ -386,6 +386,9 @@ impl ChatProfile {
     }
 
     pub fn with_chat_cache(mut self, chat_id: &str) -> Result<Self, ResponseError> {
+        if self.grant.is_some() {
+            return Err(ResponseError::Configuration);
+        }
         let name = match self.builtin {
             Some("xai") => "x-grok-conv-id",
             Some("opencode-go" | "opencode-zen") => "x-opencode-session",

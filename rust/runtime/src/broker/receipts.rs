@@ -30,6 +30,8 @@ impl Receipts {
         connection.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
+             CREATE TABLE IF NOT EXISTS kernel_worker_binding(
+                chat_id TEXT PRIMARY KEY, source TEXT NOT NULL, key_hash TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS kernel_tool_admission(
                 id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, run_id TEXT NOT NULL, generation INTEGER NOT NULL,
                 origin TEXT NOT NULL, capability TEXT NOT NULL, request_sha256 TEXT NOT NULL,
@@ -44,6 +46,21 @@ impl Receipts {
                 FROM kernel_tool_admission WHERE id NOT IN (SELECT id FROM kernel_tool_outcome);"
         )?;
         Ok(Self(Mutex::new(connection)))
+    }
+
+    pub fn bind_worker(&self, chat: &str, source: &str, key: &str) -> Result<()> {
+        let db = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
+        let hash = fingerprint(&json!([source, key]))?;
+        db.execute(
+            "INSERT OR IGNORE INTO kernel_worker_binding VALUES (?,?,?)",
+            params![chat, source, hash],
+        )?;
+        let owned:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM kernel_worker_binding WHERE chat_id=? AND source=? AND key_hash=?)",params![chat,source,hash],|r|r.get(0))?;
+        ensure!(owned, "worker identity already bound to a different key");
+        Ok(())
     }
 
     pub fn admit(&self, call: &ToolCall) -> Result<String> {

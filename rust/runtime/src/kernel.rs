@@ -1,3 +1,8 @@
+pub mod capsules;
+mod continuity;
+pub use continuity::KernelTarget;
+mod jobs;
+pub use jobs::KERNEL_JOBS;
 mod ledger;
 mod notebook;
 mod resources;
@@ -14,6 +19,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, RwLock, Semaphore};
@@ -50,6 +56,14 @@ pub struct KernelConfig {
     pub instance_id: String,
     pub profile: String,
     pub boot_timeout: Duration,
+    pub cell_timeout: Duration,
+    pub stop_new_kernels: bool,
+    pub checkpoint_enabled: bool,
+    pub restore_on_boot: bool,
+    pub checkpoint_reasons: Option<Vec<String>>,
+    pub worker_stream_chunk_bytes: usize,
+    pub worker_stream_cell_bytes: usize,
+    pub worker_rich_message_bytes: usize,
     pub bridge_timeout: Duration,
     pub interrupt_grace: Duration,
     pub shutdown_grace: Duration,
@@ -94,6 +108,14 @@ impl KernelConfig {
             instance_id: instance_id.to_owned(),
             profile: "core.v1".to_owned(),
             boot_timeout: Duration::from_secs(30),
+            cell_timeout: Duration::ZERO,
+            stop_new_kernels: false,
+            checkpoint_enabled: false,
+            restore_on_boot: false,
+            checkpoint_reasons: None,
+            worker_stream_chunk_bytes: 64 * 1024,
+            worker_stream_cell_bytes: 16 * 1024 * 1024,
+            worker_rich_message_bytes: 8 * 1024 * 1024,
             bridge_timeout: Duration::from_secs(120),
             interrupt_grace: Duration::from_secs(2),
             shutdown_grace: Duration::from_secs(3),
@@ -160,7 +182,7 @@ impl CellRequest {
         )
     }
 
-    fn binding(&self) -> Result<String> {
+    fn control_binding(&self) -> Result<String> {
         ensure!(
             self.cwd.is_absolute() && self.cwd.is_dir(),
             "workspace is unavailable"
@@ -173,6 +195,24 @@ impl CellRequest {
             self.generation > 0 && self.generation < i64::MAX as u64,
             "invalid kernel generation"
         );
+        let scope = crate::execution_store::normalize_scope(&self.namespace["work_scope"])?;
+        ensure!(
+            scope["chat_id"] == "" || scope["chat_id"] == self.chat_id,
+            "cell workspace scope mismatch"
+        );
+        ensure!(
+            scope["kernel_generation"] == 0 || scope["kernel_generation"] == self.generation,
+            "stale kernel generation"
+        );
+        digest(&json!({
+            "cwd":self.cwd, "workspace":self.workspace()?["workspace_fingerprint"],
+            "catalog":self.namespace["catalog_release_id"],
+            "profile":self.namespace["session"]["profile_id"],
+            "environment":self.namespace["session"]["environment_digest"],
+        }))
+    }
+
+    fn binding(&self) -> Result<String> {
         ensure!(
             !self.run_id.trim().is_empty() && !self.outer_tool_call_id.trim().is_empty(),
             "missing cell origin"
@@ -185,12 +225,7 @@ impl CellRequest {
                     .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b)),
             "invalid cell identity"
         );
-        digest(&json!({
-            "cwd":self.cwd, "workspace":self.workspace()?["workspace_fingerprint"],
-            "catalog":self.namespace["catalog_release_id"],
-            "profile":self.namespace["session"]["profile_id"],
-            "environment":self.namespace["session"]["environment_digest"],
-        }))
+        self.control_binding()
     }
 }
 
@@ -250,6 +285,7 @@ struct Registry {
 
 struct Core {
     config: KernelConfig,
+    new_kernel_allowed: AtomicBool,
     registry: Mutex<Registry>,
     boots: Semaphore,
     capacity: AsyncMutex<()>,
@@ -307,6 +343,13 @@ impl Stop {
 
 impl KernelManager {
     pub fn open(config: KernelConfig) -> Result<Self> {
+        worker::profile(&config.profile)?;
+        ensure!(
+            config.worker_stream_chunk_bytes > 0
+                && config.worker_stream_cell_bytes > 0
+                && config.worker_rich_message_bytes > 0,
+            "invalid worker output limits"
+        );
         ensure!(
             config
                 .command
@@ -334,6 +377,7 @@ impl KernelManager {
             capacity: AsyncMutex::new(()),
             live: (config.max_live_kernels > 0)
                 .then(|| Arc::new(Semaphore::new(config.max_live_kernels))),
+            new_kernel_allowed: AtomicBool::new(!config.stop_new_kernels),
             config,
             registry: Mutex::new(registry),
             stop: watch::channel(false).0,
@@ -341,11 +385,30 @@ impl KernelManager {
         })))
     }
 
+    pub fn set_new_kernel_allowed(&self, allowed: bool) {
+        self.0.new_kernel_allowed.store(allowed, Ordering::Release);
+    }
+
+    fn allow_boot(&self) -> Result<()> {
+        ensure!(
+            self.0.new_kernel_allowed.load(Ordering::Acquire),
+            "new_kernels_stopped"
+        );
+        Ok(())
+    }
+
     fn registry(&self) -> Result<MutexGuard<'_, Registry>> {
         self.0
             .registry
             .lock()
             .map_err(|_| anyhow::anyhow!("kernel registry unavailable"))
+    }
+
+    fn ledger(&self) -> Result<Arc<Ledger>> {
+        self.registry()?
+            .ledger
+            .clone()
+            .context("kernel storage closed")
     }
 
     pub(crate) fn owns(&self, root: &Path, instance: &str) -> bool {
@@ -439,6 +502,64 @@ impl KernelManager {
         tokio::spawn(async move { manager.drive(request, handler, stop, progress).await }).await?
     }
 
+    async fn launch(
+        &self,
+        ledger: &Arc<Ledger>,
+        request: &CellRequest,
+        binding: String,
+        mut stop: Option<&mut Stop>,
+    ) -> Result<Worker> {
+        async fn wait(stop: &mut Option<&mut Stop>) {
+            match stop {
+                Some(stop) => stop.wait().await,
+                None => std::future::pending().await,
+            }
+        }
+        let config = &self.0.config;
+        let _boot = tokio::select! {
+            biased;
+            _ = wait(&mut stop) => bail!("cell cancelled before boot"),
+            permit = self.0.boots.acquire() => permit?,
+        };
+        self.allow_boot()?;
+        let permit = self.reserve_capacity().await?;
+        self.allow_boot()?;
+        ensure!(
+            !*self.0.stop.borrow() && !stop.as_deref_mut().is_some_and(Stop::requested),
+            "cell cancelled while reserving a kernel slot"
+        );
+        ledger.begin_generation(&request.chat_id, request.generation)?;
+        let launch = tokio::select! {
+            biased;
+            _ = wait(&mut stop) => Err(anyhow::anyhow!("cell cancelled during boot")),
+            worker = timeout(config.boot_timeout,Worker::start(config,request,binding)) =>
+                worker.context("kernel boot deadline expired").and_then(|r|r),
+        };
+        let mut worker = match launch {
+            Ok(worker) => worker,
+            Err(error) => {
+                self.advance(request)?;
+                return Err(error);
+            }
+        };
+        worker.permit = permit;
+        if stop.is_some() {
+            if let Err(error) = worker.auto_restore(ledger).await {
+                self.advance(request)?;
+                worker.close(false, config.shutdown_grace).await?;
+                return Err(error);
+            }
+        }
+        let mut registry = self.registry()?;
+        let session = registry
+            .sessions
+            .get_mut(&request.chat_id)
+            .context("missing kernel chat")?;
+        session.pid = Some(worker.pid);
+        session.monitor = Some(worker.monitor.clone());
+        Ok(worker)
+    }
+
     async fn drive(
         &self,
         request: CellRequest,
@@ -492,40 +613,11 @@ impl KernelManager {
                 "kernel is pinned to a different workspace or profile"
             );
         } else {
-            let _boot = tokio::select! {
-                biased;
-                _ = stop.wait() => bail!("cell cancelled before boot"),
-                permit = self.0.boots.acquire() => permit?,
-            };
-            let permit = self.reserve_capacity().await?;
-            ensure!(
-                !stop.requested(),
-                "cell cancelled while reserving a kernel slot"
+            ledger.preflight(&request)?;
+            *slot = Some(
+                self.launch(&ledger, &request, binding, Some(&mut stop))
+                    .await?,
             );
-            ledger.begin_generation(&request.chat_id, request.generation)?;
-            let launch = tokio::select! {
-                biased;
-                _ = stop.wait() => Err(anyhow::anyhow!("cell cancelled during boot")),
-                worker = timeout(config.boot_timeout,Worker::start(config,&request,binding)) =>
-                    worker.context("kernel boot deadline expired").and_then(|r|r),
-            };
-            match launch {
-                Ok(mut worker) => {
-                    worker.permit = permit;
-                    let mut registry = self.registry()?;
-                    let session = registry
-                        .sessions
-                        .get_mut(&request.chat_id)
-                        .context("missing kernel chat")?;
-                    session.pid = Some(worker.pid);
-                    session.monitor = Some(worker.monitor.clone());
-                    *slot = Some(worker);
-                }
-                Err(error) => {
-                    self.advance(&request)?;
-                    return Err(error);
-                }
-            }
         }
         ensure!(!stop.requested(), "cell cancelled before admission");
         let (request, admission) = {
@@ -649,7 +741,13 @@ impl KernelManager {
             }
         }
         if let Some(worker) = slot.take() {
-            worker.close(true, self.0.config.shutdown_grace).await?;
+            worker
+                .retire_with_checkpoint(
+                    &self.ledger()?,
+                    "workspace_rebound",
+                    self.0.config.shutdown_grace,
+                )
+                .await?;
         }
         Ok(())
     }
@@ -661,9 +759,12 @@ impl KernelManager {
         let mut tasks = tokio::task::JoinSet::new();
         for session in sessions.into_values() {
             let grace = self.0.config.shutdown_grace;
+            let ledger = self.ledger()?;
             tasks.spawn(async move {
                 if let Some(worker) = session.worker.lock().await.take() {
-                    worker.close(true, grace).await?;
+                    worker
+                        .retire_with_checkpoint(&ledger, "backend_shutdown", grace)
+                        .await?;
                 }
                 Ok::<(), anyhow::Error>(())
             });
@@ -747,9 +848,11 @@ impl Cell<'_> {
                 "generation":request.generation,
             }
         });
-        let deadline = request
-            .timeout
+        let deadline = [request.timeout, Some(self.config.cell_timeout)]
+            .into_iter()
+            .flatten()
             .filter(|d| !d.is_zero())
+            .min()
             .map(|d| {
                 Instant::now()
                     .checked_add(d)

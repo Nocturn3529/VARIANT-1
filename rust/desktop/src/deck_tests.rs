@@ -183,16 +183,24 @@ fn model_and_context_state_match_the_request_and_session() {
         "models":[{"id":"large","reasoning_efforts":["low","high"]},{"id":"retired","selectable":false}]
     }]});
     d.ingest(options.clone());
-    let model = d.catalog[0].clone();
-    assert!(model.matches("large  test"));
-    assert!(!model.matches("large retired"));
-    assert!(d.select(&d.catalog[1].clone(), None).is_none());
-    assert!(d.select(&model, Some("unsupported")).is_none());
-    let choice = d.select(&model, Some("high")).unwrap();
+    let prefs = crate::models::Preferences::default();
+    let all = crate::models::Filter::All;
+    assert_eq!(
+        prefs.results(&d.catalog, "large  test", &all, &Value::Null),
+        [0]
+    );
+    assert!(
+        prefs
+            .results(&d.catalog, "large retired", &all, &Value::Null)
+            .is_empty()
+    );
+    assert!(d.select(1, Pick::Session).is_none());
+    assert!(d.select(0, Pick::Effort("unsupported".into())).is_none());
+    let choice = d.select(0, Pick::Effort("high".into())).unwrap();
     assert_eq!(choice["scope"], "session");
     assert_eq!(choice["reasoning_effort"], "high");
     let mut ack = json!({"type":"session:settings:ack","operation":"mode:set","status":"applied",
-        "request_id":choice["request_id"],"session_id":"b","route":{"model":"large","reasoning_effort":"high"}});
+        "request_id":choice["request_id"],"session_id":"b","route":{"mode":"cloud","provider":"test","model":"large","reasoning_effort":"high"}});
     d.ingest(ack.clone());
     assert!(!d.ready());
     ack["session_id"] = json!("a");

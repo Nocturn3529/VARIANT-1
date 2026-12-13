@@ -213,7 +213,11 @@ pub(super) fn jobs(
         sql.push_str(" AND chat_id=?");
         values.push(&chat);
     }
-    if !kind.is_empty() {
+    if kind == super::EXTENSION_PACKAGE_JOB {
+        sql.push_str(" AND kind IN (?,?)");
+        values.push(&kind);
+        values.push(&super::NATIVE_EXTENSION_PACKAGE_JOB);
+    } else if !kind.is_empty() {
         sql.push_str(" AND kind=?");
         values.push(&kind);
     }

@@ -45,6 +45,19 @@ impl JobContext {
         &self.job
     }
 
+    pub async fn current(&self) -> Result<Value> {
+        let service = self.service.clone();
+        let lease = self.lease.clone();
+        spawn_blocking(move || {
+            service.access(|db| {
+                let job = lease.validate(db, &service.0.worker, now()?)?;
+                ensure!(job["status"] == "running", "job is no longer running");
+                Ok(job)
+            })
+        })
+        .await?
+    }
+
     pub fn cancellation_requested(&self) -> bool {
         *self.cancellation.borrow()
     }
@@ -99,12 +112,14 @@ impl JobContext {
 }
 
 type Handler = Arc<dyn Fn(JobContext) -> BoxFuture<'static, JobOutcome> + Send + Sync>;
+type Guard = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
 pub(super) type Sink = Arc<dyn Fn(Value) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
 #[derive(Clone)]
 struct Registration {
     limit: usize,
     handler: Handler,
+    guard: Option<Guard>,
 }
 
 #[derive(Default)]
@@ -209,6 +224,20 @@ impl WorkService {
         F: Fn(JobContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = JobOutcome> + Send + 'static,
     {
+        self.register_job_handler_if(kind, max_concurrency, None, handler)
+    }
+
+    pub fn register_job_handler_if<F, Fut>(
+        &self,
+        kind: &str,
+        max_concurrency: usize,
+        guard: Option<Guard>,
+        handler: F,
+    ) -> Result<()>
+    where
+        F: Fn(JobContext) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = JobOutcome> + Send + 'static,
+    {
         let kind = store::clean(kind, 240, true)?.to_owned();
         ensure!(max_concurrency > 0, "job concurrency must be positive");
         self.0.dispatch.configure(|registry| {
@@ -220,6 +249,7 @@ impl WorkService {
                 kind,
                 Registration {
                     limit: max_concurrency.min(self.0.capacity),
+                    guard,
                     handler: Arc::new(move |context| Box::pin(handler(context))),
                 },
             );
@@ -242,13 +272,21 @@ impl WorkService {
         })
     }
 
-    fn admit(&self, eligible: &[String]) -> Result<Option<(Lease, Value)>> {
-        let kinds = eligible.iter().map(String::as_str).collect::<Vec<_>>();
+    fn admit(&self, eligible: &BTreeMap<String, Option<Guard>>) -> Result<Option<(Lease, Value)>> {
+        let kinds = eligible.keys().map(String::as_str).collect::<Vec<_>>();
         self.write(|db| {
             if self.0.dispatch.stopping() {
                 return Ok(None);
             }
-            let Some(lease) = jobs::claim(db, &self.0.worker, self.0.capacity, &kinds, LEASE)?
+            let allowed = |kind: &str, id: &str| {
+                let Some(guard) = &eligible[kind] else {
+                    return Ok(true);
+                };
+                let job = store::job(db, id)?;
+                Ok(std::panic::catch_unwind(AssertUnwindSafe(|| guard(&job))).unwrap_or(false))
+            };
+            let Some(lease) =
+                jobs::claim(db, &self.0.worker, self.0.capacity, &kinds, LEASE, allowed)?
             else {
                 return Ok(None);
             };
@@ -376,8 +414,8 @@ async fn run(
             let eligible = registry
                 .iter()
                 .filter(|(kind, spec)| counts.get(*kind).copied().unwrap_or_default() < spec.limit)
-                .map(|(kind, _)| kind.clone())
-                .collect::<Vec<_>>();
+                .map(|(kind, spec)| (kind.clone(), spec.guard.clone()))
+                .collect::<BTreeMap<_, _>>();
             if eligible.is_empty() {
                 break;
             }

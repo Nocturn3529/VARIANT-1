@@ -1,7 +1,12 @@
-use super::{field, send, Admission, Native, Peer};
+use super::{catalog::SAVE_FAILED, field, send, Admission, Native, Peer};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+fn config(route: &Value) -> Value {
+    json!({"type":"config","mode":route["mode"],"provider":route["provider"],
+        "cloud_model":route["model"],"model_ready":!route.is_null()})
+}
 
 impl Native {
     pub(super) async fn navigate(&self, peer: &mut Peer, msg: &Value) -> Result<()> {
@@ -14,7 +19,7 @@ impl Native {
         let new = kind == "chat:session:new";
         let key = request.to_string();
         let selected = id.to_owned();
-        let default = self.catalog.default.clone();
+        let default = self.catalog.default_route();
         let detached = pinned.is_some();
         let result = self
             .db(move |s| {
@@ -24,14 +29,7 @@ impl Native {
                 if !new {
                     return s.select(&selected);
                 }
-                let head = s.create("", &key)?;
-                if head.head_node_id.is_empty()
-                    && !default.is_null()
-                    && s.model_route(&head.session_id)?.is_none()
-                {
-                    s.set_model_route(&head.session_id, &default)?;
-                }
-                Ok(head)
+                s.create_with_default("", &key, &default)
             })
             .await;
         let Ok(next) = result else {
@@ -49,24 +47,22 @@ impl Native {
     pub(super) async fn read_settings(&self, peer: &Peer, msg: &Value) -> Result<()> {
         let kind = field(msg, "type");
         let request = field(msg, "request_id");
+        if kind == "config:get" {
+            let mut status = config(&self.catalog.default_route());
+            if !request.is_empty() {
+                status["request_id"] = request.into();
+            }
+            return send(&peer.out, status).await;
+        }
         let id = [field(msg, "session_id"), field(msg, "id"), &peer.viewed]
             .into_iter()
             .find(|s| !s.is_empty())
             .unwrap_or_default();
         let target = id.to_owned();
-        let selected = self
-            .db(move |s| {
-                Ok((
-                    s.head(&target)?.head_node_id.is_empty(),
-                    s.model_route(&target)?,
-                ))
-            })
-            .await;
+        let selected = self.db(move |s| s.model_route(&target)).await;
         let current =
             match selected {
-                Ok((_, Some(route))) => route,
-                Ok((true, None)) => self.catalog.default.clone(),
-                Ok((false, None)) => Value::Null,
+                Ok(route) => route.unwrap_or(Value::Null),
                 Err(_) if kind == "session:settings:get" => return send(
                     &peer.out,
                     json!({"type":"session:settings:snapshot","session_id":id,"request_id":request,
@@ -86,8 +82,9 @@ impl Native {
                     .is_some_and(|r| r.ticket.is_empty());
                 json!({"type":"session:settings:snapshot","session_id":id,"request_id":request,"pending":pending,"route":current})
             }
-            "model:options" => json!({"type":"model:options","session_id":id,"request_id":request,
-                "current":current,"default":self.catalog.default,"local_model":"","providers":self.catalog.providers_for(&current)}),
+            "model:options" => json!({"type":"model:options","schema":"variant1.model-options.v1",
+                "session_id":id,"request_id":request,"current":current,"default":self.catalog.default_route(),
+                "default_source":"configured","local_model":"","providers":self.catalog.providers_for(&current)}),
             _ => {
                 let used = self
                     .usage
@@ -103,16 +100,50 @@ impl Native {
         send(&peer.out, response).await
     }
 
+    async fn change_default(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        let request = field(msg, "request_id");
+        let out = &peer.out;
+        let result = if peer.pinned.is_some() {
+            Err((
+                "main_deck_required",
+                "Change the default model in the main window.",
+            ))
+        } else {
+            let owner = self.clone();
+            let choice = msg.clone();
+            tokio::task::spawn_blocking(move || owner.catalog.save_default(&choice))
+                .await
+                .unwrap_or(Err(SAVE_FAILED))
+        };
+        match result {
+            Ok(route) => {
+                if !request.is_empty() {
+                    send(out, json!({"type":"mode:ack","request_id":request,"status":"applied","route":route})).await?;
+                }
+                send(out, config(&route)).await
+            }
+            Err((code, error)) => {
+                let reply = if request.is_empty() {
+                    json!({"type":"error","code":code,"error":error})
+                } else {
+                    json!({"type":"mode:ack","request_id":request,"status":"rejected","code":code,"error":error})
+                };
+                send(out, reply).await
+            }
+        }
+    }
+
     pub(super) async fn change_model(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        if !field(msg, "scope").eq_ignore_ascii_case("session") {
+            return self.change_default(peer, msg).await;
+        }
         let request = field(msg, "request_id");
         let id = field(msg, "id");
         let out = &peer.out;
-
         let mut ack = json!({"type":"session:settings:ack","request_id":request,"session_id":id,
                     "operation":"mode:set","status":"rejected","error":"model_unavailable"});
         if let Some(route) = self.catalog.normalized_route(msg).filter(|_| {
-            msg["scope"] == "session"
-                && !request.is_empty()
+            !request.is_empty()
                 && request.chars().count() <= 512
                 && (field(msg, "session_id").is_empty() || field(msg, "session_id") == id)
         }) {

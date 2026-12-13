@@ -193,6 +193,8 @@ async fn receive_loop(
 }
 
 pub(super) struct Worker {
+    pub context: super::capsules::CapsuleContext,
+    pub pending_control: bool,
     pub monitor: Arc<Monitor>,
     child: Arc<Process>,
     events: mpsc::Receiver<Result<Value>>,
@@ -273,9 +275,18 @@ impl Worker {
                 "VARIANT1_KERNEL_BRIDGE_ASYNC_CONCURRENCY",
                 config.fanout.to_string(),
             ),
-            ("VARIANT1_KERNEL_STREAM_CHUNK_BYTES", "65536".into()),
-            ("VARIANT1_KERNEL_STREAM_CELL_BYTES", "16777216".into()),
-            ("VARIANT1_KERNEL_RICH_MESSAGE_BYTES", "8388608".into()),
+            (
+                "VARIANT1_KERNEL_STREAM_CHUNK_BYTES",
+                config.worker_stream_chunk_bytes.to_string(),
+            ),
+            (
+                "VARIANT1_KERNEL_STREAM_CELL_BYTES",
+                config.worker_stream_cell_bytes.to_string(),
+            ),
+            (
+                "VARIANT1_KERNEL_RICH_MESSAGE_BYTES",
+                config.worker_rich_message_bytes.to_string(),
+            ),
             (
                 "VARIANT1_REPL_MAX_FRAME_BYTES",
                 DEFAULT_MAX_FRAME_BYTES.to_string(),
@@ -320,6 +331,8 @@ impl Worker {
             }
         });
         let mut worker = Self {
+            context: req.capsule_context(config)?,
+            pending_control: false,
             monitor,
             child,
             events,
@@ -348,7 +361,9 @@ impl Worker {
     }
 
     pub fn live(&self) -> bool {
-        !self.reader.is_finished() && matches!(self.child.try_wait(), Ok(None))
+        !self.pending_control
+            && !self.reader.is_finished()
+            && matches!(self.child.try_wait(), Ok(None))
     }
 
     pub async fn receive(&mut self) -> Result<Value> {

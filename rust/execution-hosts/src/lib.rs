@@ -62,6 +62,24 @@ fn dimensions(cols: u16, rows: u16) -> io::Result<()> {
     Ok(())
 }
 
+pub fn child_variable(key: &str) -> bool {
+    const SELECTOR: &str = "VARIANT1_RUST_";
+    !key.eq_ignore_ascii_case("VARIANT1_SECRETSTORE_KEY")
+        && !key
+            .get(..SELECTOR.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(SELECTOR))
+}
+
+pub fn inherited_environment() -> impl Iterator<Item = (String, String)> {
+    std::env::vars_os().filter_map(|(key, value)| {
+        let key = key.into_string().ok()?;
+        if key.is_empty() || key.contains('=') || !child_variable(&key) {
+            return None;
+        }
+        Some((key, value.into_string().ok()?))
+    })
+}
+
 impl SpawnSpec {
     pub fn validate(&self) -> io::Result<()> {
         if self.argv.first().is_none_or(String::is_empty)
@@ -99,8 +117,9 @@ impl Process {
         Self::spawn_with_limits(spec, JobLimits::default())
     }
 
-    pub fn spawn_with_limits(spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
+    pub fn spawn_with_limits(mut spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
         spec.validate()?;
+        spec.env.retain(|key, _| child_variable(key));
         let child = platform::Child::spawn(&spec, limits)?;
         Ok(Self {
             child,

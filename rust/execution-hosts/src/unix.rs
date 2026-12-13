@@ -10,6 +10,9 @@ use std::process::{self, Command};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+const TERMINATION_LIMIT: Duration = Duration::from_secs(3);
+const TERMINATION_POLL: Duration = Duration::from_millis(5);
+
 fn checked(value: c_int) -> io::Result<c_int> {
     if value < 0 {
         Err(io::Error::last_os_error())
@@ -284,8 +287,24 @@ impl Session {
         Ok((code, members))
     }
 
+    fn confirm_exit_after_denial(
+        &mut self,
+        deadline: Instant,
+        denied: io::Error,
+    ) -> io::Result<()> {
+        loop {
+            if self.observe(true)?.1.is_empty() {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(denied);
+            }
+            std::thread::sleep(TERMINATION_POLL);
+        }
+    }
+
     fn terminate(&mut self, force: bool) -> io::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + TERMINATION_LIMIT;
         let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
         let session = self.leader.id() as pid_t;
         loop {
@@ -294,7 +313,15 @@ impl Session {
                 return Ok(());
             }
             let mut groups = BTreeSet::new();
-            signal_group(session, signal)?;
+            let mut denied = None;
+            let mut send = |group| match signal_group(group, signal) {
+                Err(err) if err.raw_os_error() == Some(libc::EPERM) => {
+                    denied = Some(err);
+                    Ok(())
+                }
+                result => result.map(|_| ()),
+            };
+            send(session)?;
             for pid in members {
                 let group = unsafe { libc::getpgid(pid) };
                 if group > 1
@@ -302,8 +329,11 @@ impl Session {
                     && unsafe { libc::getsid(pid) } == session
                     && groups.insert(group)
                 {
-                    signal_group(group, signal)?;
+                    send(group)?;
                 }
+            }
+            if let Some(err) = denied {
+                return self.confirm_exit_after_denial(deadline, err);
             }
             if !force {
                 return Ok(());
@@ -311,7 +341,7 @@ impl Session {
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(TERMINATION_POLL);
         }
     }
 }
@@ -466,7 +496,59 @@ impl Drop for Child {
         let pid = session.leader.id() as pid_t;
         if session.terminate(true).is_err() && session.retired.is_none() && exit_code(pid).is_ok() {
             let _ = signal_group(pid, libc::SIGKILL);
-            let _ = session.leader.wait();
+            let deadline = Instant::now() + TERMINATION_LIMIT;
+            while matches!(session.leader.try_wait(), Ok(None)) && Instant::now() < deadline {
+                std::thread::sleep(TERMINATION_POLL);
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(source: &str) -> io::Result<Child> {
+        let spec = SpawnSpec {
+            argv: vec![source.into()],
+            cwd: "/tmp".into(),
+            env: Default::default(),
+            shell: true,
+            transport: Transport::Pipe,
+            cols: 0,
+            rows: 0,
+        };
+        Child::spawn(&spec, crate::JobLimits::default())
+    }
+
+    #[test]
+    fn denied_group_signal_accepts_only_a_confirmed_session_exit() -> io::Result<()> {
+        let child = script("read value; exit 23")?;
+        let denied = || io::Error::from_raw_os_error(libc::EPERM);
+        let result = lock(&child.session).confirm_exit_after_denial(Instant::now(), denied());
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPERM));
+        child.close_input()?;
+        lock(&child.session)
+            .confirm_exit_after_denial(Instant::now() + Duration::from_secs(3), denied())?;
+        assert_eq!(child.try_wait()?, Some(23));
+        assert_eq!(child.active_process_count()?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn denied_group_signal_preserves_errors_for_live_descendants() -> io::Result<()> {
+        let child = script("/bin/sleep 15 & exit 9")?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while child.try_wait()?.is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let result = lock(&child.session)
+            .confirm_exit_after_denial(Instant::now(), io::Error::from_raw_os_error(libc::EPERM));
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EPERM));
+        child.terminate(true)?;
+        assert_eq!(child.try_wait()?, Some(9));
+        assert_eq!(child.active_process_count()?, 0);
+        Ok(())
     }
 }

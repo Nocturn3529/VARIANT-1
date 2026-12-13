@@ -1,3 +1,7 @@
+mod authoring;
+mod overlays;
+use crate::mutation::{contract::MUTATION_HANDLER, storage::Storage};
+use std::collections::HashSet;
 mod layout;
 mod search;
 mod state;
@@ -16,6 +20,7 @@ const DISPATCH: &str = "remote_handle_dispatch";
 
 struct Inner {
     layout: Layout,
+    storage: Option<Storage>,
     store: Store,
     secret: [u8; 32],
 }
@@ -34,6 +39,8 @@ pub struct Mount {
     epoch: u64,
     selected: String,
     grants: HashMap<String, Option<usize>>,
+    overlays: HashMap<String, overlays::Overlay>,
+    replaced: HashSet<(String, String)>,
 }
 
 fn mutation() -> Value {
@@ -46,25 +53,34 @@ impl Catalog {
     }
 
     pub fn open(root: &Path, descriptors: Vec<Value>) -> Result<Self> {
-        let layout = Layout::compile(descriptors)?;
+        Self::configured(root, descriptors, None)
+    }
+
+    pub(crate) fn configured(
+        root: &Path,
+        descriptors: Vec<Value>,
+        storage: Option<Storage>,
+    ) -> Result<Self> {
+        let layout = Layout::compile(descriptors, storage.is_some())?;
         let mut secret = [0; 32];
         getrandom::fill(&mut secret)
             .map_err(|e| anyhow::anyhow!("catalog entropy unavailable: {e}"))?;
         Ok(Self(Arc::new(Inner {
             layout,
+            storage,
             store: Store::open(root)?,
             secret,
         })))
     }
 
-    fn report(&self, chat: &str, state: &Selection) -> Value {
+    fn report(&self, chat: &str, state: &Selection) -> Result<Value> {
         let layout = &self.0.layout;
-        json!({
+        Ok(json!({
             "schema":"variant1.astb.mount-selection.v1","chat_id":chat,
             "catalog_release_id":layout.release,"category_id":state.selected,
             "mount_revision":state.revision,"unchanged":state.unchanged,
-            "mount_card":layout.card(&state.selected, state.revision),"mutation":mutation(),
-        })
+            "mount_card":layout.card(&state.selected, state.revision),"mutation":self.mutation_report(chat)?,
+        }))
     }
 
     pub fn select(&self, chat_id: &str, category: &str) -> Result<Value> {
@@ -73,7 +89,7 @@ impl Catalog {
             .0
             .store
             .snapshot(chat_id, &self.0.layout.release, Some(selected), None)?;
-        Ok(self.report(chat_id, &state))
+        self.report(chat_id, &state)
     }
 
     pub fn mount(&self, chat_id: &str, category: &str, generation: u64) -> Result<Mount> {
@@ -90,21 +106,24 @@ impl Catalog {
             .0
             .store
             .snapshot(chat_id, &self.0.layout.release, selected, None)?;
-        Ok(self.project(chat_id, generation, state))
+        self.project(chat_id, generation, state)
     }
 
-    fn project(&self, chat: &str, generation: u64, state: Selection) -> Mount {
+    fn reference(&self, chat: &str, generation: u64, epoch: u64, alias: &str) -> String {
+        let release = self.release_id();
+        let mut digest = Sha256::new();
+        digest.update(self.0.secret);
+        digest.update(generation.to_be_bytes());
+        digest.update(epoch.to_be_bytes());
+        digest.update(format!("{release}\0{chat}\0{alias}"));
+        format!("cap_{}", &format!("{:x}", digest.finalize())[..28])
+    }
+
+    fn project(&self, chat: &str, generation: u64, state: Selection) -> Result<Mount> {
         let layout = &self.0.layout;
         let release = &layout.release;
         let revision = state.revision;
-        let reference = |alias: &str| {
-            let mut digest = Sha256::new();
-            digest.update(self.0.secret);
-            digest.update(generation.to_be_bytes());
-            digest.update(state.epoch.to_be_bytes());
-            digest.update(format!("{release}\0{chat}\0{alias}"));
-            format!("cap_{}", &format!("{:x}", digest.finalize())[..28])
-        };
+        let reference = |alias: &str| self.reference(chat, generation, state.epoch, alias);
         let mut grants = HashMap::new();
         let mut retained = Vec::new();
         let mut capabilities = Vec::new();
@@ -157,7 +176,7 @@ impl Catalog {
             },
             "mutation":mutation(),"worker":{"source":null,"restricted":false},
         });
-        Mount {
+        let mut mount = Mount {
             document,
             dispatch,
             catalog: self.clone(),
@@ -167,7 +186,11 @@ impl Catalog {
             epoch: state.epoch,
             selected: state.selected,
             grants,
-        }
+            overlays: HashMap::new(),
+            replaced: HashSet::new(),
+        };
+        mount.project_overlays()?;
+        Ok(mount)
     }
 }
 
@@ -177,13 +200,24 @@ impl Mount {
             .as_str()
             .context("missing capability reference")?;
         let layout = &self.catalog.0.layout;
-        let binding: Option<&Binding> = self
-            .grants
-            .get(reference)
-            .context("capability reference unavailable")?
-            .map(|index| &layout.bindings[index]);
-        let category = binding.map_or("", |b| b.category);
-        let slot = binding.map_or_else(String::new, |b| b.slot(&layout.release));
+        let overlay = self.overlays.get(reference);
+        let binding: Option<&Binding> = if overlay.is_some() {
+            None
+        } else {
+            self.grants
+                .get(reference)
+                .context("capability reference unavailable")?
+                .map(|i| &layout.bindings[i])
+        };
+        let category = overlay
+            .map(|o| o.category.as_str())
+            .or_else(|| binding.map(|b| b.category))
+            .unwrap_or_default();
+        let slot = overlay
+            .map(|o| o.slot.clone())
+            .or_else(|| binding.map(|b| b.slot(&layout.release)))
+            .unwrap_or_default();
+        let version = overlay.map_or(0, |o| o.version);
         let revision = request["mount_revision"]
             .as_u64()
             .context("missing mount revision")?;
@@ -191,7 +225,7 @@ impl Mount {
             request["catalog_release_id"] == layout.release
                 && request["category_id"] == category
                 && request["slot_id"] == slot
-                && request["slot_version"].as_u64() == Some(0)
+                && request["slot_version"].as_u64() == Some(version)
                 && revision <= self.revision
                 && revision >= self.epoch,
             "stale category mount"
@@ -222,9 +256,26 @@ impl Mount {
             category.is_empty() || category == "base" || category == selected,
             "stale category mount"
         );
+        if let Some(overlay) = overlay {
+            overlay.check(request)?;
+            return Ok(MUTATION_HANDLER.into());
+        }
         if let Some(args) = request.get("args") {
             ensure!(args.is_object(), "capability arguments must be an object");
             if let Some(binding) = binding.filter(|b| !b.methods.is_empty()) {
+                let operation = args["operation"].as_str().context("missing operation")?;
+                ensure!(
+                    !self
+                        .replaced
+                        .contains(&(reference.to_owned(), operation.to_owned())),
+                    "stale category mount"
+                );
+                if binding.alias == "toolbelt" && authoring::write_method(operation) {
+                    ensure!(
+                        self.document["mutation"]["authority"]["effective_write_enabled"] == true,
+                        "mutation_write_disabled"
+                    );
+                }
                 ensure!(
                     binding
                         .methods
@@ -248,19 +299,14 @@ impl Mount {
                     Some(category),
                     Some(self.revision),
                 )?;
-                let mut report = self.catalog.report(&self.chat, &state);
+                let mut report = self.catalog.report(&self.chat, &state)?;
                 report["installed"] = false.into();
                 report["installed_mount_revision"] = Value::Null;
                 report["mount_status"] = "pending".into();
                 report["message"] =
                     "Category selected. Awaiting installation in the Python worker.".into();
-                let mut next = self.catalog.project(&self.chat, self.generation, state);
-                for field in ["work_scope", "workspace_root_ids"] {
-                    if let Some(value) = self.document.get(field) {
-                        next.document[field] = value.clone();
-                    }
-                }
-                *self = next;
+                let next = self.catalog.project(&self.chat, self.generation, state)?;
+                self.install(next);
                 Ok(report)
             }
             Some("search") => {
@@ -277,7 +323,9 @@ impl Mount {
                     None => 5,
                 };
                 Ok(search::rank(
-                    &self.catalog.0.layout.index,
+                    self.document["catalog_index"]
+                        .as_array()
+                        .context("missing catalog index")?,
                     query,
                     width as usize,
                 ))
@@ -292,7 +340,7 @@ impl Mount {
         Ok(json!({
             "chat_id":self.chat, "action_surface":PROFILE, "catalog_release_id":self.catalog.0.layout.release,
             "mount_revision":self.revision,"selected_category_id":(!self.selected.is_empty()).then_some(&self.selected),
-            "overlay_revision":0,"kernel_generation":self.generation,"continuation_state":"ready",
+            "overlay_revision":self.document["session"]["overlay_revision"],"kernel_generation":self.generation,"continuation_state":"ready",
             "work_scope":self.document.get("work_scope").cloned().unwrap_or_else(|| json!({})),
         }))
     }

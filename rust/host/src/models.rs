@@ -1,3 +1,4 @@
+mod access;
 mod builtin;
 mod catalog;
 mod client;
@@ -12,6 +13,7 @@ mod response;
 mod tests;
 mod tools;
 
+pub use access::ModelAccess;
 pub use catalog::{CatalogModel, ModelCatalog};
 pub use client::{ChatClient, ChatOptions, ChatProfile, PreparedChatRequest};
 pub use response::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError, Usage};

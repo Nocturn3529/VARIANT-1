@@ -3,7 +3,7 @@ use super::records;
 use super::store::{self, clean, creation, encode, field, fingerprint, object};
 use crate::sessions::{id, now};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -157,6 +157,7 @@ pub(super) fn claim(
     max: usize,
     kinds: &[&str],
     ttl: Duration,
+    allowed: impl Fn(&str, &str) -> Result<bool>,
 ) -> Result<Option<Lease>> {
     ensure!(!kinds.is_empty(), "provide supported work kinds");
     let kinds = kinds
@@ -174,17 +175,25 @@ pub(super) fn claim(
     let at = now()?;
     let ttl = ttl.as_secs_f64().max(2.0);
     let expires = at + ttl;
-    let next = db
-        .query_row(
-            "SELECT job_id,revision FROM work_job
+    let next = {
+        let mut query = db.prepare_cached(
+            "SELECT job_id,revision,kind FROM work_job
         WHERE status='queued' AND available_at<=? AND cancel_requested=0
         AND (attempt<max_attempts OR continuation=1)
         AND kind IN (SELECT value FROM json_each(?))
-        ORDER BY priority DESC, available_at, created_at, job_id LIMIT 1",
-            params![at, serde_json::to_string(&kinds)?],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-        )
-        .optional()?;
+        ORDER BY priority DESC, available_at, created_at, job_id",
+        )?;
+        let mut rows = query.query(params![at, serde_json::to_string(&kinds)?])?;
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str()?;
+            if allowed(row.get_ref(2)?.as_str()?, id)? {
+                next = Some((id.to_owned(), row.get::<_, i64>(1)?));
+                break;
+            }
+        }
+        next
+    };
     let Some((id, revision)) = next else {
         return Ok(None);
     };

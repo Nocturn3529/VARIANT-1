@@ -1,5 +1,5 @@
 use super::{text, WorkService};
-use rusqlite::OptionalExtension;
+use crate::workspace::automations::manual_receipt;
 use serde_json::{json, Value};
 use tokio::task::spawn_blocking;
 
@@ -17,28 +17,12 @@ impl WorkService {
         if id.is_empty() {
             return error("automation_run_unknown");
         }
-        let worker = self.clone();
-        let task = id.clone();
-        let key = format!("automation:{id}:manual:{request}");
-        let receipt = spawn_blocking(move || {
-            worker.access(|db| {
-                Ok(db
-                    .query_row(
-                        "SELECT job_id,status FROM work_job WHERE owner_kind='automation'
-                         AND owner_id=? AND kind='automation.execute.v1'
-                         AND idempotency_key=? AND chat_id=''",
-                        [task, key],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                    )
-                    .optional()?)
-            })
-        })
-        .await;
+        let service = self.clone();
+        let key = request.clone();
+        let receipt =
+            spawn_blocking(move || service.access(|db| manual_receipt(db, &id, &key))).await;
         match receipt {
-            Ok(Ok(Some((job, status)))) => json!({
-                "type":"automation:accepted","action":"run","id":id,"request_id":request,
-                "job_id":job,"status":status,
-            }),
+            Ok(Ok(Some(reply))) => reply,
             _ => error("automation_run_unknown"),
         }
     }

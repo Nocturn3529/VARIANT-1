@@ -164,17 +164,12 @@ fn run(
             .as_str()
             .context("worker source missing")?
             .to_owned(),
-        env: std::env::vars_os()
-            .filter_map(|(k, v)| {
-                let name = k.into_string().ok()?;
+        env: variant1_execution_hosts::inherited_environment()
+            .filter(|(name, _)| {
                 let upper = name.to_ascii_uppercase();
-                if ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
+                !["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
                     .iter()
                     .any(|marker| upper.contains(marker))
-                {
-                    return None;
-                }
-                Some((name, v.into_string().ok()?))
             })
             .collect(),
         shell: false,

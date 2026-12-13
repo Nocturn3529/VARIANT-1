@@ -67,6 +67,189 @@ impl Smoke {
             .expect("capture disposable native window");
         });
     }
+
+    fn manage(&mut self, app: &Desktop, ctx: &Context, folder: &str) {
+        assert_eq!(app.deck.active, self.first);
+        let item = app
+            .deck
+            .sessions
+            .iter()
+            .find(|s| s.id == self.second)
+            .unwrap();
+        let state = &app.deck.library;
+        if let Some(edit) = &state.edit {
+            assert_eq!(edit.original.id, self.second);
+            assert!(
+                edit.error.is_empty(),
+                "Chat change rejected at step {}",
+                self.step
+            );
+            if edit.busy() {
+                return;
+            }
+        }
+        let mut hit = None;
+        match self.step {
+            40 | 44 | 46 | 48 | 50 if state.edit.is_none() => {
+                if self.step >= 44 {
+                    assert_eq!(item.title, "Violet notes");
+                }
+                if self.step >= 46 {
+                    assert!(item.pinned);
+                }
+                assert_eq!(item.archived, self.step == 48);
+                hit = Some(self.second.clone());
+            }
+            41 => hit = Some("Name".into()),
+            42 => {
+                for pressed in [true, false] {
+                    self.input.push(Event::Key {
+                        key: eframe::egui::Key::A,
+                        physical_key: None,
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::COMMAND,
+                    });
+                }
+                self.input.push(Event::Text("Violet notes".into()));
+            }
+            43 if state
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.title == "Violet notes") =>
+            {
+                hit = Some("Rename".into())
+            }
+            45 => hit = Some("Pin".into()),
+            47 | 49 => hit = Some("Archive".into()),
+            51 => hit = Some("Folder".into()),
+            52 => self.input.push(Event::Text(folder.into())),
+            53 if state.edit.as_ref().is_some_and(|e| e.root == folder) => {
+                self.snapshot(ctx, "manage")
+            }
+            54 if self.output.join("manage.png").exists() => hit = Some("Apply".into()),
+            55 if state.edit.is_none() && item.root == folder => hit = Some("Search".into()),
+            56 => self.input.push(Event::Text("indigo".into())),
+            57 if state.query == "indigo" && !state.searching() => {
+                assert_eq!(state.snippets.len(), 1);
+                assert!(state.snippets[&self.second].contains("indigo"));
+                assert!(
+                    app.deck
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == self.first)
+                        .unwrap()
+                        .root
+                        .is_empty()
+                );
+                self.snapshot(ctx, "search");
+            }
+            58 if self.output.join("search.png").exists() => self.key(eframe::egui::Key::Escape),
+            59 if state.query.is_empty() && state.snippets.is_empty() => {
+                self.snapshot(ctx, "conversation");
+                self.step = 14;
+                return;
+            }
+            _ => return,
+        }
+        if let Some(label) = hit {
+            let Some(center) = app.manager.targets.get(&label) else {
+                return;
+            };
+            if self.target.replace(*center) != Some(*center) {
+                return;
+            }
+            self.click(*center);
+            self.target = None;
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
+    fn key(&mut self, key: eframe::egui::Key) {
+        for pressed in [true, false] {
+            self.input.push(Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+
+    fn catalog(&mut self, app: &mut Desktop, ctx: &Context) {
+        let picker = &app.models;
+        let is_amber = |key: &crate::models::ModelKey| {
+            key.model == "restart-amber" && key.provider == "custom-restart-test"
+        };
+        let mut hit = None;
+        match self.step {
+            60 if self.output.join("models.png").exists() => {
+                assert!(app.deck.catalog.len() >= 403);
+                assert!(picker.rows.len() < 12);
+                hit = Some("Provider");
+            }
+            61 => hit = Some("custom-restart-test"),
+            62 if !picker.rows.is_empty() => {
+                self.key(eframe::egui::Key::ArrowDown);
+            }
+            63..=72 => self.key(eframe::egui::Key::ArrowDown),
+            73 if picker.rows.first().is_some_and(|(idx, _)| *idx > 0) => {
+                self.input.push(Event::Text("reStart ambeR".into()));
+            }
+            74 if picker.rows.len() == 1 => {
+                assert!(is_amber(&app.deck.catalog[picker.rows[0].0].key));
+                hit = Some("star-restart-amber");
+            }
+            75 if picker.prefs.favorites.iter().any(is_amber) => hit = Some("Favorites"),
+            76 if picker.rows.len() == 1 => self.snapshot(ctx, "favorites"),
+            77 if self.output.join("favorites.png").exists() => {
+                self.key(eframe::egui::Key::Enter);
+                self.step = 4;
+                return;
+            }
+            80 if app.menu && !picker.rows.is_empty() => {
+                assert!(picker.prefs.recent.first().is_some_and(is_amber));
+                hit = Some("Recent");
+            }
+            81 if picker.rows.len() == 1 => hit = Some("Default"),
+            82 if picker.rows.len() > 1 => {
+                self.input.push(Event::Text("test indigo".into()));
+            }
+            83 if picker.rows.len() == 1 => {
+                assert_eq!(
+                    app.deck.catalog[picker.rows[0].0].key.model,
+                    "restart-indigo"
+                );
+                self.snapshot(ctx, "default");
+            }
+            84 if self.output.join("default.png").exists() => {
+                self.key(eframe::egui::Key::Enter);
+            }
+            85 if app.deck.ready() && !app.menu => {
+                assert_eq!(app.deck.default_model["model"], "restart-indigo");
+                assert_eq!(app.deck.default_model["provider"], "custom-restart-test");
+                assert_eq!(app.deck.current().unwrap().route["model"], "restart-amber");
+                assert!(picker.prefs.recent.first().is_some_and(is_amber));
+                app.change(None);
+                self.step = 8;
+                return;
+            }
+            _ => return,
+        }
+        if let Some(target) = hit {
+            let Some(pos) = picker.targets.get(target) else {
+                return;
+            };
+            if self.target.replace(*pos) != Some(*pos) {
+                return;
+            }
+            self.click(*pos);
+            self.target = None;
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
     pub fn tick(&mut self, app: &mut Desktop, ctx: &Context) {
         if let Some(failure) = &app.failure {
             panic!("Smoke startup failed. {failure}")
@@ -78,6 +261,15 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
+        if self.step >= 60 {
+            self.catalog(app, ctx);
+            return;
+        }
+        if self.step >= 40 {
+            self.manage(app, ctx, &env::var("VARIANT1_NATIVE_MANAGE").unwrap());
             return;
         }
         if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("questions")
@@ -131,33 +323,42 @@ impl Smoke {
             "The amber notebook is here."
         };
         match self.step {
-            0 if app.deck.ready() && app.deck.catalog.iter().any(|m| m.model == model) => {
+            0 if app.deck.ready() && app.deck.catalog.iter().any(|m| m.key.model == model) => {
                 self.first = app.deck.active.clone();
                 self.snapshot(ctx, "welcome");
             }
             1 if self.output.join("welcome.png").is_file() => self.click(app.model.center()),
-            2 if app.menu => self.snapshot(ctx, "models"),
+            2 if app.menu => {
+                self.snapshot(ctx, "models");
+                if catalog {
+                    self.step = 60;
+                    return;
+                }
+            }
             3 | 8
                 if app.deck.ready()
-                    && app.deck.catalog.iter().any(|m| m.model == model)
+                    && app.deck.catalog.iter().any(|m| m.key.model == model)
                     && self.output.join("models.png").is_file() =>
             {
                 if second {
                     assert_ne!(app.deck.active, self.first);
                     self.second = app.deck.active.clone();
+                    if catalog {
+                        assert_eq!(chat.unwrap().route["model"], "restart-indigo");
+                    }
                 }
                 if !app.menu {
                     self.click(app.model.center());
                     return;
                 }
-                if app.filter.is_empty() {
+                if app.models.query.is_empty() {
                     self.input.push(Event::Text(model.to_owned()));
                     return;
                 }
-                assert_eq!(app.filter, model);
-                let Some((_, rect)) = app.model_rows.iter().find(|(idx, _)| {
+                assert_eq!(app.models.query, model);
+                let Some((_, rect)) = app.models.rows.iter().find(|(idx, _)| {
                     let choice = &app.deck.catalog[*idx];
-                    choice.model == model && choice.provider == "custom-restart-test"
+                    choice.key.model == model && choice.key.provider == "custom-restart-test"
                 }) else {
                     return;
                 };
@@ -196,6 +397,10 @@ impl Smoke {
                 }
                 if second {
                     app.change(Some(&self.first))
+                } else if catalog {
+                    self.click(app.model.center());
+                    self.step = 80;
+                    return;
                 } else {
                     app.change(None)
                 }
@@ -212,6 +417,10 @@ impl Smoke {
                 if env::var_os("VARIANT1_NATIVE_TOOL_PROBE").is_some() {
                     self.click(app.composer.left_top() + vec2(65., 23.));
                     self.step = 23;
+                    return;
+                }
+                if env::var_os("VARIANT1_NATIVE_MANAGE").is_some() {
+                    self.step = 40;
                     return;
                 }
                 self.snapshot(ctx, "conversation");
@@ -319,6 +528,29 @@ impl Smoke {
                 return;
             }
             30 if app.deck.ready() => {
+                if catalog {
+                    if app.deck.catalog.is_empty() {
+                        return;
+                    }
+                    assert_eq!(app.deck.default_model["model"], "restart-indigo");
+                    assert_eq!(app.models.prefs.favorites.len(), 1);
+                    assert!(
+                        app.models
+                            .prefs
+                            .favorites
+                            .iter()
+                            .any(|key| key.model == "restart-amber"
+                                && key.provider == "custom-restart-test")
+                    );
+                    let recent = app
+                        .models
+                        .prefs
+                        .recent
+                        .iter()
+                        .map(|key| key.model.as_str())
+                        .collect::<Vec<_>>();
+                    assert_eq!(recent, ["restart-indigo", "restart-amber"]);
+                }
                 #[cfg(target_os = "macos")]
                 {
                     app.browser.open = env::var_os("VARIANT1_NATIVE_WEB_PROBE").is_some();
@@ -327,6 +559,17 @@ impl Smoke {
             }
             31 if app.deck.ready() && app.deck.active == self.second => {
                 let c = chat.unwrap();
+                if let Ok(folder) = env::var("VARIANT1_NATIVE_MANAGE") {
+                    let item = app
+                        .deck
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == self.second)
+                        .unwrap();
+                    assert_eq!(item.title, "Violet notes");
+                    assert_eq!(item.root, folder);
+                    assert!(item.pinned && !item.archived);
+                }
                 assert_eq!(c.lines[1].text, "The indigo notebook is here.");
                 assert_eq!(c.route["model"], "restart-indigo");
                 #[cfg(target_os = "macos")]

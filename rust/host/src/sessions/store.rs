@@ -62,7 +62,7 @@ pub(super) fn resolve(db: &Connection, sid: &str) -> Result<SessionHead> {
     ).optional()?.context("unknown session")
 }
 
-fn create(writer: &mut Writer, title: &str, request: &str) -> Result<SessionHead> {
+fn create(writer: &mut Writer, title: &str, request: &str, default: &Value) -> Result<SessionHead> {
     let request = trimmed(request);
     ensure!(
         request.chars().count() <= 512,
@@ -83,6 +83,7 @@ fn create(writer: &mut Writer, title: &str, request: &str) -> Result<SessionHead
          LEFT JOIN conversation_branch b ON b.branch_id=c.default_branch_id AND b.conversation_id=c.conversation_id
          WHERE c.conversation_id=?", [&cid], |row| row.get::<_,String>(0),
     ).optional()?;
+    let fresh = prior.is_none();
     let sid = if let Some(sid) = prior {
         ensure!(!request.is_empty(), "conversation identity collision");
         sid
@@ -123,6 +124,10 @@ fn create(writer: &mut Writer, title: &str, request: &str) -> Result<SessionHead
         sid
     };
     let head = resolve(&tx, &sid)?;
+    if fresh && !default.is_null() {
+        let record = model_record(default)?;
+        state::set(&tx, &head, "model_route", &record)?;
+    }
     tx.commit()?;
     writer.active = sid;
     Ok(head)
@@ -163,6 +168,15 @@ fn canonical_route(raw: &Value) -> Result<Value> {
         route["reasoning_enabled"] = enabled.into();
     }
     Ok(route)
+}
+
+fn model_record(route: &Value) -> Result<Value> {
+    let mut record = canonical_route(route)?;
+    if record.get("reasoning_effort").is_none() {
+        record["reasoning_effort"] = "".into();
+    }
+    record["updated_at"] = now()?.into();
+    Ok(record)
 }
 
 impl SessionStore {
@@ -208,11 +222,24 @@ impl SessionStore {
     }
 
     pub fn create(&self, title: &str, request_id: &str) -> Result<SessionHead> {
+        self.create_with_default(title, request_id, &Value::Null)
+    }
+
+    pub fn create_with_default(
+        &self,
+        title: &str,
+        request_id: &str,
+        route: &Value,
+    ) -> Result<SessionHead> {
         let mut writer = self.lock()?;
-        create(&mut writer, title, request_id)
+        create(&mut writer, title, request_id, route)
     }
 
     pub fn active(&self) -> Result<SessionHead> {
+        self.active_with_default(&Value::Null)
+    }
+
+    pub fn active_with_default(&self, route: &Value) -> Result<SessionHead> {
         let mut writer = self.lock()?;
         if !writer.active.is_empty() {
             return resolve(&writer.db, &writer.active);
@@ -229,7 +256,7 @@ impl SessionStore {
                 writer.active = sid;
                 Ok(head)
             }
-            None => create(&mut writer, DEFAULT_TITLE, ""),
+            None => create(&mut writer, DEFAULT_TITLE, "", route),
         }
     }
 
@@ -297,12 +324,7 @@ impl SessionStore {
     }
 
     pub fn set_model_route(&self, sid: &str, route: &Value) -> Result<()> {
-        let mut record = canonical_route(route)?;
-        if record.get("reasoning_effort").is_none() {
-            record["reasoning_effort"] = "".into();
-        }
-        let stamp = now()?;
-        record["updated_at"] = stamp.into();
+        let record = model_record(route)?;
         self.mutate(sid, |tx, head| state::set(tx, head, "model_route", &record))
     }
 

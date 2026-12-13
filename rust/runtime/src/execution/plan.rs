@@ -50,13 +50,13 @@ fn identity(args: &Value, field: &str, prefix: &str) -> Result<String> {
 }
 
 fn inherited(delta: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<_, _> = env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| !k.is_empty() && !k.contains('='))
-        .collect();
+    let mut env: BTreeMap<_, _> = variant1_execution_hosts::inherited_environment().collect();
     env.entry("PYTHONIOENCODING".into())
         .or_insert_with(|| "utf-8".into());
     for (key, value) in delta {
+        if !variant1_execution_hosts::child_variable(key) {
+            continue;
+        }
         #[cfg(windows)]
         env.retain(|k, _| !k.eq_ignore_ascii_case(key));
         env.insert(key.clone(), value.clone());

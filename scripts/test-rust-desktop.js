@@ -23,6 +23,8 @@ const {values} = parseArgs({
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
     questions: {type: 'boolean'},
+    manage: {type: 'boolean'},
+    catalog: {type: 'boolean'},
     captures: {type: 'string'},
   },
 });
@@ -323,6 +325,11 @@ async function main() {
     'Use one tool scenario at a time'
   );
   assert.ok(!(values.browser && agentBrowser), 'Use one browser scenario at a time');
+  if (values.manage)
+    assert.ok(
+      !values.tools && !values.capabilities && !values.questions && !agentBrowser,
+      'Run chat management without tools'
+    );
   if (values.tools || values.capabilities)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   const profile = createSmokeProfile({});
@@ -390,6 +397,11 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (values.manage) {
+      const folder = path.join(out, 'Violet project');
+      await fs.mkdir(folder);
+      env.VARIANT1_NATIVE_MANAGE = await fs.realpath(folder);
+    }
     const cells = values.capabilities
       ? await capabilityChecks(out)
       : values.questions
@@ -414,6 +426,19 @@ async function main() {
         if (scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
       },
     });
+    if (values.catalog) {
+      const file = path.join(profile.dataDir, 'config', 'llm_config.json');
+      const config = JSON.parse(await fs.readFile(file, 'utf8'));
+      const original = config.cloud.custom_endpoints[0];
+      const second = {...original, id: 'custom-studio', name: 'Studio', models: [...original.models]};
+      original.models.push(...Array.from({length: 397}, (_, i) => 'restart-sample-' + String(i).padStart(3, '0')));
+      config.cloud.custom_endpoints.push(second);
+      const rule = config.action_surface.support_matrix.find((r) => r.provider === original.id);
+      assert.ok(rule);
+      config.action_surface.support_matrix.push({...rule, provider: second.id});
+      await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
+      env.VARIANT1_NATIVE_CATALOG = '1';
+    }
     async function run(restore) {
       const abrupt = values.abrupt && !restore;
       if (restore) {
@@ -492,6 +517,8 @@ async function main() {
           'models.png',
           'conversation.png',
           ...(values.questions ? ['questions.png'] : []),
+          ...(values.manage ? ['manage.png', 'search.png'] : []),
+          ...(values.catalog ? ['favorites.png', 'default.png'] : []),
         ]) {
           const capture = path.join(out, name);
           assert.ok((await fs.stat(capture)).size > 4000, 'Empty native screenshot');
@@ -535,8 +562,10 @@ async function main() {
         capabilities: !!values.capabilities,
         questions: !!values.questions,
         agentBrowser,
+        manage: !!values.manage,
+        catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: values.questions ? 4 : 3,
+        captures: 3 + Number(!!values.questions) + (values.manage ? 2 : 0) + (values.catalog ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

@@ -1,9 +1,11 @@
+use super::access::Grant;
 use super::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::future::Future;
+use std::sync::Weak;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
 
@@ -20,6 +22,7 @@ struct Destination {
     url: String,
     headers: HeaderMap,
     model: Option<Value>,
+    grant: Option<Grant>,
 }
 
 #[derive(Clone)]
@@ -34,6 +37,7 @@ pub struct ChatProfile {
     pub(super) headers: HeaderMap,
     pub(super) llama_budget: Option<i64>,
     pub(super) effort: Option<String>,
+    pub(super) grant: Option<Grant>,
 }
 
 #[derive(Clone, Debug)]
@@ -78,7 +82,7 @@ fn request_url(value: &str, endpoint: Endpoint) -> Result<Url, ResponseError> {
 }
 
 impl PreparedChatRequest {
-    fn validated_url(&self) -> Result<Url, ResponseError> {
+    fn validated_url(&self, identity: Option<&Weak<()>>) -> Result<Url, ResponseError> {
         if self.url != self.destination.url
             || self.endpoint != self.destination.endpoint
             || self.headers != self.destination.headers
@@ -87,10 +91,16 @@ impl PreparedChatRequest {
             return Err(ResponseError::Configuration);
         }
         let url = request_url(&self.url, self.endpoint)?;
-        if !literal_loopback(&url) {
-            return Err(ResponseError::Configuration);
+        match &self.destination.grant {
+            Some(grant)
+                if (literal_loopback(&url) || url.scheme() == "https")
+                    && grant.consume(identity) =>
+            {
+                Ok(url)
+            }
+            None if literal_loopback(&url) => Ok(url),
+            _ => Err(ResponseError::Configuration),
         }
-        Ok(url)
     }
 
     fn gemini_ids(&self) -> HashSet<String> {
@@ -153,6 +163,10 @@ fn literal_loopback(url: &Url) -> bool {
 }
 
 impl ChatProfile {
+    pub fn needs_credential(&self) -> bool {
+        self.grant.as_ref().is_some_and(Grant::pending)
+    }
+
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -315,10 +329,14 @@ impl ChatProfile {
             headers,
             llama_budget,
             effort: None,
+            grant: None,
         })
     }
 
     pub fn with_api_key(mut self, credential: &str) -> Result<Self, ResponseError> {
+        if self.grant.is_some() {
+            return Err(ResponseError::Configuration);
+        }
         if matches!(self.builtin, Some("opencode-go" | "opencode-zen")) {
             return self.with_bearer(credential);
         }
@@ -338,9 +356,10 @@ impl ChatProfile {
     }
 
     pub fn with_bearer(mut self, credential: &str) -> Result<Self, ResponseError> {
-        if (self.builtin.is_some()
-            && !matches!(self.builtin, Some("opencode-go" | "opencode-zen"))
-            && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
+        if self.grant.is_some()
+            || (self.builtin.is_some()
+                && !matches!(self.builtin, Some("opencode-go" | "opencode-zen"))
+                && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
             || credential.trim().is_empty()
             || self.headers.contains_key("x-api-key")
             || self.headers.contains_key("x-goog-api-key")
@@ -359,7 +378,10 @@ impl ChatProfile {
         messages: &[Value],
         options: &ChatOptions,
     ) -> Result<PreparedChatRequest, ResponseError> {
-        if options.max_tokens == 0 || !options.temperature.is_finite() || !options.top_p.is_finite()
+        if self.needs_credential()
+            || options.max_tokens == 0
+            || !options.temperature.is_finite()
+            || !options.top_p.is_finite()
         {
             return Err(ResponseError::Configuration);
         }
@@ -373,6 +395,7 @@ impl ChatProfile {
                 headers: self.headers.clone(),
                 endpoint: self.endpoint,
                 model: payload.get("model").cloned(),
+                grant: self.grant.clone(),
             },
             payload,
         })
@@ -382,6 +405,7 @@ impl ChatProfile {
 #[derive(Clone)]
 pub struct ChatClient {
     client: Client,
+    identity: Option<Weak<()>>,
 }
 
 impl ChatClient {
@@ -398,7 +422,16 @@ impl ChatClient {
             .read_timeout(Duration::from_secs(180))
             .build()
             .map_err(|_| ResponseError::Configuration)?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            identity: None,
+        })
+    }
+
+    pub(super) fn authorized(identity: Weak<()>) -> Result<Self, ResponseError> {
+        let mut client = Self::new()?;
+        client.identity = Some(identity);
+        Ok(client)
     }
 
     pub async fn stream(
@@ -407,7 +440,7 @@ impl ChatClient {
         events: Sender<ModelEvent>,
         cancelled: impl Future<Output = ()>,
     ) -> Result<AssistantTurn, ResponseError> {
-        let url = request.validated_url()?;
+        let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
         let send = self

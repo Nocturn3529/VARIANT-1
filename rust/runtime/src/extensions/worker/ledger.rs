@@ -216,6 +216,22 @@ pub(super) fn prepare(ext: &Extensions, request: &Invocation) -> Result<Value> {
 pub(super) fn inspect(ext: &Extensions, id: &str) -> Result<Value> {
     operation(&catalog::connect(&ext.root, false)?, id)
 }
+
+pub(super) fn websocket_pending(ext: &Extensions, id: &str, chat: &str) -> Result<bool> {
+    let db = catalog::connect(&ext.root, false)?;
+    Ok(db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM extension_worker_operation_v2
+             WHERE operation_id=?1 AND status IN ('prepared','dispatched')
+               AND json_extract(context_json,'$.surface')='websocket'
+               AND json_extract(context_json,'$.chat_id')=?2
+               AND json_extract(context_json,'$.work_scope.chat_id')=?2
+        )",
+        params![id, chat],
+        |row| row.get(0),
+    )?)
+}
+
 pub(super) fn operations(ext: &Extensions, limit: usize) -> Result<Vec<Value>> {
     let db = catalog::connect(&ext.root, false)?;
     let ids=db.prepare("SELECT operation_id FROM extension_worker_operation_v2 ORDER BY prepared_at DESC LIMIT ?")?

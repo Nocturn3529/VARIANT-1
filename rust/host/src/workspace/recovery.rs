@@ -9,7 +9,9 @@ fn recover_job(db: &Connection, id: &str, sync: bool, at: f64) -> Result<bool> {
     let leased = job["status"] == "leased";
     let remaining = job["attempt"].as_i64().context("invalid attempt")?
         < job["max_attempts"].as_i64().context("invalid attempts")?;
-    let target = if job["cancel_requested"] == true {
+    let target = if !leased && job["kind"] == super::automations::KIND {
+        "unknown_effect"
+    } else if job["cancel_requested"] == true {
         "cancelled"
     } else if leased {
         if remaining {

@@ -263,6 +263,7 @@ fn workers(path: &Path) -> Result<Option<(Extensions, PluginWorkers)>> {
 from pathlib import Path
 
 def echo(arguments, context):
+    assert not any(k.upper().startswith("VARIANT1_RUST_") or k.upper() == "VARIANT1_SECRETSTORE_KEY" for k in os.environ)
     print('diagnostic')
     os.write(1, b'not protocol\n')
     os.write(2, b'x' * 90000)
@@ -537,5 +538,248 @@ async fn concurrent_duplicates_return_one_durable_worker_result() -> Result<()> 
     assert_eq!(ledger.len(), 1);
     assert_eq!(ledger[0]["attempt_count"], 1);
     host.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn source_identity_is_read_only_and_checked_install_pins_the_chosen_snapshot() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("plugin");
+    let data = tmp.path().join("data");
+    let service = Extensions::open(&data, "0.1.0", vec![])?;
+    let mut manifest = package(&source, "1.0.0")?;
+    manifest["compatibility"]["variant1"] = ">1.0.0".into();
+    fs::write(source.join(MANIFEST), manifest.to_string())?;
+    assert!(service.source_identity(&source).is_err());
+    assert!(service.source_identity(tmp.path()).is_err());
+    assert!(service
+        .source_identity(&tmp.path().join("missing"))
+        .is_err());
+    assert!(!tmp.path().join("missing").exists());
+
+    package(&source, "1.0.0")?;
+    fs::write(
+        source.join("requirements.txt"),
+        "# validation must never run pip",
+    )?;
+    let identity = service.source_identity(&source)?;
+    assert_eq!(identity["package_id"], ID);
+    assert_eq!(identity["version"], "1.0.0");
+    let hash = identity["package_digest"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert_eq!(service.source_identity(&source)?, identity);
+    assert!(service.list_packages("", false, 1)?.is_empty());
+    assert!(!data.join("extensions/packages").exists());
+
+    fs::remove_file(source.join("requirements.txt"))?;
+    let updated = service.source_identity(&source)?;
+    assert_ne!(identity["package_digest"], updated["package_digest"]);
+    assert!(service
+        .install_checked(&source, true, &|| false, Some(hash), false)
+        .is_err());
+    assert!(service.list_packages("", false, 1)?.is_empty());
+    assert!(!data.join("extensions/packages").exists());
+    let pinned = updated["package_digest"].as_str().unwrap();
+    let installed = service.install_checked(&source, true, &|| false, Some(pinned), false)?;
+    assert_eq!(installed["package_digest"], pinned);
+    package(&source, "2.0.0")?;
+    assert!(service
+        .install_checked(&source, true, &|| false, Some(pinned), true)
+        .is_err());
+    assert_eq!(service.inspect(ID, "", "")?["version"], "1.0.0");
+    let next = service.source_identity(&source)?;
+    let result = service.install_checked(
+        &source,
+        true,
+        &|| false,
+        next["package_digest"].as_str(),
+        true,
+    )?;
+    assert_eq!(result["version"], "2.0.0");
+    assert_eq!(result["package_digest"], next["package_digest"]);
+    Ok(())
+}
+
+fn websocket_context(request: &str) -> Value {
+    json!({"schema":"variant1.plugin-context.v1","surface":"websocket","chat_id":"c",
+        "request_id":request,"work_scope":{"chat_id":"c"}})
+}
+
+async fn settled(host: &PluginWorkers) -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while host.state()["inflight"] != 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_cancel_checks_durable_surface_both_chat_ids_and_exact_pending_target(
+) -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let marker = tmp.path().join("websocket");
+    let mut args = call("wait", json!({"marker":marker}), "websocket");
+    args["request_id"] = "primary".into();
+    let accepted = host
+        .submit("c", &args, &websocket_context("primary"))
+        .await?;
+    let id = accepted["operation_id"].as_str().unwrap();
+    args["request_id"] = "alias".into();
+    let alias = host.submit("c", &args, &websocket_context("alias")).await?;
+    assert_eq!(alias["operation_id"], id);
+    wait_for(&marker, "started").await?;
+
+    assert!(host.cancel_websocket("", "alias", "").is_err());
+    assert!(host.cancel_websocket("c", "", "").is_err());
+    assert!(!host.cancel_websocket("other", "alias", id)?);
+    assert!(!host.cancel_websocket("other", "", id)?);
+    assert!(!host.cancel_websocket("c", "alias", "different")?);
+    assert!(!host.cancel_websocket("c", "missing", id)?);
+    assert!(!host.cancel_websocket("c", " primary ", "")?);
+    assert!(!host.cancel_websocket("c", "", "alias")?);
+
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    let replace = |context: &Value| -> Result<()> {
+        db.execute(
+            "UPDATE extension_worker_operation_v2 SET context_json=? WHERE operation_id=?",
+            rusqlite::params![context.to_string(), id],
+        )?;
+        Ok(())
+    };
+    for (path, value) in [
+        ("/surface", json!("kernel")),
+        ("/chat_id", json!("other")),
+        ("/work_scope/chat_id", json!("other")),
+        ("/work_scope", Value::Null),
+    ] {
+        let mut context = websocket_context("primary");
+        *context.pointer_mut(path).unwrap() = value;
+        replace(&context)?;
+        assert!(!host.cancel_websocket("c", "primary", "")?, "{path}");
+        assert!(!host.cancel_websocket("c", "", id)?, "{path}");
+    }
+    replace(&websocket_context("primary"))?;
+    assert_eq!(fs::read_to_string(&marker)?, "started");
+    assert!(host.cancel_websocket("c", "alias", id)?);
+    assert!(!host.cancel_websocket("c", "primary", id)?);
+    wait_for(&marker, "cancelled").await?;
+    settled(&host).await?;
+    assert_eq!(host.operation(id)?["status"], "failed");
+    assert!(!host.cancel_websocket("c", "alias", "")?);
+    assert!(!host.cancel_websocket("c", "", id)?);
+    host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn websocket_cancel_never_redirects_a_stale_operation_to_a_reused_alias() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let mut first = call("echo", json!({"text":"done"}), "first");
+    first["request_id"] = "common".into();
+    let previous = host
+        .invoke("c", &first, &websocket_context("common"))
+        .await?;
+    let stale = previous["operation_id"].as_str().unwrap();
+    let marker = tmp.path().join("current");
+    let mut pending = call("wait", json!({"marker":marker}), "second");
+    pending["request_id"] = "common".into();
+    let accepted = host
+        .submit("c", &pending, &websocket_context("common"))
+        .await?;
+    let current = accepted["operation_id"].as_str().unwrap();
+    assert_ne!(current, stale);
+    pending["request_id"] = stale.into();
+    let alias = host
+        .submit("c", &pending, &websocket_context(stale))
+        .await?;
+    assert_eq!(alias["operation_id"], current);
+    wait_for(&marker, "started").await?;
+    assert!(!host.cancel_websocket("c", "common", stale)?);
+    assert!(!host.cancel_websocket("c", "", stale)?);
+    assert!(host.cancel_websocket("c", "", current)?);
+    wait_for(&marker, "cancelled").await?;
+    settled(&host).await?;
+    assert_eq!(host.operation(stale)?["status"], "succeeded");
+
+    let last = tmp.path().join("alias-only");
+    let mut request = call("wait", json!({"marker":last}), "alias-only");
+    request["request_id"] = "last".into();
+    host.submit("c", &request, &websocket_context("last"))
+        .await?;
+    wait_for(&last, "started").await?;
+    assert!(host.cancel_websocket("c", "last", "")?);
+    wait_for(&last, "cancelled").await?;
+    host.shutdown().await;
+    Ok(())
+}
+
+#[test]
+fn promotion_consumes_only_the_approved_mount_in_the_activation_transaction() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    let source = tmp.path().join("approved");
+    let replacement = tmp.path().join("replacement");
+    package(&source, "1.0.0")?;
+    package(&replacement, "2.0.0")?;
+    service.dev_mount(&source, "c")?;
+    let approved = service.dev_mount_digest("c", ID)?;
+    assert_eq!(
+        approved,
+        service.source_identity(&source)?["package_digest"]
+    );
+    assert!(service.dev_mount_digest("other", ID).is_err());
+    assert!(service
+        .promote_dev_mount_checked("other", ID, &approved, &|| false)
+        .is_err());
+
+    fs::write(source.join("extra"), "changed")?;
+    assert!(service.dev_mount_digest("c", ID).is_err());
+    assert!(service
+        .promote_dev_mount_checked("c", ID, &approved, &|| false)
+        .is_err());
+    fs::remove_file(source.join("extra"))?;
+    assert_eq!(approved, service.dev_mount_digest("c", ID)?);
+
+    let swapped = std::cell::Cell::new(false);
+    let remount = || {
+        if !swapped.replace(true) {
+            service.dev_mount(&replacement, "c").unwrap();
+        }
+        false
+    };
+    assert!(service
+        .promote_dev_mount_checked("c", ID, &approved, &remount)
+        .is_err());
+    assert!(swapped.get());
+    let updated = service.dev_mount_digest("c", ID)?;
+    assert_ne!(updated, approved);
+    assert!(service
+        .promote_dev_mount_checked("c", ID, &approved, &|| false)
+        .is_err());
+    assert!(service.list_packages("", false, 20)?.is_empty());
+    assert!(service
+        .promote_dev_mount_checked("c", ID, &updated, &|| true)
+        .is_err());
+    assert_eq!(updated, service.dev_mount_digest("c", ID)?);
+    let installed = service.promote_dev_mount_checked("c", ID, &updated, &|| false)?;
+    assert_eq!(installed["version"], "2.0.0");
+    assert_eq!(installed["package_digest"], updated);
+    assert!(service.dev_mount_digest("c", ID).is_err());
+
+    service.dev_mount(&replacement, "c")?;
+    service.dev_mount(&replacement, "other")?;
+    service.set_enabled(ID, false)?;
+    let ready = service.promote_dev_mount_checked("c", ID, &updated, &|| false)?;
+    assert_eq!(ready["active"], true);
+    assert!(service.dev_mount_digest("c", ID).is_err());
+    assert_eq!(service.dev_mount_digest("other", ID)?, updated);
     Ok(())
 }

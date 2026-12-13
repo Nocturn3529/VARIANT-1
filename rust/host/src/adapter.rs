@@ -93,6 +93,8 @@ impl Adapter {
             .arg("--host-adapter")
             .env("VARIANT1_BACKEND_INSTANCE_ID", instance)
             .env_remove("VARIANT1_RUST_HOST")
+            .env_remove("VARIANT1_RUST_HOST_MODE")
+            .env_remove("VARIANT1_RUST_MODEL_CREDENTIALS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
