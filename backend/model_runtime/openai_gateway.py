@@ -116,7 +116,12 @@ async def _admitted_engine(host):
 
 async def _ensure_engine(host) -> object:
     from model_runtime import engine_manager
-    await engine_manager.ensure_active_runtime(host.router)
+    from model_runtime.llama_server import LocalEngineError
+
+    try:
+        await engine_manager.ensure_active_runtime(host.router)
+    except LocalEngineError as exc:
+        raise HTTPException(status_code=503, detail="Local inference engine unavailable") from exc
     return host.router.engine
 
 

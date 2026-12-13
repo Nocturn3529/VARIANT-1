@@ -12,6 +12,21 @@ from automation.scheduler import LLMScheduler, principal_for
 from model_runtime import openai_gateway
 
 
+async def test_missing_engine_is_unavailable_before_admission(monkeypatch):
+    from fastapi import HTTPException
+    from model_runtime import engine_manager
+    from model_runtime.llama_server import LocalEngineError
+
+    async def unavailable(_router):
+        raise LocalEngineError("engine not installed /private/local/model")
+
+    monkeypatch.setattr(engine_manager, "ensure_active_runtime", unavailable)
+    with pytest.raises(HTTPException) as failure:
+        await openai_gateway.models(SimpleNamespace(router=object()))
+    assert failure.value.status_code == 503
+    assert failure.value.detail == "Local inference engine unavailable"
+
+
 class Upstream:
     status_code = 200
     headers = {"content-type": "text/event-stream"}
