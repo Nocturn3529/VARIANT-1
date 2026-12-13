@@ -193,6 +193,13 @@ cleanup after desktop loss. The scenario checks independent chats,
 Unicode file windows and hashes across reload, a multipart response and
 the library mapped by the backend when selected.
 
+## Rust host and desktop
+
+See [Rust host development](NATIVE_HOST.md) for the listener, native session
+and worker checks, and the optional model and execution libraries. See
+[Native desktop development](NATIVE_DESKTOP.md) for the separate GUI workspace
+and the two-chat test with a local model fixture.
+
 ## Native desktop tests
 
 Desktop checks run separately:
