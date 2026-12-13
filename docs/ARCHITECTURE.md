@@ -584,6 +584,14 @@ process pipe defer retirement for timeouts or connection failures. Ordinary
 output and request starts do not extend that interval; identity mismatches do
 not gain the exemption. Recovery remains bounded after completions stop.
 
+Quitting the desktop requests graceful backend shutdown. Closing a window to
+the tray keeps the desktop process alive. The backend records the launching
+UI's PID in its handshake and watches that process independently of WebSocket
+connections. If the UI disappears, the backend follows the same shutdown path
+to stop its workers, kernels, terminals and managed services. A newer process
+using the same PID cannot inherit ownership. A lost desktop log reader can
+no longer interrupt this cleanup. Standalone backends have no UI lifetime.
+
 Lost navigation acknowledgements keep the composer fenced until a correlated
 retry, another selection, or a rebind to the visible chat succeeds. Active chat
 projections reconcile every five seconds using at most one outstanding read per

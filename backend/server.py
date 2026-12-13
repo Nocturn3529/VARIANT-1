@@ -30,9 +30,19 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--engine-identity"]:
     raise SystemExit(0)
 
 if __name__ == "__main__" and sys.argv[1:2] == ["--check-backend-owner"]:
-    from lifecycle import owns_backend_process
+    import json
+    from lifecycle import backend_owner_info
 
-    raise SystemExit(0 if owns_backend_process(sys.argv[2:]) else 1)
+    owner = backend_owner_info(sys.argv[2:])
+    if owner is None:
+        raise SystemExit(1)
+    print(json.dumps(owner))
+    raise SystemExit(0)
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--check-backend-group"]:
+    from lifecycle import owns_backend_group
+
+    raise SystemExit(0 if owns_backend_group(sys.argv[2:]) else 1)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--peer-bridge":
     from peers.bridge_worker import main as _peer_bridge_main
@@ -43,6 +53,11 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--extension-
     from extensions.worker_entry import main as _extension_worker_main
 
     raise SystemExit(_extension_worker_main(sys.argv[2:]))
+
+if __name__ == "__main__":
+    from lifecycle import protect_desktop_log_pipes
+
+    protect_desktop_log_pipes()
 
 import argparse
 import os
@@ -257,8 +272,12 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=0)
     args = parser.parse_args()
 
+    _RUNTIME["ui_pid"] = lifecycle.desktop_ui_pid(os.environ)
     config = uvicorn.Config(
-        app, host=BACKEND_HOST, port=args.port, log_level="warning", access_log=False)
+        app, host=BACKEND_HOST, port=args.port, log_level="warning", access_log=False,
+        # Reserve time for lifespan cleanup before Electron's shutdown deadline.
+        timeout_graceful_shutdown=3 if _RUNTIME["ui_pid"] else None,
+    )
     server_socket = _bind_server_socket(args.port)
     port = server_socket.getsockname()[1]
     config.port = port

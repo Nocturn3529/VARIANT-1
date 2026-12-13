@@ -59,7 +59,7 @@ def test_process_owner_helper_requires_live_executable_args_birth_and_nonce(tmp_
     nonce = "fixture-owner"
     with subprocess.Popen(
         [sys.executable, str(fixture_server), "--port-file", port_file],
-        env={**os.environ, "VARIANT1_BACKEND_INSTANCE_ID": nonce},
+        env={**os.environ, "VARIANT1_BACKEND_INSTANCE_ID": nonce, "VARIANT1_UI_PID": str(os.getpid())},
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
     ) as child:
         try:
@@ -70,6 +70,7 @@ def test_process_owner_helper_requires_live_executable_args_birth_and_nonce(tmp_
             process = next(p for p in candidates if os.path.samefile(p.exe(), psutil.Process().exe()))
             args = [str(process.pid), str(process.create_time()), nonce, port_file]
             assert lifecycle.owns_backend_process(args)
+            assert lifecycle.backend_owner_info(args) == {"ui_pid": os.getpid(), "ui_alive": True}
             assert not lifecycle.owns_backend_process([args[0], str(process.create_time() - 1), *args[2:]])
             assert not lifecycle.owns_backend_process([*args[:2], "different", port_file])
             assert not lifecycle.owns_backend_process([*args[:3], str(tmp_path / "other.json")])
