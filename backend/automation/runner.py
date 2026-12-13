@@ -62,6 +62,7 @@ class AutomationPorts:
     require_bound_run_context: Callable[..., Any]
     prior_incomplete_run: Callable[[str], Any]
     notify_proactive: Callable[..., Awaitable[None]]
+    complete_job: Callable[..., Awaitable[None]] | None = None
 
 
 async def execute_automation(
@@ -402,6 +403,13 @@ async def _execute_automation(
         await ports.emit("task:done", status="error", text=err)
         _record("error", err)
         return {"status": "error", "diagnostic": err, **result_fields}
+
+    if ports.complete_job is not None and job_id and deliver_result and record_history:
+        await ports.complete_job({
+            "job_id": job_id, "automation_id": automation_id, "started_at": started_at,
+            "finished_at": time.time(), "status": native_status, **result_fields,
+        })
+        return {"status": native_status, **result_fields}
 
     await ports.emit("task:done", status="ok",
                      text=_clip(reply, 300) if reply else "Finished (no message).")

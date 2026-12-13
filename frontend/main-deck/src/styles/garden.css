@@ -1,0 +1,45 @@
+.welcome-garden, .chat-garden {
+  pointer-events: none;
+  user-select: none;
+}
+.welcome-garden {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 236 / 54;
+}
+.chat-garden, .garden-scene, .garden-mascot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.garden-scene, .garden-mascot {
+  display: block;
+  image-rendering: pixelated;
+}
+.app-shell:has(.model-setup[open]) .chat-garden .garden-mascot { display: none; }
+.app-shell:has(.model-setup[open]) .runtime-chat-empty .chat-brand { visibility: hidden; }
+.chat-garden .garden-scene {
+  opacity: .94;
+  transition: opacity 380ms ease;
+}
+.runtime-chat-empty[data-writing] .garden-scene { opacity: .32; }
+.chat-garden .garden-mascot {
+  inset: auto auto calc(50% + 25px) 50%;
+  transform: translateX(-50%);
+  width: 280px;
+  height: 68px;
+}
+.chat-garden + .chat-brand { position: relative; top: -8px; }
+@container empty-stage (max-height: 205px) {
+  .chat-garden + .chat-brand { top: 21px; }
+  .chat-garden .garden-mascot { bottom: calc(50% - 4px); }
+  .chat-garden .garden-scene { opacity: .48; }
+}
+@container empty-stage (max-height: 135px) {
+  .chat-garden { display: none; }
+  .chat-garden + .chat-brand { top: 0; }
+}
+@container empty-stage (max-height: 39px) {
+  .runtime-chat-empty .chat-brand { visibility: hidden; }
+}

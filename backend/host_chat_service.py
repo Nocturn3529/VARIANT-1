@@ -97,7 +97,8 @@ def launch_reserved_chat_turn(
             try:
                 settle_unstarted_ticket("cancelled_before_start")
             finally:
-                if registry.active_admission(chat_id) == runtime_admission_id and registry.accepts_inputs(chat_id):
+                if (registry.active_admission(chat_id) == runtime_admission_id
+                        and (registry.accepts_inputs(chat_id) or registry.chat_closing(chat_id))):
                     if session.active.runtime_admission_id == runtime_admission_id and turn_seq == session.latest_turn_seq:
                         session.busy = False
                         session.clear_active_turn()
@@ -293,9 +294,14 @@ class ChatService:
         registry = runtime.session_runtimes
         if registry.is_busy(chat_id):
             return {"status": "queued", "reason": "chat_busy"}
-        admission_id = await registry.reserve_run(
-            chat_id, attachment_id="",
-        ) or ""
+        from chat_turn_plan import TranscriptCommitRequired, transcript_guard
+
+        try:
+            admission_id = await registry.reserve_run(
+                chat_id, attachment_id="", before_admit=transcript_guard(self),
+            ) or ""
+        except TranscriptCommitRequired:
+            return {"status": "parked", "reason": "transcript_commit_required"}
         if not admission_id:
             return {"status": "queued", "reason": "admission_busy"}
         claimed = registry.claim_input(

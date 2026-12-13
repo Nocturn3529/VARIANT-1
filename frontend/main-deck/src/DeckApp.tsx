@@ -1,4 +1,4 @@
-import {installChatWindowInventory,useChatWindows} from "./workbench/chatWindowStore";
+import {installChatWindowInventory,useChatWindows,chatIsDetached} from "./workbench/chatWindowStore";
 import {detachedChatId,isDockedChat} from "./runtime/viewIdentity";
 import {StartupCover} from "./ui/StartupCover";
 import {ChatDestination} from "./ChatDestination";
@@ -7,19 +7,23 @@ import {ActionPalette} from "./ui/ActionPalette";
 import {openPalette} from "./state/paletteStore";
 import {Icon} from "./ui/Icon";
 import {Tip} from "./ui/Tip";
-import {openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
-import {lazy, Suspense, useEffect} from "react";
+import {closeUpdatesModal, openUpdatesModal, useUpdatesModalOpen} from "./aboutStore";
+import {lazy, useEffect, useState} from "react";
+import {usePlatformState} from "./store";
+import {useGeneralState} from "./generalStore";
+import {setModelSetup} from "./state/modelSetup";
 import {cancelChatTurn, notifyChat, shallowChatSelection, useChatSelection} from "./chatStore";
 import {LazySurface} from "./ui/LazySurface";
 import {focusMainComposer} from "./ui/SurfaceDocument";
 import {Overlay, OverlayHeader} from "./ui/Overlay";
-import {closeSettings, collapseHistory, isPrimaryView, navigateTo, revealHistory, useAppState} from "./state/appStore";
+import {closeSettings, desktopSettingsCategory, isPrimaryView, navigateTo, selectSettingsCategory, useAppState} from "./state/appStore";
 import type {RuntimeApi} from "./types";
 import {ToastHost} from "./ui/ToastHost";
 import {requestNewSession} from "./state/sessionStore";
 import {toggleMic} from "./state/micStore";
 import {Workbench} from "./workbench/Workbench";
-import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
+import {findGroupOfPane} from "./workbench/layoutModel";
+import {closeFocusedPane, getWorkbenchState, isWorkbenchPaneVisible, PANE, resetWorkbenchLayout, setWorkbenchEditMode, togglePane, useWorkbenchState, rightPanelsVisible,toggleRightPanels} from "./workbench/workbenchStore";
 import {NativeSurface} from "./workbench/NativeSurface";
 import {installNativeWindowBridge, nativeUtilityKey, openNativeWindow, useNativeWindows} from "./workbench/nativeWindowStore";
 import {setOverviewDetached} from "./overviewStore";
@@ -30,7 +34,22 @@ const AutomationsDestination = lazy(() => import("./deferred/destinations").then
 const OverviewDestination = lazy(() => import("./deferred/destinations").then(module => ({default: module.OverviewDestination})));
 const SettingsOverlay = lazy(() => import("./deferred/settings").then(module => ({default: module.SettingsOverlay})));
 const UpdatesOverlay = lazy(() => import("./deferred/settings").then(module => ({default: module.UpdatesOverlay})));
+const ModelSetup = lazy(() => import("./deferred/settings").then(module => ({default: module.ModelSetup})));
 const closeUtility = () => navigateTo("chat");
+
+function ModelSetupGate() {
+  const {configLoaded, config} = usePlatformState();
+  const {modelsLoaded, model, modelsSwitching} = useGeneralState();
+  const [eligible, setEligible] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (eligible === null && configLoaded && modelsLoaded && !modelsSwitching)
+      setEligible(config.mode === "local" && config.model_ready === false && !model);
+  }, [eligible, configLoaded, modelsLoaded, modelsSwitching, config.mode, config.model_ready, model]);
+  return eligible && <LazySurface label="Model setup" fallback={null} onDismiss={() => {
+    setEligible(false);
+    setModelSetup({canResume: false, open: false});
+  }}><ModelSetup/></LazySurface>;
+}
 
 function UtilitySurface({kind, api}: {kind: "overview" | "automations"; api: RuntimeApi | null}) {
   const app = useAppState();
@@ -80,23 +99,28 @@ function WorkbenchTitlebarTools() {
   const historyVisible = isWorkbenchPaneVisible(PANE.history, workbench);
   const panelVisible=rightPanelsVisible();
   const filesLabel = panelVisible ? "Hide right panel" : "Show right panel";
-  return <div className="titlebar-workbench-tools" aria-label="Workbench layout">
-    <Tip label={historyVisible ? "Hide agent sessions" : "Show agent sessions"}>
-      <button type="button" aria-label={historyVisible ? "Hide agent sessions" : "Show agent sessions"} aria-pressed={historyVisible} onClick={() => historyVisible ? collapseHistory() : revealHistory()}><Icon name="history"/></button>
-    </Tip>
-    <Tip label="Edit layout · Shift-click resets">
-      <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
-    </Tip>
-    <Tip label={filesLabel}>
-      <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
-    </Tip>
-    <Tip label="Panels and windows">
-      <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
-    </Tip>
-    <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
-      <button type="button" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/></button>
-    </Tip>
-  </div>;
+  const historyLabel = historyVisible ? "Hide agent sessions" : "Show agent sessions";
+  const history = <Tip label={historyLabel}>
+    <button type="button" aria-label={historyLabel} aria-expanded={historyVisible} onClick={() => togglePane(PANE.history, "left")}><Icon name="history"/></button>
+  </Tip>;
+  return <>
+    <div className="titlebar__history">{history}</div>
+    <div className="titlebar-workbench-tools" role="group" aria-label="Workbench layout">
+      {history}
+      <Tip label="Edit layout · Shift-click resets">
+        <button type="button" className={workbench.editMode ? "is-active" : ""} aria-label="Edit layout" aria-pressed={workbench.editMode} onClick={event => event.shiftKey ? resetWorkbenchLayout() : setWorkbenchEditMode(!workbench.editMode)}><Icon name="layout"/></button>
+      </Tip>
+      <Tip label={filesLabel}>
+        <button type="button" aria-label={filesLabel} aria-pressed={panelVisible} onClick={toggleRightPanels}><Icon name="panels"/></button>
+      </Tip>
+      <Tip label="Panels and windows">
+        <button type="button" className="titlebar-workbench-tools__windows" aria-label="Panels and windows" onClick={() => openPalette("windows")}><Icon name="windows"/>{(Object.keys(nativeWindows).length+chatWindows.length) ? <small className="window-count">{Object.keys(nativeWindows).length+chatWindows.length}</small> : null}</button>
+      </Tip>
+      <Tip label="Find an action or chat" hint={macKeyboard() ? "⌘ K" : "Ctrl K"}>
+        <button type="button" className="titlebar-search" aria-label="Find an action or chat" onClick={() => openPalette()}><Icon name="search"/><kbd aria-hidden="true">{macKeyboard() ? "⌘ K" : "Ctrl K"}</kbd></button>
+      </Tip>
+    </div>
+  </>;
 }
 
 function SectionFooter({api}: {api: RuntimeApi | null}) {
@@ -108,18 +132,19 @@ function SectionFooter({api}: {api: RuntimeApi | null}) {
           const result = await api?.openMonitor?.();
           if (!result?.ok) notifyChat(result?.reason || "Log monitor is available in the desktop app.");
         } catch { notifyChat("Could not open Log monitor."); }
-      }}><Icon name="terminal"/><span>Log monitor</span></button>
-      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><Icon name="overview"/><span>Overview</span></button>
+      }}><Icon name="logMonitor"/><span>Log monitor</span></button>
+      <button type="button" className="section-footer__button" aria-label="Overview" aria-haspopup="dialog" aria-expanded={app.view === "overview"} onClick={() => navigateTo("overview")}><Icon name="gauge"/><span>Overview</span></button>
     </div>
     <FooterStatus/>
   </footer>;
 }
 
 export function DeckApp({api}: {api: RuntimeApi | null}) {
+  const [started, setStarted] = useState(false);
   const nativeWindows = useNativeWindows();
   const app = useAppState();
   const chat = useChatSelection(
-    state => ({title: state.title, turnActive: state.turnActive}),
+    state => ({title: state.title, turnActive: state.turnActive, id: state.sessionId}),
     shallowChatSelection,
   );
   const updatesModalOpen = useUpdatesModalOpen();
@@ -130,7 +155,11 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     if (detachedChatId()) return;
     if (new URLSearchParams(window.location.search).get("view") === "updates") openUpdatesModal();
     return api?.onNavigate?.(view => {
-      if (view === "updates") openUpdatesModal();
+      const category = desktopSettingsCategory(view);
+      if (category) {
+        selectSettingsCategory(category);
+        navigateTo("settings");
+      } else if (view === "updates") openUpdatesModal();
       else if (isPrimaryView(view)) navigateTo(view);
     });
   }, [api]);
@@ -138,10 +167,17 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     const unsubscribe = api?.onVoiceToggle?.(() => { navigateTo("chat"); toggleMic(); });
     return typeof unsubscribe === "function" ? unsubscribe : undefined;
   }, [api]);
-  useEffect(() => api?.onCloseFocusedPane?.(() => {
+  useEffect(() => api?.onCloseFocusedPane?.(tabId => {
     if (document.querySelector("dialog[open]")) return;
     const focusedGroup = document.activeElement?.closest<HTMLElement>("[data-group-id]")?.dataset.groupId;
-    if (app.view === "chat" && closeFocusedPane(focusedGroup || getWorkbenchState().activeGroupId)) return;
+    const {layout, activeGroupId} = getWorkbenchState();
+    if (tabId) {
+      const group = findGroupOfPane(layout, `preview:${tabId}`);
+      if (group?.active === `preview:${tabId}`) closeFocusedPane(group.id);
+      return;
+    }
+    const target = focusedGroup || activeGroupId;
+    if (app.view === "chat" && (closeFocusedPane(target) || target !== findGroupOfPane(layout, PANE.workspace)?.id)) return;
     api.close?.();
   }), [api, app.view]);
 
@@ -152,7 +188,7 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
       if (primaryShortcut(event) && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (requestNewSession()) focusMainComposer();
-      } else if (event.key === "Escape" && chat.turnActive) {
+      } else if (event.key === "Escape" && chat.turnActive && !chatIsDetached(chat.id || "")) {
         const target = event.target as HTMLElement | null;
         if (ownerDocument.querySelector(".runtime-session-menu, .composer-command-menu, .model-picker, .context-meter-menu") || target?.closest("[role='menu'], [role='listbox'], [popover]")) return;
         event.preventDefault(); cancelChatTurn();
@@ -161,10 +197,10 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     const documents = [document, ...Object.values(nativeWindows).flatMap(record => record.document ? [record.document] : [])];
     documents.forEach(owner => owner.addEventListener("keydown", key));
     return () => documents.forEach(owner => owner.removeEventListener("keydown", key));
-  }, [app.view, chat.turnActive, nativeWindows]);
+  }, [app.view, chat.turnActive, chat.id, nativeWindows]);
 
   const settingsOpen = app.view === "settings";
-  const settings = settingsOpen && <Suspense fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></Suspense>;
+  const settings = settingsOpen && <LazySurface label="Settings" onDismiss={closeSettings} fallback={<SettingsOverlayFallback/>}><SettingsOverlay category={app.settingsCategory} onClose={closeSettings}/></LazySurface>;
   const nativeControls = api?.nativeWindowControls || undefined;
   if(detachedChatId())return <div className="app-shell chat-shell chat-active compact-chat">
     {!isDockedChat() ? <header className="titlebar" data-native-controls={nativeControls}><div className="titlebar__drag"><span className="titlebar__name">{chat.title || "Chat"}</span></div><WindowControls api={api}/></header>:null}
@@ -173,14 +209,20 @@ export function DeckApp({api}: {api: RuntimeApi | null}) {
     {settings}<StartupCover/><ToastHost/>
   </div>;
   return <div className={["app-shell chat-shell chat-active", settingsOpen ? "settings-open" : "", workbench.hidden[PANE.history] ? "history-collapsed" : "", workbench.overlayPaneId === PANE.history ? "history-open-mobile" : ""].filter(Boolean).join(" ")} id="app-shell">
-    <header className="titlebar" data-native-controls={nativeControls}><SessionsRailCap nativeControls={nativeControls}/><div className="titlebar__drag"/><WorkbenchTitlebarTools/><HeaderTools/><WindowControls api={api}/></header>
+    <header className="titlebar" data-native-controls={nativeControls}>
+      <SessionsRailCap nativeControls={nativeControls}/>
+      <div className="titlebar__drag"/>
+      <WorkbenchTitlebarTools/>
+      <div className="titlebar__end"><HeaderTools/><WindowControls api={api}/></div>
+    </header>
     <div className="workspace"><main className="workbench-view"><Workbench api={api}/></main></div>
     <SectionFooter api={api}/>
     <UtilitySurface kind="overview" api={api}/>
     <UtilitySurface kind="automations" api={api}/>
     {settings}
-    {updatesModalOpen ? <Suspense fallback={null}><UpdatesOverlay/></Suspense> : null}
+    {updatesModalOpen ? <LazySurface label="Updates" onDismiss={closeUpdatesModal} fallback={null}><UpdatesOverlay/></LazySurface> : null}
     <ActionPalette/>
-    <ToastHost/><StartupCover/>
+    <ToastHost/><StartupCover onReady={setStarted}/>
+    {started && api?.modelSetupOwner && <ModelSetupGate/>}
   </div>;
 }

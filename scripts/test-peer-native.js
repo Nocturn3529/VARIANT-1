@@ -46,7 +46,14 @@ app.whenReady().then(async()=>{
  await win.loadURL('variant1://app/frontend/main-deck/index.html');
  await wait('!!document.querySelector("#composer-input") && !document.querySelector(".startup-cover")');
  assert.ok(await run(${JSON.stringify('!!document.querySelector(\'[aria-label="Message from Review the analysis"]\')')}),'canonical origin renders separately from human messages');
- await run(${JSON.stringify('document.querySelector(\'[aria-label="Peers"]\').click()')});
+ const openPeers=async()=>{
+   await run("document.querySelector('#attach-button').click()");
+   await wait("!!document.querySelector('.composer-tools, .peer-dialog')");
+   if(await run("!!document.querySelector('.composer-tools')"))
+     await run("[...document.querySelectorAll('.composer-tools button')].find(b=>b.querySelector('span')?.textContent==='Open Peers').click()");
+   await wait("!!document.querySelector('.peer-dialog')");
+ };
+ await openPeers();
  await wait('document.querySelectorAll(".peer-directory button").length===2');
  win.showInactive();await capture('discover.png');
  await click('Inbox');await wait('!!document.querySelector(".peer-dialog .peer-message")');await capture('inbox.png');
@@ -59,7 +66,7 @@ app.whenReady().then(async()=>{
  const count=frames.length;await pause(400);assert.equal(frames.slice(count).filter(row=>row.type.startsWith('peers:')).length,0,'closed peer overlay emits no refresh traffic');
  win.setSize(1180,820);
  await run('document.querySelector(".peer-send-trace summary").click()');await capture('peer-chat-and-outgoing-trace.png');
- await run(${JSON.stringify('document.querySelector(\'[aria-label="Peers"]\').click()')});await click('Grok');
+ await openPeers();await click('Grok');
  await wait('document.querySelectorAll(".grok-launch-form select option").length===2 && !!document.querySelector(".grok-delivery-mode")');
  await run(${JSON.stringify('(()=>{const select=document.querySelector(\'[aria-label="Grok session"]\');select.value="saved-field-study";select.dispatchEvent(new Event("change",{bubbles:true}));})()')});
  assert.equal(await run(${JSON.stringify('document.querySelector(\'[aria-label="Grok directory"]\').value')}),'C:/Example/Field study');

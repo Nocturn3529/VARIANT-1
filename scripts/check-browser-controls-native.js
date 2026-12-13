@@ -79,8 +79,10 @@ async function checkBrowserControls({command, evaluate, base}) {
   assert.equal(failure.code,'EVALUATION_RESULT_UNSERIALIZABLE');
   assert.equal(failure.phase,'evaluate');
   assert.deepEqual(await js('({calls:window.evaluateCalls,title:document.title})'),{calls:1,title:'Browser controls'});
+  await require('./check-browser-editing-native.js')({send, ok, js, read});
   await ok('new_page',{tab_id:'controls-handoff',url:base+'/controls'});
-  await ok('new_page',{tab_id:'controls-temporary',url:base+'/controls'});
+  const temporary = await ok('new_page',{tab_id:'controls-temporary',url:base+'/controls',internal:true});
+  assert.equal(temporary.shown,false,'restoring a saved target stays in the background');
   assert.equal((await ok('mark_page',{mark:'deliverable'})).marked,true);
   assert.equal((await ok('mark_page',{tab_id:'controls-handoff',mark:'handoff'})).marked,true);
   await selectChat('controls-foreground');

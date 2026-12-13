@@ -1,5 +1,5 @@
-import {useSurfaceDocument} from "../ui/SurfaceDocument";
-import {useEffect, useMemo, useRef, useState} from "react";
+import type {HardwareFrame} from "../overviewStore";
+import {useMemo} from "react";
 import {asRecord as record} from "../state/storePrimitives";
 
 type UnknownRecord = Record<string, unknown>;
@@ -22,36 +22,18 @@ type PerformanceResource = {
   hardware: string;
   color: string;
   scale: string;
-  sample: UsageSample;
   metrics: PerformanceMetric[];
 };
 
 const SAMPLE_COUNT = 60;
 const CHART_WIDTH = 960;
-const ZERO_SAMPLES = Array.from({length: SAMPLE_COUNT}, () => ({total: 0, variant1: 0}));
+const ZERO_SAMPLES:UsageSample[] = new Array(SAMPLE_COUNT);
 const GPU_COLORS = [
   "var(--deck-chart-teal)",
   "var(--deck-chart-rose)",
   "var(--deck-chart-blue)",
   "var(--deck-chart-violet)",
 ];
-
-function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(() => (
-    typeof window !== "undefined"
-      && window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  ));
-
-  useEffect(() => {
-    const query = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = (event: MediaQueryListEvent) => setReduced(event.matches);
-    setReduced(query.matches);
-    query.addEventListener("change", onChange);
-    return () => query.removeEventListener("change", onChange);
-  }, []);
-
-  return reduced;
-}
 
 function finiteNumber(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
@@ -123,10 +105,6 @@ function buildResources(
       hardware: string(cpu.name, "Processor"),
       color: "var(--deck-chart-blue)",
       scale: "100%",
-      sample: {
-        total: clamp(cpu.utilization_pct),
-        variant1: clamp(cpu.variant1_utilization_pct),
-      },
       metrics: [
         metric("Utilization", percent(cpu.utilization_pct), `${cpu.logical_processors || "—"} logical processors`),
         metric("Speed", valueOrDash(cpu.speed_mhz, value => `${(value / 1000).toFixed(2)} GHz`), "Current clock"),
@@ -141,10 +119,6 @@ function buildResources(
       hardware: `${gb(totalMemory)} usable`,
       color: "var(--deck-chart-violet)",
       scale: gb(totalMemory),
-      sample: {
-        total: clamp(memory.utilization_pct),
-        variant1: clamp(memory.variant1_utilization_pct),
-      },
       metrics: [
         metric("In use", gb(memory.used_mb), `${percent(memory.utilization_pct)} of usable`),
         metric("Available", gb(availableMemory), "Standby + free"),
@@ -156,13 +130,9 @@ function buildResources(
       key: "disk",
       index: "03",
       name: string(disk.name, "Disk"),
-      hardware: "System storage · Live I/O",
+      hardware: "System storage · Disk I/O",
       color: "var(--deck-chart-amber)",
       scale: "100%",
-      sample: {
-        total: clamp(disk.utilization_pct),
-        variant1: clamp(disk.variant1_utilization_pct),
-      },
       metrics: [
         metric("Active time", percent(disk.utilization_pct), "All processes"),
         metric("Read speed", bytesPerSecond(disk.read_bytes_per_second), "All processes"),
@@ -188,10 +158,6 @@ function buildResources(
         : gpuRows.length ? "Not reported in latest sample" : "No GPU telemetry detected",
       color: GPU_COLORS[position % GPU_COLORS.length],
       scale: "100%",
-      sample: {
-        total: active ? clamp(row.utilization_pct) : 0,
-        variant1: active ? clamp(row.variant1_utilization_pct) : 0,
-      },
       metrics: active ? [
         metric("Utilization", percent(row.utilization_pct), "All GPU engines"),
         metric("VRAM", `${(numeric(row.vram_used_mb) / 1024).toFixed(1)} / ${gb(row.vram_total_mb)}`, "Dedicated memory"),
@@ -299,64 +265,38 @@ function PerformancePanel({
 }
 
 export function LivePerformanceWidget({
-  telemetry,
+  telemetry,history,live,now,
 }: {
   telemetry: Record<string, unknown> | null;
+  history: HardwareFrame[];
+  live:boolean;
+  now:number;
 }) {
-  const ownerDocument = useSurfaceDocument();
-  const payload = telemetry || {};
-  const [knownGpuIndexes, setKnownGpuIndexes] = useState<number[]>([0]);
-  const [samplesByKey, setSamplesByKey] = useState<Record<string, UsageSample[]>>({
-    cpu: ZERO_SAMPLES,
-    memory: ZERO_SAMPLES,
-    disk: ZERO_SAMPLES,
-    "gpu-0": ZERO_SAMPLES,
-  });
-  const currentSamples = useRef<Record<string, UsageSample>>({});
-  const hasTelemetry = useRef(Boolean(telemetry));
-  const reducedMotion = useReducedMotion();
-
-  useEffect(() => {
-    hasTelemetry.current = Boolean(telemetry);
-    if (!Array.isArray(telemetry?.gpus)) return;
-    const discovered = telemetry.gpus.map((value, position) => gpuIndex(record(value), position));
-    setKnownGpuIndexes(current => {
-      const next = [...new Set([...current, ...discovered])].sort((left, right) => left - right);
-      return next.length === current.length && next.every((value, index) => value === current[index])
-        ? current
-        : next;
-    });
-  }, [telemetry]);
-
-  const resources = useMemo(
-    () => buildResources(payload, knownGpuIndexes),
-    [knownGpuIndexes, payload],
-  );
-
-  useEffect(() => {
-    currentSamples.current = Object.fromEntries(
-      resources.map(resource => [resource.key, resource.sample]),
-    );
-  }, [resources]);
-
-  useEffect(() => {
-    if (reducedMotion) return;
-    const timer = window.setInterval(() => {
-      if (!hasTelemetry.current || ownerDocument.hidden) return;
-      setSamplesByKey(current => {
-        const next = {...current};
-        Object.entries(currentSamples.current).forEach(([key, sample]) => {
-          const samples = current[key] || ZERO_SAMPLES;
-          next[key] = [...samples.slice(1), {...sample}];
-        });
-        return next;
+  const second=Math.floor(now/1000);
+  const {resources,samplesByKey}=useMemo(()=>{
+    const samplesByKey:Record<string,UsageSample[]>={};
+    const known=new Set([0]);
+    for(const frame of history) {
+      const slot=SAMPLE_COUNT-1-(second-frame.second);
+      if(slot<0 || slot>=SAMPLE_COUNT)continue;
+      const sample=(key:string,row:UnknownRecord)=>{
+        if(finiteNumber(row.utilization_pct)===null)return;
+        (samplesByKey[key]??=new Array(SAMPLE_COUNT))[slot]={
+          total:clamp(row.utilization_pct),variant1:clamp(row.variant1_utilization_pct),
+        };
+      };
+      for(const key of ["cpu","memory","disk"])sample(key,record(frame.data[key]));
+      if(Array.isArray(frame.data.gpus))frame.data.gpus.forEach((value,position)=>{
+        const row=record(value),index=gpuIndex(row,position);
+        known.add(index);
+        sample("gpu-"+index,row);
       });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [reducedMotion, ownerDocument]);
+    }
+    return {resources:buildResources(telemetry || {},[...known].sort((a,b)=>a-b)),samplesByKey};
+  },[history,second,telemetry]);
 
   return <section
-    className={`overview-live-performance deck-instrument${telemetry ? " is-live" : " is-waiting"}`}
+    className={`overview-live-performance deck-instrument${live ? " is-live" : " is-waiting"}`}
     aria-label="Live performance widget"
   >
     <div className="live-performance-grid">
@@ -364,7 +304,7 @@ export function LivePerformanceWidget({
         key={resource.key}
         resource={resource}
         samples={samplesByKey[resource.key] || ZERO_SAMPLES}
-        live={Boolean(telemetry)}
+        live={live}
       />)}
     </div>
   </section>;

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chat_pipeline import bind_turn_identity, infer_turn_source, stream_meta
+from chat_stream import bind_turn_identity, infer_turn_source, stream_meta
 from chat_session import ConnectionSession
 
 

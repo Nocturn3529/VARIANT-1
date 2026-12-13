@@ -15,8 +15,8 @@ contextBridge.exposeInMainWorld('variant1Monitor', {
   openLogFolder: () => ipcRenderer.invoke('logs:openFolder'),
 
   onLogLine: (cb) => {
-    const handler = (_e, line) => {
-      if (typeof cb === 'function' && line != null) cb(String(line));
+    const handler = (_e, line, sequence) => {
+      if (typeof cb === 'function' && line != null) cb(String(line), sequence);
     };
     ipcRenderer.on('logs:line', handler);
     return () => ipcRenderer.removeListener('logs:line', handler);

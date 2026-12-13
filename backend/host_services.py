@@ -89,7 +89,12 @@ def build_astb_services(host, *, registry: Any, chat_sessions: Any) -> AstbServi
         session_runtime_repository,
         identity_factory=identity_factory,
     )
-    chat_sessions.bind_runtime_lifecycle(session_runtimes.ensure_runtime)
+    def initial_chat_route():
+        from model_runtime.new_chat import new_chat_default
+        route, source = new_chat_default(host.router)
+        return route if source == "fallback" else None
+
+    chat_sessions.bind_runtime_lifecycle(session_runtimes.ensure_runtime, initial_chat_route=initial_chat_route)
 
     from kernel_runtime.integration import (
         broker_enabled_names,

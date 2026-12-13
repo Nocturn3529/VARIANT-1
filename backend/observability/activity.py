@@ -2,11 +2,6 @@
 
 A single feed of everything VARIANT-1 is doing in the background — chat
 multi-step tasks, headless automations, and webhook runs.
-Every event is broadcast to ALL connected clients (overlay, settings, and the
-Activity Monitor window) so any of them can show live progress. The overlay
-uses it for a lightweight "working…" indicator; the monitor renders the full
-live log grouped by run.
-
 A run is one background job. ``Variant1RunContext`` is the sole run identity and
 carries run_id/source/session state through graph and tool execution.
 ``new_run`` stamps title/source on the bound context and returns a small
@@ -31,7 +26,6 @@ _LOG = logging.getLogger(__name__)
 _JSON_ENCODING_ERRORS = (TypeError, ValueError, OverflowError, RecursionError)
 
 
-_PRESENCE_TYPES = frozenset({"activity", "engine", "proactive"})
 _MAX_TOOL_RESULT_OBSERVATIONS = 256
 _MAX_TOOL_RESULT_VALUE_CHARS = 80
 _LAST_SESSION_ACTIVITY_LIMIT = 512
@@ -223,22 +217,6 @@ def last_session_activity(session_id: str) -> dict | None:
         return dict(entry) if entry is not None else None
 
 
-def presence_projection(message: dict) -> dict | None:
-    """Return the read-only avatar projection for a hub message, if any."""
-    if not isinstance(message, dict):
-        return None
-    mtype = str(message.get("type") or "")
-    if mtype not in _PRESENCE_TYPES:
-        return None
-    if mtype == "activity":
-        allowed = ("type", "event", "run_id", "source", "mood")
-    elif mtype == "engine":
-        allowed = ("type", "ready")
-    else:
-        allowed = ("type", "mood")
-    return {key: message[key] for key in allowed if key in message}
-
-
 class WSHub:
     """Fan out hub messages; each socket gets its own ordered send queue.
 
@@ -250,7 +228,6 @@ class WSHub:
 
     def __init__(self, *, send_timeout_s: float = 1.0, max_queued: int = 2048):
         self.active = set()
-        self.presence_subscribers = set()
         self.send_timeout_s = max(0.01, float(send_timeout_s))
         self.max_queued = max(1, int(max_queued))
         self._outboxes: dict = {}
@@ -262,16 +239,7 @@ class WSHub:
 
     def remove(self, ws):
         self.active.discard(ws)
-        if ws not in self.presence_subscribers:
-            self._discard_outbox(ws)
-
-    def add_presence_subscriber(self, ws):
-        self.presence_subscribers.add(ws)
-
-    def remove_presence_subscriber(self, ws):
-        self.presence_subscribers.discard(ws)
-        if ws not in self.active:
-            self._discard_outbox(ws)
+        self._discard_outbox(ws)
 
     def _discard_outbox(self, ws) -> None:
         for _payload, future in self._outboxes.pop(ws, ()):
@@ -283,7 +251,6 @@ class WSHub:
 
     def _drop(self, ws, *, close: bool = False) -> None:
         self.active.discard(ws)
-        self.presence_subscribers.discard(ws)
         self._discard_outbox(ws)
         closer = getattr(ws, "close", None) if close else None
         if callable(closer):
@@ -337,19 +304,10 @@ class WSHub:
 
     def publish(self, message: dict):
         """Enqueue in socket order without coupling producers to delivery."""
-        deliveries = [(ws, message) for ws in list(self.active)]
-        projected = presence_projection(message)
-        if projected is not None:
-            deliveries.extend(
-                (ws, projected) for ws in list(self.presence_subscribers)
-            )
-        futures = [
-            future for future in (
-                self._enqueue(ws, payload) for ws, payload in deliveries
-            )
-            if future is not None
+        return [
+            future for ws in tuple(self.active)
+            if (future := self._enqueue(ws, message)) is not None
         ]
-        return futures
 
     async def broadcast(self, message: dict):
         futures = self.publish(message)

@@ -151,8 +151,10 @@ assert.doesNotMatch(
   /runtime-turn\.js/,
   'production must not load the retired vanilla turn controller',
 );
-assert.match(main, /turnController/,
-  'the React platform must install the typed turn authority');
+assert.match(read('frontend/main-deck/src/chat/stateCore.ts'), /import .*turnController.*from ".+state\/turnStore"/,
+  'chat must use the typed turn authority');
+assert.doesNotMatch(main, /turnController\.end\(/,
+  'the renderer transport cannot settle a turn on disconnect');
 for (const globalName of [
   'variant1Runtime', 'Variant1Turn', 'variant1Chat', 'variant1ContextTabs',
   'variant1DeckRuntime',

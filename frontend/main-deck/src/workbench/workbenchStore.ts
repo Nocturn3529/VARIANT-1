@@ -1,18 +1,19 @@
 import {detachedChatId} from "../runtime/viewIdentity";
-import {notifyToast} from "../state/toastStore";
-import {unregisterChatView,registerChatView} from "./chatViewStore";
+import {openDetachedChat, chatIsDetached, dockChat} from "./chatWindowStore";
+import {unregisterChatView, registerChatView, resolveChatPane, openChatView} from "./chatViewStore";
 import {getSessionState} from "../state/sessionStore";
 import {dockAllNativeWindows, nativeWindowPlacements, parseNativePlacements, type NativeWindowPlacement} from "./nativeWindowStore";
 import {createExternalStore} from "../state/createModuleStore";
 import {DECK_BREAKPOINT} from "../layout";
 import {getAppearance} from "../state/appearanceStore";
-import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,reopenPreview} from "./previewStore";
+import {canClosePreviewTabs,closePreview,closePreviewTabs,getPreviewState,closedPreviewOwner,reopenPreview,selectPreview} from "./previewStore";
 import {isSidePane} from "./trackModel";
 import {browserWindowSize, DEFAULT_BROWSER_VIEWPORT} from "./browserViewport";
-import {closeNativePaneWindows, closeNativeWindow, focusNativeWindow, hasNativeWindow, nativePaneKey, openNativeWindow} from "./nativeWindowStore";
+import {closeNativePaneWindows, closeNativeWindow, focusNativeWindow, nativeSurfaceDocument, hasNativeWindow, nativePaneKey, openNativeWindow} from "./nativeWindowStore";
 import {
   allPaneIds,
   findGroupOfPane,
+  paneDropPosition,
   group,
   insertAtGroup,
   isLayoutNode,
@@ -274,6 +275,25 @@ const store = createExternalStore<WorkbenchState>({
   overlayPaneId: null,
 });
 
+function saveDockedLayout() {
+  if (detachedChatId()) return;
+  const state = store.getState();
+  const hidden = {...state.hidden};
+  let changed = false;
+  for (const pane of allPaneIds(state.layout)) {
+    if (!isWorkbenchPaneDetached(pane, state) || !isWorkbenchPaneVisible(pane, state)) continue;
+    const owner = paneOwner(pane) || getPreviewState().tabs.find(t => `preview:${t.id}` === pane)?.ownerChatId;
+    if (owner && hidden[`right:${owner}`]) {
+      delete hidden[`right:${owner}`];
+      changed = true;
+    }
+  }
+  if (changed) {
+    try { window.localStorage?.setItem(HIDDEN_KEY, JSON.stringify(hidden)); } catch {}
+  }
+}
+if (typeof window !== "undefined") window.addEventListener?.("pagehide", saveDockedLayout);
+
 function persist(state: WorkbenchState): void {
   if(detachedChatId())return;
   try {
@@ -299,7 +319,12 @@ export function useWorkbenchState(): WorkbenchState {
   return store.useStore();
 }
 
+function paneChat(id: string): string {
+  return id === PANE.workspace ? getSessionState().displayedSessionId || "" : id.startsWith("chatview:") ? id.slice(9) : "";
+}
+
 export function isWorkbenchPaneDetached(paneId: string, state = store.getState()): boolean {
+  if (isChatPane(paneId)) return chatIsDetached(paneChat(paneId));
   paneId=chatPaneId(paneId);
   const groupValue = findGroupOfPane(state.layout, paneId);
   return !!groupValue && hasNativeWindow(nativePaneKey(groupValue.id));
@@ -308,7 +333,7 @@ export function isWorkbenchPaneDetached(paneId: string, state = store.getState()
 export function detachWorkbenchPane(paneId: string): void {
   if(paneId.startsWith("chatview:")) {
     const id=paneId.slice(9),title=getSessionState().items.find(s=>s.id===id)?.title || "Chat";
-    void window.variant1Deck?.openChatWindow?.(id,title);return;
+    void openDetachedChat(id,title);return;
   }
   paneId=chatPaneId(paneId);
   const state = store.getState();
@@ -383,6 +408,7 @@ export function isWorkbenchPaneVisible(
 ): boolean {
   paneId=chatPaneId(paneId);
   const groupValue = findGroupOfPane(state.layout, paneId);
+  if (isChatPane(paneId) && (resolveChatPane(paneId) !== paneId || chatIsDetached(paneChat(paneId)))) return false;
   if (groupValue && hasNativeWindow(nativePaneKey(groupValue.id))) return !state.hidden[paneId] && groupValue.active === paneId;
   const owner = paneOwner(paneId) || (paneId.startsWith("preview:") ? getPreviewState().tabs.find(tab => `preview:${tab.id}` === paneId)?.ownerChatId || "" : "");
   if (owner && state.hidden[`right:${owner}`]) return false;
@@ -402,12 +428,14 @@ export function noteHoveredGroup(groupId: string): void {
 
 export function selectPane(groupId: string, paneId: string): void {
   const state = store.getState();
+  if (findGroupOfPane(state.layout, paneId)?.id !== groupId) return;
   replace({
     layout: setActivePane(state.layout, groupId, paneId),
     hidden: {...state.hidden, [paneId]: false},
     activeGroupId: groupId,
-    ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {}),
+    ...(paneUsesDrawer(paneId, state) && !hasNativeWindow(nativePaneKey(groupId)) ? {overlayPaneId: paneId} : {}),
   });
+  if (paneId.startsWith("preview:")) selectPreview(paneId.slice("preview:".length));
 }
 
 function insertionAnchor(layout: LayoutNode, placement: "left" | "right" | "bottom" | "main"): {
@@ -427,7 +455,7 @@ export function revealPane(
   placement: "left" | "right" | "bottom" | "main" = "right",
   stackWith?: string,
 ): void {
-  paneId=chatPaneId(paneId);
+  paneId=resolveChatPane(chatPaneId(paneId));
   const state = store.getState();
   let layout = state.layout;
   let target = findGroupOfPane(layout, paneId);
@@ -444,25 +472,58 @@ export function revealPane(
     target = findGroupOfPane(layout, paneId);
   }
   if (target) layout = setActivePane(layout, target.id, paneId);
-  if (target) focusNativeWindow(nativePaneKey(target.id));
+  if (target && focusNativeWindow(nativePaneKey(target.id))) {
+    replace({layout, hidden: {...state.hidden, [paneId]: false}});
+    return;
+  }
   replace({layout, hidden: {...state.hidden, [paneId]: false, [`right:${paneOwner(paneId) || getPreviewState().tabs.find(t=>`preview:${t.id}`===paneId)?.ownerChatId || getSessionState().displayedSessionId || ""}`]:false}, activeGroupId: target?.id || state.activeGroupId,
     ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {})});
 }
 
-function previewStackAnchor(tabId: string): string | undefined {
+function previewStackAnchor(tabId: string, fromAgent = false): string | undefined {
   const tabs = getPreviewState().tabs;
   const tab = tabs.find(item => item.id === tabId);
   if (!tab) return undefined;
-  const layout = store.getState().layout;
-  const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId && findGroupOfPane(layout, `preview:${item.id}`));
-  const anchor = candidates.find(item => item.target.kind === tab.target.kind) || candidates[0];
-  const files=chatPaneId("files",tab.ownerChatId || "");
-  return tab.target.kind === "directory" && findGroupOfPane(layout,files) ? files : anchor ? `preview:${anchor.id}` : undefined;
+  const {layout, activeGroupId} = store.getState();
+  if (tab.openerId && findGroupOfPane(layout, `preview:${tab.openerId}`)) return `preview:${tab.openerId}`;
+  const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId
+    && findGroupOfPane(layout, `preview:${item.id}`));
+  if (tab.target.kind === "url") {
+    const detached = candidates.filter(item => item.target.kind === "url" && isWorkbenchPaneDetached(`preview:${item.id}`));
+    const preferred = detached.find(item => findGroupOfPane(layout, `preview:${item.id}`)?.id === activeGroupId) || detached[0];
+    if (preferred) return `preview:${preferred.id}`;
+  }
+  const anchor = candidates.find(item => item.target.kind === tab.target.kind)
+    || candidates.find(item => !fromAgent || !isWorkbenchPaneDetached(`preview:${item.id}`));
+  const files = chatPaneId("files", tab.ownerChatId || "");
+  return tab.target.kind === "directory" && findGroupOfPane(layout, files) ? files : anchor ? `preview:${anchor.id}` : undefined;
 }
 
-export function revealPreviewPane(tabId: string): void {
-  if (!getPreviewState().tabs.some(item => item.id === tabId)) return;
-  revealPane(`preview:${tabId}`, "right", previewStackAnchor(tabId));
+export function browserDetachedForOwner(tabId: string): boolean {
+  const {layout} = store.getState();
+  const pane = `preview:${tabId}`;
+  const group = findGroupOfPane(layout, pane) || findGroupOfPane(layout, previewStackAnchor(tabId, true) || "");
+  if (!group || !hasNativeWindow(nativePaneKey(group.id))) return false;
+  const surface = nativeSurfaceDocument(nativePaneKey(group.id));
+  return !!surface && !surface.hidden;
+}
+
+export function revealPreviewPane(tabId: string, {fromAgent = false} = {}): boolean {
+  if (!getPreviewState().tabs.some(item => item.id === tabId)) return false;
+  const pane = `preview:${tabId}`;
+  const state = store.getState();
+  const existing = findGroupOfPane(state.layout, pane);
+  const stack = existing ? undefined : previewStackAnchor(tabId, fromAgent);
+  const group = existing || (stack && findGroupOfPane(state.layout, stack));
+  if (fromAgent && group && hasNativeWindow(nativePaneKey(group.id))) {
+    const layout = existing ? setActivePane(state.layout, group.id, pane)
+      : insertAtGroup(state.layout, group.id, pane, "center");
+    if (!layout) return false;
+    replace({layout, hidden: {...state.hidden, [pane]: false}});
+  } else {
+    revealPane(pane, "right", stack);
+  }
+  return isWorkbenchPaneVisible(pane);
 }
 
 export function placePreviewPaneInBackground(tabId: string): void {
@@ -470,7 +531,7 @@ export function placePreviewPaneInBackground(tabId: string): void {
   const paneId = `preview:${tabId}`;
   const state = store.getState();
   if (findGroupOfPane(state.layout, paneId)) return;
-  const stack = previewStackAnchor(tabId);
+  const stack = previewStackAnchor(tabId, true);
   const group = stack ? findGroupOfPane(state.layout, stack) : null;
   const anchor = group ? {groupId: group.id, position: "center" as const} : insertionAnchor(state.layout, "right");
   const layout = insertAtGroup(state.layout, anchor.groupId, paneId, anchor.position) || state.layout;
@@ -541,58 +602,78 @@ export function forgetPane(paneId: string): void {
   replace({layout, hidden,lastClosed:state.lastClosed.filter(id=>id!==paneId)});
 }
 
-export function reopenLastClosed(): string | null {
+export function reopenLastClosed(owner = getSessionState().displayedSessionId || "", groupId?: string): string | null {
   const state = store.getState();
-  const paneId = state.lastClosed[state.lastClosed.length - 1];
-  if (!paneId) {
-    const id = reopenPreview();
-    if (id) revealPane(`preview:${id}`, "right");
-    return id ? `preview:${id}` : null;
+  const paneId = [...state.lastClosed].reverse().find(id => {
+    if (id.startsWith("preview:")) return closedPreviewOwner(id.slice(8)) === owner;
+    if (groupId) return false;
+    return id.startsWith("chatview:") ? id.slice(9) === owner : paneOwner(id) === owner;
+  });
+  if (paneId) replace({lastClosed: state.lastClosed.filter(id => id !== paneId)});
+  if (!paneId || paneId.startsWith("preview:")) {
+    const id = reopenPreview(paneId?.slice(8), owner);
+    if (!id) return null;
+    const group = groupId && findGroupById(state.layout, groupId);
+    if (group) revealPane(`preview:${id}`, "right", group.active);
+    else revealPreviewPane(id);
+    return `preview:${id}`;
   }
-  replace({lastClosed: state.lastClosed.slice(0, -1)});
-  if (paneId.startsWith("preview:")) reopenPreview(paneId.slice("preview:".length));
   if (paneId.startsWith("chatview:")) {
     const id = paneId.slice(9);
-    revealChatPane(registerChatView(id, getSessionState().items.find(row => row.id === id)?.title || "Chat"));
+    openChatView(id, getSessionState().items.find(row => row.id === id)?.title || "Chat");
   } else revealPane(paneId, "right");
   return paneId;
 }
 
-export function moveWorkbenchPane(
-  paneId: string,
-  groupId: string,
-  position: DropPosition,
-  before?: string | null,
-): void {
+export function planWorkbenchMove(
+  rawId: string, groupId: string, requested: DropPosition, before?: string | null,
+) {
   const state = store.getState();
+  const paneId = resolveChatPane(rawId);
   const source = findGroupOfPane(state.layout, paneId);
-  const target=findGroupById(state.layout,groupId);
-  const owner=(id:string)=>paneOwner(id) || getPreviewState().tabs.find(tab=>`preview:${tab.id}`===id)?.ownerChatId || "";
-  const sourceOwner=owner(paneId);
-  if(position==="center" && sourceOwner && target?.panes.some(id=>owner(id) && owner(id)!==sourceOwner)) {
-    notifyToast("Tabs from different chats stay in separate groups.");return;
+  const target = findGroupById(state.layout, groupId);
+  const position = target && paneDropPosition(paneId, target, requested);
+  if (!target || !position || before === paneId || paneUsesDrawer(paneId, state)) return null;
+  if (hasNativeWindow(nativePaneKey(groupId)) || state.floating[groupId]) return null;
+  if (source && hasNativeWindow(nativePaneKey(source.id))) return null;
+  const chatId = paneChat(paneId);
+  const sessions = getSessionState();
+  const session = !source && chatId && (sessions.items.find(item => item.id === chatId)
+    || sessions.searchResults?.find(item => item.id === chatId));
+  if (!source && !session) return null;
+  if (position === "center") {
+    const owner = (id: string) => paneOwner(id) || getPreviewState().tabs.find(tab => `preview:${tab.id}` === id)?.ownerChatId;
+    const from = owner(paneId);
+    if (from && target.panes.some(id => owner(id) && owner(id) !== from)) return null;
   }
-  const layout = movePane(state.layout, paneId, {groupId, position, before});
-  if (layout === state.layout) return;
-  if (!source && paneId.startsWith("chatview:")) {
-    const id = paneId.slice(9);
-    const session = getSessionState().items.find(item => item.id === id);
-    if (!session) return;
-    registerChatView(id, session.title || "New chat");
+  let layout = movePane(state.layout, paneId, {groupId, position, before});
+  if (layout === state.layout) return null;
+  const destination = findGroupOfPane(layout, paneId);
+  if (!destination) return null;
+  if (position === "center" && source?.id === groupId) {
+    layout = reorderPane(state.layout, groupId, paneId, before ?? null);
+  } else if (destination.minimized || destination.tabStrip === "never") {
+    layout = setActivePane(setGroupTabStrip(layout, destination.id, undefined), destination.id, paneId);
   }
-  if (source) dockWorkbenchGroup(source.id);
-  dockWorkbenchGroup(groupId);
-  replace({
-    layout,
-    hidden: {...state.hidden, [paneId]: false},
-    activeGroupId: findGroupOfPane(layout, paneId)?.id || state.activeGroupId,
-  });
+  return {layout, paneId, position, destination: destination.id, session, chatId, source};
 }
 
-export function reorderWorkbenchPane(groupId: string, paneId: string, before: string | null): void {
+export function moveWorkbenchPane(
+  rawId: string, groupId: string, position: DropPosition, before?: string | null,
+): void {
+  const plan = planWorkbenchMove(rawId, groupId, position, before);
+  if (!plan) return;
+  if (chatIsDetached(plan.chatId)) {
+    dockChat(plan.chatId, () => moveWorkbenchPane(`chatview:${plan.chatId}`, groupId, position, before));
+    return;
+  }
+  const {layout, session, paneId, destination, source} = plan;
+  if (session) registerChatView(session.id, session.title || "New chat");
   const state = store.getState();
-  if(findGroupOfPane(state.layout,paneId)?.id!==groupId){moveWorkbenchPane(paneId,groupId,"center",before);return;}
-  replace({layout: reorderPane(state.layout, groupId, paneId, before)});
+  if (source && state.floating[source.id]) dockWorkbenchGroup(source.id);
+  replace({layout, hidden: {...state.hidden, [paneId]: false}, activeGroupId: destination,
+    overlayPaneId: null, hoveredGroupId: ""});
+  if (paneId.startsWith("preview:") && (plan.position !== "center" || source?.id !== groupId)) selectPreview(paneId.slice(8));
 }
 
 let layoutSaveTimer:ReturnType<typeof setTimeout>|null=null;
@@ -658,6 +739,8 @@ export function resetWorkbenchLayout(): void {
 
 export function adoptWorkbenchOwner(owner: string): void {
   if (!owner) return;
+  const alias = `chatview:${owner}`;
+  if (findGroupOfPane(store.getState().layout, alias)) forgetPane(alias);
   const current = store.getState().layout;
   const stale = allPaneIds(current).some(id => id === PANE.files || id === PANE.review || id === PANE.terminal);
   if (!stale) return;
@@ -698,10 +781,15 @@ function keyboardPanes(group: NonNullable<ReturnType<typeof findGroupOfPane>>, s
   });
 }
 
-export function cycleFocusedGroup(direction: 1 | -1): string | null {
+function shortcutGroup(state: WorkbenchState, focused?: string, nativeGroup?: string) {
+  const id = nativeGroup || focused || state.hoveredGroupId || state.activeGroupId;
+  if (hasNativeWindow(nativePaneKey(id)) !== !!nativeGroup) return null;
+  return findGroupById(state.layout, id);
+}
+
+export function cycleFocusedGroup(direction: 1 | -1, focusedGroup?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupId = state.hoveredGroupId || state.activeGroupId;
-  const groupValue = findGroupById(state.layout, groupId);
+  const groupValue = shortcutGroup(state, focusedGroup, nativeGroup);
   if (!groupValue || groupValue.panes.length < 2) return null;
   const visible = keyboardPanes(groupValue, state);
   if (visible.length < 2) return null;
@@ -711,10 +799,9 @@ export function cycleFocusedGroup(direction: 1 | -1): string | null {
   return paneId;
 }
 
-export function activateFocusedSlot(slot: number): string | null {
+export function activateFocusedSlot(slot: number, focusedGroup?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupId = state.hoveredGroupId || state.activeGroupId;
-  const groupValue = findGroupById(state.layout, groupId);
+  const groupValue = shortcutGroup(state, focusedGroup, nativeGroup);
   const panes = groupValue ? keyboardPanes(groupValue, state) : [];
   const paneId = panes[slot - 1];
   if (!groupValue || !paneId) return null;
@@ -731,10 +818,12 @@ function findGroupById(node: LayoutNode, groupId: string): ReturnType<typeof fin
   return null;
 }
 
-export function closeFocusedPane(groupId?: string): string | null {
+export function closeFocusedPane(groupId?: string, nativeGroup?: string): string | null {
   const state = store.getState();
-  const groupValue = findGroupById(state.layout, groupId || state.hoveredGroupId || state.activeGroupId);
-  if (!groupValue?.active || groupValue.active === PANE.workspace) return null;
+  const groupValue = shortcutGroup(state, groupId, nativeGroup);
+  if (!groupValue || !keyboardPanes(groupValue, state).includes(groupValue.active)
+    || !isWorkbenchPaneVisible(groupValue.active, state)) return null;
+  if (groupValue.active === PANE.workspace) return null;
   closePane(groupValue.active);
   return groupValue.active;
 }
@@ -778,6 +867,7 @@ export function rightPanelsVisible():boolean {
 }
 
 export function revealChatPane(paneId:string,placement:"right"|"bottom"="right"):void {
+  paneId = resolveChatPane(paneId);
   const state=store.getState();let layout=state.layout;
   let target=findGroupOfPane(layout,paneId);
   if(!target) {const anchor=findGroupOfPane(layout,PANE.workspace);if(!anchor)return;layout=insertAtGroup(layout,anchor.id,paneId,placement) || layout;target=findGroupOfPane(layout,paneId);}

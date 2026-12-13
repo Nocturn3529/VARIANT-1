@@ -132,8 +132,9 @@ function LimitRow({label, limit, color}: {
 }
 
 export function ApiCostLimitsWidget({
-  telemetry,
+  telemetry,live,
 }: {
+  live:boolean;
   telemetry: Record<string, unknown> | null;
 }) {
   const envelope = record(telemetry);
@@ -163,7 +164,7 @@ export function ApiCostLimitsWidget({
   const issueCount = providers.filter(provider => (
     ["throttled", "error"].includes(string(provider.limits.health))
   )).length;
-  const headerState = issueCount
+  const headerState = !live && telemetry ? "Last reported usage" : issueCount
     ? `${issueCount} provider issue${issueCount === 1 ? "" : "s"}`
     : calls ? "Provider telemetry live" : "Waiting for cloud usage";
 
@@ -218,7 +219,7 @@ export function ApiCostLimitsWidget({
   const throttled = providers.some(provider => string(provider.limits.health) === "throttled");
 
   return <section
-    className={`overview-api-cost deck-instrument${telemetry ? " is-live" : " is-waiting"}${issueCount ? " has-provider-issue" : ""}`}
+    className={`overview-api-cost deck-instrument${live ? " is-live" : " is-waiting"}${issueCount ? " has-provider-issue" : ""}`}
     aria-labelledby="api-cost-title"
   >
     <header className="api-cost-header deck-instrument__header">
@@ -228,13 +229,13 @@ export function ApiCostLimitsWidget({
           <h2 className="deck-instrument__title" id="api-cost-title">API cost &amp; limits</h2>
           <span
             className="api-cost-header-state deck-instrument__status"
-            data-state={issueCount ? "warning" : telemetry ? "live" : "waiting"}
+            data-state={issueCount ? "warning" : live ? "live" : "waiting"}
           ><i />{headerState}</span>
         </div>
         <p className="deck-instrument__description">Cloud providers · Current billing month</p>
       </div>
       <div className="deck-instrument__controls">
-        <span className="api-cost-telemetry-label">{telemetry ? "Live" : "Waiting"} · Provider telemetry</span>
+        <span className="api-cost-telemetry-label">{live ? "Live" : telemetry ? "Last known" : "Waiting"} · Provider telemetry</span>
       </div>
     </header>
 
@@ -330,7 +331,7 @@ export function ApiCostLimitsWidget({
       <section className="api-cost-limits deck-section" aria-labelledby="api-limits-heading">
         <header className="api-cost-section-heading deck-section-band">
           <div className="deck-section-band__heading"><span className="api-cost-eyebrow deck-section-band__eyebrow">Provider status</span><h3 className="deck-section-band__title" id="api-limits-heading">Limits &amp; health</h3></div>
-          <span className="api-cost-live-label"><i />Live</span>
+          <span className="api-cost-live-label">{live ? <><i />Live</> : "Last reported"}</span>
         </header>
         <div className="api-cost-health-list">
           {providers.length ? providers.map(provider => {

@@ -61,9 +61,11 @@ class ExecutionValidationError(ExecutionError, ValueError):
 
 
 def _text(value: Any, field_name: str, *, required: bool = False,
-          limit: int = 4096) -> str:
-    result = str(value or "").strip()
-    if required and not result:
+          limit: int = 4096, strip: bool = True) -> str:
+    result = str(value or "")
+    if strip:
+        result = result.strip()
+    if required and not result.strip():
         raise ExecutionValidationError(f"{field_name} is required")
     if "\x00" in result or len(result) > limit:
         raise ExecutionValidationError(f"{field_name} is invalid or too long")
@@ -136,6 +138,7 @@ class TerminalRecord:
     created_at: float = 0.0
     updated_at: float = 0.0
     exited_at: float = 0.0
+    initial_input: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.state not in TERMINAL_STATES:
@@ -156,6 +159,7 @@ class TerminalRecord:
             "owner": self.owner.to_dict(),
             "profile": self.profile,
             "cwd": self.cwd,
+            **({"initial_input": json_value(self.initial_input)} if self.initial_input else {}),
             "dimensions": {"cols": self.cols, "rows": self.rows},
             "state": self.state,
             "transport": self.transport,
@@ -193,7 +197,7 @@ class ProcessRecipe:
             raise ExecutionValidationError("process argv must contain valid arguments")
         object.__setattr__(self, "argv", argv)
         object.__setattr__(self, "cwd", _text(
-            self.cwd, "process.cwd", required=True, limit=32768))
+            self.cwd, "process.cwd", required=True, limit=32768, strip=False))
         if self.restart not in RESTART_POLICIES:
             raise ExecutionValidationError(
                 f"unsupported restart policy: {self.restart}")

@@ -3,6 +3,8 @@ import "@xterm/xterm/css/xterm.css";
 import "../frontend/main-deck/src/styles/index.css";
 import {openFilePreview, openPreview, closePreview} from "../frontend/main-deck/src/workbench/previewStore";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
+import {setAboutContext} from "../frontend/main-deck/src/aboutStore";
+import {ingestClarification} from "../frontend/main-deck/src/state/clarificationStore";
 import {AppearanceBindings, setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
 import {getSessionState, ingestSessions, noteDisplayedSession, setSessionConnection, setSessionContext} from "../frontend/main-deck/src/state/sessionStore";
 import {activateChatState, getCachedChatState, initialChatState, setChatState} from "../frontend/main-deck/src/chat/stateCore";
@@ -47,8 +49,19 @@ setTerminalConnection("connected");
 ingestTerminal({type:"execution:snapshot", chat_id:a, terminals:[{id:"owner-terminal",state:"running",
   cwd:"C:/fixture/Observatory",profile:"Fixture shell",capabilities:{true_pty:true},dimensions:{cols:80,rows:24}}]});
 setAppearance({density:"comfortable",motion:"reduced"});
-createRoot(document.getElementById("variant1-react-root")!).render(<><AppearanceBindings/><DeckApp api={window.variant1Deck || null}/></>);
+const root=createRoot(document.getElementById("variant1-react-root")!);
+const windowControls=(nativeWindowControls:boolean)=>root.render(<><AppearanceBindings/><DeckApp api={{...window.variant1Deck,nativeWindowControls}}/></>);
+windowControls(false);
 Object.assign(window, {readingFixture: {
+  windowControls,
+  badges: (show:boolean) => {
+    setAboutContext({notify(){},send:()=>true,api:{getUpdateState:async()=>({
+      status:show?"available":"idle",reason:"",currentVersion:"1",platform:"win32",version:"2",releaseName:"",
+      releaseUrl:"",installMode:"in-app",percent:0,transferred:0,total:0,error:"",checkedAt:0,
+    })}});
+    ingestClarification({type:show?"clarification:request":"clarification:closed",id:"fixture-question",chat_id:b,run_id:"run",
+      questions:[{id:"question",question:"Which release?"}]});
+  },
   html: (rendered: boolean) => {
     const path = "/fixture/" + (rendered ? "rendered.htm" : "editable.html");
     return rendered ? openPreview({kind:"file",source:path,path,url:path,label:"rendered.htm",renderMode:"preview"}, {ownerChatId:a})
@@ -61,5 +74,5 @@ Object.assign(window, {readingFixture: {
   detach: () => detachWorkbenchPane(chatPaneId("terminal",a)),
   switchToB: () => display(b),
   state: () => ({a:getCachedChatState(a)?.draft || "", b:getCachedChatState(b)?.draft || "", current:getSessionState().displayedSessionId,
-    drawer:getWorkbenchState().overlayPaneId, switches}),
+    compact:getWorkbenchState().compact, drawer:getWorkbenchState().overlayPaneId, switches}),
 }});

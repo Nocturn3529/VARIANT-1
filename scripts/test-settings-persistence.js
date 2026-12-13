@@ -21,6 +21,18 @@ function load(file, dependencies, platform = 'win32') {
 }
 try {
   const settings = load('electron-settings-store.js', {fs: fileSystem}).createSettingsStore({configPath, log() {}});
+  for (const invalid of ['null', '[]', 'false', '"invalid"', '{', '{"general":[],"voice":null}', '{"general":{"startHidden":"false"}}']) {
+    fs.writeFileSync(configPath, invalid);
+    const recovered = settings.readSettings();
+    assert.deepEqual(JSON.parse(JSON.stringify(recovered)), {
+      general: {autoStart: false, startHidden: false}, voice: {muted: false},
+    });
+    assert.equal(fs.readFileSync(configPath, 'utf8'), invalid, 'startup preserves recoverable settings');
+  }
+  settings.writeSettings({general: {autoStart: 'wrong', startHidden: true, projectRoot: 'old'}, voice: {muted: true}, extra: 4});
+  assert.deepEqual(JSON.parse(JSON.stringify(settings.readSettings())), {
+    general: {autoStart: false, startHidden: true}, voice: {muted: true}, extra: 4,
+  });
   settings.writeSettings({general: {autoStart: false, startHidden: false}});
   const original = fs.readFileSync(configPath, 'utf8');
   failDisk = true;

@@ -131,6 +131,7 @@ function createWindowSecurity(deps) {
 
   function hardenGuestContents(contents) {
     if (!contents || contents.isDestroyed?.()) return;
+    if (contents.session && contents.session !== session.defaultSession) configurePreviewSession(contents.session);
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedExternalUrl(url)) {
         shell.openExternal(url).catch(
@@ -159,12 +160,12 @@ function createWindowSecurity(deps) {
         delete webPreferences.preloadURL;
         params.allowpopups = false;
         const partition = String(params.partition || webPreferences.partition || '');
-        if (partition !== 'persist:variant1-preview') {
+        if (!/^variant1-preview-(?:unowned|chat-(?:[a-f0-9]{2}){1,1536})$/.test(partition)) {
           event.preventDefault();
           return;
         }
-        webPreferences.partition = 'persist:variant1-preview';
-        params.partition = 'persist:variant1-preview';
+        configurePreviewSession(session.fromPartition(partition));
+        webPreferences.partition = params.partition = partition;
       });
       contents.on('did-attach-webview', (_event, guest) => {
         hardenGuestContents(guest);
@@ -196,7 +197,13 @@ function createWindowSecurity(deps) {
       return mediaRequest && isTrustedMediaRequest(webContents, requestingOrigin, details);
     });
 
-    const previewSession = session.fromPartition('persist:variant1-preview');
+  }
+
+  const configured = new WeakSet();
+  function configurePreviewSession(previewSession) {
+    if (configured.has(previewSession)) return;
+    configured.add(previewSession);
+    deps.watchPreviewDownloads?.(previewSession);
     const previewAllowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
     previewSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       callback(previewAllowed.has(permission));
@@ -264,36 +271,22 @@ function createInitDataDir(deps) {
         fs.writeFileSync(speechReadme, [
           'VARIANT-1 user-supplied speech models',
           '',
-          'STT: drop a complete Windows whisper.cpp server distribution into whisper/.',
-          'It must include whisper-server.exe, its adjacent DLLs, and a compatible ggml *.bin model.',
+          'For speech recognition, place a complete whisper.cpp server distribution in whisper/.',
+          process.platform === 'win32'
+            ? 'Include whisper-server.exe, its adjacent DLLs, and a compatible ggml *.bin model.'
+            : 'Include an executable whisper-server, its required libraries, and a compatible ggml *.bin model.',
           'VARIANT-1 uses the configured model filename when present, otherwise the first *.bin.',
           '',
-          'TTS: install/start your own Kokoro-compatible speech server separately.',
+          'For text to speech, install and start your own Kokoro-compatible speech server separately.',
           'In Settings > Voice > Kokoro set its API base URL (including /v1), model and voice.',
-          'For example: http://127.0.0.1:8880/v1. Use Preview to verify the connection.',
+          'A local server may use http://127.0.0.1:8880/v1. Use Preview to verify the connection.',
           'Model files alone do not install a speech engine. No offline speech runtime is bundled.',
           '',
-          'Use Settings > General > Voice to refresh availability.',
+          'Use Settings > Voice to refresh availability.',
           '',
         ].join('\n'), {encoding: 'utf8', flag: 'wx'});
       }
     } catch (error) { if (error?.code !== 'EEXIST') log('[boot] could not seed speech instructions: ' + String(error?.message || error)); }
-    for (const legacyName of ['SOUL.md', 'soul.md', 'system_prompt.txt']) {
-      try { fs.rmSync(path.join(dataDir, 'config', legacyName), { force: true }); }
-      catch (e) { log('remove legacy ' + legacyName + ' failed: ' + e.message); }
-    }
-    for (const legacyPrompt of ['chat.txt', 'conversation.txt', 'task.txt']) {
-      try {
-        fs.rmSync(path.join(dataDir, 'config', 'prompts', legacyPrompt), { force: true });
-      } catch (e) {
-        log('remove legacy prompt ' + legacyPrompt + ' failed: ' + e.message);
-      }
-    }
-    try {
-      fs.rmSync(path.join(dataDir, 'config', 'models_catalog.json'), { force: true });
-    } catch (e) {
-      log('remove retired model catalog failed: ' + e.message);
-    }
     rebindSettingsStore();
     beginSessionLog();
     if (app.isPackaged) {
@@ -356,15 +349,20 @@ function createBeforeQuitHandler({
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
     if (cleanupStarted) return;
     cleanupStarted = true;
+    setQuitting(true);
     const finish = async () => {
       try {
-        if (closeDeck && !await closeDeck()) { cleanupStarted = false; return; }
+        if (closeDeck && !await closeDeck()) {
+          cleanupStarted = false;
+          setQuitting(false);
+          return;
+        }
       } catch (error) {
         cleanupStarted = false;
+        setQuitting(false);
         log('deck close failed: ' + String(error?.message || error));
         return;
       }
-      setQuitting(true);
       try {
         if (await stopBackend() === false) throw new Error('the backend is still running');
       } catch (error) {
@@ -381,6 +379,17 @@ function createBeforeQuitHandler({
     };
     void finish();
   };
+}
+
+function registerQuitSignals(app, source) {
+  const signals = source.platform === 'win32'
+    ? ['SIGINT', 'SIGTERM', 'SIGBREAK']
+    : ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGUSR2'];
+  const quit = () => app.quit();
+  for (const signal of signals) source.on(signal, quit);
+  app.once('will-quit', () => {
+    for (const signal of signals) source.removeListener(signal, quit);
+  });
 }
 
 /**
@@ -439,8 +448,9 @@ function registerAppLifecycle(deps) {
     app.quit();
     return { gotLock: false };
   }
+  let quitting = false;
   app.on('second-instance', () => {
-    focusDeckForSecondInstance(app, openDeckWindow);
+    if (!quitting) focusDeckForSecondInstance(app, openDeckWindow);
   });
 
   try {
@@ -448,6 +458,7 @@ function registerAppLifecycle(deps) {
   } catch (e) { log('webview policy failed: ' + e); }
 
   app.whenReady().then(() => {
+    if (quitting) return;
     registerVariant1Protocol(protocol, appRoot);
     initDataDir();
     setPortFile(getUserDataBackendJsonPath());
@@ -457,7 +468,7 @@ function registerAppLifecycle(deps) {
     } catch (e) { log('permission handler failed: ' + e); }
 
     const startHidden = process.argv.includes('--hidden')
-      || !!(readSettings().general && readSettings().general.startHidden);
+      || readSettings()?.general?.startHidden === true;
 
     if (!startHidden) openDeckWindow('chat');
     installTray();
@@ -477,17 +488,17 @@ function registerAppLifecycle(deps) {
     } catch (e) { log('globalShortcut failed: ' + e); }
 
     app.on('activate', () => {
+      if (quitting) return;
       const deckWindow = getDeckWindow();
-        if (!deckWindow || deckWindow.isDestroyed()) openDeckWindow('chat');
+      if (!deckWindow || deckWindow.isDestroyed()) openDeckWindow('chat');
     });
   });
 
-  app.on('window-all-closed', () => {
-  });
+  app.on('window-all-closed', () => {});
 
   app.on('before-quit', createBeforeQuitHandler({
     closeDeck: () => closeDeckBeforeQuit(getDeckWindow()),
-    setQuitting,
+    setQuitting: value => { quitting = value; setQuitting(value); },
     stopBackend,
     unregisterShortcuts: () => globalShortcut.unregisterAll(),
     reportShutdownFailure: reason => dialog.showErrorBox('VARIANT-1 could not quit',
@@ -495,6 +506,7 @@ function registerAppLifecycle(deps) {
     quit: () => app.quit(),
     log,
   }));
+  if (deps.signalSource) registerQuitSignals(app, deps.signalSource);
 
   return { gotLock: true };
 }
@@ -508,6 +520,7 @@ module.exports = {
   createInitDataDir,
   focusDeckForSecondInstance,
   createBeforeQuitHandler,
+  registerQuitSignals,
   closeDeckBeforeQuit,
   registerAppLifecycle,
 };

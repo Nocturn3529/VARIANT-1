@@ -28,12 +28,14 @@ import {
 import {beginTurnReceipt} from "./receipt";
 import {acknowledgeTrace} from "./annotations";
 import {ingestPauseState,currentPause} from "./pause";
+import {unobservedStep} from "./activityModel";
 import {applyInputQueue,ingestInputQueueResult,refreshInputQueue,ingestInputDelivery,hydrateActiveInputs,isQueueContinueStart,canAdoptQueueStart,startQueueContinuation,finishQueueContinuation} from "./inputQueue";
 import {activeTurnSessionIds,isSettledTurnEvent} from "../state/turnStore";
 import {ingestComposerGoal} from "./goals";
 import {recordRecoveryNotice,dismissRecoveryNotice} from "./recovery";
 import {ingestAgentTeam,ingestAgentWorkEvent,ingestAgentChanged} from "./agentTeam";
 import {noteChildActivity} from "./childActivity";
+import {cancelMutationCheck, checkPendingMutation, refreshAfterTurn} from "./mutationSync";
 import {requestSessionContext} from "../sessionContextStore";
 import {applyRuntimeSnapshot, applySession} from "./session";
 import {ingestExecutionState,reconcileInitialSubmission,settleMissedTurn} from "./executionRecovery";
@@ -48,6 +50,7 @@ import {
 import {
   activeTurnClientIds,
   applySettledReceipt,
+  enrichToolResult,
   finishStream,
   handleAppended,
   ingestActivityMessage,
@@ -84,14 +87,27 @@ function ownsInitialReply(message:{request_id?:string;ticket_id?:string;id?:stri
 }
 
 export function ingestChat(message: ChatWsMessage) {
+  if ((message.type === "cancelling" || (message.type === "chat:runtime:action:done" && message.action === "stop_cell"))
+    && message.goal_pause?.status === "failed") {
+    const id = message.type === "cancelling" ? message.session_id : message.id;
+    const chat = id && id !== getDisplayedChatState().sessionId
+      ? cachedChatStates().find(row => row.sessionId === id)?.title || id : "";
+    const detail = message.goal_pause.error?.trim();
+    const stop = message.type === "cancelling" && message.accepted === false ? "Stop was not accepted. " : "";
+    notifyChat(`${stop}Could not pause the Goal${chat ? ` in ${chat}` : ""}. It may continue running.${detail ? " " + detail : ""}`);
+  }
+  if (message.type === "chat:runtime:action:done") return;
   if(message.type==="chat:execution"){ingestExecutionState(message);return;}
   if(message.type==="children:changed"){ingestAgentChanged(message);return;}
   if(message.type==="work:event")ingestAgentWorkEvent(message);
   if((message.type==="activity" || message.type==="tool:activity") && message.source==="subagent")noteChildActivity(message);
   const routed = message as ChatWsMessage & {session_id?:string;id?:string};
   let id = routed.session_id || (["chat:runtime", "chat:runtime:mutation:set:done", "chat:runtime:mutation:set:rejected"].includes(message.type) ? routed.id : "");
-  if (!id && routed.id && ["chat:queued", "chat:queue_rejected"].includes(message.type)) {
-    id = [getDisplayedChatState(), ...cachedChatStates()].find(chat => chat.pendingActiveInputs.some(input => input.optimisticTurnId === routed.id))?.sessionId || "";
+  if (!id && (message.type === "chat:queued" || message.type === "chat:queue_rejected" || message.type === "chat:rejected")) {
+    const ticket = message.ticket_id || routed.id || message.request_id;
+    if (ticket) id = [getDisplayedChatState(), ...cachedChatStates()].find(chat =>
+      chat.pendingActiveInputs.some(input => input.optimisticTurnId === ticket)
+      || chat.initialSubmission?.id === ticket)?.sessionId || "";
   }
   if (!id && !routed.id && ["chat:queued", "chat:queue_rejected"].includes(message.type)) {
     const owners = new Map([getDisplayedChatState(), ...cachedChatStates()].filter(chat => chat.pendingActiveInputs.length).map(chat => [chat.sessionId, chat]));
@@ -112,6 +128,22 @@ function ingestOwnedChat(message: ChatWsMessage) {
   const turn = turnApi();
   const state = getChatState();
 
+  if (message.type === "chat:queue_rejected" || message.type === "chat:rejected") {
+    if (message.client_id && message.client_id !== state.clientId) return;
+    const id = message.type === "chat:queue_rejected" ? message.id : undefined;
+    const ticket = message.ticket_id || id || message.request_id;
+    if (ticket && state.pendingActiveInputs.some(item => item.optimisticTurnId === ticket)) {
+      if ((message.request_id && message.request_id !== ticket) || (id && id !== ticket)) return;
+      const rejected = rejectActiveInput(ticket);
+      if (rejected) {
+        refreshInputQueue();
+        notifyChat(state.goal.composing ? "The rejected instruction will return when you leave Goal mode."
+          : "The instruction was rejected. Its text is back in the composer.");
+      }
+      return;
+    }
+  }
+
   if (CHAT_STREAM_TYPES.has(type)) {
     const original = message as import("../protocol/chatEvents").StreamRouting;
     const nativeChat=!!original.session_id && !!original.admission_id
@@ -122,7 +154,13 @@ function ingestOwnedChat(message: ChatWsMessage) {
       if(!routing.source || routing.source==="chat")ingestActivityMessage(message);
       return;
     }
-    if(isSettledTurnEvent(original))return;
+    const settled = isSettledTurnEvent(original);
+    if ((message.type === "activity" || message.type === "tool:activity") && message.event === "tool:result"
+      && (settled || state.turnSteps.some(step => step.rawStatus === "result_unobserved" && step.callId === message.call_id))) {
+      if (!routing.source || routing.source === "chat") enrichToolResult(message, true);
+      return;
+    }
+    if (settled) return;
     if(state.initialSubmission && type!=="start" && (state.initialSubmission.uncertain
       || (original.ticket_id && original.ticket_id!==state.initialSubmission.id)))return;
     if(type!=="start" && type!=="error" && !turn.isActive())return;
@@ -177,51 +215,36 @@ function ingestOwnedChat(message: ChatWsMessage) {
       return;
 
     case "chat:runtime":
-      applyRuntimeSnapshot(message.id, message.runtime);
+      applyRuntimeSnapshot(message.id, message.runtime, message.request_id);
       return;
 
     case "chat:session:error":
       if (message.operation !== "chat:session:delete") notifyChat(message.error || "Could not update session");
       return;
 
-    case "chat:runtime:mutation:set:done": {
-      const current = getChatState();
-      if (current.sessionId && message.id && current.sessionId !== message.id) return;
-      const pending = current.mutationTogglePending;
-      const ownsRequest = !!pending && (
-        !message.request_id || pending.requestId === message.request_id
-      );
-      if (pending && !ownsRequest) return;
-      patchChatState({
-        mutationTogglePending: ownsRequest ? null : pending,
-        runtime: current.runtime ? {
-          ...current.runtime,
-          mutationEnabled: message.enabled,
-          mutationEffectiveEnabled: message.effective_enabled,
-          mutationAuthorityRevision: message.authority_revision,
-        } : current.runtime,
-      });
-      if (ownsRequest) {
-        notifyChat(
-          message.enabled
-            ? "Mutation authoring is on for this chat"
-            : "Mutation authoring is off; activated session tools remain available",
-        );
-      }
-      return;
-    }
-
+    case "chat:runtime:mutation:set:done":
     case "chat:runtime:mutation:set:rejected": {
-      const current = getChatState();
-      if (current.sessionId && message.id && current.sessionId !== message.id) return;
-      const pending = current.mutationTogglePending;
-      const ownsRequest = !!pending && (
-        !message.request_id || pending.requestId === message.request_id
-      );
-      if (ownsRequest) patchChatState({mutationTogglePending: null});
-      if (ownsRequest || !pending) {
+      const {sessionId, runtime, mutationTogglePending: pending} = getChatState();
+      if (!sessionId || message.id !== sessionId || !pending || pending.requestId !== message.request_id) return;
+      cancelMutationCheck(sessionId);
+      if (message.type === "chat:runtime:mutation:set:rejected") {
+        patchChatState({mutationTogglePending: null});
         notifyChat(message.error || "Mutation authority change was rejected");
+        sendChat({type: "chat:runtime:get", id: sessionId});
+        return;
       }
+      if (!runtime || message.authority_revision < runtime.mutationAuthorityRevision || message.enabled !== pending.enabled) {
+        checkPendingMutation();
+        return;
+      }
+      patchChatState({
+        mutationTogglePending: null,
+        runtime: {...runtime, mutationEnabled: message.enabled, mutationEffectiveEnabled: message.effective_enabled,
+          mutationAuthorityRevision: message.authority_revision, mutationToggleReason: ""},
+      });
+      notifyChat(message.enabled
+        ? "Mutation authoring is on for this chat"
+        : "Mutation authoring is off. Activated session tools remain available.");
       return;
     }
 
@@ -235,7 +258,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       refreshInputQueue();
       if(getChatState().inputQueue.snapshot)return;
       const count = Math.max(0, message.queue_size);
-      if (!acknowledgeActiveInput(message.id)) return;
+      if (!acknowledgeActiveInput(message.ticket_id || message.id || message.request_id)) return;
       patchChatState({queuedFollowUps: count});
       notifyChat(
         message.delivery === "steer"
@@ -309,7 +332,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
           turnSteps: [],
           queuedFollowUps: 0,
           activeTurnId: null,
-          pendingActiveInputs: [],
         });
       }
       setSubtitle("Connected locally", "ready");
@@ -465,6 +487,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       if(state.initialSubmission)confirmInitialAdmission();
       finishStream(message);
       finishQueueContinuation(message);
+      refreshAfterTurn(false);
       return;
 
     case "run:settled":
@@ -476,6 +499,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       }
       applySettledReceipt(message.receipt, message.session_id, message.run_id);
       requestSessionContext(message.session_id || getChatState().sessionId, getChatState().sessionId === getDisplayedChatState().sessionId);
+      if (message.session_id && message.session_id === state.sessionId) refreshAfterTurn(true);
       if (!sharedTurnActive()) setSubtitle("Connected locally", "ready");
       emit();
       return;
@@ -483,7 +507,9 @@ function ingestOwnedChat(message: ChatWsMessage) {
     case "cancelling":
       if (message.accepted === false) {
         patchChatState({stopPending:false});
-        notifyChat(message.error === "stale_run" ? "That task has changed. Refreshing its current status." : message.error || "Stop was not accepted.");
+        if (message.goal_pause?.status !== "failed") {
+          notifyChat(message.error === "stale_run" ? "That task has changed. Refreshing its current status." : message.error || "Stop was not accepted.");
+        }
         const id = getChatState().sessionId;
         if (id) sendChat({type:"chat:runtime:get",id});
         return;
@@ -505,6 +531,7 @@ function ingestOwnedChat(message: ChatWsMessage) {
       }
       const completedAt = Date.now();
       const failedSteps = getChatState().turnSteps.map(step => (
+        step.kind === "tool" && step.status === "running" ? unobservedStep(step) :
         step.status === "running" ? {
           ...step,
           status: "error" as const,
@@ -526,8 +553,8 @@ function ingestOwnedChat(message: ChatWsMessage) {
         queuedFollowUps: 0,
         activeTurnId: null,
         initialSubmission: undefined,
-        pendingActiveInputs: [],
       });
+      refreshAfterTurn(false);
       notifyChat(err);
       setSubtitle("Connected locally", "ready");
       emit();

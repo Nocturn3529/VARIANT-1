@@ -24,21 +24,23 @@ def utf8_suffix(raw: bytes, max_bytes: int) -> bytes:
     return raw[start:]
 
 
-def head_tail_text(text: str, max_chars: int) -> str:
-    """Fit an opening, omission notice, and ending within a character cap."""
+_OMISSION = "\n[… {omitted} characters omitted …]\n"
 
+
+def head_tail_text(text: str, max_chars: int, *, marker: str = _OMISSION) -> str:
     if len(text) <= max_chars:
         return text
-    marker = "\n[… {} characters omitted …]\n"
-    room = max_chars - len(marker.format(len(text)))
+    room = max_chars - len(marker.format(omitted=len(text), start=max_chars, stop=len(text)))
+    if room < 2 and marker != _OMISSION:
+        return head_tail_text(text, max_chars)
     if room < 2:
         marker = "…"
         room = max_chars - len(marker)
     if room <= 0:
         return marker[:max(0, max_chars)]
-    marker = marker.format(len(text) - room)
     tail = max(1, room // 4)
-    return text[:room - tail] + marker + text[-tail:]
+    start, stop = room - tail, len(text) - tail
+    return text[:start] + marker.format(omitted=stop - start, start=start, stop=stop) + text[stop:]
 
 
 def truncated_text(text: str, max_bytes: int, *, marker: str = "\n[Result truncated]") -> tuple[str, int]:

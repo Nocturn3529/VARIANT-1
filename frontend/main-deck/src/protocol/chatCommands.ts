@@ -49,6 +49,7 @@ export type ChatSessionAnnotateCommand = {
 export type ChatRuntimeGetCommand = {
   type: "chat:runtime:get";
   id: string;
+  request_id?: string;
 };
 
 export type ChatRuntimeActionCommand = {

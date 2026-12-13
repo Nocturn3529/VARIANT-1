@@ -13,6 +13,7 @@ const {
   backendIdentityMatches,
   backendSpawnEnv,
   createBackendManager,
+  registerBackendIpc,
   requestBackendShutdown,
   resolvePosixEngineExecutable,
   isOwnedPosixEnginePath,
@@ -120,6 +121,7 @@ function managerFor(portFile, overrides = {}) {
     runFile: async (_command, args) => {
       const check = args.indexOf('--check-backend-owner');
       assert.ok(check >= 0 && args[check + 2] === '1234.5', 'fixture authorizes only its own simulated process');
+      return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
     },
     killVariant1EngineProcesses: () => {},
     requestGracefulShutdown: async () => false,
@@ -214,6 +216,24 @@ async function testMissingPackagedBackendNeverSpawnsPython(tempDir) {
       assert.ok(result.logs.some(line => line.includes('Packaged backend executable is missing: ' + bundledExe)
         && line.includes('Repair or reinstall VARIANT-1.')), 'corrupt packaged install reports a specific repair diagnostic');
       assert.ok(statuses.some(item => item.status === 'failed'), 'boot reports failed instead of an endless starting state');
+      const handlers = new Map();
+      registerBackendIpc({ipcMain: {handle: (id, fn) => handlers.set(id, fn)}, isTrustedIpcSender: event => event.trusted,
+        getInfo: result.manager.getInfo, getStatus: result.manager.getStatus, retryBackend: result.manager.retryBackend});
+      const current = handlers.get('backend:getStatus'), retry = handlers.get('backend:retry');
+      assert.strictEqual(current({trusted: false}), null);
+      assert.deepStrictEqual(await retry({trusted: false}), {ok: false});
+      const failure = current({trusted: true});
+      assert.strictEqual(failure.status, 'failed');
+      assert.strictEqual(failure.terminal, true);
+      assert.match(failure.detail, /Repair or reinstall VARIANT-1/);
+      assert.ok(!('info' in failure), 'replayed launch status needs no credentials');
+      assert.strictEqual(statuses.at(-1).terminal, true);
+      assert.strictEqual(statuses.at(-1).detail, failure.detail);
+      const manual = retry({trusted: true});
+      assert.strictEqual(current({trusted: true}).status, 'starting');
+      assert.deepStrictEqual(await retry({trusted: true}), {ok: false}, 'only one manual retry at a time');
+      assert.deepStrictEqual(await manual, {ok: true});
+      assert.deepStrictEqual(current({trusted: true}), failure, 'a newly opened window can read the last failure');
       assert.deepStrictEqual(spawns, [], 'neither ambient nor bundled-venv Python may be spawned');
       assert.deepStrictEqual(subprocesses, [], 'the fixture must not execute helper processes');
       assert.deepStrictEqual(timers, [], 'missing executable must not schedule a respawn loop');
@@ -337,6 +357,7 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
         assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(process.pid), '111', 'stale', portFile]);
         checks++;
         if (kind !== 'owned') throw new Error('OS identity mismatch');
+        return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
       },
       createInstanceId: () => 'fresh',
       spawnProcess: () => {
@@ -347,7 +368,8 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
     try {
       await fixture.manager.startBackend();
       assert.equal((await fixture.manager.getInfo()).pid, child.pid, 'stale identity retires and a fresh launch is usable');
-      assert.equal(checks, kind === 'legacy' ? 0 : 1);
+      assert.equal(checks, kind === 'legacy' ? 0 : 2,
+        'inspect the previous UI before reuse and independently reverify before signalling');
       assert.deepEqual(fixture.killed, kind === 'owned' ? [process.pid] : [], 'an unrelated PID receives zero signals');
     } finally {
       await fixture.manager.stopBackend();
@@ -391,6 +413,7 @@ async function testPriorVersionHandoff(tempDir) {
       runFile: async (_command, args) => {
         assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(previous.pid), '1234.5', previous.instance_id, portFile]);
         if (mode !== 'owned') throw new Error('OS ownership unavailable');
+        return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
       },
       killProcessTree: (pid, signal) => {
         signals.push([pid, signal]);
@@ -514,7 +537,8 @@ async function testQuitCancelsAnInFlightStartupProbe(tempDir) {
     await fixture.manager.stopBackend();
     await starting;
     await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(count, 2, 'only the cancelled startup probe and independent quit check reach the backend');
+    assert.equal(count, 1, 'quit cancels the startup probe and does not adopt an unverified live process');
+    assert.ok(fs.existsSync(portFile), 'the unverified process retains its record');
     assert.deepEqual(fixture.killed, []);
   } finally {
     await fixture.manager.stopBackend();
@@ -860,11 +884,11 @@ async function testMacEngineSweepFiltersBeforeIdentity() {
   assert.equal(mainLoopTurn, true);
 }
 
-async function testOverlayReceivesOnlyScopedActivityStatus(tempDir) {
-  const instanceId = 'scoped-overlay-status';
+async function testDeckReceivesOnlyRequiredBackendInfo(tempDir) {
+  const instanceId = 'scoped-deck-status';
   const server = healthServer(instanceId);
   const port = await listen(server);
-  const portFile = path.join(tempDir, 'scoped-overlay-status.json');
+  const portFile = path.join(tempDir, 'scoped-deck-status.json');
   writeRecord(portFile, {
     port,
     token: 'main-deck-secret',
@@ -892,16 +916,11 @@ async function testOverlayReceivesOnlyScopedActivityStatus(tempDir) {
       info: {
         port,
         token: 'main-deck-secret',
-        activityToken: 'presence-only-secret',
         pid: 41501,
       },
     }]);
-    assert.deepStrictEqual(overlayMessages.at(-1), ['activity:status', {
-      status: 'ready',
-      info: {port, activityToken: 'presence-only-secret'},
-    }]);
-    assert.doesNotMatch(JSON.stringify(overlayMessages), /main-deck-secret/,
-      'the Main Deck bearer token must never cross the overlay IPC channel');
+    assert.deepStrictEqual(overlayMessages, [], 'the retired overlay channel is not used');
+    assert.doesNotMatch(JSON.stringify([deckMessages, await result.manager.getInfo()]), /presence-only-secret/);
   } finally {
     await result.manager.stopBackend();
     await closeServer(server);
@@ -1461,7 +1480,7 @@ async function main() {
     await testMacEngineSweepFiltersBeforeIdentity();
     await testPackagedEngineCleanupUsesOwnedRoots(tempDir);
     await testProfileSearchCleanup(tempDir);
-    await testOverlayReceivesOnlyScopedActivityStatus(tempDir);
+    await testDeckReceivesOnlyRequiredBackendInfo(tempDir);
     await testReplacementWaitsForAChildIgnoringTerm(tempDir);
     await testReadinessFailureSchedulesOnlyOneRestart(tempDir);
     await testReadinessRestartWaitsForTreeTermination(tempDir);
@@ -1472,6 +1491,7 @@ async function main() {
     await testRestartBudgetNeedsSustainedHealth(tempDir);
     await testBeforeQuitWaitsExactlyOnce();
     await testBeforeQuitCanRetryAfterShutdownFailure();
+    await require('./check-backend-lifecycle')({tempDir, managerFor, writeRecord, listen, closeServer, healthServer, VERSION});
   } finally {
     fs.rmSync(tempDir, {recursive: true, force: true});
   }

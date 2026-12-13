@@ -3,7 +3,7 @@ import {disposePeers,getPeerState,ingestPeers,inspectPeerRequest,peerDraftKey,pe
 import {grokDeliveryLabel,parseGrokSavedSession} from "../frontend/main-deck/src/peers/grokSessions";
 import {parseGrokBinding} from "../frontend/main-deck/src/peers/grokBindings";
 import {parsePeer} from "../frontend/main-deck/src/peers/peerModels";
-import {refreshInvalidatedReceipts} from "../frontend/main-deck/src/peers/peerStore";
+import {forgetPeerChat,setGrokLaunchDraft,refreshInvalidatedReceipts} from "../frontend/main-deck/src/peers/peerStore";
 
 const message=(requestId:string,extra:Record<string,unknown>={})=>({message_id:"opaque-message",exchange_id:"exchange-1",sender_peer_id:"opaque-peer-a",target_peer_id:"opaque-peer-b",request_id:requestId,content:"Review the parser",in_reply_to:"",state:"queued",sequence:1,revision:1,...extra});
 
@@ -165,6 +165,23 @@ export function run() {
   const refreshPreference=requestPeer("chat-mode",{operation:"grok:status"})!;
   ingestPeers({type:"peers:result",request_id:refreshPreference,chat_id:"chat-mode",operation:"grok:status",ok:true,result:{items:[{viewer_chat_id:"chat-mode",peer_id:"grok:stock",preferred_delivery_mode:"inbox",delivery_mode:"inbox"}]}});
   assert.equal(getPeerState().requests[peerRequestKey("chat-mode",delivery)].phase,"accepted");assert.ok(preferenceId);
+  for(const chat of ["retired","surviving"]) {
+    const id=requestPeer(chat,{operation:"inbox",newest:true});
+    ingestPeers({type:"peers:result",request_id:id,chat_id:chat,operation:"inbox",ok:true,result:{
+      peer_id:chat,messages:[message("shared",{message_id:"shared",sender_peer_id:"retired",target_peer_id:"surviving"}),
+        message("private",{message_id:chat+"-private",sender_peer_id:chat})]}});
+    setGrokLaunchDraft(chat,{sessionId:chat,cwd:chat});
+    const key=peerDraftKey(chat,"recipient");
+    setPeerDraft(key,chat);
+    submitPeerDraft(chat,key,{operation:"send",peer_id:"recipient",text:chat});
+  }
+  forgetPeerChat("retired");
+  const remaining=getPeerState();
+  assert.ok(!remaining.scopes.retired && !remaining.grokLaunchDrafts.retired && !remaining.drafts[peerDraftKey("retired","recipient")]);
+  assert.ok(!Object.values(remaining.requests).some(row=>row.chatId==="retired"));
+  assert.ok(remaining.messages.shared && !remaining.messages["retired-private"] && remaining.messages["surviving-private"]);
+  assert.equal(remaining.drafts[peerDraftKey("surviving","recipient")].text,"surviving");
+  forgetPeerChat("surviving");assert.ok(!getPeerState().messages.shared);
   disposePeers();
   console.log("Peer transport: explicit owner, correlated operation, duplicate guards, uncertain send retention, reconnect no-replay and stale reply isolation passed");
 }

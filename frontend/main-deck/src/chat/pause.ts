@@ -1,5 +1,6 @@
 import type {ChatPauseStateMessage} from "../protocol/chatEvents";
 import type {ChatRuntimeState} from "./types";
+import {isSettledTurnEvent} from "../state/turnStore";
 import {getChatContext,getChatState,notifyChat,patchChatState,sendChat,turnApi} from "./stateCore";
 
 function owner() {
@@ -60,6 +61,7 @@ export function restorePauseFromRuntime(runtime:ChatRuntimeState|null): void {
 }
 
 export function runtimeConflictsWithActiveRun(runtime:ChatRuntimeState): boolean {
+  if (runtime.busy && isSettledTurnEvent({admission_id: runtime.activeAdmissionId, run_id: runtime.activeRunId})) return true;
   const active=owner(),pause=getChatState().pause;
   if (active.active && runtime.busy===false
     && ((active.admissionId && runtime.activeAdmissionId!==active.admissionId)

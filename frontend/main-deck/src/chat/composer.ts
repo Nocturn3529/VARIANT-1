@@ -10,7 +10,7 @@ import {
   getComposerRevision,
   restoreRejectedText,
   notifyChat,
-  newInitialTicket,
+  newSubmissionTicket,
   patchChatState,
   replaceChatState,
   sendChat,
@@ -20,15 +20,13 @@ import {
 } from "./stateCore";
 import {invalidatePendingChatAttachments} from "./attachments";
 import {stopSpeech} from "./speech";
-import {currentCatalogModel, getContextForSession} from "../sessionContextStore";
+import {mutationToggleControlState} from "./mutationControl";
+import {watchMutationChange} from "./mutationSync";
+import {modelBlockReason, getContextForSession} from "../sessionContextStore";
 import {queueAdmissionPending} from "./inputQueue";
 import {parseGoalCommand} from "./goalCommand";
 import {submitComposerGoal} from "./goals";
 import {dismissRecoveryNotice} from "./recovery";
-
-function newOptimisticTurnId(): string {
-  return `turn-${crypto.randomUUID()}`;
-}
 
 function newMutationRequestId(): string {
   return `mutation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`;
@@ -47,8 +45,9 @@ function attachmentOnlyDisplayText(items: ChatMessage["attachments"]): string {
 
 export function setMutationWriteEnabled(enabled: boolean, expectedSessionId = getChatState().sessionId): boolean {
   const state = getChatState();
-  if (!state.sessionId || state.sessionId!==expectedSessionId || state.mutationTogglePending || getSessionState().pendingAction) return false;
-  if(getContextForSession(state.sessionId).settingsPending)return false;
+  if (!state.sessionId || state.sessionId !== expectedSessionId || getSessionState().pendingAction) return false;
+  const toggle = mutationToggleControlState({...state, pending: state.mutationTogglePending});
+  if (!toggle.visible || toggle.disabled || getContextForSession(state.sessionId).settingsPending) return false;
   const requestId = newMutationRequestId();
   const baseRevision = Math.max(0, state.runtime?.mutationAuthorityRevision || 0);
   patchChatState({mutationTogglePending: {
@@ -68,6 +67,7 @@ export function setMutationWriteEnabled(enabled: boolean, expectedSessionId = ge
     notifyChat("Could not update mutation authority — still connecting");
     return false;
   }
+  watchMutationChange(state.sessionId, requestId);
   notifyChat(`Turning mutation authoring ${enabled ? "on" : "off"} for this chat`);
   return true;
 }
@@ -109,7 +109,7 @@ function pendingInputIndex(
   const exact = ticketId
     ? pending.findIndex(item => item.optimisticTurnId === ticketId)
     : -1;
-  return ticketId ? exact : (pending.length ? 0 : -1);
+  return ticketId ? exact : (pending.length === 1 ? 0 : -1);
 }
 
 export function acknowledgeActiveInput(ticketId = ""): PendingActiveInput | null {
@@ -152,9 +152,19 @@ export function markActiveInputDelivered(ticketId: string): boolean {
       activeInputState: "delivered" as const,
     };
   });
-  if (!changed) return false;
-  patchChatState({messages});
+  const pendingActiveInputs = state.pendingActiveInputs.filter(item => item.optimisticTurnId !== id);
+  if (!changed && pendingActiveInputs.length === state.pendingActiveInputs.length) return false;
+  patchChatState({messages, pendingActiveInputs});
   return true;
+}
+
+function recoverInstruction(text: string) {
+  const held = getChatState().recoveredInput;
+  return {
+    text: restoreRejectedText(held?.text || "", text),
+    attachments: held?.attachments || [],
+    references: held?.references || [],
+  };
 }
 
 export function rejectActiveInput(ticketId = ""): PendingActiveInput | null {
@@ -165,7 +175,7 @@ export function rejectActiveInput(ticketId = ""): PendingActiveInput | null {
   replaceChatState({
     ...state,
     messages: state.messages.filter(message => message.localId !== item.localId),
-    draft: restoreRejectedText(state.draft, item.text),
+    recoveredInput: recoverInstruction(item.text),
     pendingActiveInputs: state.pendingActiveInputs.filter((_, i) => i !== index),
   });
   emit();
@@ -187,7 +197,8 @@ export function settleActiveInputTickets(ticketIds: readonly string[]): number {
     item => !rejectedMessages.some(message => message.localId === item.localId),
   );
   const texts = [
-    ...rejectedMessages.filter(message => message.role === "user").map(message => message.text),
+    ...rejectedMessages.filter(message => message.role === "user").map(message =>
+      rejectedPending.find(item => item.localId === message.localId)?.text ?? message.text),
     ...pendingOnly.map(item => item.text),
   ];
   if (!rejectedMessages.length && !rejectedPending.length) return 0;
@@ -197,7 +208,7 @@ export function settleActiveInputTickets(ticketIds: readonly string[]): number {
       (message.ticketId && ids.has(message.ticketId))
       || (message.optimisticTurnId && ids.has(message.optimisticTurnId))
     )),
-    draft: restoreRejectedText(state.draft, texts.join("\n\n")),
+    recoveredInput: recoverInstruction(texts.join("\n\n")),
     pendingActiveInputs: state.pendingActiveInputs.filter(
       item => !ids.has(item.optimisticTurnId),
     ),
@@ -230,18 +241,11 @@ export function rejectOptimisticTurn(error: string, allowRetry=false): boolean {
   ).filter(item => (
     !!item.path || !!item.data || item.text != null
   ));
-  const rejectedIds = new Set([
-    turnId,
-    ...state.pendingActiveInputs.map(item => item.optimisticTurnId),
-  ]);
   const held=state.recoveredInput;
-  const rejectedText=[user?.optimisticDraft ?? user?.text ?? "",...state.pendingActiveInputs.map(item=>item.text)].filter(Boolean).join("\n\n");
+  const rejectedText = user?.optimisticDraft ?? user?.text ?? "";
   replaceChatState({
     ...state,
-    messages: state.messages.filter(
-      message => !message.optimisticTurnId
-        || !rejectedIds.has(message.optimisticTurnId),
-    ),
+    messages: state.messages.filter(message => message.optimisticTurnId !== turnId),
     recoveredInput: {
       text: restoreRejectedText(rejectedText,held?.text || ""),
       attachments: [...(held?.attachments || []), ...retryableAttachments],
@@ -259,7 +263,6 @@ export function rejectOptimisticTurn(error: string, allowRetry=false): boolean {
     retrySubmission: allowRetry && user ? {
       id:turnId,contents:submissionContents(user.optimisticDraft ?? user.text,retryableAttachments,user.references || []),
     } : undefined,
-    pendingActiveInputs: [],
     lastError: error,
   });
   emit();
@@ -268,7 +271,7 @@ export function rejectOptimisticTurn(error: string, allowRetry=false): boolean {
 
 export type UserInputBundle = {
   source: "composer"; text: string; sessionId: string | null; revision: number; attachments: ChatAttachment[];
-} | {source: "voice"; text: string; sessionId: string};
+} | {source: "voice" | "command"; text: string; sessionId: string};
 
 export function sendUserMessage(text: string, delivery: "steer" | "follow_up" = "steer"): boolean {
   const state = getChatState();
@@ -299,8 +302,9 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
   }
   const value = String(input.text || "").trim();
   const goalObjective=!ownsComposer ? null : state.goal.composing ? value : parseGoalCommand(value)?.objective ?? null;
-  if ((goalObjective !== null || (!state.turnActive && !sharedTurnActive())) && currentCatalogModel(getContextForSession(state.sessionId))?.selectable === false) {
-    notifyChat("Saved model unavailable. Choose a model to send. Your draft is kept.");
+  const blockReason=modelBlockReason(getContextForSession(state.sessionId));
+  if ((goalObjective !== null || (!state.turnActive && !sharedTurnActive())) && blockReason) {
+    notifyChat(blockReason+" Your draft is kept.");
     return false;
   }
   if(goalObjective!==null)return submitComposerGoal(goalObjective);
@@ -318,7 +322,8 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     }
     if (!value) return false;
     const now = Date.now() / 1000;
-    const turnId = newOptimisticTurnId();
+    const turnId = newSubmissionTicket();
+    if (!turnId) {notifyChat("Waiting for the chat connection. Your draft is kept.");return false;}
     const localId = `active-input-${now}-${Math.random().toString(36).slice(2, 7)}`;
     const queuedMessage: ChatMessage = {
       role: "user",
@@ -336,7 +341,8 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
       ownsComposer,
       optimisticTurnId: turnId,
       localId,
-      text: value,
+      text: input.text,
+      sentAt: Date.now(),
       delivery,
     };
     replaceChatState({
@@ -362,7 +368,7 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
       replaceChatState({
         ...current,
         messages: current.messages.filter(item => item.localId !== queuedMessage.localId),
-        draft: ownsComposer ? restoreRejectedText(current.draft, value) : current.draft,
+        recoveredInput: ownsComposer ? recoverInstruction(input.text) : current.recoveredInput,
         pendingActiveInputs: current.pendingActiveInputs.filter(
           item => item.optimisticTurnId !== turnId,
         ),
@@ -373,8 +379,11 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     return ok;
   }
   const now = Date.now() / 1000;
-  const displayText = value || (pending.length ? attachmentOnlyDisplayText(pending) : "");
-  const bubbleAtts = pending.map(a => ({
+  const files = pending.filter(item => item.kind !== "peer");
+  const mentions = pending.filter(item => item.kind === "peer").map(item => item.text).join(" ");
+  const messageText = [value, mentions].filter(Boolean).join("\n\n");
+  const displayText = messageText || (files.length ? attachmentOnlyDisplayText(files) : "");
+  const bubbleAtts = files.map(a => ({
     id: a.id,
     name: a.name,
     kind: a.kind,
@@ -384,7 +393,7 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
   }));
   const contents=submissionContents(value,pending,references);
   const retryId=ownsComposer && state.retrySubmission?.contents===contents ? state.retrySubmission.id : undefined;
-  const turnId=retryId || newInitialTicket();
+  const turnId=retryId || newSubmissionTicket();
   if (!turnId) {notifyChat("Waiting for the chat connection. Your draft is kept.");return false;}
   const requestId=retryId ? crypto.randomUUID() : turnId;
   const userMsg: ChatMessage = {
@@ -393,13 +402,13 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     ts: now,
     localId: `u-${now}`,
     optimisticTurnId: turnId,
-    optimisticDraft: input.text,
+    optimisticDraft: input.source === "command" ? "" : input.text,
     optimisticOwnsComposer: ownsComposer,
     optimisticAttachmentRetry: pending.map(item => ({...item})),
     attachments: bubbleAtts.length ? bubbleAtts : undefined,
     references: references.length ? references : undefined,
   };
-  const wireAttachments = pending.map(a => ({
+  const wireAttachments = files.map(a => ({
     name: a.name,
     kind: a.kind,
     mime: a.mime,
@@ -408,7 +417,7 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     ...(a.path ? {path: a.path} : {}),
   }));
   const payload: ChatSendCommand = {
-    type: "chat", text: value, client_id: state.clientId, session_id: state.sessionId,
+    type: "chat", text: messageText, client_id: state.clientId, session_id: state.sessionId,
     request_id: requestId, ticket_id: turnId,
   };
   if (wireAttachments.length) payload.attachments = wireAttachments;
@@ -437,7 +446,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     activeTurnId: turnId,
     initialSubmission: {id:turnId,requestId,user:userMsg},
     retrySubmission: undefined,
-    pendingActiveInputs: [],
   });
   setSubtitle("VARIANT-1 is thinking", "working");
   beginSharedTurn({
@@ -462,7 +470,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
       activeTurnId: null,
       initialSubmission: undefined,
       retrySubmission: state.retrySubmission,
-      pendingActiveInputs: [],
     });
     setSubtitle("Backend offline — reconnecting", "offline");
     emit();

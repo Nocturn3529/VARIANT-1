@@ -37,6 +37,8 @@ def inference_base(api_style: str) -> str:
 
 
 async def workspace_models(token: str) -> list[dict]:
+    from model_runtime.reasoning_catalog import catalog_reasoning
+
     headers = {"Authorization": f"Bearer {token}", "User-Agent": "VARIANT-1"}
     async with httpx.AsyncClient(timeout=15, trust_env=False) as client:
         response = await client.get(CONSOLE + "/api/v1/models", headers=headers)
@@ -55,7 +57,11 @@ async def workspace_models(token: str) -> list[dict]:
         tools = (model.get("capabilities") or {}).get("tools") or {}
         if tools.get("supported") is False or (output and ("text" not in output or "audio" in output)):
             continue
-        rows.append({"id": model_id, "context_length": (model.get("limit") or {}).get("context")})
+        row = {"id": model_id, "context_length": (model.get("limit") or {}).get("context")}
+        reasoning = catalog_reasoning((model.get("capabilities") or {}).get("reasoning"))
+        if reasoning is not None:
+            row["reasoning"] = reasoning
+        rows.append(row)
     if not rows:
         raise ConsoleError("OpenCode sign-in succeeded. This workspace has no Go coding models. Choose the workspace with your Go subscription.")
     return rows

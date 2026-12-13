@@ -3,10 +3,14 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+function mainDeckFeature(flag) {
+  return typeof window !== 'undefined' && window === window.top && process.argv.includes(flag)
+    && location.protocol === 'variant1:' && location.host === 'app' && location.pathname === '/frontend/main-deck/index.html'
+    && Array.from(new URLSearchParams(location.search).keys()).every(key => key === 'view');
+}
+
 function desktopPermissionOnboarding() {
-  if (typeof window === 'undefined' || window !== window.top || !process.argv.includes('--variant1-desktop-permission-onboarding')) return;
-  if (location.protocol !== 'variant1:' || location.host !== 'app' || location.pathname !== '/frontend/main-deck/index.html') return;
-  if (Array.from(new URLSearchParams(location.search).keys()).some(key => key !== 'view')) return;
+  if (!mainDeckFeature('--variant1-desktop-permission-onboarding')) return;
   const key = 'variant1.desktop-permission-onboarding';
   return {
     pending() {
@@ -33,6 +37,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   supportsNativeWindows: true,
   nativeWindowControls: process.platform === 'darwin',
   desktopPermissionOnboarding: desktopPermissionOnboarding(),
+  modelSetupOwner: mainDeckFeature('--variant1-model-setup'),
   workbenchBrowser: command => ipcRenderer.invoke('workbench:browser:view', command),
   onWorkbenchBrowserEvent: callback => {
     const listener = (_event, value) => callback(value);
@@ -42,7 +47,12 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   listChatWindows:()=>ipcRenderer.invoke('chat-window:list'),
   manageChatWindow:(id,action)=>ipcRenderer.invoke('chat-window:manage',id,action),
   onChatWindowsChanged:callback=>{const listener=(_event,value)=>callback(value);ipcRenderer.on('chat-window:changed',listener);return()=>ipcRenderer.removeListener('chat-window:changed',listener);},
-  openChatWindow:(id,title)=>ipcRenderer.invoke("chat-window:open",id,title),
+  openChatWindow: (id, title, draft) => ipcRenderer.invoke("chat-window:open", id, title, draft),
+  onReturnChatDraft: callback => {
+    const listener = (_event, id, draft) => callback(id, draft);
+    ipcRenderer.on("chat-window:return-draft", listener);
+    return () => ipcRenderer.removeListener("chat-window:return-draft", listener);
+  },
   captureWorkbenchPreview: id => ipcRenderer.invoke('workbench:browser:capture', id),
   controlNativeWindow: (id, action, size) => ipcRenderer.invoke('workbench:window:control', String(id), String(action), size),
   bindWorkbenchBrowser: (tabId, guestId, operationId) => ipcRenderer.invoke('workbench:browser:bind', tabId, guestId, operationId),
@@ -59,6 +69,8 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   },
   openMonitor: () => ipcRenderer.invoke('deck:openMonitor'),
   getBackendInfo: () => ipcRenderer.invoke('backend:getInfo'),
+  getBackendStatus: () => ipcRenderer.invoke('backend:getStatus'),
+  retryBackend: () => ipcRenderer.invoke('backend:retry'),
   onBackendStatus: cb => {const listener=(_event,payload)=>cb(payload);ipcRenderer.on('backend:status',listener);return()=>ipcRenderer.removeListener('backend:status',listener);},
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
@@ -78,6 +90,8 @@ contextBridge.exposeInMainWorld('variant1Deck', {
   openExternal: (url) => ipcRenderer.invoke('external:open', String(url || '')),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   getUpdateState: () => ipcRenderer.invoke('update:getState'),
+  openMainWindow: () => ipcRenderer.invoke('chat-window:openMain'),
+  openDeckSettings: category => ipcRenderer.invoke('chat-window:openSettings', category),
   openDeckUpdates: () => ipcRenderer.invoke('chat-window:openUpdates'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   cancelUpdateDownload: () => ipcRenderer.invoke('update:cancel'),
@@ -96,7 +110,7 @@ contextBridge.exposeInMainWorld('variant1Deck', {
     ipcRenderer.invoke('workbench:fs:writeFile', localPath, text, expectedMtimeMs, revision)
   ),
   onCloseFocusedPane: callback => {
-    const listener = () => callback();
+    const listener = (_event, tabId) => callback(tabId);
     ipcRenderer.on('deck:close-focused-pane', listener);
     return () => ipcRenderer.removeListener('deck:close-focused-pane', listener);
   },

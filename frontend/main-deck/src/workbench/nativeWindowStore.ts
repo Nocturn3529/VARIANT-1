@@ -17,6 +17,11 @@ const store = createExternalStore<Readonly<Record<string, NativeWindowRecord>>>(
 const surfaces = new Map<string, SurfaceRegistration>();
 const pending = new Map<string, {timer: ReturnType<typeof setInterval>; fail: () => void}>();
 const closing = new Set<string>();
+let leaving = false;
+if (typeof window !== "undefined") {
+  window.addEventListener?.("pagehide", () => { leaving = true; });
+  window.addEventListener?.("pageshow", () => { leaving = false; });
+}
 
 export const nativePaneKey = (groupId: string) => `pane:${groupId}`;
 export const nativeUtilityKey = (kind: string) => `utility:${kind}`;
@@ -84,7 +89,7 @@ export function focusNativeWindow(id: string): boolean {
 }
 
 export function closeNativeWindow(id: string, dock = false): boolean {
-  if(closing.has(id))return true;
+  if (leaving || closing.has(id)) return true;
   const value = store.getState()[id];
   if (!value) return true;
   const registration = surfaces.get(id);

@@ -103,6 +103,15 @@ def test_browser_page_display_uses_its_readable_title_metadata_key():
         _ = handle.name
 
 
+@pytest.mark.parametrize("kind", ["terminal", "process"])
+def test_printed_execution_handle_identifies_its_chat_without_dispatch(kind):
+    bridge = RecordingBridge()
+    owner = {"kind": "conversation", "id": "conv", "scope": {"chat_id": "chat-b"}}
+    handle = _decode_host_result(_envelope(service="execution", kind=kind, metadata={"owner": owner}), bridge)
+    assert "owner_chat_id='chat-b'" in repr(handle)
+    assert bridge.calls == []
+
+
 def test_printed_process_roster_exposes_handle_ids_without_dispatch():
     bridge = RecordingBridge()
     ids = ("proc_first", "proc_second")

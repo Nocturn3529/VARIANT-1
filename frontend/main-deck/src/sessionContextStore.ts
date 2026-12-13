@@ -2,6 +2,7 @@ import type {WsCommand} from "./protocol";
 import {createModuleStore} from "./state/createModuleStore";
 import {registerChatProjectionCleanup,registerChatProjectionRetention} from "./state/chatProjectionLifecycle";
 import type {RuntimeContext} from "./types";
+import {readModelRoute, rememberModel, type NewChatModel} from "./chat/modelCatalog";
 
 export type SessionContextCategory = Readonly<{
   id: string;
@@ -17,6 +18,7 @@ export type ComposerModelOption = Readonly<{
   vision: boolean;
   selectable: boolean;
   reasoningEfforts: string[];
+  reasoningSupported?: boolean;
   defaultReasoningEffort?: string;
   reasoningMandatory?: boolean;
   reasoningDefaultEnabled?: boolean;
@@ -40,6 +42,7 @@ export type SessionContextState = Readonly<{
   sessionId: string;
   status: "empty" | "ready";
   capturedAt: number | null;
+  lastKnown?: boolean;
   route: "local" | "cloud" | "";
   provider: string;
   model: string;
@@ -61,6 +64,8 @@ export type SessionContextState = Readonly<{
   modelOptionsError: string;
   modelOptionsRequestId: string;
   modelProviders: ComposerModelProvider[];
+  newChatModel?: NewChatModel;
+  localModel?: string;
   settingsPending: Readonly<{requestId:string;operation:"mode:set"|"reasoning:effort:set";label:string;checking:boolean}> | null;
   settingsError: string;
   settingsErrorLabel: string;
@@ -80,11 +85,13 @@ const store = createModuleStore<SessionContextState>({
   initialState: emptyState(""),
 });
 const cache = new Map<string, SessionContextState>();
+const contextReads = new Map<string, string>();
 const settingsTimers = new Map<string,ReturnType<typeof setTimeout>>();
 const settingsChecks = new Map<string,{requestId:string;settingRequestId:string}>();
 const modelTimers = new Map<string,ReturnType<typeof setTimeout>>();
 registerChatProjectionRetention(id=>!!getContextForSession(id).settingsPending || modelTimers.has(id) || settingsTimers.has(id));
 registerChatProjectionCleanup(id=>{
+  contextReads.delete(id);
   clearTimeout(modelTimers.get(id));modelTimers.delete(id);
   clearTimeout(settingsTimers.get(id));settingsTimers.delete(id);settingsChecks.delete(id);cache.delete(id);
   if(store.getState().sessionId===id)store.replaceState(emptyState(""));
@@ -100,18 +107,11 @@ function optionalNumber(value: unknown): number | null {
   return number(value);
 }
 
-function emptyState(sessionId: string): SessionContextState {
+function emptyUsage() {
   return {
-    connected: false,
-    sessionId,
-    status: "empty",
+    status: "empty" as const,
     capturedAt: null,
-    route: "",
-    provider: "",
-    model: "",
-    modelConfigured: null,
-    reasoningEffort: "",
-    reasoningEfforts: [],
+    lastKnown: false,
     measurement: "pending",
     categoryMeasurement: "estimated",
     usedTokens: 0,
@@ -124,6 +124,20 @@ function emptyState(sessionId: string): SessionContextState {
     categories: CATEGORY_ORDER.map(([id, label]) => ({
       id, label, tokens: 0, percent: 0,
     })),
+  };
+}
+
+function emptyState(sessionId: string): SessionContextState {
+  return {
+    connected: false,
+    sessionId,
+    route: "",
+    provider: "",
+    model: "",
+    modelConfigured: null,
+    reasoningEffort: "",
+    reasoningEfforts: [],
+    ...emptyUsage(),
     modelOptionsStatus: "idle",
     modelOptionsError: "",
     modelOptionsRequestId: "",
@@ -137,6 +151,10 @@ function emptyState(sessionId: string): SessionContextState {
 function parseSnapshot(message: Record<string, unknown>): SessionContextState | null {
   const sessionId = String(message.session_id || "").trim();
   if (!sessionId) return null;
+  if (message.request_id) {
+    if (message.request_id !== contextReads.get(sessionId)) return null;
+    contextReads.delete(sessionId);
+  }
   const byId = new Map<string, SessionContextCategory>();
   for (const value of Array.isArray(message.categories) ? message.categories : []) {
     if (!value || typeof value !== "object") continue;
@@ -153,16 +171,22 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
   const existing = cache.get(sessionId) || (
     store.getState().sessionId === sessionId ? store.getState() : emptyState(sessionId)
   );
-  return {
+  const sameModel = existing.route === String(message.route || "") && existing.provider === String(message.provider || "")
+    && existing.model === String(message.model || "");
+  const capturedAt = optionalNumber(message.captured_at);
+  if (sameModel && capturedAt !== null && existing.capturedAt !== null && capturedAt < existing.capturedAt) return null;
+  const limit = optionalNumber(message.context_limit_tokens);
+  const used = Math.round(number(message.used_tokens));
+  const snapshot: SessionContextState = {
     connected: store.getState().connected,
     sessionId,
     status: message.status === "ready" ? "ready" : "empty",
-    capturedAt: optionalNumber(message.captured_at),
+    capturedAt,
     route: message.route === "cloud" ? "cloud" : message.route === "local" ? "local" : "",
     provider: String(message.provider || ""),
     model: String(message.model || ""),
     modelConfigured: typeof message.model_configured === "boolean" ? message.model_configured
-      : existing.route === message.route && existing.provider === String(message.provider || "") && existing.model === String(message.model || "") ? existing.modelConfigured : null,
+      : sameModel ? existing.modelConfigured : null,
     reasoningEffort: String(message.reasoning_effort || ""),
     reasoningEnabled: typeof message.reasoning_enabled === "boolean" ? message.reasoning_enabled : undefined,
     reasoningEfforts: (Array.isArray(message.reasoning_efforts)
@@ -170,14 +194,14 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
       : []).map(value => String(value || "")).filter(Boolean),
     measurement: String(message.measurement || "estimated"),
     categoryMeasurement: String(message.category_measurement || "estimated"),
-    usedTokens: Math.round(number(message.used_tokens)),
-    contextLimitTokens: optionalNumber(message.context_limit_tokens),
-    availableTokens: optionalNumber(message.available_tokens),
+    usedTokens: used,
+    contextLimitTokens: limit,
+    availableTokens: limit && message.used_tokens != null ? Math.max(0, limit - used) : optionalNumber(message.available_tokens),
     outputReserveTokens: Math.round(number(message.output_reserve_tokens)),
     cachedInputTokens: Math.round(number(message.cached_input_tokens)),
     cachedInputTokensReported: typeof message.cached_input_tokens_reported === "boolean"
       ? message.cached_input_tokens_reported : number(message.cached_input_tokens) > 0,
-    percentUsed: Math.min(100, number(message.percent_used)),
+    percentUsed: Math.min(100, limit && message.used_tokens != null ? used * 100 / limit : number(message.percent_used)),
     categories: CATEGORY_ORDER.map(([id, label]) => byId.get(id) || {
       id, label, tokens: 0, percent: 0,
     }),
@@ -185,10 +209,18 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
     modelOptionsError: existing.modelOptionsError,
     modelOptionsRequestId: existing.modelOptionsRequestId,
     modelProviders: existing.modelProviders,
+    newChatModel: existing.newChatModel,
+    localModel: existing.localModel,
     settingsPending: existing.settingsPending,
     settingsError: existing.settingsError,
     settingsErrorLabel: existing.settingsErrorLabel,
   };
+  if (sameModel && existing.status === "ready" && snapshot.status === "empty") {
+    return {...existing, lastKnown: true, connected: snapshot.connected, cachedInputTokensReported: false,
+      modelConfigured: snapshot.modelConfigured, reasoningEffort: snapshot.reasoningEffort,
+      reasoningEnabled: snapshot.reasoningEnabled, reasoningEfforts: snapshot.reasoningEfforts};
+  }
+  return snapshot;
 }
 
 function parseModelProviders(value: unknown): ComposerModelProvider[] {
@@ -211,20 +243,21 @@ function parseModelProviders(value: unknown): ComposerModelProvider[] {
       const model = value as Record<string, unknown>;
       const modelId = String(model.id || "").trim();
       if (!modelId) return [];
-      const efforts = Array.isArray(model.reasoning_efforts) ? model.reasoning_efforts.filter(
-        (effort): effort is string => typeof effort === "string" && !!effort && !(model.reasoning_mandatory === true && effort === "none"),
+      const efforts = model.reasoning_supported !== false && Array.isArray(model.reasoning_efforts) ? model.reasoning_efforts.filter(
+        (effort): effort is string => typeof effort === "string" && !!effort && !(model.reasoning_mandatory === true && ["none","off"].includes(effort)),
       ) : [];
       return [{
         id: modelId,
         label: String(model.label || modelId),
-        detail: String(model.detail || ""),
+        detail: String((model.selectable===false && model.disabled_reason) || model.detail || ""),
         vision: !!model.vision,
         selectable: model.selectable !== false,
         reasoningEfforts: efforts,
+        reasoningSupported: model.reasoning_supported === true,
         defaultReasoningEffort: typeof model.default_reasoning_effort === "string" && efforts.includes(model.default_reasoning_effort)
           ? model.default_reasoning_effort : undefined,
-        reasoningMandatory: model.reasoning_mandatory === true,
-        reasoningToggle: model.reasoning_toggle === true && model.reasoning_mandatory !== true && !efforts.length,
+        reasoningMandatory: model.reasoning_supported !== false && model.reasoning_mandatory === true,
+        reasoningToggle: model.reasoning_supported !== false && model.reasoning_toggle === true && model.reasoning_mandatory !== true && !efforts.length,
         reasoningDefaultEnabled: typeof model.reasoning_default_enabled === "boolean" ? model.reasoning_default_enabled : undefined,
       } satisfies ComposerModelOption];
     });
@@ -254,6 +287,16 @@ export function currentCatalogModel(context: SessionContextState): ComposerModel
   return provider?.models.find(model => pathKey(model.id) === pathKey(context.model));
 }
 
+export function modelBlockReason(context:SessionContextState):string {
+  const selected=currentCatalogModel(context);
+  if(selected?.selectable===false)return selected.detail || "Saved model unavailable. Choose a model to send.";
+  if(context.route==="cloud" && context.modelConfigured===false) {
+    const provider=context.modelProviders.find(row=>row.mode==="cloud" && row.id===context.provider);
+    return `Connect ${provider?.name || context.provider || "your provider"} in Settings → Providers or add an API key.`;
+  }
+  return "";
+}
+
 export function setSessionContextContext(next: RuntimeContext): void {
   store.setContext(next);
 }
@@ -264,6 +307,7 @@ export function setSessionContextConnection(status: string): void {
   if (connected === state.connected) return;
   store.setState({connected});
   if(!connected) {
+    contextReads.clear();
     for(const timer of modelTimers.values()) clearTimeout(timer);
     modelTimers.clear();
     for(const timer of settingsTimers.values()) clearTimeout(timer);
@@ -315,7 +359,7 @@ function settingRoute(value:unknown,previous:SessionContextState):Partial<Sessio
   const sameRoute=route===previous.route && provider===previous.provider && model===previous.model;
   return {route,provider,model,
     modelConfigured:sameRoute ? previous.modelConfigured : null,
-    ...(!sameRoute && {cachedInputTokens:0, cachedInputTokensReported:false}),
+    ...(!sameRoute && emptyUsage()),
     reasoningEffort:typeof row.reasoning_effort==="string" ? row.reasoning_effort : sameRoute ? previous.reasoningEffort : "",
     reasoningEnabled:typeof row.reasoning_enabled==="boolean" ? row.reasoning_enabled : undefined};
 }
@@ -332,7 +376,9 @@ export function requestSessionContext(sessionId: string | null, activate = true)
   }
   const context = store.getContext();
   if (id && (state.connected || context?.isOpen?.())) {
-    store.send({type: "chat:context", id} satisfies WsCommand);
+    const request_id = "context-" + globalThis.crypto.randomUUID();
+    contextReads.set(id, request_id);
+    if (!store.send({type: "chat:context", id, request_id} satisfies WsCommand)) contextReads.delete(id);
   }
 }
 
@@ -391,6 +437,8 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
     }
     clearSettingsTimer(id);settingsChecks.delete(id);
     const error=String(message.error || (message.status==="rejected" ? "This change could not be applied." : ""));
+    const confirmed = readModelRoute(message.route);
+    if (!error && pending.operation === "mode:set" && confirmed?.model) rememberModel(confirmed);
     updateSettingsState(id,{...settingRoute(message.route,state),settingsPending:null,settingsError:error,settingsErrorLabel:error ? pending.label : ""});
     store.send({type:"chat:runtime:get",id});
     requestSessionContext(id,store.getState().sessionId===id);return;
@@ -405,12 +453,15 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
     if (requestId && requestId !== existing.modelOptionsRequestId) return;
     clearTimeout(modelTimers.get(sessionId));modelTimers.delete(sessionId);
     const failed = message.type === "model:options:error";
+    const defaultRoute = readModelRoute(message.default);
     const next: SessionContextState = {
       ...existing,
       modelOptionsStatus: failed ? "error" : "ready",
       modelOptionsError: failed ? String(message.error || "Could not load the model catalog.") : "",
       modelOptionsRequestId: "",
       modelProviders: failed ? existing.modelProviders : parseModelProviders(message.providers),
+      newChatModel: failed ? existing.newChatModel : defaultRoute && {...defaultRoute, automatic: message.default_source === "fallback"},
+      localModel: failed ? existing.localModel : typeof message.local_model === "string" ? message.local_model : "",
     };
     cache.set(sessionId, next);
     if (store.getState().sessionId === sessionId) store.replaceState(next);
@@ -427,6 +478,11 @@ export function ingestSessionContext(message: Record<string, unknown>): void {
 export function getSessionContextState(): SessionContextState {
   return store.getState();
 }
+
+export function acceptNewChatModel(model: NewChatModel): void {
+  for (const [id, state] of cache) cache.set(id, {...state, newChatModel: model});
+  store.setState({newChatModel: model});
+}
 export function getContextForSession(id: string): SessionContextState {
   return store.getState().sessionId === id ? store.getState() : cache.get(id) || emptyState(id);
 }
@@ -442,5 +498,6 @@ export function __resetSessionContextStoreForTests(): void {
   settingsTimers.clear();settingsChecks.clear();
   store.setContext(null);
   cache.clear();
+  contextReads.clear();
   store.replaceState(emptyState(""));
 }

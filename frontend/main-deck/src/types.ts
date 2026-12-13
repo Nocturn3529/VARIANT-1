@@ -1,3 +1,6 @@
+import type {ChatDraft} from "./chat/stateCore";
+import type {BackendStatus} from "./runtime/BackendClient";
+
 export type ProviderInfo = {
   connection?: {state: "unchecked" | "saved" | "refresh_needed" | "ready" | "service_ready" | "unavailable"; checked_at: number; detail: string};
   name: string;
@@ -171,6 +174,7 @@ export type ToolsState = Record<string, unknown>;
 
 export type PlatformState = {
   connected: boolean;
+  configLoaded?: boolean;
   config: ConfigState;
   tools: ToolsState;
   gateway: GatewayState | null;
@@ -240,14 +244,6 @@ export type AgentToolsState = {
     status: "accepted" | "rejected";
     error: string;
   } | null;
-};
-
-export type LocalModelInfo = {
-  name: string;
-  path: string;
-  vision?: boolean;
-  mmproj?: string;
-  sizeBytes?: number;
 };
 
 export type RuntimeTarget = {
@@ -409,9 +405,7 @@ export type GeneralState = {
   model: string;
   inferenceRuntime: string;
   capabilities: CapabilitiesInfo | null;
-  installedModels: LocalModelInfo[];
-  modelsFolder: string;
-  modelsScanning: boolean;
+  modelsLoaded?: boolean;
   modelsSwitching: boolean;
   sttProvider: string;
   ttsProvider: string;
@@ -429,6 +423,7 @@ export type GeneralState = {
   voicesLoaded: boolean;
   ttsConfigKey?: string;
   voicesError: string;
+  speechPending: Record<string,string>;
   speechReceipt: {requestId: string; accepted: boolean; error: string} | null;
 };
 
@@ -438,8 +433,15 @@ export type DesktopPermissionOnboarding = {
   release(requestId: string): void;
 };
 
+declare global {
+  interface Window {
+    variant1Deck?: RuntimeApi;
+  }
+}
+
 export type RuntimeApi = {
-  onCloseFocusedPane?: (callback: () => void) => () => void;
+  modelSetupOwner?: boolean;
+  onCloseFocusedPane?: (callback: (tabId?: string) => void) => () => void;
   pasteInTerminal?: () => Promise<boolean>;
   confirmFileDiscard?: (message: string) => boolean;
   supportsNativeWindows?: boolean;
@@ -452,8 +454,10 @@ export type RuntimeApi = {
     port?: number;
     token?: string;
   } | null | undefined>;
+  getBackendStatus?: () => Promise<BackendStatus | null>;
+  retryBackend?: () => Promise<{ok:boolean}>;
   onBackendStatus?: (
-    listener: (status: {status?: string}) => void,
+    listener: (status: BackendStatus) => void,
   ) => unknown;
   log?: (message: string) => void;
   readWorkbenchDirectory?: (path: string) => Promise<{
@@ -493,7 +497,9 @@ export type RuntimeApi = {
   listChatWindows?:()=>Promise<unknown>;
   onChatWindowsChanged?:(callback:(value:unknown)=>void)=>()=>void;
   manageChatWindow?:(id:string,action:"focus"|"close")=>Promise<{ok:boolean}>;
-  openChatWindow?: (id:string,title:string)=>Promise<{ok:boolean;error?:string}>;
+  openChatWindow?: (id:string,title:string,draft?:ChatDraft)=>Promise<{ok:boolean;error?:string}>;
+  chatWindowDraft?: (update?: Partial<ChatDraft>) => Promise<ChatDraft | null>;
+  onReturnChatDraft?: (receive: (id: string, input: ChatDraft) => void) => () => void;
   getWorkbenchRoot?: () => Promise<{ok?: boolean; path?: string; error?: string}>;
   getWorkbenchGitStatus?: (path: string) => Promise<WorkbenchGitStatus>;
   getWorkbenchGitBranches?: (path:string, options?:{limit?:number}) => Promise<{ok?:boolean;error?:string;branches?:WorkbenchGitBranch[];truncated?:boolean;defaultBaseRef?:string;defaultBaseSource?:string;baseError?:string}>;
@@ -508,6 +514,8 @@ export type RuntimeApi = {
   workbenchDownloads?: (command: Record<string, unknown>) => Promise<{ok?: boolean; error?: string; downloads?: unknown[]; [key: string]: unknown}>;
   onWorkbenchDownloads?: (callback: (rows: unknown) => void) => () => void;
   onNavigate?: (listener: (view: string) => void) => () => void;
+  openMainWindow?: () => Promise<{ok:boolean}>;
+  openDeckSettings?: (category:string) => Promise<{ok:boolean}>;
   openDeckUpdates?: () => Promise<{ok:boolean}>;
   onVoiceToggle?: (listener: () => void) => (() => void) | void;
   minimize?: () => void;
@@ -578,6 +586,7 @@ export type WorkbenchGitFile = {
   originalPath?: string;
   status: string;
   staged?: boolean;
+  unstaged?: boolean;
   added?: number|null;
   removed?: number|null;
   binary?:boolean;untracked?:boolean;untrackedDirectory?:boolean;
@@ -585,7 +594,7 @@ export type WorkbenchGitFile = {
 
 export type WorkbenchReviewOptions = {scope:"uncommitted"|"staged"|"unstaged"|"commit"|"branch";commits?:string[];ref?:string;baseRef?:string};
 export type WorkbenchReviewAggregate={added:number;removed:number;fileCount:number;binaryFiles:number;complete:boolean};
-export type WorkbenchReviewDiff = {ok?:boolean;error?:string;diff?:string;fullContents?:boolean;truncated?:boolean;binary?:boolean;context?:number;omittedSections?:number;sections?:Array<{oid:string;baseOid?:string;diff:string;fullContents?:boolean;truncated?:boolean;binary?:boolean}>};
+export type WorkbenchReviewDiff = {ok?:boolean;discardRevision?:string;error?:string;diff?:string;fullContents?:boolean;truncated?:boolean;binary?:boolean;context?:number;omittedSections?:number;sections?:Array<{oid:string;baseOid?:string;diff:string;fullContents?:boolean;truncated?:boolean;binary?:boolean}>};
 export type WorkbenchGitBranch = {ref:string;name:string;oid:string;current?:boolean;remote?:boolean};
 export type WorkbenchGitCommit = {oid:string;parents:string[];subject:string;authorName:string;committedAt:number;added?:number|null;removed?:number|null;fileCount?:number|null;binaryFiles?:number|null;statsComplete?:boolean};
 

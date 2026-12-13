@@ -14,7 +14,7 @@ const main = read('frontend/main-deck/src/main.tsx');
 const protocol = read('frontend/main-deck/src/protocol.ts');
 const composer = read('frontend/main-deck/src/chat/ChatComposer.tsx');
 const headerTools = read('frontend/main-deck/src/shell/HeaderTools.tsx');
-const modelPicker = read('frontend/main-deck/src/chat/ModelPicker.tsx');
+const modelPicker = read('frontend/main-deck/src/chat/ModelPicker.tsx') + read('frontend/main-deck/src/chat/ModelPickerMenu.tsx');
 const sessionContextStore = read('frontend/main-deck/src/sessionContextStore.ts');
 const automationStore = read('frontend/main-deck/src/automationStore.ts');
 const automationView = read('frontend/main-deck/src/AutomationsDestination.tsx');
@@ -128,8 +128,8 @@ assert.doesNotMatch(activityRouting, /appendTerminalOutput/,
 
 assert.match(windows, /webviewTag:\s*true/,
   'the Deck must enable real Chromium preview guests');
-assert.match(boot, /persist:variant1-preview[\s\S]*setPermissionRequestHandler/,
-  'the explicit Browser surface must own one persistent same-user guest partition');
+assert.match(boot, /configurePreviewSession\(previewSession\)[\s\S]*setPermissionRequestHandler/,
+  'each isolated browser partition must have a permission handler');
 assert.match(previewStore, /openPreview[\s\S]*openBrowser[\s\S]*openFilePreview[\s\S]*openOutputPreview/,
   'all dynamic documents must converge on one preview registry');
 assert.match(previewPane, /ownerDocument\.createElement\("webview"\)[\s\S]*Back[\s\S]*Forward[\s\S]*Reload[\s\S]*DevTools[\s\S]*Pop out/,
@@ -229,8 +229,8 @@ assert.match(providerAccounts, /others\.length > 0[\s\S]*Connect another provide
   'Accounts must disclose only real unconnected account-auth providers');
 assert.doesNotMatch(providerAccounts, /<strong>API key provider<\/strong>|<strong>Custom endpoint<\/strong>/,
   'Accounts must not duplicate the API keys or Custom endpoints subsections');
-assert.match(providerCenter, /TrashIcon[\s\S]*cloud:oauth:disconnect[\s\S]*ProviderKeyRow/,
-  'stored OAuth and API-key credentials must expose visible remove actions');
+assert.match(providerCenter, /Account actions for[\s\S]*role="menuitem"[\s\S]*cloud:oauth:disconnect[\s\S]*ProviderKeyRow/,
+  'saved accounts must expose sign-out in the actions menu alongside credential controls');
 assert.doesNotMatch(providerCenter + platformStore + protocol,
   /cloud:provider:(?:set|accepted|rejected)/,
   'credential rows must not select or label a process-global inference route');

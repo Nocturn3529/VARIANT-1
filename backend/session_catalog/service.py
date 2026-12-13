@@ -12,7 +12,7 @@ from capability_broker import CapabilityRef, current_capability_invocation
 from object_api import dispatch_object, register_object_tool
 from prompt_builder import PromptProjection
 from session_runtime import RuntimeIdentity
-from tools import Tool, ToolError
+from tools import MAX_RESULT_CHARS, Tool, ToolError
 
 from .catalog import (
     CATALOG_SCHEMA_REVISION,
@@ -207,6 +207,7 @@ class CatalogService:
             enabled_resolver=enabled_resolver,
             worker_root=os.path.join(os.path.dirname(database_path), "mutation-workers"),
             child_outcome_available=self._child_outcome_available,
+            validate_projection=self._refs_from_descriptors,
             mutation_allowed=(
                 mutation_allowed if callable(mutation_allowed)
                 else (lambda: False)
@@ -822,9 +823,10 @@ class CatalogService:
             )
             avoid_tokens = _tokens(str(row.get("avoid") or ""))
             score = 0.0
-            if phrase and phrase in {
-                alias.casefold(), public_alias.casefold(),
-            }:
+            exact_names = {alias.casefold(), public_alias.casefold()}
+            if row.get("namespace") == "tools":
+                exact_names.add(f"tools.{public_alias}".casefold())
+            if phrase and phrase in exact_names:
                 score += 100.0
             if phrase and phrase in alias.casefold():
                 score += 30.0
@@ -903,6 +905,7 @@ class CatalogService:
         ]
         if selected_category_id == "build":
             lines.append(
+                "Check the owning chat in terminal or process handle metadata['owner']['scope'] before sending input or stopping it. "
                 "For code changes, verify the requested behavior and run the "
                 "project's relevant checks before finishing."
             )
@@ -1056,6 +1059,7 @@ class CatalogService:
         ]
         if category_id == "build":
             lines.append(
+                "Check the owning chat in terminal or process handle metadata['owner']['scope'] before sending input or stopping it. "
                 "For code changes, verify the requested behavior and run the "
                 "project's relevant checks before finishing."
             )
@@ -1098,17 +1102,26 @@ class CatalogService:
             for row in descriptors if row.get("category_id") == category_id
         ):
             lines.append(
-                "Browser: use this capability for web tasks, with the built-in browser as the default. "
-                "An explicit user browser/tab request takes precedence over the chat's selection. "
-                "result = browser.navigate(url) navigates the current tab using this chat's selection; "
-                "kind='embedded' explicitly selects VARIANT-1's in-app browser. "
-                "Check result.surface and result.browser_kind for the actual surface. Continue with "
-                "result.page and result.session. result.session.new_page(url) opens another tab; "
-                "result.session.pages() lists existing tabs. "
-                "The global session object manages the Python kernel. "
-                "Observation fields support attributes, indexing and get(); element handles expose "
-                "name/role and callable methods. Save original screenshots with result.image.save(path) "
-                "or read them with result.image.read_bytes(); image.size is a count. "
+                "Use the built-in browser as the default. An explicit user browser/tab request takes precedence. "
+                "Stay on the requested site and tab for messages. "
+                "result = browser.navigate(url) navigates the current tab. "
+                "kind='embedded' explicitly selects the in-app browser. Check result.surface and result.browser_kind. "
+                "result.session.new_page(url) opens another tab. result.session.pages()['items'] lists handles "
+                "and ['current'] gives your bound page. The global session manages Python. "
+                "For built-in tabs, ['active'] is the owning chat's selection if known. Match page.owner_chat_id "
+                "to session.status()['chat_id']. For a mentioned tab use browser.read(tab_id=...) and check page.tab_id. "
+                "page.opened_by and page.opened_run_id describe origin. Preserve user tabs. "
+                "New tabs presented in this chat or its detached browser stay open after the turn. "
+                "Check page.shown on a fresh inventory for visibility. page.kept describes retention. "
+                "Use page.mark('handoff') to keep a background tab and page.show()['shown'] to request and check display. "
+                "page.storage_scope='chat_until_quit' means temporary site data shared within this chat until app Quit. "
+                "Verify sign-in after reopening a URL. "
+                "Read result.text or page.observe().text. Use fresh result.elements or result.find_elements(role='textbox') "
+                "and check the target before element.click() or element.fill(text). Verify the edit before submitting. "
+                "Use page.keys('Enter') for a key or chord only. Use page.evaluate('(x) => x.length', arg=value) "
+                "for a function with one JSON argument. Prefer page.wait(selector=css, timeout_ms=5000) for a new "
+                "element or bounded checks for a changed reply over fixed sleeps. Verify outcomes from fresh evidence. "
+                "Save screenshots with result.image.save(path) or result.image.read_bytes(). image.size is a count. "
                 "Downloads may start after an action replies: not_observed_yet is not a failure. "
                 "Check result.session.history('downloads', operation_id=result.operation_id) before retrying; "
                 "completed rows provide row['artifact'].save(path)."
@@ -1899,6 +1912,10 @@ class CatalogService:
             "Individual capabilities retain their documented operation timeouts. "
             "Keep useful read/search "
             "results in named variables and reuse them while inputs remain unchanged. "
+            f"Cell previews fit {MAX_RESULT_CHARS:,} characters. Filter large results in "
+            "Python or print slices. For omitted output, use the cell ID and offset "
+            "with session.context().expand(source_id=source_id, part='text', offset=start) "
+            "without repeating the operation. "
             "Read the execution text/error and continue the task; inspect host ledger "
             "metadata only when the task requires it. Retrieve earlier session "
             "evidence through the available documented context reader. Historical evidence "
@@ -1910,9 +1927,10 @@ class CatalogService:
             "object-prefixed calls use top-level globals. "
             "`toolbelt` provides category "
             "search, mounting, and mutation controls. A category may be selected "
-            "in the same cell as related ordinary Python work. Use a newly mounted "
-            "seed/object in that same cell only when its exact call contract is "
-            "already known; otherwise select the category first. When deterministic "
+            "in the same cell as related ordinary Python work. When toolbelt.mount "
+            "reports installed=true, use its exact call contracts immediately. If the "
+            "mount is pending or refresh failed, inspect the next cell before use. "
+            "When deterministic "
             "steps do not require a model decision between them, compose their "
             "calculation, timed loops or specified start/wait/stop sequences, "
             "file or artifact writes, validation, and concise evidence "
@@ -1921,7 +1939,12 @@ class CatalogService:
             "and relevant errors instead of reprinting whole files.\n"
              "Selectable categories:\n" + "\n".join(category_lines),
         ]
-        current_parts: list[str] = []
+        current_parts: list[str] = [
+            f"Your chat_id is {chat_id!r}. Files, Review, Terminal and built-in browser panels stay with "
+            "their chat even when detached. Check the owning chat before acting. "
+            "Chats in one checkout share files on disk and Git changes. A diff alone cannot identify the author. "
+            "Preserve other sessions' work."
+        ]
         if any(word in query_text for word in ("peer", "swarm", "coordinator", "collaborat")):
             current_parts.append(
                 "Peer communication is in Operate: select `ipython(category='operate')`, "
@@ -2020,7 +2043,8 @@ class CatalogService:
             "remains available independently. Use `toolbelt.search(query)` for cross-mount "
             "discovery. "
             "Use `ipython(category=...)` or `toolbelt.mount(category=...)` to "
-            "change the next-cell domain mount. An official proxy saved in a "
+            "change the selected domain. Check the returned installed flag before "
+            "using a toolbelt mount in the same cell. An official proxy saved in a "
             "named variable remains usable while its capability revision and "
             "session scope remain unchanged."
         )

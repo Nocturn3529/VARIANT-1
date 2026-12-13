@@ -14,6 +14,7 @@ import time
 from typing import Any
 
 from model_runtime.context import reasoning_options, session_model_route
+from model_runtime.new_chat import local_default_model, new_chat_default
 
 
 _CACHE_TTL_SECONDS = 300.0
@@ -209,6 +210,8 @@ async def _provider_row(
                                    "detail": "Unavailable in the signed-in Nous catalog. Choose another model."})
             continue
         options = reasoning_options(host.router, name, model)
+        if options.get("restore_only"):
+            options = {"reasoning_efforts": []}
         model_rows.append({"id": model, "label": model, "selectable": True, **options})
 
     return {
@@ -328,13 +331,29 @@ async def model_options(
     ))
     local = _local_provider(host, current)
     if local:
+        matrix = getattr(host.router, "_support_matrix", None)
+        if matrix is not None:
+            from model_runtime.context import model_route_support_coordinates, session_support_profile
+            from session_catalog.support import UnsupportedModelRoute
+
+            profile = session_support_profile(host.require_runtime(), sid)
+            for row in local["models"]:
+                route = {"mode": "local", "model": row["id"]}
+                try:
+                    matrix.validate(profile=profile, **model_route_support_coordinates(host.router, route))
+                except UnsupportedModelRoute as exc:
+                    row.update(selectable=False, disabled_reason=str(exc))
         providers.insert(0, local)
+    default, source = new_chat_default(host.router)
     return {
         "type": "model:options",
         "schema": "variant1.model-options.v1",
         "request_id": _text(request_id, 160),
         "session_id": sid,
         "current": session_model_route(sessions, sid, host.router),
+        "default": default,
+        "default_source": source,
+        "local_model": local_default_model(host.router),
         "providers": providers,
         "refreshed": bool(refresh),
     }

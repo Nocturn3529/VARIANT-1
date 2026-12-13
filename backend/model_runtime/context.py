@@ -155,7 +155,8 @@ def _reasoning_route_fields(router: Any, provider: str, model: str, raw: dict) -
     requested = str(raw.get("reasoning_effort") or "").strip().lower()
     fields = {}
     if efforts:
-        fields["reasoning_efforts"] = efforts
+        if not options.get("restore_only"):
+            fields["reasoning_efforts"] = efforts
         choice = requested if requested in efforts else options.get("default_reasoning_effort")
         if choice:
             fields["reasoning_effort"] = choice
@@ -237,14 +238,19 @@ class SessionModelRouteUnavailable(RuntimeError):
     user_message = "Could not read this chat's saved model. Retry once the chat store is available."
 
 
-def session_model_route(sessions: Any, session_id: str, router: Any, *, pin_default: bool = False) -> dict:
+def session_model_route(sessions: Any, session_id: str, router: Any, *,
+                        pin_default: bool = False, new_chat: bool = False) -> dict:
     getter = getattr(sessions, "get_model_route", None)
     try:
         stored = getter(session_id) if callable(getter) else None
     except Exception as exc:
         raise SessionModelRouteUnavailable(SessionModelRouteUnavailable.user_message) from exc
-    selected = normalize_model_route(router, stored)
-    if pin_default and not stored and callable(getter):
+    if new_chat and not stored:
+        from model_runtime.new_chat import new_chat_default
+        selected, _ = new_chat_default(router)
+    else:
+        selected = normalize_model_route(router, stored)
+    if (pin_default or new_chat) and not stored and callable(getter):
         setter = getattr(sessions, "set_model_route", None)
         if callable(setter) and not setter(session_id, selected):
             raise RuntimeError("Could not save the chat's initial model route")
@@ -304,6 +310,13 @@ def validate_local_model_route(router: Any, route: dict) -> None:
 
 # Kept for existing automation and child-worker callers.
 validate_worker_model_route = validate_local_model_route
+
+def session_support_profile(runtime: Any, session_id: str) -> str:
+    from agent_engine.session_capabilities import effective_action_surface
+
+    record = runtime.session_runtimes.ensure_runtime(session_id)
+    return effective_action_surface(record.identity.action_surface, record)
+
 
 def model_route_support_coordinates(router: Any, route: dict | None = None) -> dict:
     """Translate a selected route into support-matrix coordinates."""

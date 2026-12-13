@@ -90,7 +90,8 @@ class SupportMatrix:
         self.rules = tuple(rules)
 
     @classmethod
-    def from_config(cls, cfg: dict[str, Any] | None, *, native_api_keys: Iterable[str] = ()) -> "SupportMatrix":
+    def from_config(cls, cfg: dict[str, Any] | None, *, native_api_keys: Iterable[str] = (),
+                    go_profile=None) -> "SupportMatrix":
         block = dict(
             ((cfg or {}).get("action_surface") or (cfg or {}).get("astb") or {})
         )
@@ -140,6 +141,8 @@ class SupportMatrix:
         if go.get("console_profile") and isinstance(go.get("console_models"), dict):
             for model, wire in go["console_models"].items():
                 if wire in {"openai", "anthropic", "gemini"} and model and not any(c in model for c in "*?[]"):
+                    if go_profile is not None:
+                        wire = go_profile.for_model(model).api_style
                     rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",
                         "The signed-in Go workspace advertises this coding model. Its VARIANT-1 adapter has local tool-call coverage."))
         for provider, models, adapter in (

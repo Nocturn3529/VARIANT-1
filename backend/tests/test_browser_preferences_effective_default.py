@@ -118,13 +118,16 @@ def test_passive_readiness_does_not_change_selection_epoch(tmp_path):
         store.update_browser_preference('chat-a', selection={'mode': 'embedded'}, expected_revision=selected['revision'])
 
 
-def test_adopt_handles_state_only_rows_from_previous_versions(tmp_path):
+@pytest.mark.asyncio
+async def test_adopt_handles_state_only_rows_from_previous_versions(tmp_path):
     from browser_fabric.store import BrowserFabricStore
     store = BrowserFabricStore(str(tmp_path / 'browser.sqlite3'))
     store.update_browser_preference('chat-a', state={'state': 'idle'})
     with store._write() as conn:
         conn.execute("UPDATE browser_preference SET revision=74 WHERE owner_id='chat-a'")
     prefs = BrowserPreferences(SimpleNamespace(store=store))
-    prefs.adopt('chat-a', SimpleNamespace(kind='embedded', session_id='browser-a', profile_id='profile-a'))
+    await prefs.adopt('chat-a', SimpleNamespace(kind='embedded', session_id='browser-a', profile_id='profile-a',
+                                               current_target_id=''))
     assert store.browser_preference('chat-a')['selection'] == {'mode': 'embedded'}
+    assert store.browser_preference('chat-a')['state']['state'] == 'idle'
     assert store.browser_preference('chat-a')['revision'] == 75

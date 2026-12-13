@@ -591,7 +591,8 @@ def dispose_process_tree(
     if owner is None:
         return False
     termination_error: BaseException | None = None
-    if terminate:
+    close_signals_groups = isinstance(owner, OwnedProcessTree) and not owner._is_windows
+    if terminate and not close_signals_groups:
         try:
             owner.terminate()
         except BaseException as exc:

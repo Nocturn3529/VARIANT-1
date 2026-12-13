@@ -30,15 +30,17 @@ export function mutationToggleControlState(input: {
 
   let title = statusReason;
   if (pending) {
-    title = "Changing mutation authority…";
+    title = pending.readId ? "Checking the saved mutation setting…" : "Changing mutation authority…";
   } else if (!connected) {
     title = "Reconnect to VARIANT-1 before changing mutation authority";
   } else if (!sessionId) {
     title = "Open a chat session before changing mutation authority";
   } else if (turnActive) {
     title = "Finish or stop the active turn before changing mutation authority";
-  } else if (!runtime?.mutationToggleAvailable) {
-    title = statusReason || "Mutation authority is unavailable for this chat";
+  } else if (runtime?.busy) {
+    title = "Checking whether the turn has finished…";
+  } else if (!runtime?.mutationToggleAvailable || runtime.mutationToggleLocked) {
+    title = runtime?.mutationToggleReason || "Mutation authority is unavailable for this chat";
   } else if (checked && !runtime.mutationEffectiveEnabled) {
     title = "Mutation authoring is on but temporarily frozen by the operator";
   }
@@ -51,11 +53,13 @@ export function mutationToggleControlState(input: {
       || !connected
       || !sessionId
       || turnActive
+      || runtime?.busy
       || !runtime?.mutationToggleAvailable
+      || runtime.mutationToggleLocked
     ),
     title,
     valueText: pending
-      ? (pending.enabled ? "Turning on…" : "Turning off…")
+      ? (pending.readId ? "Checking…" : pending.enabled ? "Turning on…" : "Turning off…")
       : (checked ? "On" : "Off"),
   };
 }

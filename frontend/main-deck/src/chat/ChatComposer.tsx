@@ -1,11 +1,13 @@
+import {ChatNotice} from "./ChatNotice";
 import {Icon, type IconName} from "../ui/Icon";
 import {Tip} from "../ui/Tip";
 import {
+  lazy,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type CSSProperties,
   type RefObject,
 } from "react";
@@ -23,22 +25,23 @@ import {
 import {cancelMic, toggleMic, useMicState} from "../state/micStore";
 import {
   requestSessionContext,
-  currentCatalogModel,
+  modelBlockReason,
   getContextForSession,
   changeSessionSettings,
   dismissSettingsError,
   useSessionContextState,
   type SessionContextState,
 } from "../sessionContextStore";
+import {contextUsage} from "./contextUsage";
 import {ClarificationCard} from "./ClarificationCard";
 import {getSessionState,useSessionState} from "../state/sessionStore";
 import {addBrowserReference, removeBrowserReference, setChatDelivery, submitUserInput} from "./composer";
 import type {ChatBrowserReference} from "./types";
 import {keepBrowserTab, usePreviewState} from "../workbench/previewStore";
 import {workbenchBrowserTargets} from "../workbench/browserBridge";
-import {openLocalEngine, useLocalEngine} from "../localEngine";
+import {useAppState} from "../state/appStore";
 import {getComposerRevision,turnApi} from "./stateCore";
-import {checkInitialSubmission} from "./executionRecovery";
+import {keepUnsentCopy, retryDeliveryCheck} from "./executionRecovery";
 import {currentPause,requestChatPause} from "./pause";
 import {ActivityDock} from "./ActivityDock";
 import {goalCommandDraft} from "./goalCommand";
@@ -46,9 +49,8 @@ import {setGoalComposing} from "./goals";
 import {goalLength, MAX_GOAL_OBJECTIVE} from "../protocol/goals";
 import {ComposerGoalStatus,GoalReplaceDialog} from "./ComposerGoal";
 import {queueAdmissionPending} from "./inputQueue";
-import {invalidatePendingChatAttachments} from "./attachments";
-import {AnchoredPopover} from "../ui/AnchoredPopover";
-import {formatTokenCount} from "./receipt";
+import {addPeerMention, invalidatePendingChatAttachments} from "./attachments";
+import {useComposerPeers} from "./composerMentions";
 import {
   ModelPickerControl,
   reasoningEffortLabel,
@@ -56,13 +58,11 @@ import {
 } from "./ModelPicker";
 import {MicGlyph} from "./ComposerMotion";
 import {PeerControl} from "../peers/PeerControl";
-import type {RuntimeApi} from "../types";
+import {LazySurface} from "../ui/LazySurface";
+import {openModelSetup, useModelSetup} from "../state/modelSetup";
 
-declare global {
-  interface Window {
-    variant1Deck?: RuntimeApi;
-  }
-}
+const ComposerTools = lazy(() => import("../deferred/destinations").then(module => ({default: module.ComposerTools})));
+const ComposerContextPanel = lazy(() => import("../deferred/destinations").then(module => ({default: module.ComposerContextPanel})));
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -72,13 +72,14 @@ function formatBytes(n: number): string {
 
 function chipIcon(item: ChatAttachment): IconName {
   if (item.kind === "image") return "image";
-  if (item.kind === "folder") return "folder";
-  if (item.kind === "path") return "attach";
+  if (item.kind === "folder" || item.mime === "inode/directory") return "folder";
+  if (item.kind === "peer") return "peers";
+  if (/\.(tsx?|jsx?|py|rs|go|java|cpp|html)$/i.test(item.name)) return "code";
   return "file";
 }
 
 function ComposerChips({attachments, references, disabled}: {attachments: ChatAttachment[]; references: ChatBrowserReference[]; disabled: boolean}) {
-  if (!attachments.length && !references.length) return <div className="composer__chips" id="composer-chips" />;
+  if (!attachments.length && !references.length) return null;
   return <div className="composer__chips" id="composer-chips">
     {references.map(item => (
       <button
@@ -92,7 +93,7 @@ function ComposerChips({attachments, references, disabled}: {attachments: ChatAt
       >
         <Icon className="context-chip__icon" name="browser"/>
         <span className="context-chip__label">{item.title || item.url}</span>
-        <span className="context-chip__remove" aria-hidden="true">×</span>
+        <Icon name="close" className="context-chip__remove"/>
       </button>
     ))}
     {attachments.map(item => (
@@ -101,18 +102,15 @@ function ComposerChips({attachments, references, disabled}: {attachments: ChatAt
         type="button"
         className={`context-chip${item.kind === "image" ? " context-chip--image" : ""}`}
         onClick={() => { if (!disabled) removeChatAttachment(item.id); }}
-        title={disabled ? (item.path || item.name) : `Remove ${item.path || item.name}`}
+        title={`${item.kind === "peer" ? item.text : item.path || item.name}${item.size ? " · " + formatBytes(item.size) : ""}`}
         disabled={disabled}
-        aria-label={`Remove attachment ${item.name}`}
+        aria-label={`Remove ${item.kind === "peer" ? "mention" : "attachment"} ${item.name}`}
       >
         {item.kind === "image" && item.previewUrl
           ? <img className="context-chip__thumb" src={item.previewUrl} alt="" />
           : <Icon className="context-chip__icon" name={chipIcon(item)}/>}
         <span className="context-chip__label">{item.name}</span>
-        <span className="context-chip__meta">
-          {item.size > 0 ? formatBytes(item.size) : (item.path ? "path" : "")}
-        </span>
-        <span className="context-chip__remove" aria-hidden="true">×</span>
+        <Icon name="close" className="context-chip__remove"/>
       </button>
     ))}
   </div>;
@@ -122,24 +120,14 @@ const COMPOSER_COMMANDS = [
   {
     name: "/system-status",
     description: "Show current device resource status",
-    insert: "/system-status",
   },
   {
     name: "/goal",
     description: "Set a goal for VARIANT-1 to keep working toward",
-    insert: "/goal ",
   },
 ] as const;
 
-const CONTEXT_METER_SEGMENTS = 30;
 type ComposerCommand = (typeof COMPOSER_COMMANDS)[number];
-
-function formatContextTokens(value: number | null): string {
-  if (value === null) return "-";
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
-  if (value >= 1000) return `${(value / 1000).toFixed(value >= 10_000 ? 0 : 1)}k`;
-  return String(Math.round(value));
-}
 
 type ComposerMenuItem = {key: string; name: string; description: string};
 
@@ -198,30 +186,11 @@ function ContextMeter({
   onToggle: () => void;
   onClose: () => void;
 }) {
-  const measured=context.status==="ready" && !!context.contextLimitTokens;
-  const filledSegments = context.percentUsed > 0
-    ? Math.max(1, Math.ceil(context.percentUsed * CONTEXT_METER_SEGMENTS / 100))
-    : 0;
-  const categorizedTokens = context.categories.reduce(
-    (total, category) => total + category.tokens,
-    0,
-  );
+  const usage = contextUsage(context);
   const dominantCategory = context.categories.reduce(
     (dominant, category) => category.tokens > dominant.tokens ? category : dominant,
     context.categories[0],
   )?.id || "other";
-  const segments = Array.from({length: CONTEXT_METER_SEGMENTS}, (_, index) => {
-    if (index >= filledSegments) return "";
-    if (categorizedTokens <= 0) return dominantCategory;
-    const sampledToken = (index + .5) / filledSegments * categorizedTokens;
-    let accumulatedTokens = 0;
-    for (const category of context.categories) {
-      accumulatedTokens += category.tokens;
-      if (sampledToken <= accumulatedTokens) return category.id;
-    }
-    return dominantCategory;
-  });
-
   return <div className="composer__context">
     <button
       type="button"
@@ -231,8 +200,8 @@ function ContextMeter({
       aria-haspopup="dialog"
       aria-expanded={open}
       aria-controls="context-meter-menu"
-      aria-label={measured ? `Session context: ${context.percentUsed.toFixed(0)}% used` : context.status === "ready" ? "Session context: window unknown" : "Session context: awaiting measurement"}
-      title="Session context"
+      aria-label={usage.description}
+      title={usage.description}
       disabled={!sessionId}
       onClick={onToggle}
     >
@@ -241,72 +210,34 @@ function ContextMeter({
         data-context-category={dominantCategory}
         aria-hidden="true"
         style={{
-          "--context-fill": `${context.percentUsed * 3.6}deg`,
+          "--context-fill": `${usage.measured ? context.percentUsed * 3.6 : 0}deg`,
         } as CSSProperties}
       ><i /></span>
-      <span>{measured ? `${context.percentUsed.toFixed(0)}%` : "Context"}</span>
+      <span>{usage.measured ? usage.percent : "Context"}</span>
     </button>
-    {open ? <AnchoredPopover anchor={buttonRef} className="context-meter-menu" id="context-meter-menu" label="Session context details" onClose={onClose} width={380}>
-      <header className="context-meter-menu__header deck-section__header">
-        <span>
-          <small>Session context</small>
-          <strong>{measured ? `${context.percentUsed.toFixed(1)}% used` : context.status === "ready" ? "Window unknown" : "Awaiting measurement"}</strong>
-        </span>
-        <b>{formatContextTokens(context.usedTokens)} / {formatContextTokens(context.contextLimitTokens)}</b>
-      </header>
-      <div className="context-meter-total" aria-hidden="true">
-        {segments.map((category, index) => <i
-          className={category ? "is-active" : undefined}
-          data-context-category={category || undefined}
-          key={index}
-        />)}
-      </div>
-      <div className="context-meter-summary">
-        <span>{context.status === "ready"
-          ? `${formatContextTokens(context.availableTokens)} tokens before reply reserve`
-          : "Waiting for the first model request"}</span>
-        <span>{context.cachedInputTokens
-          ? `${formatTokenCount(context.cachedInputTokens)} cached`
-          : context.measurement.replaceAll("_", " ")}</span>
-      </div>
-      <div className="context-meter-budget" aria-label="Context budget">
-        <div><span>Context window</span><b>{context.contextLimitTokens ? formatContextTokens(context.contextLimitTokens) : "Unknown"}</b></div>
-        <div><span>Reply reserve</span><b>{formatContextTokens(context.outputReserveTokens)}</b></div>
-        <div><span>Input headroom after reply reserve</span><b>{context.contextLimitTokens ? formatContextTokens(Math.max(0, context.contextLimitTokens - context.usedTokens - context.outputReserveTokens)) : "Unknown"}</b></div>
-        {!context.contextLimitTokens ? <small>Projection uses a conservative budget until this route has context metadata or an explicit override.</small> : null}
-      </div>
-      <div className="context-meter-breakdown" aria-label="Context breakdown">
-        {context.categories.map(category => <div
-          className="context-meter-row"
-          data-context-category={category.id}
-          key={category.id}
-        >
-          <span>{category.label}</span>
-          <i aria-hidden="true"><b style={{
-            width: `${context.percentUsed > 0
-              ? Math.min(100, category.percent * 100 / context.percentUsed)
-              : 0}%`,
-          }} /></i>
-          <em>{formatContextTokens(category.tokens)}</em>
-          <strong>{category.percent.toFixed(1)}%</strong>
-        </div>)}
-      </div>
-      <footer className="context-meter-menu__footer"><span>{context.connected ? "Latest model request" : "Last known measurement"}</span><button type="button" disabled={!context.connected} onClick={()=>requestSessionContext(sessionId)}><Icon name="refresh"/>Refresh</button></footer>
-    </AnchoredPopover> : null}
+    {open ? <LazySurface fallback={null} label="Session context" onDismiss={onClose}>
+      <ComposerContextPanel context={context} sessionId={sessionId} buttonRef={buttonRef} onClose={onClose} dominantCategory={dominantCategory}/>
+    </LazySurface> : null}
   </div>;
 }
 
-function SettingNotice({label, error, onChoose, onDismiss}: {label: string; error: string; onChoose: () => void; onDismiss: () => void}) {
-  const title = label ? `Couldn't switch to ${label}.` : "Couldn't apply that change.";
-  return <div className="composer-setting-notice deck-pop" role="alert">
-    <Icon name="error"/>
-    <p className="composer-setting-notice__text" title={`${title} ${error}`}><strong>{title}</strong> {error}</p>
-    <button type="button" className="composer-setting-notice__choose" onClick={onChoose}>Choose another model</button>
-    <button type="button" className="composer-setting-notice__close" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}><Icon name="close"/></button>
-  </div>;
+type DeliveryNotice = {ticket: string; label: string; failed?: boolean};
+
+function DeliveryRecovery({sessionId, notices}: {sessionId: string | null; notices: DeliveryNotice[]}) {
+  if (!notices.length) return null;
+  return <>{notices.map(({ticket, label, failed}) => (
+    <ChatNotice key={ticket} icon="send" title={failed ? "Delivery unconfirmed" : "Checking delivery…"}
+      className="composer-delivery-recovery" label={label} tone={failed ? "warning" : "neutral"}
+      detail={failed ? `Sending a copy may duplicate work. ${label === "Message" ? "" : label}`.trim() : label}>
+      {failed && <>
+        <button type="button" onClick={() => retryDeliveryCheck(sessionId, ticket)}>Check delivery</button>
+        <button type="button" onClick={() => keepUnsentCopy(sessionId, ticket)}>Keep unsent copy</button>
+      </>}
+    </ChatNotice>
+  ))}</>;
 }
 
-export function ChatComposer() {
+export function ChatComposer({children}: {children?: ReactNode} = {}) {
   const navigating = !!useSessionState().pendingAction;
   const {
     draft, turnActive, connected, attachments, references, attachmentsPreparing, deliveryMode, stopPending, queuedFollowUps, sessionId, messages, pendingActiveInputs, runtime, inputQueue,
@@ -314,16 +245,28 @@ export function ChatComposer() {
   const {goalComposing,goalPending}=useChatSelection(state=>({goalComposing:!!state.goal.composing,goalPending:!!state.goal.pending}),shallowChatSelection);
   const initialSend=useChatSelection(state=>state.initialSubmission);
   const waitingForMessage = !goalComposing && initialSend;
+  const deliveryNotices: DeliveryNotice[] = [];
+  if (connected && !navigating && !goalComposing) {
+    if (initialSend?.checkFailed) deliveryNotices.push({ticket: initialSend.id, label: "Message", failed: true});
+    for (const input of pendingActiveInputs) {
+      if (!input.uncertain) continue;
+      const text = input.text.trim().replace(/\s+/g, " ");
+      const excerpt = text.length > 64 ? text.slice(0, 64) + "…" : text;
+      deliveryNotices.push({ticket: input.optimisticTurnId, failed: input.checkFailed,
+        label: `${input.delivery === "steer" ? "Steer" : "Queue"} · ${excerpt}`});
+    }
+  }
   const composerRevision = getComposerRevision(sessionId || "");
   const {phase: micPhase, sessionTitle: micChat, error: micError} = useMicState();
-  const pendingIds = new Set(pendingActiveInputs.map(input => input.localId));
+  const pendingIds = new Set(pendingActiveInputs.filter(input => !input.uncertain).map(input => input.localId));
   const queued = turnActive ? messages.filter(message => message.role === "user" && (message.activeInputState === "queued" || (message.localId && pendingIds.has(message.localId)))) : [];
   const sessionContext = useSessionContextState();
   const composerContext=getContextForSession(sessionId || "");
-  const missingModel = currentCatalogModel(composerContext)?.selectable === false && (!turnActive || goalComposing);
+  const settingsOpen=useAppState().view==="settings";
+  const missingModel=(!turnActive || goalComposing) ? modelBlockReason(composerContext) : "";
   const pendingSetting=composerContext.settingsPending;
-  const engine=useLocalEngine();
-  const engineNote=composerContext.route==="local" && engine.missing;
+  const resumeSetup = useModelSetup().canResume && (!turnActive || goalComposing);
+  const setupLabel = resumeSetup ? "Open model setup without sending your draft" : undefined;
   const pauseControl=currentPause();
   const paused=pauseControl?.state==="paused" && pauseControl.synced;
   const pauseUnknown=pauseControl?.synced===false;
@@ -335,16 +278,21 @@ export function ChatComposer() {
     : pauseControl?.state==="pausing" ? "Pausing after current step…"
     : paused ? "Paused · Messages stay queued until you resume" : "";
   const composerStatus=!connected ? "Offline · Your draft is kept" : navigating ? "Opening conversation…" : waitingForMessage
-    ? waitingForMessage.checkFailed ? "Delivery is unconfirmed. Your submitted message is kept." :
+    ? waitingForMessage.checkFailed ? "" :
       waitingForMessage.uncertain ? "Checking whether your message was received…" : "Waiting for the task to start…"
     : stopPending ? "Stopping task…" : pauseStatus ||
-    (pendingSetting ? "Waiting for model confirmation" : missingModel ? "Saved model unavailable. Choose a model to send." : "");
+    (pendingSetting ? "Waiting for model confirmation" : resumeSetup ? "Choose a model to send your first message." : missingModel);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const zoneRef = useRef<HTMLElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const filePickerOwner = useRef<string | null>(null);
   const modelButtonRef = useRef<HTMLButtonElement | null>(null);
   const contextButtonRef = useRef<HTMLButtonElement | null>(null);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [caret, setCaret] = useState<number | null>(null);
+  const [queueTarget, setQueueTarget] = useState<HTMLDivElement | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -357,42 +305,53 @@ export function ChatComposer() {
   const draftLength = useMemo(() => goalComposing ? goalLength(draft.trim()) : draft.length, [draft, goalComposing]);
   const draftLimit = goalComposing ? MAX_GOAL_OBJECTIVE : 8000;
   const readyToSend=connected && !waitingForMessage && !navigating && !!sessionId && !attachmentsPreparing && !stopPending && !pendingSetting && !queueAdmissionPending()
-    && !missingModel && !(goalComposing && goalPending) && draftLength <= draftLimit;
+    && (!missingModel || resumeSetup) && !(goalComposing && goalPending) && draftLength <= draftLimit;
   const canActiveInput = readyToSend && turnActive && Boolean(draft.trim()) && !attachments.length && !references.length;
   const canSend = readyToSend && Boolean(draft.trim() || (!goalComposing && (attachments.length || references.length))) && !turnActive;
   const slashQuery = (
-    !goalComposing && draft.startsWith("/") && !draft.slice(1).includes(" ")
+    !goalComposing && draft.startsWith("/") && COMPOSER_COMMANDS.some(command => command.name.startsWith(draft.toLowerCase()))
       ? draft.toLowerCase()
       : ""
   );
-  const commandMatches = slashQuery && dismissedCommand!==draft && !modelMenuOpen && !contextMenuOpen
+  const suggesting = !toolsOpen && !modelMenuOpen && !contextMenuOpen && dismissedCommand !== draft && !navigating;
+  const commandMatches = slashQuery && suggesting
     ? COMPOSER_COMMANDS.filter(command => command.name.startsWith(slashQuery))
     : [];
   usePreviewState();
-  const mentionQuery = !slashQuery && !turnActive && !goalComposing && sessionId ? /(?:^|\s)@([^\s@]*)$/.exec(draft)?.[1] : undefined;
-  const mentionMatches = mentionQuery !== undefined && dismissedCommand!==draft && !modelMenuOpen && !contextMenuOpen
-    ? workbenchBrowserTargets(sessionId || "").filter(tab => !references.some(item => item.tabId === tab.id)
-      && `${tab.title} ${tab.url}`.toLowerCase().includes(mentionQuery.toLowerCase())).slice(0, 8)
-    : [];
+  const cursor = caret ?? draft.length;
+  const mentionQuery = suggesting && !slashQuery && !turnActive && !goalComposing && sessionId
+    ? /(?:^|\s)@([^\s@]*)$/.exec(draft.slice(0, cursor))?.[1] : undefined;
+  const {peers} = useComposerPeers(sessionId, mentionQuery, attachments);
+  const tabs = (mentionQuery !== undefined || (toolsOpen && !turnActive)) && sessionId
+    ? workbenchBrowserTargets(sessionId).filter(tab => !references.some(item => item.tabId === tab.id)) : [];
+  const mentionMatches = mentionQuery === undefined ? [] : tabs.filter(tab =>
+    `${tab.title} ${tab.url}`.toLowerCase().includes(mentionQuery.toLowerCase())).slice(0, 8);
   const menuItems: ComposerMenuItem[] = commandMatches.length
     ? commandMatches.map(command => ({key: command.name, name: command.name, description: command.description}))
-    : mentionMatches.map(tab => ({key: tab.id, name: tab.title || tab.url || "Browser tab", description: tab.url}));
-
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    const resize=()=>{el.style.height="0px";el.style.height=`${Math.min(el.scrollHeight,180,window.innerHeight*.24)}px`;};
-    let width=el.clientWidth,frame=0;resize();
-    const observer=new ResizeObserver(()=>{if(el.clientWidth!==width){width=el.clientWidth;cancelAnimationFrame(frame);frame=requestAnimationFrame(resize);}});observer.observe(el);
-    return ()=>{observer.disconnect();cancelAnimationFrame(frame);};
-  }, [draft,sessionId]);
+    : [...mentionMatches.map(tab => ({key: tab.id, name: tab.title || tab.url || "Browser tab", description: tab.url})),
+      ...peers.slice(0, 8).map(peer => ({key: "peer:" + peer.peer_id, name: peer.display_name, description: "Peer · " + peer.peer_id}))];
+  const highlighted = Math.min(commandIndex, Math.max(0, menuItems.length - 1));
+  const hasSuggestions = menuItems.length > 0 || mentionQuery !== undefined;
 
   useEffect(()=>{setCommandIndex(0);},[slashQuery,mentionQuery]);
+  useEffect(() => {
+    if (menuItems.length) document.getElementById(`composer-command-${highlighted}`)?.scrollIntoView?.({block:"nearest"});
+  }, [highlighted, menuItems.length]);
+  useEffect(() => {setExpanded(false); setCaret(null);}, [sessionId]);
+  useEffect(() => {setToolsOpen(false);}, [sessionId, navigating, turnActive, connected, goalComposing]);
+  useEffect(() => {
+    if (!hasSuggestions) return;
+    const outside = (event: PointerEvent) => {
+      if (!textareaRef.current?.parentElement?.contains(event.target as Node)) setDismissedCommand(draft);
+    };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [draft, hasSuggestions]);
   useEffect(()=>{setModelMenuOpen(false);setContextMenuOpen(false);setDismissedCommand("");setDragOver(false);composing.current=false;},[sessionId,navigating,turnActive,connected]);
 
   useEffect(() => {
-    requestSessionContext(sessionId);
-  }, [sessionId, sessionContext.connected]);
+    if(!settingsOpen)requestSessionContext(sessionId);
+  }, [sessionId, sessionContext.connected, settingsOpen]);
 
   useEffect(() => {
     const zone = zoneRef.current;
@@ -436,7 +395,10 @@ export function ChatComposer() {
 
   const send = (delivery: "steer" | "follow_up" = "steer") => {
     if(!(turnActive ? canActiveInput : canSend)) return;
+    if (resumeSetup) {openModelSetup(); return;}
     if(submitUserInput({source:"composer",text:draft,sessionId,revision:composerRevision,attachments},delivery)) {
+      setExpanded(false);
+      setCaret(null);
       setCommitting(true);
       if (commitTimerRef.current != null) window.clearTimeout(commitTimerRef.current);
       commitTimerRef.current = window.setTimeout(() => { setCommitting(false); commitTimerRef.current = null; }, 240);
@@ -444,26 +406,55 @@ export function ChatComposer() {
     }
   };
 
-  const chooseCommand = (command: ComposerCommand) => {
-    if (command.name === "/goal") {
-      setGoalComposing(true,sessionId);setChatDraft("",sessionId);setDismissedCommand("");
-      requestAnimationFrame(() => textareaRef.current?.focus());return;
-    }
-    setChatDraft(command.insert,sessionId);
-    setDismissedCommand(command.insert);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+  const focusDraft = (position?: number) => {
+    setToolsOpen(false);
+    const input = textareaRef.current;
+    if (!input || getChatState().sessionId !== sessionId) return;
+    input.focus({preventScroll: true});
+    if (position === undefined) return;
+    const target = getChatState().draft;
+    requestAnimationFrame(() => {
+      if (getChatState().sessionId === sessionId && document.activeElement === input && input.value === target) input.setSelectionRange(position, position);
+    });
   };
-
-  const chooseMention = (tab: {id: string; title: string; url: string}) => {
+  const toggleTools = () => {
+    setContextMenuOpen(false);
+    setModelMenuOpen(false);
+    setDismissedCommand(draft);
+    setToolsOpen(open => !open);
+  };
+  const chooseCommand = (name: ComposerCommand["name"]) => {
+    if (!sessionId || getChatState().sessionId !== sessionId || getSessionState().pendingAction) return;
+    if (name === "/goal") {
+      setGoalComposing(!goalComposing, sessionId);
+      if (!toolsOpen || slashQuery) setChatDraft("", sessionId);
+      setDismissedCommand("");
+    } else if (toolsOpen && !slashQuery) {
+      if (resumeSetup) openModelSetup();
+      else submitUserInput({source:"command", sessionId, text:name});
+    } else {
+      setChatDraft(name, sessionId);
+      setDismissedCommand(name);
+    }
+    focusDraft();
+  };
+  const finishMention = () => {
+    if (mentionQuery === undefined) {focusDraft(); return;}
+    const start = cursor - mentionQuery.length - 1;
+    setChatDraft(draft.slice(0, start) + draft.slice(cursor), sessionId);
+    setCaret(start);
+    focusDraft(start);
+  };
+  const chooseTab = (tab: {id: string; title: string; url: string}) => {
     if (!addBrowserReference({tabId: tab.id, title: tab.title, url: tab.url}, sessionId)) return;
     keepBrowserTab(tab.id);
-    setChatDraft(draft.replace(/@[^\s@]*$/, ""), sessionId);
-    requestAnimationFrame(() => textareaRef.current?.focus());
+    finishMention();
   };
-
   const chooseItem = (index: number) => {
-    if (commandMatches.length) chooseCommand(commandMatches[index] || commandMatches[0]);
-    else if (mentionMatches.length) chooseMention(mentionMatches[index] || mentionMatches[0]);
+    const peer = peers[index - mentionMatches.length];
+    if (commandMatches[index]) chooseCommand(commandMatches[index].name);
+    else if (mentionMatches[index]) chooseTab(mentionMatches[index]);
+    else if (sessionId && peer && addPeerMention(sessionId, peer)) finishMention();
   };
 
   const attachFiles = () => {
@@ -520,30 +511,31 @@ export function ChatComposer() {
   >
     {dragOver ? <div className="composer-drop-hint" aria-hidden="true">Drop files or folders to attach</div> : null}
     <ClarificationCard />
-    <ActivityDock/>
+    <ActivityDock queueTarget={turnActive && !goalComposing ? queueTarget : null}/>
     <ComposerGoalStatus/>
     <GoalReplaceDialog/>
-    {engineNote ? <div className="composer-engine" role="status">
-      <i className="composer-engine__dot" aria-hidden="true"/>
-      <span>{engine.installing !== null
-        ? `Installing the local engine… ${engine.installing}%`
-        : "Local models need the llama.cpp engine."}</span>
-      {engine.installing === null ? <button type="button" onClick={openLocalEngine}>Install the local engine</button> : null}
-    </div> : null}
-    <div className="composer" id="composer" data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"} data-mutation={runtime?.mutationEffectiveEnabled ? "on" : undefined}>
-      {composerContext.settingsError && !modelMenuOpen ? <SettingNotice
-        label={composerContext.settingsErrorLabel}
-        error={composerContext.settingsError}
-        onChoose={() => { dismissSettingsError(sessionId || ""); setContextMenuOpen(false); setModelMenuOpen(true); }}
-        onDismiss={() => dismissSettingsError(sessionId || "")}
-      /> : null}
+    <div className="chat-notices" aria-label="Chat notices" role="group">
+      {children}
+      {composerContext.settingsError && !modelMenuOpen && <ChatNotice icon="layers" tone="error"
+        className="composer-setting-notice" title={composerContext.settingsErrorLabel
+          ? `Couldn't switch to ${composerContext.settingsErrorLabel}.` : "Couldn't apply that change."}
+        detail={composerContext.settingsError} dismissLabel="Dismiss" onDismiss={() => dismissSettingsError(sessionId || "")}>
+        <button type="button" onClick={() => {
+          dismissSettingsError(sessionId || ""); setContextMenuOpen(false); setModelMenuOpen(true);
+        }}>Choose another model</button>
+      </ChatNotice>}
+      {micPhase === "error" && micError && <ChatNotice key={micError} icon="mic" tone="error" className="composer-mic-error"
+        title={micError} label="Microphone error" dismissLabel="Dismiss microphone error"/>}
+      <DeliveryRecovery sessionId={sessionId} notices={deliveryNotices}/>
+      {composerStatus && <ChatNotice id="composer-status" icon={connected ? "clock" : "error"}
+        tone={connected ? "neutral" : "warning"} title={composerStatus}/>}
+    </div>
+    <div className="composer" id="composer" data-expanded={expanded} data-running={turnActive} data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"} data-mutation={runtime?.mutationEffectiveEnabled ? "on" : undefined}>
       <div className="composer__supplements">
         {goalComposing ? <div className="composer-goal-chip" role="group" aria-label="Goal mode">
           <Icon name="goal"/><span>Goal</span>
           <button type="button" aria-label="Leave goal mode" title="Send as a normal message instead" onClick={() => {setGoalComposing(false,sessionId);textareaRef.current?.focus();}}><Icon name="close"/></button>
         </div> : null}
-        {composerStatus ? <p className="composer-status" id="composer-status" role="status">{composerStatus}
-          {waitingForMessage && waitingForMessage.checkFailed && connected && <button type="button" onClick={()=>checkInitialSubmission(true)}>Check delivery</button>}</p> : null}
         <ComposerChips attachments={attachments} references={references} disabled={turnActive} />
         {attachmentsPreparing>0 ? <div className="composer-preparation" role="status"><i className="composer-spinner" aria-hidden="true"/><span>Preparing {attachmentsPreparing} {attachmentsPreparing===1 ? "attachment" : "attachments"}…</span><button type="button" onClick={invalidatePendingChatAttachments}>Cancel</button></div> : null}
         {!inputQueue.snapshot && (queued.length || queuedFollowUps) && turnActive ? <details className="composer-input-queue">
@@ -553,14 +545,17 @@ export function ChatComposer() {
           </div>)}
         </details> : null}
         {!["idle", "error"].includes(micPhase) ? <div className="composer-mic-status" role="status"><Icon name="mic"/><strong>{micPhase === "recording" ? "Recording" : micPhase === "requesting" ? "Opening microphone" : micPhase === "transcribing" ? "Transcribing" : "Preparing audio"}</strong><span>{micChat || "Current chat"}</span><div className="composer-mic-status__actions">{micPhase==="recording" ? <button type="button" onClick={toggleMic}>Finish recording</button> : null}<button type="button" onClick={cancelMic} disabled={micPhase==="encoding"}>{micPhase==="recording" ? "Discard" : "Cancel"}</button></div></div> : null}
-        {micPhase === "error" && micError ? <p className="composer-mic-error" role="alert">{micError}</p> : null}
       </div>
-      {turnActive && !goalComposing ? <div className="composer-delivery-choice" role="group" aria-label="Active task delivery">
-        <button type="button" data-short="Steer" aria-pressed={deliveryMode === "steer"} title="Wait for the current model or tool step to finish; does not interrupt Python" onClick={() => setChatDelivery("steer",sessionId)}><Icon name="send"/><span>Steer current task</span></button>
-        <button type="button" data-short="Queue" aria-pressed={deliveryMode === "follow_up"} onClick={() => setChatDelivery("follow_up",sessionId)}><Icon name="queue"/><span>Queue next message</span></button>
+      {turnActive && !goalComposing ? <div className="composer-delivery">
+        <div className="composer-delivery-choice" role="group" aria-label="Active task delivery">
+        <button type="button" data-short="Steer" aria-label="Steer current task" aria-pressed={deliveryMode === "steer"} title="Wait for the current model or tool step to finish; does not interrupt Python" onClick={() => setChatDelivery("steer",sessionId)}><Icon name="send"/><span>Steer current task</span></button>
+        <button type="button" data-short="Queue" aria-label="Queue after the current task" aria-pressed={deliveryMode === "follow_up"} onClick={() => setChatDelivery("follow_up",sessionId)}><Icon name="queue"/><span>Queue next message</span></button>
+        </div>
+        <span>{deliveryMode === "steer" ? "After this step" : "After this task"}</span>
+        <div ref={setQueueTarget} className="composer-queued"/>
       </div> : null}
       <div className="composer__body">
-        <ComposerCommandMenu items={menuItems} label={commandMatches.length ? "Commands" : "Browser tabs"} activeIndex={commandIndex} onHighlight={setCommandIndex} onChoose={chooseItem} />
+        <ComposerCommandMenu items={menuItems} label={commandMatches.length ? "Commands" : peers.length ? "Peers and browser tabs" : "Browser tabs"} activeIndex={highlighted} onHighlight={setCommandIndex} onChoose={chooseItem} />
         <textarea
           id="composer-input"
           ref={textareaRef}
@@ -568,21 +563,23 @@ export function ChatComposer() {
           maxLength={goalComposing ? undefined : draftLimit}
           aria-invalid={draftLength > draftLimit || undefined}
           placeholder={
-            goalComposing ? "Describe the goal VARIANT-1 should pursue…"
+            goalComposing ? "Describe your goal…"
             : turnActive
-              ? deliveryMode === "steer" ? "Guide the current task at its next safe step…" : "What should happen after this task?"
+              ? deliveryMode === "steer" ? "Guide the current task…" : "What should happen next?"
             : (attachments.length || references.length
-              ? "Add a message (optional)…"
+              ? "Ask about this context…"
               : "Ask VARIANT-1 anything…")
           }
           aria-label={goalComposing ? "Goal objective" : "Message VARIANT-1"}
           aria-describedby={composerStatus ? "composer-status" : undefined}
           aria-controls={menuItems.length ? "composer-command-menu" : undefined}
           aria-expanded={Boolean(menuItems.length)}
-          aria-activedescendant={menuItems.length ? `composer-command-${commandIndex}` : undefined}
+          aria-activedescendant={menuItems.length ? `composer-command-${highlighted}` : undefined}
           readOnly={navigating}
           value={draft}
+          onSelect={event => setCaret(event.currentTarget.selectionStart)}
           onChange={event => {
+            setCaret(event.currentTarget.selectionStart);
             setDismissedCommand("");
             const objective = !goalComposing && !composing.current ? goalCommandDraft(event.target.value) : null;
             if (objective !== null) setGoalComposing(true, sessionId);
@@ -624,16 +621,28 @@ export function ChatComposer() {
           }}
           onKeyDown={event => {
             if(composing.current || event.nativeEvent.isComposing || event.keyCode===229) return;
+            if (event.key === "Escape" && expanded && !hasSuggestions) {
+              event.preventDefault();event.stopPropagation();setExpanded(false);return;
+            }
+            if (event.key === "Backspace" && !draft && !turnActive && !navigating) {
+              const item = attachments.at(-1), tab = references.at(-1);
+              if (item || tab) {
+                event.preventDefault();
+                if (item) removeChatAttachment(item.id);
+                else if (tab) removeBrowserReference(tab.tabId, sessionId);
+                return;
+              }
+            }
             if(goalComposing && event.key==="Backspace" && !draft && !event.currentTarget.selectionEnd){setGoalComposing(false,sessionId);return;}
             if(menuItems.length && ["ArrowDown","ArrowUp"].includes(event.key)){
               event.preventDefault();setCommandIndex(index=>(index+(event.key==="ArrowDown" ? 1 : -1)+menuItems.length)%menuItems.length);return;
             }
-            if(menuItems.length && event.key==="Escape"){
+            if(hasSuggestions && event.key==="Escape"){
               event.preventDefault();event.stopPropagation();setDismissedCommand(draft);return;
             }
             if ((event.key === "Tab" && !event.shiftKey || event.key==="Enter" && !event.shiftKey) && menuItems.length) {
               event.preventDefault();
-              chooseItem(commandIndex);
+              chooseItem(highlighted);
               return;
             }
             if (event.key === "Enter" && !event.shiftKey) {
@@ -649,19 +658,64 @@ export function ChatComposer() {
           {draftLength.toLocaleString()} / {draftLimit.toLocaleString()}</div> : null}
       </div>
       <div className="composer__toolbar">
-          <div className="composer__primary-tools" role="group" aria-label="Input tools">
-            <Tip side="top" label="Attach file or drag folder">
-              <button
-                type="button"
-                className="composer-icon-button"
-                id="attach-button"
-                aria-label="Attach file"
-                disabled={turnActive || navigating || !sessionId}
-                onClick={attachFiles}
-              >
-                <Icon name="attach"/>
-              </button>
-            </Tip>
+          <div className="composer__primary-tools">
+            <button type="button" className="composer-icon-button" id="attach-button" ref={addButton}
+              aria-label={turnActive ? "Message tools" : "Add context"} title={turnActive ? "Message tools" : "Add context"}
+              aria-haspopup="dialog" aria-expanded={toolsOpen} disabled={navigating || !sessionId} onClick={toggleTools}>
+              <Icon name="plus"/>
+            </button>
+            <PeerControl key={sessionId} chatId={sessionId}>{openPeers =>
+              toolsOpen && sessionId && !navigating && <LazySurface fallback={null} label="Composer tools" onDismiss={() => setToolsOpen(false)}>
+                <ComposerTools chatId={sessionId} goal={goalComposing} running={turnActive} anchor={addButton}
+                  expanded={expanded} onToggleEditor={() => {setExpanded(value => !value); focusDraft();}}
+                  attachments={attachments} tabs={tabs} onClose={() => setToolsOpen(false)} onFinish={focusDraft}
+                  onPeerDialog={openPeers} onFiles={attachFiles} onCommand={chooseCommand} onTab={chooseTab}/>
+              </LazySurface>
+            }</PeerControl>
+            <input
+              ref={fileInputRef}
+              type="file"
+              hidden
+              multiple
+              onChange={event => {
+                if (event.currentTarget.files?.length) {
+                  void addChatFiles(event.currentTarget.files,filePickerOwner.current);
+                }
+                event.currentTarget.value = "";
+              }}
+            />
+          </div>
+          <div className="composer__session-controls">
+            <ModelPickerControl
+              sessionId={sessionId}
+              open={modelMenuOpen}
+              disabled={turnActive || !connected || !sessionId || navigating || !!pendingSetting}
+              pendingLabel={pendingSetting ? `${pendingSetting.checking ? "Checking" : "Applying"} ${pendingSetting.label}…` : undefined}
+              buttonRef={modelButtonRef}
+              onToggle={() => {
+                setToolsOpen(false);
+                setContextMenuOpen(false);
+                dismissSettingsError(sessionId || "");
+                setModelMenuOpen(open => !open);
+              }}
+              onClose={() => setModelMenuOpen(false)}
+              onChoose={chooseModel}
+              onChooseReasoning={chooseReasoningEffort}
+            />
+          </div>
+        <div className="composer__send-group" role="group" aria-label="Message delivery">
+          <ContextMeter
+            context={composerContext}
+            sessionId={sessionId}
+            open={contextMenuOpen}
+            buttonRef={contextButtonRef}
+            onClose={()=>setContextMenuOpen(false)}
+            onToggle={() => {
+              setToolsOpen(false);
+              setModelMenuOpen(false);
+              setContextMenuOpen(open => !open);
+            }}
+          />
             <Tip side="top" label={micPhase === "recording"
               ? "Listening — click to stop"
               : micPhase === "transcribing"
@@ -686,54 +740,11 @@ export function ChatComposer() {
                 <MicGlyph phase={micPhase}/>
               </button>
             </Tip>
-            <PeerControl chatId={sessionId}/>
-            <input
-              ref={fileInputRef}
-              type="file"
-              hidden
-              multiple
-              onChange={event => {
-                if (event.currentTarget.files?.length) {
-                  void addChatFiles(event.currentTarget.files,filePickerOwner.current);
-                }
-                event.currentTarget.value = "";
-              }}
-            />
-          </div>
-          <div className="composer__session-controls">
-            <ModelPickerControl
-              sessionId={sessionId}
-              open={modelMenuOpen}
-              disabled={turnActive || !connected || !sessionId || navigating || !!pendingSetting}
-              pendingLabel={pendingSetting ? `${pendingSetting.checking ? "Checking" : "Applying"} ${pendingSetting.label}…` : undefined}
-              buttonRef={modelButtonRef}
-              onToggle={() => {
-                setContextMenuOpen(false);
-                dismissSettingsError(sessionId || "");
-                setModelMenuOpen(open => !open);
-              }}
-              onClose={() => setModelMenuOpen(false)}
-              onChoose={chooseModel}
-              onChooseReasoning={chooseReasoningEffort}
-            />
-          </div>
-        <div className="composer__send-group" role="group" aria-label="Message delivery">
-          <ContextMeter
-            context={composerContext}
-            sessionId={sessionId}
-            open={contextMenuOpen}
-            buttonRef={contextButtonRef}
-            onClose={()=>setContextMenuOpen(false)}
-            onToggle={() => {
-              setModelMenuOpen(false);
-              setContextMenuOpen(open => !open);
-            }}
-          />
           {turnActive ? (
             <>
               <button className={`composer-delivery-send${committing ? " is-committing" : ""}`} type="button" disabled={!canActiveInput}
-                aria-label={goalComposing ? "Set goal" : deliveryMode === "steer" ? "Send steering message" : "Queue next message"}
-                title={goalComposing ? "Save the goal; it starts after the current turn" : deliveryMode === "steer" ? "Wait for the current model or tool step to finish; does not interrupt Python" : "Queue after the current task"}
+                aria-label={setupLabel ?? (goalComposing ? "Set goal" : deliveryMode === "steer" ? "Send steering message" : "Queue next message")}
+                title={setupLabel ?? (goalComposing ? "Save the goal; it starts after the current turn" : deliveryMode === "steer" ? "Wait for the current model or tool step to finish; does not interrupt Python" : "Queue after the current task")}
                 onClick={() => send(deliveryMode)}><Icon name={goalComposing ? "goal" : deliveryMode === "steer" ? "send" : "queue"}/>{goalComposing ? "Set goal" : deliveryMode === "steer" ? "Steer" : "Queue"}</button>
               {paused ? <button
                 className="composer-delivery-send composer-stop"
@@ -761,9 +772,11 @@ export function ChatComposer() {
           ) : (
             <button
               className={`send-button${committing ? " is-committing" : ""}`}
+              data-goal={goalComposing}
               id="send-button"
               type="button"
-              aria-label={goalComposing ? "Set goal" : "Send message"}
+              aria-label={setupLabel ?? (goalComposing ? "Set goal" : "Send message")}
+              title={setupLabel}
               disabled={!canSend}
               onClick={() => send()}
             >

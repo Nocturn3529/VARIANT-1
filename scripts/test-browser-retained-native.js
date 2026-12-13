@@ -26,11 +26,13 @@ app.whenReady().then(async()=>{
   manager=createBrowserViewManager({getDeckWindow:()=>deck,getNativeWindow:(id,owner)=>id==='pane:fixture'&&owner===deck.webContents?detached:null,
     isTrustedIpcSender:event=>event.sender===deck.webContents,hardenGuestContents:()=>{}});
   const event={sender:deck.webContents};
-  const command=async input=>{const value=await manager.command(event,{tabId:'retained',...input});assert.equal(value.ok,true,JSON.stringify(value));return value;};
+  const command=async input=>{const value=await manager.command(event,{tabId:'retained',ownerChatId:'test-a',...input});assert.equal(value.ok,true,JSON.stringify(value));return value;};
   const layout={bounds:{x:40,y:80,width:400,height:300},viewport:{width:800,height:480},scroll:{x:0,y:0},visible:true};
   let answer=await command({action:'attach',attachmentId:'dock-1',windowId:'',url,...layout});
   const guestId=answer.state.guestId,generation=answer.state.generation;
   const guest=manager.getGuest(guestId).contents;
+  assert.equal(guest.session.isPersistent(),false);
+  assert.equal((await manager.command(event,{tabId:'retained',ownerChatId:'test-b',action:'attach',attachmentId:'other',url,...layout})).error,'browser_owner_mismatch');
   assert.equal(guest.getBackgroundThrottling(),false,'attached visible browser paints during agent use');
   await until(()=>guest.getURL()===url&&!guest.isLoading());
   await guest.loadURL(url+'?second');

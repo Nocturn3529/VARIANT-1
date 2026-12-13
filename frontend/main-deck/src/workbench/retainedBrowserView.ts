@@ -1,7 +1,8 @@
 import type {RuntimeApi} from "../types";
 import {registerWorkbenchBrowser,type WorkbenchWebview} from "./browserBridge";
 import {BrowserCommandError} from "./browserLifecycle";
-import {noteBrowserPage} from "./previewStore";
+import {adoptBrowserPopup, closePreview, getPreviewState, noteBrowserPage} from "./previewStore";
+import {isWorkbenchPaneVisible} from "./workbenchStore";
 import {nativeSurfaceDocument} from "./nativeWindowStore";
 
 type Attachment={id:string;host:HTMLElement;windowId:string;signature:string;frame:number;timer:ReturnType<typeof setTimeout>|null;cleanup:()=>void;sync:()=>void};
@@ -21,7 +22,21 @@ function listen(api:RuntimeApi) {
   if(eventApi===api)return;
   unsubscribe?.();eventApi=api;
   unsubscribe=api.onWorkbenchBrowserEvent?.(event=>{
-    const browser=browsers.get(event.tabId);if(!browser)return;
+    const browser=browsers.get(event.tabId);
+    if (event.event === "popup-closed") {
+      if (getPreviewState().tabs.some(tab => tab.id === event.tabId && tab.target.kind === "url")) closePreview(event.tabId);
+      return;
+    }
+    if (event.event === "popup-opened") {
+      const id = event.details?.id;
+      if (typeof id !== "string" || !/^(popup|url):/.test(id)) return;
+      const hidden = event.details?.background === true || !isWorkbenchPaneVisible(`preview:${event.tabId}`);
+      if (!browser || !adoptBrowserPopup(id, event.tabId, event.details?.url, hidden)) {
+        void api.workbenchBrowser?.({action:"destroy", tabId:id}).catch(()=>{});
+      }
+      return;
+    }
+    if (!browser) return;
     applyState(event.tabId,browser,{...event.state,...(event.guestId ? {guestId:event.guestId} : {})});
     emit(browser,event.event,event.details);
   }) || null;
@@ -46,7 +61,7 @@ export function retainedBrowser(id:string,url:string,api:RuntimeApi,navigationRe
   guest.getURL=()=>String(browser.state.url || url);guest.getTitle=()=>String(browser.state.title || "");
   guest.canGoBack=()=>browser.state.canGoBack===true;guest.canGoForward=()=>browser.state.canGoForward===true;
   guest.getWebContentsId=()=>Number(browser.state.guestId)||0;guest.getZoomFactor=()=>Number(browser.state.zoomFactor)||1;
-  guest.getBrowserPresentation=()=>({visible:browser.state.visible===true,attached:!!browser.state.attachmentId,
+  guest.getBrowserPresentation=()=>({partition:browser.state.partition, visible:browser.state.visible===true,attached:!!browser.state.attachmentId,
     viewport:browser.state.viewport as {width:number;height:number}|undefined});
   guest.isDevToolsOpened=()=>browser.state.devToolsOpened===true;
   guest.lease=async()=>{const result=await browser.api.workbenchBrowser?.({action:"lease",tabId:id,ms:2000});if(result?.ok && result.state && browsers.get(id)===browser)applyState(id,browser,result.state);};
@@ -67,6 +82,7 @@ export function retainedBrowser(id:string,url:string,api:RuntimeApi,navigationRe
   };
   guest.loadURL=async value=>{await call("loadURL",[value]);};
   guest.executeJavaScript=(code,userGesture)=>call("executeJavaScript",[code,!!userGesture]);
+  guest.insertText=async text=>{await call("insertText",[text]);};
   guest.selectAll=async()=>{await call("selectAll",[]);};
   guest.sendInputEvent=async event=>{await call("sendInputEvent",[event]);};
   guest.goBack=async()=>{await call("goBack");};guest.goForward=async()=>{await call("goForward");};
@@ -85,6 +101,7 @@ export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi)
   host.appendChild(browser.guest);
   const owner=host.ownerDocument,win=owner.defaultView || window;
   const windowId=owner===document ? "" : new URL(win.location.href).searchParams.get("surface") || "";
+  const ownerChatId = getPreviewState().tabs.find(tab => tab.id === id)?.ownerChatId || "";
   const attachment:Attachment={id:crypto.randomUUID(),host,windowId,signature:"",frame:0,timer:null,cleanup:()=>{},sync:()=>{}};
   browser.attachment=attachment;
   const layout=()=>{
@@ -96,10 +113,10 @@ export function attachRetainedBrowser(id:string,host:HTMLElement,api:RuntimeApi)
     const style=win.getComputedStyle(host);
     const popup = owner.querySelector(".session-runtime")?.getBoundingClientRect();
     const covered = popup && popup.left < right && popup.right > left && popup.top < bottom && popup.bottom > top;
-    const visible=!covered && host.isConnected && !owner.hidden && style.visibility!=="hidden" && guestRect.width>0 && right>left && bottom>top && !owner.querySelector("dialog[open],.workbench-browser__menu,.popup-menu,.workbench-menu");
+    const visible=!covered && host.isConnected && !owner.hidden && style.visibility!=="hidden" && guestRect.width>0 && right>left && bottom>top && !owner.querySelector(".workbench.is-dragging,dialog[open],.workbench-browser__menu,.popup-menu,.workbench-menu");
     const previous=browser.state.viewport as {width?:number;height?:number}|undefined;
     const fixed=browser.guest.dataset.viewportMode==="fixed" ? {width:parseFloat(host.style.width),height:parseFloat(host.style.height)} : null;
-    const payload={tabId:id,attachmentId:attachment.id,windowId,url:String(browser.state.url || "about:blank"),bounds:{x:Math.round(left),y:Math.round(top),width:Math.max(0,Math.round(right-left)),height:Math.max(0,Math.round(bottom-top))},viewport:{width:Math.round(guestRect.width || fixed?.width || previous?.width || 800),height:Math.round(guestRect.height || fixed?.height || previous?.height || 480)},scroll:{x:Math.max(0,Math.round(left-guestRect.left)),y:Math.max(0,Math.round(top-guestRect.top))},visible};
+    const payload={tabId:id,ownerChatId,attachmentId:attachment.id,windowId,url:String(browser.state.url || "about:blank"),bounds:{x:Math.round(left),y:Math.round(top),width:Math.max(0,Math.round(right-left)),height:Math.max(0,Math.round(bottom-top))},viewport:{width:Math.round(guestRect.width || fixed?.width || previous?.width || 800),height:Math.round(guestRect.height || fixed?.height || previous?.height || 480)},scroll:{x:Math.max(0,Math.round(left-guestRect.left)),y:Math.max(0,Math.round(top-guestRect.top))},visible};
     const signature=JSON.stringify(payload);if(signature===attachment.signature)return;
     const action=attachment.signature ? "layout" : "attach";attachment.signature=signature;
     browser.update=Promise.resolve(api.workbenchBrowser?.({action,...payload})).then(result=>{

@@ -7,19 +7,5 @@
     "runtime",
     "settings"
   ],
-  "settings": [
-    "general",
-    "providers",
-    "provider-keys",
-    "custom-endpoints",
-    "local-models",
-    "tools-keys",
-    "search",
-    "browser",
-    "voice",
-    "messaging",
-    "plugins",
-    "memory",
-    "about"
-  ]
+  "desktopSettings": ["general", "local-models", "plugins", "voice", "about"]
 }

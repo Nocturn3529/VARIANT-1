@@ -32,6 +32,7 @@ from .models import (
     BrowserConflict,
     BrowserExpectedState,
     BrowserFabricError,
+    BrowserInputRejected,
     BrowserNotFound,
     BrowserScopeMismatch,
     BrowserStaleReference,
@@ -56,6 +57,7 @@ from .keyboard import normalize_browser_keys
 from .viewport import image_dimensions, viewport_request
 
 
+_ARG_NOT_GIVEN = object()
 _PROFILE_ID_RE = re.compile(r"^profile_[0-9a-f]{32}$")
 _EFFECTFUL_ACTIONS = frozenset({
     "navigate", "back", "forward", "reload", "click", "fill", "select",
@@ -280,16 +282,39 @@ class BrowserFabric:
         *,
         owner_kind: str,
         owner_id: str,
+        kind: str = "",
         scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> SessionRecord | None:
         return self.store.find_session_for_owner(
             owner_kind=str(owner_kind or ""),
             owner_id=str(owner_id or ""),
+            kind=kind,
             scope=_optional_scope(scope),
         )
 
     def targets(self, session_id: str, *, include_closed: bool = False) -> tuple[TargetRecord, ...]:
         return self.store.list_targets(session_id, include_closed=include_closed)
+
+    def tab_status(self, session: SessionRecord, target: TargetRecord) -> dict[str, Any]:
+        if session.session_id != target.session_id or session.kind != "embedded":
+            return {}
+        adapter = self._adapters.get(session.session_id)
+        if isinstance(adapter, EmbeddedBrowserAdapter) and adapter.owner_chat_id == session.scope.chat_id:
+            return adapter.tab_status(target.backend_target_id)
+        return {}
+
+    async def mentioned_tab(self, tab_id: str, *, scope: WorkScope) -> PageRef:
+        if not scope.chat_id:
+            raise BrowserScopeMismatch("a built-in browser tab requires its owning chat")
+        selection = self.preferences.effective(scope.chat_id)["selection"]
+        metadata = {"browser_settings": selection} if selection["mode"] == "embedded" else {}
+        session = await self.open_session(
+            kind="embedded", scope=scope, metadata=metadata, _inventory_only=True,
+        )
+        for target in self.targets(session.session_id):
+            if target.backend_target_id == tab_id and target.state == "active":
+                return target.page_ref(session.generation)
+        raise BrowserNotFound("The requested tab is unavailable in this chat. Do not substitute another tab.")
 
     def page_ref(self, session_id: str, target_id: str = "") -> PageRef:
         session = self.store.get_session(session_id)
@@ -390,9 +415,11 @@ class BrowserFabric:
         persistent_profile: bool = True,
         headless: bool = True,
         initial_url: str = "",
+        resume_url: str = "",
         scope: WorkScope | Mapping[str, Any] | None = None,
         metadata: Mapping[str, Any] | None = None,
         _shared_lock_held: bool = False,
+        _inventory_only: bool = False,
     ) -> SessionRecord:
         clean_kind = clean_identifier(kind, "browser kind")
         if clean_kind not in BROWSER_KINDS:
@@ -445,6 +472,10 @@ class BrowserFabric:
                     if row.kind == "embedded" and row.scope.chat_id == resolved.chat_id
                 ), None)
                 if existing is not None:
+                    if _inventory_only:
+                        return await self.reconcile_current_page(
+                            existing.session_id, scope=resolved, create_if_empty=False,
+                        )
                     await self._retire_duplicate_embedded_sessions(
                         existing.session_id
                     )
@@ -469,10 +500,12 @@ class BrowserFabric:
                     persistent_profile=persistent_profile,
                     headless=False,
                     initial_url=initial_url,
+                    resume_url=resume_url,
                     scope=resolved,
                     metadata={**dict(metadata or {}), "owner_kind": "chat" if resolved.chat_id else "host",
                               "owner_id": resolved.chat_id, "shared_embedded": not bool(resolved.chat_id)},
                     _shared_lock_held=True,
+                    _inventory_only=_inventory_only,
                 )
         capabilities = tuple(self.capability_matrix()[clean_kind]["capabilities"])
         session_id = new_id("browser")
@@ -482,9 +515,10 @@ class BrowserFabric:
             metadata=metadata,
         )
         target_id = new_id("page")
+        launch_url = "" if clean_kind == "embedded" and initial_url else initial_url or resume_url
         target = self.store.create_target(
             target_id=target_id, session_id=session_id, backend_target_id=target_id,
-            url=str(initial_url or ""), state="opening",
+            url=str(launch_url or ""), state="opening",
         )
         session = self.store.update_session(session_id, current_target_id=target_id)
         self._event(session, "session.opening", {
@@ -495,9 +529,12 @@ class BrowserFabric:
         async with lock:
             try:
                 await self._own_adapter(session_id, adapter)
-                live_targets = await adapter.launch((target,))
+                live_targets = await adapter.targets() if _inventory_only else await adapter.launch((target,))
                 if initial_url and clean_kind == "embedded":
-                    await adapter.perform(target.backend_target_id, "navigate", {"url": initial_url})
+                    candidates = [page for page in live_targets if page.active] or live_targets
+                    if len(candidates) != 1:
+                        raise BrowserUnavailable("cannot identify the current embedded tab")
+                    await adapter.perform(candidates[0].backend_target_id, "navigate", {"url": initial_url})
                     live_targets = await adapter.targets()
                 async with self._lifecycle_lock:
                     if self._shutting_down:
@@ -537,6 +574,7 @@ class BrowserFabric:
 
     async def _sync_targets(
         self, session_id: str, live_targets: Sequence[Any], *, navigation_target: str = "",
+        preserve_current: bool = False,
     ) -> tuple[TargetRecord, ...]:
         session = self.store.get_session(session_id)
         existing = {item.backend_target_id: item for item in self.store.list_targets(
@@ -576,17 +614,20 @@ class BrowserFabric:
             if backend_id not in seen and record.state != "closed":
                 retired = self.store.update_target(record.target_id, state="closed")
                 self._event(session, "target.closed", retired.to_dict(), target_id=record.target_id)
-        if not active_target_id:
-            current = session.current_target_id
-            active_ids = [item.target_id for item in self.store.list_targets(session_id)]
-            active_target_id = current if current in active_ids else next(iter(active_ids), "")
+        targets = self.store.list_targets(session_id)
+        if (preserve_current or not active_target_id) and any(
+            item.target_id == session.current_target_id for item in targets
+        ):
+            active_target_id = session.current_target_id
+        elif not active_target_id and targets:
+            active_target_id = targets[0].target_id
         if active_target_id != session.current_target_id:
-            session = self.store.update_session(session_id, current_target_id=active_target_id)
-        return self.store.list_targets(session_id)
+            self.store.update_session(session_id, current_target_id=active_target_id)
+        return targets
 
     async def reconcile_current_page(
         self, session_id: str, *, scope: WorkScope | Mapping[str, Any] | None = None,
-        create_if_empty: bool = True,
+        create_if_empty: bool = True, report_failure: bool = True,
     ) -> SessionRecord:
         """Resolve an implicit embedded page from its owner's live inventory.
 
@@ -605,20 +646,17 @@ class BrowserFabric:
             if adapter is None:
                 adapter = self._new_adapter(session, self.store.get_profile(session.profile_id))
                 await self._own_adapter(session_id, adapter)
-            previous = session.current_target_id
             try:
                 inventory = await adapter.targets()
             except BrowserUnavailable as exc:
                 if acquired:
                     await self._close_adapter_owner(session_id, adapter)
-                await self.preferences.connection_failed(session.scope.chat_id, session, exc)
+                if report_failure:
+                    await self.preferences.connection_failed(session.scope.chat_id, session, exc)
                 raise
-            targets = await self._sync_targets(session_id, inventory)
+            targets = await self._sync_targets(session_id, inventory, preserve_current=True)
             if acquired or session.state != "active":
                 self.store.update_session(session_id, state="active", bump_generation=True, last_error="")
-            if (previous and previous != self.store.get_session(session_id).current_target_id
-                    and any(row.target_id == previous for row in targets)):
-                self.store.update_session(session_id, current_target_id=previous)
         if not targets and create_if_empty:
             await self.new_page(session_id, scope=scope, _only_if_empty=True)
         return self.session(session_id, scope=scope)
@@ -1107,6 +1145,8 @@ class BrowserFabric:
         payload = dict(json_value(params or {}))
         if clean_action == "keys":
             payload["keys"] = normalize_browser_keys(payload.get("keys"))
+        if clean_action == "wait" and not payload.get("condition"):
+            payload["condition"] = "element" if payload.get("selector") is not None else "timeout"
         if clean_action == 'set_viewport':
             payload = viewport_request(payload)
         if element is not None:
@@ -1207,7 +1247,7 @@ class BrowserFabric:
                 )
                 await self._sync_targets(
                     session.session_id, adapter_result.targets,
-                    navigation_target="",
+                    preserve_current=session.kind == "embedded",
                 )
                 session = self.store.get_session(session.session_id)
                 target = self.store.get_target(target.target_id)
@@ -1235,7 +1275,7 @@ class BrowserFabric:
                     operation.operation_id, state, diagnostic=diagnostic
                 )
                 raise
-            except BrowserStaleReference as exc:
+            except (BrowserStaleReference, BrowserInputRejected) as exc:
                 self.store.transition_operation(
                     operation.operation_id, "failed", diagnostic=str(exc)
                 )
@@ -1311,15 +1351,17 @@ class BrowserFabric:
         return await self.perform(page, "keys", element=element, params=params, **controls)
 
     async def evaluate(
-        self, page: PageRef | str, expression: str, *, arg: Any = None, **kwargs: Any,
+        self, page: PageRef | str, expression: str, *, arg: Any = _ARG_NOT_GIVEN, **kwargs: Any,
     ) -> dict[str, Any]:
         params, controls = _action_arguments(kwargs)
-        params.update({"expression": expression, "arg": json_value(arg)})
+        params["expression"] = expression
+        if arg is not _ARG_NOT_GIVEN:
+            params["arg"] = json_value(arg)
         return await self.perform(
             page, "evaluate", params=params, **controls,
         )
 
-    async def wait(self, page: PageRef | str, *, condition: str = "timeout", **kwargs: Any) -> dict[str, Any]:
+    async def wait(self, page: PageRef | str, *, condition: str | None = None, **kwargs: Any) -> dict[str, Any]:
         params, controls = _action_arguments(kwargs)
         params["condition"] = condition
         return await self.perform(page, "wait", params=params, **controls)
@@ -1337,6 +1379,8 @@ class BrowserFabric:
         scope: WorkScope | Mapping[str, Any] | None = None,
         _only_if_empty: bool = False,
     ) -> PageRef:
+        resolved = _scope(scope)
+        self._assert_scope(self.session(session_id, scope=resolved).scope, resolved, mutation=True)
         await self._adapter(session_id)
         lock = self._session_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
@@ -1344,8 +1388,6 @@ class BrowserFabric:
             adapter = self._adapters.get(session_id)
             if adapter is None or session.state != "active":
                 raise BrowserUnavailable("browser session stopped before the tab command")
-            resolved = _scope(scope)
-            self._assert_scope(session.scope, resolved, mutation=True)
             if _only_if_empty and self.store.list_targets(session_id):
                 return self.page_ref(session_id)
             authority_scope = session.scope if not session.scope.empty else resolved
@@ -1370,7 +1412,10 @@ class BrowserFabric:
             )
             self.store.transition_operation(operation.operation_id, "dispatched")
             try:
-                live = await adapter.new_page(target.backend_target_id, url)
+                if _only_if_empty and isinstance(adapter, EmbeddedBrowserAdapter):
+                    live = await adapter.new_page(target.backend_target_id, url, internal=True)
+                else:
+                    live = await adapter.new_page(target.backend_target_id, url)
                 target = self.store.update_target(
                     target_id, state="active", title=live.title, url=live.url,
                     navigated=bool(url),
@@ -1451,39 +1496,34 @@ class BrowserFabric:
     async def mark_page(
         self, page: PageRef, mark: str, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Keep a tab this run opened: ``deliverable`` or ``handoff``.
-
-        Only visible Deck tabs close with their run, so only they take marks.
-        """
-
         clean = str(mark or "").strip().lower()
         if clean not in {"deliverable", "handoff"}:
             raise BrowserValidationError("mark must be deliverable or handoff")
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)
         _session, adapter = await self._adapter(session.session_id)
+        _, target = self._resolve_page(page)
         marker = getattr(adapter, "mark_page", None)
         if not callable(marker):
             return {"target_id": target.target_id, "mark": clean, "applied": False,
-                    "reason": "only visible Deck tabs close when a run ends"}
+                    "reason": "only built-in browser tabs support task marks"}
         result = await marker(target.backend_target_id, clean)
-        applied = not isinstance(result, Mapping) or bool(result.get("marked", True))
+        applied = isinstance(result, Mapping) and result.get("marked") is True
         return {"target_id": target.target_id, "mark": clean, "applied": applied}
 
     async def show_page(
         self, page: PageRef, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Show one Deck tab to the user. Agent browsing stays hidden otherwise."""
-
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)
         _session, adapter = await self._adapter(session.session_id)
+        _, target = self._resolve_page(page)
         show = getattr(adapter, "show_page", None)
         if not callable(show):
             return {"target_id": target.target_id, "shown": False,
                     "reason": "only the built-in browser tabs can be shown in the Deck"}
         result = await show(target.backend_target_id)
-        shown = not isinstance(result, Mapping) or bool(result.get("shown", True))
+        shown = isinstance(result, Mapping) and result.get("shown") is True
         return {"target_id": target.target_id, "shown": shown}
 
     async def close_page(
@@ -1543,9 +1583,9 @@ class BrowserFabric:
         options: Mapping[str, Any] | None = None,
         scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> TraceRecord:
-        session, adapter = await self._adapter(session_id)
         resolved = _scope(scope)
-        self._assert_scope(session.scope, resolved, mutation=True)
+        self._assert_scope(self.session(session_id, scope=resolved).scope, resolved, mutation=True)
+        session, adapter = await self._adapter(session_id)
         authority_scope = session.scope if not session.scope.empty else resolved
         adapter.require("trace")
         if session_id in self._active_traces.values():

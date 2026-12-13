@@ -48,7 +48,6 @@ function sourceAlias(value) {
   const aliases = {
     'backend.variant1-backend': 'backend.lifecycle',
     'backend.ws': 'transport.ws',
-    'backend.ws:activity': 'transport.presence',
     'backend.activity': 'activity',
     'backend.snapshot': 'snapshot',
     'renderer.deck': 'renderer.connection',
@@ -108,10 +107,8 @@ function noiseReason(record) {
   const source = record.source;
   const body = record.message;
   if (source === 'transport.ws' && /\b(?:in|out) type=/.test(body)) return 'wire_success';
-  if (source === 'transport.presence' && /^(?:open|close)\b/.test(body)) return 'presence_wire';
   if (source === 'activity' && /event=(?:perception:quality_metrics|perception:capture_scope|agent_(?:graph|runtime):)/.test(body)) return 'duplicated_trace';
   if (source === 'snapshot' && /\b(?:result=(?:none|no_snapshot)|reason="?no snapshot|event=(?:save|restore_messages))/.test(body)) return 'normal_snapshot_miss';
-  if (source === 'renderer' && /^(?:animations\.json loaded|Black Cat loaded|Engine (?:ready|unavailable)|Config:|Dim (?:on|off)|Mic recording)/i.test(body)) return 'renderer_state_chatter';
   if (source === 'renderer.connection' && /ws (?:connecting|connected)|ws offline no-backend-info attempt=[01]\b/.test(body)) return 'normal_connection';
   if (source === 'backend.event_sources' && /sense loop started/.test(body)) return 'worker_started';
   if (source === 'backend.automation' && /scheduler started/.test(body)) return 'worker_started';
@@ -178,20 +175,21 @@ function rotateHistoryIfNeeded(historyPath) {
 function createLogger(logDirOrGetter) {
   const dir = () => (typeof logDirOrGetter === 'function' ? logDirOrGetter() : logDirOrGetter);
   let buffer = [];
+  let sequence = 0;
   const listeners = new Set();
   const streamRemainders = new Map();
   const recentInfo = new Map();
 
-  function notify(line) {
+  function notify(line, lineSequence) {
     for (const fn of listeners) {
-      try { fn(line); } catch (_) {  }
+      try { fn(line, lineSequence); } catch (_) {  }
     }
   }
 
   function pushBuffer(line) {
     buffer.push(line);
     if (buffer.length > LOG_BUFFER_MAX) buffer.splice(0, buffer.length - LOG_BUFFER_MAX);
-    notify(line);
+    notify(line, ++sequence);
   }
 
   function duplicateInfo(record, now) {
@@ -237,6 +235,7 @@ function createLogger(logDirOrGetter) {
       fs.writeFileSync(path.join(logDir, LOG_SESSION), banner.join('\n') + '\n', 'utf-8');
       fs.appendFileSync(path.join(logDir, LOG_HISTORY), banner.join('\n') + '\n', 'utf-8');
       buffer = banner.slice();
+      sequence += buffer.length;
       streamRemainders.clear();
       recentInfo.clear();
     } catch (_) {  }
@@ -279,6 +278,7 @@ function createLogger(logDirOrGetter) {
       fs.appendFileSync(path.join(logDir, LOG_HISTORY), bannerLines.join('\n') + '\n', 'utf-8');
     } catch (_) {  }
     buffer = bannerLines.slice();
+    sequence += buffer.length;
     return buffer.slice();
   }
 
@@ -294,6 +294,7 @@ function createLogger(logDirOrGetter) {
     logBackendStream,
     flushLogStreams,
     getLogBuffer,
+    getLogSnapshot: () => ({lines: getLogBuffer(), sequence}),
     clearLogBuffer,
     subscribeLog,
     getLogDir: dir,

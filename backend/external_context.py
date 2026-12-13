@@ -25,6 +25,7 @@ from tools import ToolError
 from work_fabric.handles import remote_handle_envelope
 
 RESULT_SCHEMA = "variant1.session-context-result.v1"
+DEFAULT_EXPANSION_CHARS = 8_000
 
 
 def _text(value: Any) -> str:
@@ -327,8 +328,14 @@ class SessionContextService:
             value = json.loads(source['content_json'])
             return value if isinstance(value, str) else source['content_json']
         if descriptor['kind'] == 'cell':
-            ref, expected = self._cell_artifact(descriptor, owner, part)
-            return self._artifact_text(ref, owner, expected)
+            ref, expected = self._cell_artifact(descriptor, owner, 'result' if part == 'text' else part)
+            raw = self._artifact_text(ref, owner, expected)
+            if part != 'text':
+                return raw
+            result = json.loads(raw)
+            if not isinstance(result, dict) or not isinstance(result.get('text'), str):
+                raise ToolError('This cell has no retained output text', code='context_source_unavailable')
+            return result['text']
         from agent_engine.snapshot_store import SnapshotCursor
         snapshot = self.runtimes.snapshot_store.load_cursor_sync(SnapshotCursor(
             descriptor['thread_id'], int(descriptor['sequence']), descriptor['snapshot_id']))
@@ -338,7 +345,7 @@ class SessionContextService:
 
     def _cell_artifact(self, descriptor, owner, part):
         if part not in {'source', 'result', 'output'}:
-            raise ToolError('Cell expansion part must be source, result or output')
+            raise ToolError('Cell expansion part must be source, result, text or output')
         artifact_part = 'result' if part == 'output' else part
         ref = descriptor.get(artifact_part + '_ref')
         if not ref:
@@ -356,7 +363,7 @@ class SessionContextService:
         view, descriptor = self._descriptor(chat_id, view_id, source_id)
         cap, offset = max(1, min(int(chunk_chars), 100000)), 0
         owner = view['source_chat_id'] or chat_id
-        if descriptor['kind'] == 'cell':
+        if descriptor['kind'] == 'cell' and part != 'text':
             ref, expected = self._cell_artifact(descriptor, owner, part)
             try:
                 metadata = self.artifacts.stat(ref, scope=owner)
@@ -394,7 +401,7 @@ class SessionContextService:
             raise ToolError('Retained context artifact or scoped grant is unavailable', code='context_source_unavailable') from exc
 
     def expand(self, chat_id: str, view_id: str, *, source_id: str, offset: int = 0,
-               max_chars: int = 12000, part: str = 'result'):
+               max_chars: int = DEFAULT_EXPANSION_CHARS, part: str = 'result'):
         view, descriptor = self._descriptor(chat_id, view_id, source_id)
         start, cap = max(0, int(offset)), max(1, min(int(max_chars), 100000))
         text = self._expansion_text(view, descriptor, part)
@@ -408,16 +415,17 @@ def context_handle(host, context, view_id: str):
     methods = [
         {"name": "status", "params": [], "returns": "dict", "description": "Inspect this frozen source view and its coverage."},
         {"name": "refresh", "params": [], "returns": "context", "description": "Capture a new view of committed sources."},
-        {"name": "read", "returns": "dict", "description": "Read bounded descriptor items with source_id and preview; expand an ID for exact content.", "params": [
+        {"name": "read", "returns": "dict", "description": "Read items with source_id and preview. Pass next_cursor as after or cursor to continue.", "params": [
             {"name": "after", "type": "int", "default": 0}, {"name": "limit", "type": "int", "default": 50},
             {"name": "kind", "type": "str", "default": ""}, {"name": "around", "type": "str", "default": ""},
-            {"name": "before", "type": "int", "default": 2}]},
-        {"name": "search", "returns": "dict", "description": "Literal Unicode search; items contain source_id, snippet and match_offset in the indexed projection, plus search coverage. JSON/snapshot expansion offsets can differ.", "params": [
+            {"name": "before", "type": "int", "default": 2}, {"name": "cursor", "type": "int"}]},
+        {"name": "search", "returns": "dict", "description": "Literal Unicode search. Pass next_cursor as after or cursor. Items contain source_id, snippet and match_offset in the index. JSON/snapshot expansion offsets can differ.", "params": [
             {"name": "query", "type": "str", "required": True}, {"name": "limit", "type": "int", "default": 20},
-            {"name": "after", "type": "int", "default": 0}, {"name": "kind", "type": "str", "default": ""}]},
-        {"name": "expand", "returns": "dict", "description": "Read ['text'] for exact source or cell part (source/result/output), following next_offset for continuation. Output retains event/evidence omission metadata.", "params": [
+            {"name": "after", "type": "int", "default": 0}, {"name": "kind", "type": "str", "default": ""},
+            {"name": "cursor", "type": "int"}]},
+        {"name": "expand", "returns": "dict", "description": "Read ['text'] and follow next_offset. For cells use part='text' for retained output text, 'source' for code, 'result' for JSON or 'output' for event evidence and omissions.", "params": [
             {"name": "source_id", "type": "str", "required": True}, {"name": "offset", "type": "int", "default": 0},
-            {"name": "max_chars", "type": "int", "default": 12000}, {"name": "part", "type": "str", "default": "result"}]},
+            {"name": "max_chars", "type": "int", "default": DEFAULT_EXPANSION_CHARS}, {"name": "part", "type": "str", "default": "result"}]},
     ]
     return remote_handle_envelope(service="context", kind="view", handle_id=view_id, generation=1, revision=1,
                                   metadata={"chat_id": context.chat_id, "source_chat_id": view["source_chat_id"] or context.chat_id,
@@ -440,6 +448,14 @@ def register_context_router(host):
             return context_handle(host, context, refreshed)
         if method not in {"status", "read", "search", "expand"}:
             raise ToolError("Unsupported session context operation")
+        if method in {"read", "search"} and "cursor" in arguments:
+            if "after" in arguments:
+                raise ToolError("Supply next_cursor as either after or cursor")
+            arguments = dict(arguments)
+            cursor = arguments.pop("cursor")
+            if type(cursor) is not int or cursor < 0:
+                raise ToolError("Use a nonnegative next_cursor. A null cursor means the last page was reached.")
+            arguments["after"] = cursor
         import asyncio
         return await asyncio.to_thread(getattr(service, method), context.chat_id, view_id, **arguments)
     routers = getattr(host, "remote_handle_routers", None)

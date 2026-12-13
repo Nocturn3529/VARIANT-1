@@ -205,6 +205,7 @@ export function mergeMessageEnrichment(
       ...m,
       steps: retainedSteps(m.steps,hit.steps),
       runId: m.runId || hit.runId,
+      admissionId: m.admissionId || hit.admissionId,
       receipt: m.receipt || hit.receipt,
     };
   });
@@ -257,6 +258,7 @@ export function parseMessage(raw: unknown): ChatMessage | null {
     ...(historyExcerpt ? {historyExcerpt} : {}),
     ...(role === "user" && row.display_kind === "peer" ? {historyPeer:true} : {}),
     runId: typeof row.run_id === "string" ? row.run_id : undefined,
+    ...(typeof row.admission_id === "string" && row.admission_id ? {admissionId: row.admission_id} : {}),
     ...(origin ? {origin} : {}),
     ...(peerDisplay ? {peerDisplay} : {}),
     ...(goalOrigin ? {goalOrigin} : {}),
@@ -372,6 +374,7 @@ function mergeLocalEnrichment(
     return {
       ...remote,
       runId: remote.runId || local.runId,
+      admissionId: remote.admissionId || local.admissionId,
       tracePersistence: local.tracePersistence,
       text: remote.role === "user"
         && localAttachments.length

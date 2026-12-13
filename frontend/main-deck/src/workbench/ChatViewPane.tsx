@@ -34,7 +34,7 @@ export function PersistentChatViews({views,dragging}:{views:readonly {id:string;
     window.addEventListener("resize",schedule);window.addEventListener("scroll",schedule,true);measure();
     return()=>{cancelAnimationFrame(frame);resize.disconnect();mutation.disconnect();window.removeEventListener("resize",schedule);window.removeEventListener("scroll",schedule,true);};
   },[version]);
-  return createPortal(<>{views.map(view=><iframe key={view.id} className="workbench-chat-frame" title={`Chat: ${view.title}`}
+  return createPortal(<>{views.map(view=><iframe key={view.id} data-chat-id={view.id} className="workbench-chat-frame" title={`Chat: ${view.title}`}
     style={rects[view.id] ? {...rects[view.id],visibility:"visible",pointerEvents:dragging?"none":"auto"} : {visibility:"hidden",pointerEvents:"none"}}
     src={`variant1://app/frontend/main-deck/index.html?detached_chat=${encodeURIComponent(view.id)}&docked=1`}
     onLoad={event=>{

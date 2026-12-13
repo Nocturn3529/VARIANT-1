@@ -5,6 +5,7 @@ Storage is a capped JSON file in the writable data dir, fail-soft and atomically
 rewritten like the other small stores in this backend.
 """
 
+from contextlib import suppress
 import json
 import os
 import tempfile
@@ -47,7 +48,8 @@ class AutomationHistoryStore:
             print(f"[automation_history] load failed ({e}); empty", flush=True)
             self.runs = []
 
-    def save(self):
+    def save(self, *, strict: bool = False):
+        tmp = None
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=os.path.dirname(self.path), suffix=".tmp")
@@ -55,10 +57,15 @@ class AutomationHistoryStore:
                 json.dump({"runs": self.runs}, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
         except Exception as e:
+            if tmp:
+                with suppress(OSError):
+                    os.remove(tmp)
+            if strict:
+                raise
             print(f"[automation_history] save failed: {e}", flush=True)
 
     def add(self, automation_id: str, started_at: float, finished_at: float,
-            status: str, summary: str = "") -> dict:
+            status: str, summary: str = "", *, job_id: str = "") -> dict:
         status = terminal_status(status)
         row = {
             "automation_id": str(automation_id or "") or "unknown",
@@ -68,10 +75,18 @@ class AutomationHistoryStore:
             "summary": _clip(summary),
         }
         with self._lock:
-            self.runs.append(row)
-            if len(self.runs) > self.max_runs:
-                self.runs = self.runs[-self.max_runs:]
-            self.save()
+            if job_id:
+                existing = next((run for run in self.runs if run.get("job_id") == job_id), None)
+                if existing:
+                    return dict(existing)
+                row["job_id"] = job_id
+            previous = self.runs
+            self.runs = [*previous, row][-self.max_runs:]
+            try:
+                self.save(strict=bool(job_id))
+            except Exception:
+                self.runs = previous
+                raise
             return dict(row)
 
     def list(self, automation_id: str = "", limit: int = 100):

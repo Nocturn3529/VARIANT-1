@@ -38,16 +38,16 @@ _INCLUDE_SCREENSHOT = {
 
 def _wait_method(adapter_kind: str) -> dict[str, Any]:
     params = [
-        {"name": "condition", "type": "str", "required": False, "default": "timeout"},
+        {"name": "condition", "type": "str", "required": False, "default": None},
         {"name": "selector", "type": "str", "required": False, "default": None},
         {"name": "state", "type": "str", "required": False, "default": None},
         {"name": "timeout_ms", "type": "int", "required": False, "default": None},
         _INCLUDE_SCREENSHOT,
     ]
     description = (
-        "Wait for condition='timeout' or condition='element'. For an element, pass a CSS selector "
-        "and state='visible' (default), 'hidden', 'attached', or 'detached'. Observe fresh handles "
-        "after the wait."
+        "Pass a CSS selector to wait for an element and return as soon as its state matches. "
+        "Use state='visible' (default), 'hidden', 'attached', or 'detached'. "
+        "Observe fresh handles after the wait. Without a selector or condition the wait is a fixed timeout."
     )
     if adapter_kind == "embedded":
         description += " Embedded element waits are capped at 20000 milliseconds."
@@ -66,7 +66,10 @@ def _wait_method(adapter_kind: str) -> dict[str, Any]:
 _SESSION_METHODS = [
     _method(
         "pages",
-        "Return this session's current page and bounded page-handle list.",
+        "Return this session's tab inventory. Use pages()['current'] for your bound page and pages()['items'] "
+        "for the list of page handles. For built-in tabs, ['active'] is the owning chat's selection, or None "
+        "if unclear. Check page.owner_chat_id, opened_by, opened_run_id, active, shown, kept and storage_scope. "
+        "These are snapshots. A retained page can be hidden.",
     ),
     _method("new_page", "Open a tab and return a BrowserPage handle. Call page.observe()/navigate() directly; page.page is the same handle and page.session is its parent session.", [{
         "name": "url", "type": "str", "required": False, "default": "",
@@ -81,7 +84,7 @@ _SESSION_METHODS = [
         {"name": "name", "type": "str", "required": False, "default": "Browser trace"},
         {"name": "options", "type": "dict", "required": False, "default": None},
     ]),
-    _method("close", "Close the browser session."),
+    _method("close", "Close the browser session. Check the owner and other tabs first."),
 ]
 _PAGE_METHODS = [
     _method('set_viewport', 'Set this page viewport in CSS pixels, or mode=auto to restore automatic sizing.', [
@@ -89,7 +92,7 @@ _PAGE_METHODS = [
         {'name': 'height', 'type': 'int', 'required': False, 'default': None},
         {'name': 'mode', 'type': 'str', 'required': False, 'default': 'fixed'},
     ]),
-    _method("observe", "Return BrowserObservation with .page, .session, .elements and .snapshot. A verified attachment-only target instead returns its completed download and document_state; no document is implied.", [
+    _method("observe", "Return a fresh observation with .text, .page, .session, .elements and .snapshot. An attachment-only result has a completed download and document_state.", [
         {"name": "max_chars", "type": "int", "required": False, "default": 200000},
         {"name": "max_elements", "type": "int", "required": False, "default": 1000},
         {"name": "include_html", "type": "bool", "required": False, "default": False},
@@ -104,14 +107,19 @@ _PAGE_METHODS = [
         "name": "keys", "type": "str", "required": True,
     }, _INCLUDE_SCREENSHOT], variadic_kwargs=True),
     _wait_method(""),
-    _method("evaluate", "Evaluate JavaScript in this page. For portable expressions, invoke functions, e.g. (() => document.title)(); return JSON data, not functions or DOM nodes. The action result exposes value, page, operation_id and download state.", [
+    _method("fill", "Fill an editable element from this page's observation. Check the field before submitting. Use an empty string to clear it.", [
+        {"name": "element", "type": "object", "required": True},
+        {"name": "text", "type": "str", "required": True},
+        _INCLUDE_SCREENSHOT,
+    ], variadic_kwargs=True),
+    _method("evaluate", "Evaluate a JavaScript expression, or supply a function expression with arg to call it once with one JSON value. For example page.evaluate('(x) => x + 1', arg=2).value returns 3. Return JSON data. Inspect the page after an uncertain effect before retrying.", [
         {"name": "expression", "type": "str", "required": True},
         {"name": "arg", "type": "any", "required": False, "default": None},
         _INCLUDE_SCREENSHOT,
     ], variadic_kwargs=True),
-    _method("close", "Close this page."),
-    _method("show", "Show this tab to the user in the Deck. Browsing otherwise stays in the background; show a page when the user wants to see it or watch."),
-    _method("mark", "Keep this tab after the task ends. Tabs you open close when the task ends unless marked: deliverable (the user should see it) or handoff (continue in a later turn). Marks last for this task only.", [
+    _method("close", "Close this exact page. Check its owner and preserve user tabs unless asked to close them."),
+    _method("show", "Request visibility for this tab in the Deck. Check the returned shown flag before reporting that it is visible."),
+    _method("mark", "Keep a temporary tab when this task ends. Use deliverable for a result or handoff to continue later. Check the returned applied flag. The Deck also keeps tabs it presented to the user.", [
         {"name": "kind", "type": "str", "required": True},
     ]),
 ]
@@ -165,7 +173,7 @@ def _page_methods(capabilities: Iterable[str], *, adapter_kind: str) -> list[dic
         names.add("navigate")
     names.update(
         name for name in (
-            "observe", "keys", "wait", "evaluate", "set_viewport",
+            "observe", "keys", "wait", "evaluate", "set_viewport", "fill",
         )
         if name in supported
     )

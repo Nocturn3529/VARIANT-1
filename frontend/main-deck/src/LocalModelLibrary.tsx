@@ -1,5 +1,6 @@
 import {useEffect, useId, useState} from "react";
 import {useLocalModels, refreshLocalModels, requestLocalModels, deleteLocalModel, modelMutationPending, modelJobFinished} from "./localModelsStore";
+import {DesktopSettingsAction} from "./ui/DesktopSettingsAction";
 import {openUserModelFolder} from "./generalStore";
 import {useSurfaceDocument} from "./ui/SurfaceDocument";
 import {SettingsSection, SettingRow} from "./ui/Settings";
@@ -17,7 +18,7 @@ export function LocalModelLibrary() {
   const state = useLocalModels(), doc = useSurfaceDocument();
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState({model: "", projector: ""});
-  const [pendingDelete, setPendingDelete] = useState<{id: string; name: string} | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<{id: string; name: string; paths:string[]} | null>(null);
   const snapshot = state.snapshot, files = state.files;
   const jobs = snapshot?.jobs || [];
   const working = jobs.some(job => !modelJobFinished(job.status));
@@ -42,14 +43,15 @@ export function LocalModelLibrary() {
     {snapshot?.warning ? <p role="status" className="platform-note">{snapshot.warning}</p> : null}
     {Object.entries(state.errors).filter(([, error]) => error).map(([operation, error]) => <p className="runtime-error" role="alert" key={operation}>{error}</p>)}
     <SettingsSection title="Installed models" description="Use your own GGUF files or download a model below. Activation is always a separate choice."
-      action={<><Button tone="quiet" onClick={() => void openUserModelFolder()}>Open folder</Button><Button tone="quiet" disabled={!state.connected || !!state.pending.get} onClick={refreshLocalModels}>{state.pending.get ? "Refreshing…" : "Refresh"}</Button></>}>
+      action={<><DesktopSettingsAction category="local-models"><Button tone="quiet" onClick={() => void openUserModelFolder()}>Open folder</Button></DesktopSettingsAction><Button tone="quiet" disabled={!state.connected || !!state.pending.get} onClick={refreshLocalModels}>{state.pending.get ? "Refreshing…" : "Refresh"}</Button></>}>
       {snapshot ? <p className="platform-note">{Number(hardware.ram_total_mb) > 0 ? `${Math.round(Number(hardware.ram_total_mb) / 1024)} GB RAM` : "RAM unavailable"}{gpus.map(gpu => ` · ${String(gpu.name || "GPU")}`).join("")}</p> : null}
       {snapshot?.installed.map(model => <SettingRow key={model.id} title={model.name} description={`${modelBytes(Number(model.size_bytes))}${model.vision ? " · Vision" : ""}${model.active ? " · Active" : ""}`}
         control={<>
           {model.active ? <Button disabled={!supports("eject") || busy} onClick={() => requestLocalModels("eject")}>{state.pending.eject ? "Ejecting…" : "Eject"}</Button>
             : <Button disabled={!supports("activate") || busy} onClick={() => requestLocalModels("activate", {model_id: model.id})}>{state.pending.activate ? "Activating…" : "Activate"}</Button>}
           {model.managed_download ? <Button tone="quiet" disabled={!supports("delete") || busy || model.active} onClick={() => {
-            setPendingDelete({id: model.id, name: model.name});
+            const paths=model.source?.paths;
+            setPendingDelete({id:model.id,name:model.name,paths:Array.isArray(paths) ? paths.filter(path=>typeof path==="string") : []});
           }}>Delete</Button> : null}
         </>}/>)}
       {snapshot && !snapshot.installed.length ? <p className="platform-note">No local models installed. Add a GGUF file to the model folder or download one below.</p> : null}
@@ -88,7 +90,7 @@ export function LocalModelLibrary() {
     {pendingDelete ? <ConfirmDialog
       title="Delete local model"
       message={`Delete the downloaded files for ${pendingDelete.name}?`}
-      detail="All files downloaded with this model, including split parts and projectors, will be removed."
+      detail={pendingDelete.paths.length ? pendingDelete.paths.join("\n") : "This removes the downloaded model and its managed parts."}
       confirmLabel="Delete files"
       doneLabel="Deleted"
       danger

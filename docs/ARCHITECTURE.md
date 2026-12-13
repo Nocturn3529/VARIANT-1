@@ -22,6 +22,7 @@ loops or state controllers.
 
 The in-process file tools use the same mounted proxy path. `grep` supports
 explicit literal and regex modes, including a distinct error for invalid regex.
+Search skips special files and verifies the opened descriptor before reading.
 The default search limit is 2,000,000 bytes per file. An exact file search can
 request a higher limit up to 64 MiB. Search results identify incomplete coverage.
 An `apply_patch` replacement can require an expected match count before the
@@ -75,6 +76,43 @@ guides the user through any missing grants. The backend keeps the guide open
 while macOS is waiting and confirms both grants with a read-only
 `check_permissions` call. Users can retry from Settings → Desktop control.
 
+Guided setup sends `mode:set` with `scope: "default"`, a `request_id`, and
+the selected cloud provider and model. The backend validates the configured
+provider and the new-chat support rules, then saves mode, provider and model
+in one write. The matching `mode:ack` reports `applied` with the saved route
+or `rejected` with a code and message. After a disconnect, `config:get`
+returns the current `mode`, `provider` and `cloud_model`. Applying a choice to
+the open chat is a separate `scope: "session"` request with its own
+`session:settings:ack`. Local model loading still goes through the local picker.
+
+The composer picker searches by model and provider. Use the arrow keys to
+move through results and Enter to select one. Favorites and Recent are stored
+on the device. Picking a model normally changes only the open chat. To change
+the default, choose **Change** beside **New chats** and then choose a model.
+The picker offers the configured local model here only when it is usable.
+
+`model:options` returns `current`, `default`, `default_source` and `local_model`.
+When Local is selected without a usable runtime and model, the first chat in
+an empty store and newly requested chats can use a connected cloud model.
+The resolver checks the preferred provider, configured fallback chain, linked
+accounts and remaining providers against the support matrix. OpenCode Go
+workspace choices must belong to that workspace. The picker marks this
+selection **Auto**. Resolving it neither writes preferences nor sends a prompt.
+Reopening or sending in an existing chat does not run this fallback.
+
+**Effort** lists levels available for the exact provider and model.
+**Reasoning** offers a switch where the provider exposes only on and off.
+Models that manage their own reasoning have no manual control. The Go
+workspace refresh saves only recognized reasoning metadata alongside the
+model IDs. A local table covers older connections and key-based providers.
+The [OpenCode Go catalog](https://models.dev/experimental/v2.0/providers/opencode-go.json)
+and [Zen catalog](https://models.dev/experimental/v2.0/providers/opencode.json)
+can differ for the same ID. The
+[OpenRouter catalog](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+distinguishes omitted effort choices from a null list, which allows all
+gateway levels. Mandatory reasoning removes the option to disable it.
+Only the local adapter determines which fields are sent.
+
 Provider configuration and live connection evidence are separate. Settings checks
 refresh native OAuth when needed and verify model listings; recent checks expire
 after five minutes. Ollama's local helper and cloud tags do not prove cloud account
@@ -104,6 +142,11 @@ An exact method search returns its owning root, category selection and up to
 three matching call signatures without changing the mount. Local
 `toolbelt.describe('object.method')` reads that pinned contract; unknown calls
 on a mounted object list its actual methods and the documentation entry point.
+A mount that displaces a user variable restores that binding on unmount.
+`toolbelt.describe` accepts both `tools.read_file` and `read_file`. A successful
+mount reports whether the worker has installed the new contracts. Inspect that
+status before using a new method in the same cell.
+
 `kernel_runtime.lease` owns one worker generation, while `continuity` coordinates
 portable capture/restoration and `worker_bridge` carries capability proxies.
 The separate `resources` module observes the interpreter and its owned process
@@ -135,7 +178,17 @@ checkpointing and retirement behavior is unchanged.
 
 Portable checkpoints preserve supported values and report exclusions. They do
 not capture arbitrary clients, connections, threads, or live handles. Portable
-checkpointing and restoration are optional and disabled by default.
+checkpointing and restoration are optional and disabled by default. New
+checkpoints preserve dictionary order and nested sharing for supported Python
+containers. Older checkpoint formats remain readable. An operator restart
+requires a durable, readable recovery reference if a checkpoint is requested.
+The most recent attempt and the last recoverable checkpoint are tracked
+separately.
+
+`session.restart()` and `session.checkpoint()` enqueue work for the admitting
+generation. Waiting in that same cell returns a deferred result. Finish the
+cell and check the job later. An obsolete request is superseded without
+touching its replacement worker or changing its recovery state.
 
 Chat history, model continuation records, artifacts, reusable
 tool source, and live Python objects have different persistence contracts.
@@ -156,8 +209,10 @@ completes the goal carries `goal_event`.
 The owning chat's model reads and sets the goal with `session.get_goal`,
 `create_goal` on explicit user request, and `update_goal` to mark it complete,
 blocked, or paused at the user's request. The composer offers pause, resume,
-edit, clear, and confirmed replacement. Stop pauses the goal before cancelling
-the turn. Each turn binds to the goal it can act on. A provider request carries
+edit, clear, and confirmed replacement. Stop cancels the turn and reports the
+goal pause separately. A failed durable pause suppresses local continuation
+until the pause succeeds or the user explicitly resumes. The goal can still be
+active after a process restart if persistence failed. Each turn binds to the goal it can act on. A provider request carries
 its goal identity from dispatch through settlement, including requests made
 by children with inherited scope. The goal's counter adds uncached input and
 output tokens, with cumulative usage applied once per request independently
@@ -177,6 +232,21 @@ window. The composer separates context window, reply reserve and input headroom.
 Provider-reported cost, including zero, takes precedence over catalog estimates
 through telemetry, request manifests and durable usage accounting. Estimates
 remain distinct from billed cost; absent cost remains unknown.
+
+The composer measures the input to the latest model request in the selected
+chat and route. During a turn that input can include interim Python calls,
+their results and images. An ordinary next turn starts with the saved conversation
+and fresh instructions. Earlier cell results stay available through
+`session.context()`. The measured input can therefore fall sharply between turns
+even when every user message and reply is still present. If there is no matching
+request receipt, the backend labels the projected conversation as an estimate.
+
+Some providers send the same display text as both reasoning and a summary.
+The first channel streams immediately. The backend waits to show a matching
+second channel until the text diverges or the call ends with two different
+texts. Each retry and each model call keeps its own identity. Reopening an
+older chat pairs identical completed rows from opposite channels within the
+same model segment. This display step leaves the stored conversation intact.
 
 Snapshot Resume retains the graph identity, while newly claimed inputs,
 delivery receipts and native settlements use the current admission's run ID.
@@ -260,8 +330,19 @@ actions. Pages and text expansion expose continuation cursors and coverage.
 Search match offsets address the indexed text projection; structured JSON and
 native snapshot expansion can have different offsets. Expansion continuation
 offsets always address the returned source text.
-Cell expansion accepts `part='source'`, `'result'`, or `'output'`; output-event
-evidence retains its own omissions and artifact references.
+Cell expansion accepts `part='source'` for code, `'result'` for the result JSON,
+`'output'` for event evidence and `'text'` for the decoded, retained output.
+The default expansion page is 8,000 Unicode characters. For longer sources,
+pass `next_offset` as `offset`. For read and search pages, pass `next_cursor`
+as either `after` or `cursor`.
+
+The model sees at most 10,000 characters from a successful Python cell. If
+that preview omits a range, it includes the committed cell ID and the missing
+range in the stored text. The agent can read it with
+`session.context().expand(source_id=source_id, part='text', offset=start)`.
+Category and workspace notices are outside those offsets. Reading the result
+does not execute the cell again. Worker and kernel limits still apply before
+storage, and event evidence records any earlier omissions and artifact references.
 
 Catalog contract changes, such as the base/children methods, do not rewrite
 pinned chats: they keep the explicit structural-rebase requirement, which needs
@@ -344,7 +425,21 @@ lookup. This adds no dirty-worktree guard or destructive Git command policy.
 Managed process readiness refers to a running attempt. Health observations are
 applied only to the attempt that was checked. Scheduled automations start their
 first eligible window at creation or when the trigger changes. An already
-accepted occurrence retains its original settings.
+accepted occurrence retains its original settings. Invalid schedules are
+reported in the list and skipped independently during scheduling.
+
+For a manual run, send `automation:run` with an automation ID and a unique
+`request_id`. The matching `automation:accepted` response carries the durable
+job ID and status. After a disconnect, `automation:run:get` with the original
+IDs queries that admission without starting work. An unknown result requires
+reconciliation. Worker completion is saved separately from history, notification
+and scheduler completion. A retry can publish a pending result. If notification
+delivery is uncertain, the job ends as `unknown_effect`.
+
+The desktop peer list accepts a query and offset, filtering before the page
+limit. `peers:inbox` retains its ascending `after` cursor for existing callers.
+Use `newest: true` for descending results, then pass `next_before` as the
+exclusive `before` cursor when `has_more` is true.
 
 Stream framing uses consumed/search cursors and amortized buffer compaction.
 Valid UTF-8 is clipped at complete characters with byte accounting. Bounded
@@ -356,7 +451,12 @@ original connection still owns the catalog.
 Messaging recovery checks the stored incoming envelope against the current
 allowlist and prefix, then routes the normalized prompt saved at admission.
 Telegram and Discord checkpoint each confirmed reply chunk so a retry resumes
-after the durable delivery cursor.
+after the durable delivery cursor. Automatic senders recheck the next retry time
+after acquiring the ticket lock, including when a previous send just failed.
+An interrupted route with uncertain effects
+can recover a committed response by ticket. Without that evidence the gateway
+keeps the message in reconciliation. A configuration read failure blocks writes
+until a successful reload.
 
 Compaction labels matched tool outcomes with names and failure state. Its
 file-state section has a character budget, retains modified paths before reads,
@@ -514,6 +614,14 @@ process pipe defer retirement for timeouts or connection failures. Ordinary
 output and request starts do not extend that interval; identity mismatches do
 not gain the exemption. Recovery remains bounded after completions stop.
 
+Quitting the desktop requests graceful backend shutdown. Closing a window to
+the tray keeps the desktop process alive. The backend records the launching
+UI's PID in its handshake and watches that process independently of WebSocket
+connections. If the UI disappears, the backend follows the same shutdown path
+to stop its workers, kernels, terminals and managed services. A newer process
+using the same PID cannot inherit ownership. A lost desktop log reader can
+no longer interrupt this cleanup. Standalone backends have no UI lifetime.
+
 Lost navigation acknowledgements keep the composer fenced until a correlated
 retry, another selection, or a rebind to the visible chat succeeds. Active chat
 projections reconcile every five seconds using at most one outstanding read per
@@ -561,15 +669,89 @@ attribution, split view, whitespace toggle, or wrapping option. File-level Git
 actions retain sender, path, and recoverable-discard protections. Commit, push,
 and pull-request operations can be requested through the agent rather than a
 Review footer.
-Native browser moves retain their live pages rather than reloading them.
-Passive readiness updates do not change the browser-selection CAS revision;
-default adoption uses the observed selection epoch, including older state-only
-rows. Browser guests start with normal throttling and become unthrottled after
+
+### Chat ownership and browser handles
+
+Files, Review, Terminal and browser panels follow their owning chat, including
+in detached windows. The current prompt names that chat. Agents can compare
+`session.status()['chat_id']` with `page.owner_chat_id` or an execution
+handle's `metadata['owner']['scope']['chat_id']`. Two chats in the same
+checkout can modify the same files. A Git diff alone cannot identify who
+made an edit. Restoring a docked Terminal panel after Quit does not restart
+its process.
+
+When a model opens a new built-in browser tab in the displayed chat, the Deck
+selects that tab in the chat's browser. A visible detached browser can receive
+its owner's new tabs while the main window displays a different chat.
+The same rule applies to the first real navigation of an implicit blank tab.
+The backend tags bootstrap and recovery requests with `internal: true`. These
+requests, reads and screenshots leave the panel alone.
+A saved URL is only used to restore an empty browser. The Deck keeps tabs
+shown to the user through panel toggles and end-of-turn cleanup. Unseen
+temporary tabs can still be cleaned up unless marked for handoff or delivery.
+
+The built-in browser's durable `main-deck` profile ID identifies the host.
+Electron reports `page.storage_scope == 'chat_until_quit'` when it confirms
+temporary site data for the owning chat. Tabs in that chat can share a sign-in.
+Other chats have separate site data. Restoring a URL after Quit does not
+restore a login or an unsent form. Check the live page before assuming an
+account is signed in. Explicit external profiles keep their own settings.
+
+Use `browser.read(tab_id=...)` for an exact tab mentioned by the user. The
+Deck ID in `page.tab_id` can differ from the backend handle's `page.id`.
+The lookup checks the owning chat's live inventory. Missing or ambiguous
+targets fail without opening a replacement or changing the browser selection.
+For built-in tabs, `result.session.pages()['active']` is the owning chat's
+selected page, or `None` when unclear. Inspect `page.shown` on fresh inventory
+for visibility. `page.kept` describes retention. A tab retained as `shown`
+can subsequently be hidden. `opened_by` and the optional `opened_run_id`
+describe provenance. A later run in the same chat may use a retained tab.
+
+Browser observations are snapshots. `result.page.text` refers to the same
+captured text as `result.text`. If the observed page was bound to the agent,
+`result.session.current` returns that page without another host call.
+Use `result.session.pages()['current']` for the agent's latest bound page and
+`page.observe()` for fresh text and controls. Read, navigate and screenshot
+accept a page handle or its string ID. An element supplied to
+`page.fill(element, text)` must belong to that tab and its current document.
+The embedded host verifies the resulting field value across two samples
+after editing. A refusal before input is a failed operation. An edit that
+cannot be confirmed retains an uncertain outcome and must be inspected
+before any retry. Filling a field does not submit it.
+
+`page.wait(selector=css, timeout_ms=5000)` returns when the element is
+visible. Other supported states include `attached`, `detached` and `hidden`.
+Choose a condition that distinguishes a new response from an existing one.
+The embedded host runs a bare `page.evaluate(expression)` as supplied.
+With `arg`, it calls the supplied function once with one JSON value,
+including an explicit `None` passed as JavaScript `null`.
+
+Browser readiness describes whether a chat can reach its browser. A confirmed
+tab is `ready` even at `about:blank` or before the host reports its URL.
+An empty inventory is `idle`. Startup can report `connecting`, and a failed
+inventory check reports `connection_failed`. A status check never opens or
+selects a tab. It preserves a sign-in prompt observed on the current document.
+An unchanged result still answers the requesting client without a second
+write or broadcast. Passive checks leave the selection revision unchanged.
+Default adoption uses the observed selection revision, including older
+state-only rows.
+
+Native browser moves retain their live pages. Browser guests start with
+normal throttling and become unthrottled after
 their native attachment is visible; parked or hidden pages return to normal
 throttling without losing their document. This avoids a process-wide rendering
 override and the hidden-creation capture-surface race. Capture waits for paint under a bounded deadline and
 retries only an unavailable compositor surface; it does not reload a page or
 repeat page JavaScript. Electron 42.9.2 supplies the upstream hidden-view fix.
+
+## Managed local models
+
+The model picker and library read the same inventory. A managed download is
+identified by its repository, revision and exact manifest paths, including
+split weights and the selected projector. An additional GGUF in the directory
+is an unmanaged file. Deletion checks for unexpected entries before and after
+withdrawal, and removes only listed files and their empty directories.
+The picker uses the same action surface and model support matrix as activation.
 
 ## Mutation
 
@@ -582,7 +764,14 @@ alias and parameter names can be mounted in Python; example cases are
 optional and their outcomes are only reported. A registered tool stays until the
 model or user revises it, rolls it back, or resets it: failed calls are recorded
 but never remove it, and there is no lifetime limit on attempts. Older inactive
-versions are retired to bound storage. Each call runs in a fresh worker that does
+versions lose rollback eligibility. Their provenance remains available, and
+each object revision stores the effective source references for its methods.
+The resolver can inherit an unchanged method without walking the entire history.
+A saved proxy or failure targets the revision it originally observed. Revising
+a newer target requires a fresh reference. A failed first invocation identifies
+the newly activated callable and its arguments for repair.
+
+Each call runs in a fresh worker that does
 not share the chat's live namespace; registrations persist across kernel restarts.
 Turning authoring off does not silently remove an already-active tool overlay.
 
@@ -606,6 +795,15 @@ start a new generation after cancellation.
 The runtime operates with the current user's permissions; it is not a security
 sandbox. ASTB controls capability discovery, not ordinary Python's underlying
 authority. A selected project directory is not a filesystem security boundary.
+A running kernel keeps its launch directory when the chat's default project
+changes. Relative host calls from that worker stay with the original project.
+The model sees both paths and can use an absolute path or restart the kernel
+to adopt the new default. An explicit workspace revision still starts a new
+generation. A missing bound project rejects relative work.
+
+A terminal startup key identifies the initial command and its first input
+receipt. A repeated request returns that receipt. A different command with
+the same key is rejected. Uncertain writes are never retried automatically.
 One-shot command results report the launch directory and its relation to the
 active project when known. An existing literal relative `cwd` takes precedence
 over the project-name shorthand. Timeout errors identify the durable process
@@ -639,10 +837,23 @@ Fresh workbenches keep empty side panes hidden until requested or a first projec
 is selected. Saved layouts and explicit visibility changes take precedence.
 The Sessions sidebar stays on the left. Each chat opens in its own tile. Restoring an
 older layout separates stacked chats and preserves the selected tool tab.
-An empty chat shows only the product mark. Model readiness is still read
-for the chat's selected model route from backend projections.
+The empty chat canvas defaults to Meadow. The chat ID determines which
+mascot appears, so moving a chat between windows preserves its visitor.
+The renderer loads the artwork separately, respects reduced motion and
+removes the scene on the first message. **Settings → General → Appearance →
+New chat canvas** includes a logo-only option. Model readiness comes from
+the backend for the chat's selected route.
+
+The composer inserts a peer mention as visible text. Sending a request to
+another chat requires an explicit action in **Peers**. At widths of 980 px
+or less, the toolbar hides the center layout controls and keeps history
+and right-side tools available.
 The Mutation button in the window footer controls tool authoring for the focused chat.
-Activated overlays stay available when authoring is off.
+Activated overlays stay available when authoring is off. An active turn blocks
+changes. After `run:settled` the client fetches the current state again, since
+another turn may already have started. Direct `chat:runtime:get` and `chat:context`
+replies echo an optional `request_id` of up to 200 characters. A lost mutation
+acknowledgement triggers a read of the current setting before any further change.
 
 Production renderer builds strip fixture event ingress. The separate development
 entry and fixture payloads are excluded from packages. Runtime stop hooks dispose
@@ -658,9 +869,10 @@ CI builds and checks packaged startup and installation/removal on those platform
 Release notes record the exact build source and qualification limits; a current
 source checkout can be newer than a published binary.
 
-The Live2D cat overlay has been removed, including its avatar window, preload,
-renderer, animation configuration, libraries, and model payload. Start hidden
-starts the tray and backend; normal startup opens Main Deck.
+The retired avatar overlay no longer has a separate `/ws/activity` socket or
+an `activity_token` in the startup record. Main Deck receives activity through
+its authenticated `/ws` connection. Start hidden starts the tray and backend.
+Normal startup opens Main Deck.
 
 React, p5, and xterm are build dependencies compiled into the renderer, rather
 than duplicated in production `node_modules`. Personal configuration and plugins

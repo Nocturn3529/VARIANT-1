@@ -1,5 +1,6 @@
 import {setPeerContext,setPeerConnection,ingestPeers,disposePeers} from "./peers/peerStore";
 import {setKernelInventoryContext, setKernelInventoryConnection, ingestKernelInventory} from "./kernelInventoryStore";
+import {bindChatDraft} from "./workbench/chatDraftHandoff";
 import {detachedChatId,installDockedChatBridge} from "./runtime/viewIdentity";
 import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
@@ -57,6 +58,7 @@ import { storeModuleHooks } from "./runtime/regStore";
 import {installBrowserDownloads} from "./workbench/browserDownloads";
 import {guardEditorUnload} from "./workbench/previewStore";
 import {installInputModality} from "./ui/inputModality";
+import {ingestDesktop, refreshDesktopStatus, setDesktopConnection, setDesktopContext} from "./desktopStore";
 import {ingestBrowserSettings, setBrowserSettingsConnection, setBrowserSettingsContext} from "./browserSettingsStore";
 import {ingestLocalModels, setLocalModelsConnection, setLocalModelsContext} from "./localModelsStore";
 import {ingestServiceSettings, setServiceSettingsConnection, setServiceSettingsContext} from "./serviceSettingsStore";
@@ -74,7 +76,6 @@ import type { RuntimeContext } from "./types";
 import type { RuntimeApi } from "./types";
 import { DeckRuntime } from "./runtime/DeckRuntime";
 import type {BackendConnectionState} from "./runtime/BackendClient";
-import {turnController} from "./state/turnStore";
 import {
   ingestBrowserHost,
   setBrowserHostConnection,
@@ -251,20 +252,10 @@ reg("react-runtime-local-models", storeModuleHooks({
   setContext: setLocalModelsContext, setConnection: setLocalModelsConnection, ingest: ingestLocalModels,
 }));
 
-let desktopStoreLoaded: Promise<void> | undefined;
-function loadDesktopStore(): void {
-  desktopStoreLoaded ??= import("./desktopStore").then(desktop => {
-    reg("react-runtime-desktop", storeModuleHooks({
-      setContext: desktop.setDesktopContext, setConnection: desktop.setDesktopConnection, ingest: desktop.ingestDesktop,
-      settingsCategory: "desktop", onSettings: desktop.refreshDesktopStatus,
-    }));
-  });
-}
-if (api?.desktopPermissionOnboarding?.pending()) loadDesktopStore();
-deckRuntime.register({
-  id: "desktop-settings-loader", messageTypes: [],
-  settingsCategory: (_context, category) => { if (category === "desktop") loadDesktopStore(); },
-});
+reg("react-runtime-desktop", storeModuleHooks({
+  setContext: setDesktopContext, setConnection: setDesktopConnection, ingest: ingestDesktop,
+  settingsCategory: "desktop", onSettings: refreshDesktopStatus,
+}));
 
 reg("react-runtime-browser-settings", storeModuleHooks({
   setContext: setBrowserSettingsContext,
@@ -372,13 +363,6 @@ reg("react-runtime-overview", {
   stop(){stopOverview();},
 });
 
-deckRuntime.subscribeClose(() => {
-  turnController.end({
-    status: turnController.isActive() ? "error" : "complete",
-    force: true,
-  });
-});
-
 window.addEventListener("error", event => {
   api?.log?.(`[deck] uncaught ${event.message || "unknown"}`);
 });
@@ -388,7 +372,10 @@ window.addEventListener("unhandledrejection", event => {
   api?.log?.(`[deck] unhandledrejection ${message}`);
 });
 
-if(detachedChatId())switchSession(detachedChatId());
+if (detachedChatId()) {
+  void bindChatDraft(api);
+  switchSession(detachedChatId());
+}
 deckRuntime.start();
 if (typeof __VARIANT1_FIXTURES__ !== "undefined" && __VARIANT1_FIXTURES__
   && new URLSearchParams(window.location.search).get("fixture") === "1") {

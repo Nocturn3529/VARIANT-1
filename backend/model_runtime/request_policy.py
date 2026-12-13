@@ -168,7 +168,14 @@ def project_reasoning_policy(
             effort = default_effort
     if field and effort:
         enabled_field = rule.get("enabled_field")
-        if enabled_field:
+        if rule.get("thinking_type"):
+            enabled = effort not in {"none", "off"}
+            _set_payload_field(payload, "thinking.type", rule["thinking_type"] if enabled else "disabled")
+            _set_payload_field(payload, field, effort if enabled else None)
+        elif effort == "off" and rule.get("off_field"):
+            _set_payload_field(payload, rule["off_field"], False)
+            _set_payload_field(payload, field, None)
+        elif enabled_field:
             enabled = effort not in {"none", "off"}
             _set_payload_field(payload, enabled_field, enabled)
             _set_payload_field(payload, field, effort if enabled else None)
@@ -180,8 +187,14 @@ def project_reasoning_policy(
         if (isinstance(route, Mapping) and route.get("model") == model
                 and route.get("provider") == getattr(profile, "name", "")
                 and isinstance(route.get("reasoning_enabled"), bool)):
-            _set_payload_field(payload, "reasoning.enabled", route["reasoning_enabled"])
+            if rule.get("thinking_type"):
+                value = rule["thinking_type"] if route["reasoning_enabled"] else "disabled"
+                _set_payload_field(payload, "thinking.type", value)
+            else:
+                _set_payload_field(payload, "reasoning.enabled", route["reasoning_enabled"])
     if minimum:
+        if rule.get("toggle") and rule.get("thinking_type"):
+            _set_payload_field(payload, "thinking.type", "disabled")
         for path, value in (rule.get("minimum_fields") or {}).items():
             _set_payload_field(payload, str(path), value)
     return effort

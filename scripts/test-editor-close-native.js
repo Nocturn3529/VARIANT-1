@@ -38,6 +38,7 @@ async function launch() {
     const timer = setTimeout(()=>proc.kill(), 25000);
     try { const [code] = await once(proc,'exit'); assert.equal(code,0); }
     finally {clearTimeout(timer);}
+    await require('./check-desktop-quit-native')(temp);
   } finally { await fs.rm(temp,{recursive:true,force:true,maxRetries:4,retryDelay:100}); }
 }
 

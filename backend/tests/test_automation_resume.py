@@ -342,3 +342,101 @@ async def test_skips_interruption_check_when_automation_is_not_durable(server):
         await runtime.work.jobs.wait(job_id, timeout_s=10)
 
     lookup.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["finish", "history", "delivery"])
+async def test_completed_job_retries_publication_without_restarting_worker(
+    server, tmp_path, monkeypatch, fault,
+):
+    from core_invariants import inject_faults
+
+    db = str(tmp_path / "complete.sqlite3")
+    monkeypatch.setenv("VARIANT1_AGENT_SNAPSHOT_DB", db)
+    snapshots = SQLiteRunSnapshotStore(db)
+    task = _task(trigger={"type": "webhook"})
+    runtime = server.APP.require_runtime()
+    calls = []
+    delivered = AsyncMock()
+    if fault == "delivery":
+        delivered.side_effect = RuntimeError("notification outcome lost")
+
+    async def worker(**kwargs):
+        calls.append(kwargs["thread_id"])
+        state = {"source": "automation", "status": "completed", "run_id": "completed-1",
+                 "output": {"completion_status": "ok", "reply": "Only once."}}
+        _commit_snapshot(snapshots, kwargs["thread_id"], state)
+        return state
+
+    original_finish = runtime.work.repository.finish_job
+    original_add = server.APP.automation_history.add
+    failed = False
+
+    def finish(*args, **kwargs):
+        nonlocal failed
+        if fault == "finish" and not failed:
+            failed = True
+            with inject_faults("work.before_commit"):
+                return original_finish(*args, **kwargs)
+        return original_finish(*args, **kwargs)
+
+    def add(*args, **kwargs):
+        nonlocal failed
+        if fault == "history" and not failed:
+            failed = True
+            raise OSError("history temporarily unavailable")
+        return original_add(*args, **kwargs)
+
+    with (
+        patch_host_runtime(server.APP, workflows={"notify_proactive": delivered}),
+        patch.object(server.APP, "router", _mock_router()),
+        patch.object(server.APP, "emit_activity", new=AsyncMock()),
+        patch.object(server.APP.automation_history, "add", side_effect=add),
+        patch.object(server.APP.automations, "get", return_value={**task, "enabled": True}),
+        patch.object(runtime.work.repository, "finish_job", side_effect=finish),
+        patch.object(runtime.work.scheduler, "_retry_delay", return_value=600),
+        patch("agent_engine.executor.execute_headless_worker", side_effect=worker),
+    ):
+        job_id = await runtime.workflows.run_automation(task)
+        queued = await runtime.work.jobs.wait(job_id, timeout_s=10, terminal_states={"queued"})
+        lease = runtime.work.repository.lease_next_job("restarted-worker", now=queued.available_at)
+        assert lease.job_id == job_id
+        await runtime.work.scheduler._execute(lease)
+        final = await runtime.work.jobs.wait(job_id, timeout_s=10)
+    assert final.status == ("unknown_effect" if fault == "delivery" else "succeeded")
+    assert final.attempt == 2
+    assert calls == [f"automation-job:{job_id}"]
+    rows = server.APP.automation_history.list(automation_id=task["id"])
+    assert [row["job_id"] for row in rows if row.get("job_id") == job_id] == [job_id]
+    delivered.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_prior_completed_snapshot_with_no_publication_receipt_is_never_replayed(server):
+    task = _task(trigger={"type": "webhook"})
+    runtime = server.APP.require_runtime()
+    calls = []
+
+    async def interrupted(**kwargs):
+        calls.append(kwargs["thread_id"])
+        _commit_snapshot(kwargs["snapshot_store"], kwargs["thread_id"], {
+            "source": "automation", "status": "completed", "run_id": "already-completed",
+            "output": {"completion_status": "ok", "reply": "Done"},
+        })
+        raise RuntimeError("process exited before publication")
+
+    with (
+        patch.object(server.APP, "router", _mock_router()),
+        patch.object(server.APP, "emit_activity", new=AsyncMock()),
+        patch.object(server.APP.automations, "get", return_value={**task, "enabled": True}),
+        patch.object(runtime.work.scheduler, "_retry_delay", return_value=600),
+        patch("agent_engine.executor.execute_headless_worker", side_effect=interrupted),
+    ):
+        job_id = await runtime.workflows.run_automation(task)
+        queued = await runtime.work.jobs.wait(job_id, timeout_s=10, terminal_states={"queued"})
+        lease = runtime.work.repository.lease_next_job("next-process", now=queued.available_at)
+        assert lease.job_id == job_id
+        await runtime.work.scheduler._execute(lease)
+        final = runtime.work.jobs.get(job_id)
+    assert final.status == "unknown_effect"
+    assert calls == [f"automation-job:{job_id}"]

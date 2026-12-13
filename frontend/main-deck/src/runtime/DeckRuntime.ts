@@ -121,6 +121,9 @@ export class DeckRuntime {
     return this.client.isOpen();
   }
 
+  getLaunchStatus = () => this.client.getLaunchStatus();
+  subscribeLaunchStatus = (listener: VoidListener) => this.client.subscribeLaunchStatus(listener);
+
   getConnectionState(): BackendConnectionState {
     return this.currentState;
   }

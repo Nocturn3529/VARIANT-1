@@ -52,7 +52,7 @@ def test_server_router_persists_settings_only_in_its_profile(server):
     assert settings == Path(os.environ["VARIANT1_LLM_CONFIG"]).resolve()
     assert not settings.samefile(shipped)
     new_mode = "cloud" if router.mode == "local" else "local"
-    router.set_mode(new_mode)
+    router.commit_default_model_route(new_mode)
     assert json.loads(settings.read_bytes())["mode"] == new_mode
     assert shipped.read_bytes() == shipped_before
 

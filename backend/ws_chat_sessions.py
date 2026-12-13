@@ -40,6 +40,11 @@ def _mutation_route(srv, sid: str) -> dict[str, str]:
     return model_route_support_coordinates(srv.router, route)
 
 
+def _refresh_request(msg: dict) -> dict:
+    request_id = msg.get("request_id")
+    return {"request_id": request_id[:200]} if isinstance(request_id, str) and request_id else {}
+
+
 def _context_payload(srv, sid: str) -> dict:
     from model_runtime.context import model_route_configured, session_model_route
     from session_context import context_limit_for_router, latest_session_context
@@ -206,7 +211,7 @@ def register(on):
     @on("chat:context")
     async def _chat_context(srv, websocket, session, msg):
         sid = str(msg.get("id") or "") or _chat_runtime(srv).viewed_session_id(session)
-        await websocket.send_json(_context_payload(srv, sid))
+        await websocket.send_json({**_context_payload(srv, sid), **_refresh_request(msg)})
 
     @on("chat:project:set")
     async def _chat_project_set(srv, websocket, session, msg):
@@ -323,7 +328,7 @@ def register(on):
 
         try:
             sid = _sessions(srv).create_session(request_id=str(msg.get("request_id") or ""))
-            session_model_route(_sessions(srv), sid, srv.router, pin_default=True)
+            session_model_route(_sessions(srv), sid, srv.router, new_chat=True)
         except Exception as exc:
             await websocket.send_json({
                 "type": "chat:new:result", "request_id": str(msg.get("request_id") or "")[:512],
@@ -500,6 +505,7 @@ def register(on):
             "type": "chat:runtime",
             "id": sid,
             "runtime": runtime,
+            **_refresh_request(msg),
         })
 
     @on("chat:execution:get")
@@ -547,15 +553,16 @@ def register(on):
             if action == "stop_cell":
                 runtimes = srv.require_runtime().session_runtimes
                 goals = getattr(srv.require_runtime(), "goals", None)
-                if goals is not None:
-                    goals.pause_for_stop(sid)
                 owner = runtimes.active_run_owner(sid)
                 if owner is not None:
                     request_interrupt = getattr(owner[0], "request_interrupt", None)
                     if callable(request_interrupt):
                         request_interrupt()
                 task = runtimes.cancel_active_run(sid)
-                outcome = {"cancel_requested": task is not None}
+                goal_pause = (
+                    await goals.pause_for_stop_async(sid) if goals is not None else {"status": "inactive"}
+                )
+                outcome = {"cancel_requested": task is not None, "goal_pause": goal_pause}
             elif action in {"restart_kernel", "stop_kernel"}:
                 closed = await srv.require_runtime().kernel.close_chat(
                     sid, reason="explicit_" + action

@@ -5,7 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const crypto = require('crypto');
-const { spawn, execFile } = require('child_process');
+const { ChildProcess, spawn, execFile } = require('child_process');
 const {promisify} = require('node:util');
 const {
   POSIX_ENGINE_NAMES,
@@ -145,12 +145,10 @@ function requestBackendShutdown(info, timeoutMs = 1500) {
  * @param {(prefix: string, chunk: Buffer|string) => void} deps.logStream
  * @param {() => void} [deps.flushLogStreams]
  * @param {() => import('electron').BrowserWindow[]} deps.getStatusWindows
- * @param {() => import('electron').BrowserWindow[]} [deps.getActivityWindows]
  */
 function createBackendManager(deps) {
   const {
     app, appRoot, getDataDir, log, logStream, getStatusWindows,
-    getActivityWindows = () => [],
     flushLogStreams = () => {},
   } = deps;
   const expectedVersion = typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '';
@@ -168,8 +166,11 @@ function createBackendManager(deps) {
   const timings = {...DEFAULT_BACKEND_TIMINGS, ...configuredTimings};
 
   let backendProc = null;
+  let launchId = '';
+  const ownedGroups = new Map();
   const exitedChildren = new WeakSet();
   let backendInfo = null;
+  let latestStatus = {status: 'starting'};
   let backendRestarts = 0;
   let backendStopping = false;
   let portFile = null;
@@ -205,11 +206,13 @@ function createBackendManager(deps) {
         if (backendHealthProbe === probe) backendHealthProbe = null;
       }
     }
+    if (backendStartPromise || backendProc || latestStatus.terminal) return null;
     const data = readPortFile();
     if (!data) return null;
+    if (await previousOwner(data) !== 'reuse') return null;
     const ok = await pingHealth(data.port, timings.probeTimeoutMs, data);
     if (!ok) return null;
-    if (backendStopping || retirement || !infoMatchesRecord(data, readPortFile())) return null;
+    if (backendStopping || retirement || backendProc || backendStartPromise || !infoMatchesRecord(data, readPortFile())) return null;
     adoptBackend(data, 're-attached to');
     return plainInfo(backendInfo);
   }
@@ -311,18 +314,8 @@ function createBackendManager(deps) {
     const token = info.token != null ? String(info.token) : '';
     if (!Number.isFinite(port) || !token) return null;
     const out = {port, token};
-    const activityToken = info.activity_token != null
-      ? String(info.activity_token)
-      : (info.activityToken != null ? String(info.activityToken) : '');
-    if (activityToken) out.activityToken = activityToken;
     if (info.pid != null && Number.isFinite(Number(info.pid))) out.pid = Number(info.pid);
     return out;
-  }
-
-  function plainActivityInfo(info) {
-    const full = plainInfo(info);
-    if (!full || !full.activityToken) return null;
-    return {port: full.port, activityToken: full.activityToken};
   }
 
   function infoMatchesRecord(info, record) {
@@ -343,28 +336,55 @@ function createBackendManager(deps) {
     } catch (_) {}
   }
 
-  function setBackendStatus(status, extra) {
+  function setBackendStatus(status, extra, terminal = false) {
     log('[backend] status: ' + status + (extra ? ' ' + extra : ''));
-    const payload = {status, info: plainInfo(backendInfo)};
+    latestStatus = {status};
+    if (terminal) latestStatus.terminal = true;
     if (extra != null && (typeof extra === 'string' || typeof extra === 'number' || typeof extra === 'boolean')) {
-      payload.detail = extra;
+      latestStatus.detail = extra;
     }
+    const payload = {...latestStatus, info: plainInfo(backendInfo)};
     for (const win of getStatusWindows() || []) {
       if (win && !win.isDestroyed()) {
         try { win.webContents.send('backend:status', payload); } catch (_) {}
-      }
-    }
-    const activityPayload = {status, info: plainActivityInfo(backendInfo)};
-    if (payload.detail != null) activityPayload.detail = payload.detail;
-    for (const win of getActivityWindows() || []) {
-      if (win && !win.isDestroyed()) {
-        try { win.webContents.send('activity:status', activityPayload); } catch (_) {}
       }
     }
   }
 
   function resolveBackendCommand(args = ['--port-file', portFile]) {
     return resolveBackendLaunch(appRoot, app.isPackaged ? resourcesPath : null, args);
+  }
+
+  async function checkBackendProcess(record) {
+    const pid = Number(record?.pid);
+    if (!Number.isSafeInteger(pid) || pid <= 1 ||
+        !Number.isFinite(record.process_started_at) || record.process_started_at <= 0) return null;
+    try {
+      const {command, args} = resolveBackendCommand(['--check-backend-owner', String(pid),
+        String(record.process_started_at), record.instance_id, portFile]);
+      const result = await runFile(command, args, {windowsHide: true, timeout: timings.forceKillTimeoutMs});
+      const owner = JSON.parse(result.stdout);
+      if (owner?.ui_pid === null && owner.ui_alive === null) return owner;
+      if (!Number.isSafeInteger(owner?.ui_pid) || owner.ui_pid <= 1 ||
+          (owner.ui_alive !== null && typeof owner.ui_alive !== 'boolean')) return null;
+      return owner;
+    } catch { return null; }
+  }
+
+  async function previousOwner(record) {
+    if (!record || (launchId && record.instance_id === launchId)) return 'reuse';
+    const alive = processIsAlive(record.pid);
+    const owner = alive ? await checkBackendProcess(record) : null;
+    if (alive && !owner && validPortRecord(record, expectedVersion)) return 'unverified';
+    const ui = owner ? owner.ui_pid : record.ui_pid;
+    if (ui == null) {
+      if (owner?.ui_pid === null) return 'independent';
+      return 'reuse';
+    }
+    if (!Number.isSafeInteger(ui) || ui <= 1) return 'protected';
+    if (!alive) return 'retire';
+    if (owner?.ui_alive === false || (owner?.ui_alive == null && !processIsAlive(ui))) return 'retire';
+    return ui === process.pid && owner?.ui_alive === true ? 'reuse' : 'protected';
   }
 
   async function terminateOwnedBackend(proc, record, signal = 'SIGTERM') {
@@ -375,18 +395,8 @@ function createBackendManager(deps) {
     }
     const pid = Number(record?.pid);
     if (!Number.isSafeInteger(pid) || pid <= 1 || pid === proc?.pid) return signaled;
-    let owned = false;
-    if (Number.isFinite(record.process_started_at) && record.process_started_at > 0) {
-      try {
-        const {command, args} = resolveBackendCommand(['--check-backend-owner', String(pid),
-          String(record.process_started_at), record.instance_id, portFile]);
-        await runFile(command, args, {
-          windowsHide: true, timeout: timings.forceKillTimeoutMs,
-        });
-        owned = true;
-      } catch {  }
-    }
-    if (owned) {
+    const owner = await checkBackendProcess(record);
+    if (owner && (owner.ui_pid === process.pid || owner.ui_alive === false)) {
       await terminateProcessTree(pid, signal);
       signaled.push(pid);
     } else {
@@ -414,6 +424,35 @@ function createBackendManager(deps) {
     // A verified endpoint permits waiting for its advertised PID. Signals require OS ownership.
     if (prior.observedEndpoint && prior.record.pid > 1) pids.add(prior.record.pid);
     return [...pids];
+  }
+
+  function groupExists(pgid) {
+    try { process.kill(-pgid, 0); return true; }
+    catch (error) { return error.code === 'EPERM'; }
+  }
+
+  async function drainExitedGroups() {
+    for (const [pgid, instanceId] of ownedGroups) {
+      for (const signal of ['SIGTERM', 'SIGKILL']) {
+        if (!groupExists(pgid) || processIsAlive(pgid)) break;
+        try {
+          const {command, args} = resolveBackendCommand(['--check-backend-group',
+            String(pgid), instanceId, String(process.pid)]);
+          await runFile(command, args, {windowsHide: true, timeout: timings.forceKillTimeoutMs});
+        } catch (error) {
+          log('[backend] skipping unverified process group ' + pgid);
+          break;
+        }
+        if (processIsAlive(pgid)) break;
+        try { process.kill(-pgid, signal); }
+        catch (error) { if (error.code !== 'ESRCH') return false; }
+        const deadline = performance.now() + timings.forceKillTimeoutMs;
+        while (groupExists(pgid) && performance.now() < deadline) await pause(timings.shutdownPollMs);
+        if (signal === 'SIGKILL' && groupExists(pgid)) return false;
+      }
+      ownedGroups.delete(pgid);
+    }
+    return true;
   }
 
   async function forceBackendExit(prior) {
@@ -446,8 +485,12 @@ function createBackendManager(deps) {
         setBackendStatus('failed', 'The previous backend is still running; its ownership record was retained.');
         return false;
       }
+      if (ownedGroups.size && !await drainExitedGroups()) {
+        setBackendStatus('failed', 'A backend helper is still running. Retry shutdown.');
+        return false;
+      }
       removePortFileFor(prior.record);
-      if (backendProc === prior.proc) backendProc = null;
+      if (backendProc === prior.proc) { backendProc = null; launchId = ''; }
       retirement = null;
       return stoppedGracefully ? 'graceful' : 'retired';
     })().finally(() => { prior.pending = null; });
@@ -609,8 +652,8 @@ function createBackendManager(deps) {
     backendInfo = {
       port: data.port,
       token: data.token,
-      activity_token: data.activity_token,
       pid: data.pid,
+      ui_pid: data.ui_pid,
       process_started_at: data.process_started_at,
       version: data.version,
       instance_id: data.instance_id,
@@ -671,7 +714,7 @@ function createBackendManager(deps) {
   }
 
   async function startBackend() {
-    if (backendStopPromise) await backendStopPromise;
+    if (backendStopPromise) return;
     if (backendStartPromise) return backendStartPromise;
     backendStopping = false;
     startupController = new AbortController();
@@ -685,8 +728,21 @@ function createBackendManager(deps) {
     }
   }
 
+  async function retryBackend() {
+    if (latestStatus.status !== 'failed' || backendStopping || backendStopPromise || backendStartPromise || backendInfo) {
+      return {ok: false};
+    }
+    clearScheduledRestarts();
+    backendRestarts = 0;
+    setBackendStatus('starting');
+    await startBackend();
+    return {ok: true};
+  }
+
   async function startBackendOnce(controller) {
     const {signal} = controller;
+    if (ownedGroups.size && !await drainExitedGroups()) return scheduleRestart();
+    if (backendStopping || signal.aborted) return;
     if (retirement) {
       const previous = retirement.record;
       const versionHandoff = previous && !validPortRecord(previous, expectedVersion);
@@ -699,19 +755,34 @@ function createBackendManager(deps) {
       if (backendStopping || signal.aborted) return;
       return startBackendOnce(controller);
     }
-    if (existing && !validPortRecord(existing, expectedVersion)) {
-      log(`[backend] retiring prior backend version ${existing.version} before starting ${expectedVersion}`);
+    const ownership = await previousOwner(existing);
+    if (backendStopping || signal.aborted) return;
+    if (existing && !infoMatchesRecord(existing, readPortFile(''))) return startBackendOnce(controller);
+    if (ownership === 'protected' || ownership === 'independent') {
+      setBackendStatus('failed', ownership === 'protected'
+        ? 'Another app instance owns this profile. Quit that instance and retry.'
+        : 'A separately started backend owns this profile. Stop it and retry.', true);
+      return;
+    }
+    if (existing && (ownership === 'retire' || !validPortRecord(existing, expectedVersion))) {
+      log(ownership === 'retire' ? '[backend] retiring a previous desktop instance'
+        : `[backend] retiring prior backend version ${existing.version} before starting ${expectedVersion}`);
       const stopped = await retireBackend(backendProc, existing, true);
       if (!stopped) return scheduleRestart();
       if (backendStopping || signal.aborted) return;
-      const replacement = readPortFile('');
-      if (replacement && !infoMatchesRecord(existing, replacement)) return startBackendOnce(controller);
     } else if (existing) {
+      const acceptExisting = label => {
+        if (backendStopping || signal.aborted) return;
+        if (!infoMatchesRecord(existing, readPortFile(''))) return startBackendOnce(controller);
+        if (ownership === 'unverified') {
+          setBackendStatus('failed', 'Could not verify the running backend’s owner. Stop it and retry.', true);
+          return;
+        }
+        adoptBackend(existing, label);
+      };
       try {
         await healthCheck(existing.port, Math.min(4000, timings.healthTimeoutMs), existing, signal);
-        if (backendStopping) return;
-        adoptBackend(existing, 'reusing live backend at');
-        return;
+        return acceptExisting('reusing live backend at');
       } catch (_) {
         if (signal.aborted) return;
         if (processIsAlive(existing.pid)) {
@@ -726,9 +797,7 @@ function createBackendManager(deps) {
               existing,
               signal,
             );
-            if (backendStopping) return;
-            adoptBackend(existing, 'reusing recovered backend at');
-            return;
+            return acceptExisting('reusing recovered backend at');
           } catch (_) {
           }
         }
@@ -736,21 +805,30 @@ function createBackendManager(deps) {
         if (backendStopping) return;
         if (!await retireBackend(backendProc, existing)) return scheduleRestart();
         if (backendStopping || signal.aborted) return;
-        const replacement = readPortFile('');
-        if (replacement && !infoMatchesRecord(existing, replacement)) return startBackendOnce(controller);
       }
     }
 
+    const replacement = readPortFile('');
+    if (replacement) {
+      if (!infoMatchesRecord(existing, replacement)) return startBackendOnce(controller);
+      setBackendStatus('failed', 'Could not clear the previous backend record. Check profile permissions and retry.', true);
+      return;
+    }
     backendInfo = null;
     backendLastVerifiedAt = 0;
     await killVariant1EngineProcesses();
     if (backendStopping) return;
     await cleanupOrphanedSearch(null, existing);
     if (backendStopping) return;
+    if (readPortFile('')) return startBackendOnce(controller);
 
     let launch;
     try { launch = resolveBackendCommand(); }
-    catch (error) { log('[backend] ' + error.message); setBackendStatus('failed'); return; }
+    catch (error) {
+      log('[backend] ' + error.message);
+      setBackendStatus('failed', 'The packaged backend is missing. Repair or reinstall VARIANT-1.', true);
+      return;
+    }
     const { command, args, label } = launch;
     const launchInstanceId = createInstanceId();
     log(`[backend] launching via ${label}: ${command} ${args.join(' ')}`);
@@ -775,6 +853,7 @@ function createBackendManager(deps) {
         ),
       });
       backendProc = child;
+      launchId = launchInstanceId;
       lastOwnedCompletion = null;
       backendWorkLinePrefixes.clear();
     } catch (err) {
@@ -808,6 +887,9 @@ function createBackendManager(deps) {
 
     child.on('exit', (code, signal) => {
       exitedChildren.add(child);
+      if (process.platform !== 'win32' && child instanceof ChildProcess && child.pid > 1 && groupExists(child.pid)) {
+        ownedGroups.set(child.pid, launchInstanceId);
+      }
       flushLogStreams();
       log(`[backend] exited code=${code} signal=${signal}`);
       const isCurrent = backendProc === child;
@@ -841,7 +923,7 @@ function createBackendManager(deps) {
       const launched = record?.instance_id === launchInstanceId ? record : null;
       if (!await retireBackend(child, launched)) return scheduleRestart();
       if (backendStopping) return;
-      await killVariant1EngineProcesses();
+      if (!readPortFile('')) await killVariant1EngineProcesses();
       await cleanupOrphanedSearch(child, launched);
       backendInfo = null;
       backendLastVerifiedAt = 0;
@@ -854,7 +936,7 @@ function createBackendManager(deps) {
     if (backendStopping || restartTimer !== null || restartBudgetTimer !== null) return;
     if (backendRestarts >= MAX_BACKEND_RESTARTS) {
       log('[backend] giving up after ' + backendRestarts + ' restarts.');
-      setBackendStatus('failed');
+      setBackendStatus('failed', 'The backend could not start after repeated attempts.');
       restartBudgetTimer = setTimer(() => {
         restartBudgetTimer = null;
         if (backendStopping || (!retirement && (backendInfo || backendProc))) return;
@@ -936,15 +1018,21 @@ function createBackendManager(deps) {
   async function stopBackendOnce() {
     backendStopping = true;
     clearScheduledRestarts();
+    await backendStartPromise?.catch(() => {});
     await retirement?.pending;
     const proc = retirement?.proc || backendProc;
-    const candidate = retirement?.record || backendInfo || readPortFile('');
+    const record = readPortFile('');
+    const candidate = retirement?.record || backendInfo || (proc && record?.instance_id !== launchId ? null : record);
     backendHealthProbe = null;
+    if (!proc && !retirement && !backendInfo && candidate) {
+      const ownership = await previousOwner(candidate);
+      if (ownership !== 'retire' && ownership !== 'reuse') return drainExitedGroups();
+    }
     const stopped = await retireBackend(proc, candidate, true);
     if (stopped) {
       if (stopped !== 'graceful') {
-        await killVariant1EngineProcesses();
-        await cleanupOrphanedSearch(proc, candidate);
+        if ((proc || candidate) && !readPortFile('')) await killVariant1EngineProcesses();
+        if (portFile) await cleanupOrphanedSearch(proc, candidate);
       }
       lastStopped = {pids: [], info: null};
     } else {
@@ -958,6 +1046,7 @@ function createBackendManager(deps) {
     const deadline = performance.now() + timeoutMs;
     for (;;) {
       const remaining = pids.filter((pid) => processIsAlive(pid));
+      for (const pgid of ownedGroups.keys()) if (groupExists(pgid)) remaining.push(pgid);
       const serving = !remaining.length && info && info.port
         ? await pingHealth(info.port, Math.min(timings.probeTimeoutMs, 300), info).catch(() => false)
         : false;
@@ -981,6 +1070,8 @@ function createBackendManager(deps) {
     setPortFile,
     getInfo,
     setBackendStatus,
+    getStatus: () => ({...latestStatus}),
+    retryBackend,
     startBackend,
     stopBackend,
     confirmBackendStopped,
@@ -997,7 +1088,12 @@ function createBackendManager(deps) {
  * @param {(event: any) => boolean} opts.isTrustedIpcSender  Bound to the owning Deck window.
  * @param {() => object|null} opts.getInfo
  */
-function registerBackendIpc({ ipcMain, isTrustedIpcSender, getInfo }) {
+function registerBackendIpc({ ipcMain, isTrustedIpcSender, getInfo, getStatus, retryBackend }) {
+  ipcMain.handle('backend:getStatus', event => isTrustedIpcSender(event) ? getStatus?.() ?? null : null);
+  ipcMain.handle('backend:retry', event => {
+    if (!isTrustedIpcSender(event) || !retryBackend) return {ok: false};
+    return retryBackend();
+  });
   ipcMain.handle('backend:getInfo', async (event) => {
     if (!isTrustedIpcSender(event)) return null;
     try {

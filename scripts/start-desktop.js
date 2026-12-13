@@ -57,8 +57,11 @@ async function start() {
   const electron = require('electron');
   const executable = process.platform === 'darwin' ? await macDevelopmentExecutable(electron) : electron;
   const child = spawn(executable, process.argv.slice(2), {stdio: 'inherit'});
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGUSR2']) {
-    process.on(signal, () => { if (child.exitCode === null && child.signalCode === null) child.kill(signal); });
+  const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGUSR2', 'SIGHUP'];
+  for (const signal of signals) {
+    process.on(signal, () => {
+      if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) child.kill(signal);
+    });
   }
   child.on('error', error => { console.error(error.message); process.exitCode = 1; });
   child.on('close', code => { process.exitCode = code ?? 1; });

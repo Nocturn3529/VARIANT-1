@@ -16,6 +16,7 @@ import uuid
 import httpx
 
 from . import engine_manager
+from .model_download import download_id, file_path as _file_path
 
 
 _REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -23,15 +24,6 @@ _SPLIT = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
 _SHA = re.compile(r"^[a-fA-F0-9]{40}$")
 _TERMINAL = {"done", "failed", "cancelled", "interrupted"}
 _LOG = logging.getLogger(__name__)
-
-
-def _file_path(value):
-    text = str(value or "")
-    path = PurePosixPath(text)
-    if (not text or path.is_absolute() or any(part in {"", ".", ".."} for part in text.split('/'))
-            or any(char in text for char in '\\:\x00') or not text.lower().endswith('.gguf')):
-        raise ValueError("Choose a repository-relative GGUF file.")
-    return text
 
 
 def _model_id(path):
@@ -182,15 +174,7 @@ class LocalModelLibrary:
         rows = []
         for row in engine_manager.scan_models(str(self.root.parent)):
             path = Path(row['path'])
-            manifest = next((parent / 'variant1-download.json' for parent in path.parents
-                             if parent.is_relative_to(self.library) and (parent / 'variant1-download.json').is_file()), None)
-            owned = None
-            if manifest:
-                owned = json.loads(manifest.read_text(encoding='utf-8'))
-                if owned.get('projector'):
-                    projector = manifest.parent.joinpath(*PurePosixPath(_file_path(owned['projector'])).parts)
-                    if projector.is_file() and projector.resolve().is_relative_to(manifest.parent.resolve()):
-                        row = {**row, 'mmproj': str(projector), 'vision': True}
+            owned = row.get('source')
             rows.append({**row, 'id': _model_id(path), 'managed_download': bool(owned),
                          'source': owned or {}, 'active': engine_manager.same_model_path(path, active)})
         return rows
@@ -233,7 +217,7 @@ class LocalModelLibrary:
             projectors = [variant for variant in selected_variants if variant['projector']]
             if len(primary) != 1 or len(projectors) > 1:
                 raise ValueError('Choose one model size and at most one optional vision projector per download.')
-            identity = hashlib.sha256(json.dumps([repo, catalog['revision'], chosen]).encode()).hexdigest()[:24]
+            identity = download_id(repo, catalog['revision'], chosen)
             if any(job.get('target') == identity and job['status'] not in _TERMINAL for job in self.jobs.values()):
                 raise ValueError('This model selection is already downloading.')
             if (self.library / identity).exists():
@@ -364,7 +348,7 @@ class LocalModelLibrary:
             target = next(parent for parent in Path(row['path']).parents
                           if parent.parent == self.library)
             await engine_manager.remove_local_model_directory(self.host.router, str(target),
-                library_root=str(self.library), staging_root=str(self.staging))
+                library_root=str(self.library), staging_root=str(self.staging), source=row['source'])
             self._save()
             return {'deleted': model_id}
 

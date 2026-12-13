@@ -169,14 +169,15 @@ def validate_run_state_for_resume(
     task = dict(state.get("task") or {})
     if not is_incomplete_run_state(state):
         return None, "checkpoint is not in progress"
-    updated = float(state.get("updated_at") or state.get("created_at") or time.time())
-    age = max(0.0, time.time() - updated)
-    if age > max_age_s:
-        return None, f"older than {max_age_s / 3600:.0f}h ({age / 3600:.1f}h)"
-    saved_model = str(task.get("model_name") or "").strip()
-    cur_model = str(current_model or "").strip()
-    if saved_model and cur_model and saved_model != cur_model:
-        return None, f"model changed ({saved_model!r} -> {cur_model!r})"
+    if not is_terminal_commit_only_state(state):
+        updated = float(state.get("updated_at") or state.get("created_at") or time.time())
+        age = max(0.0, time.time() - updated)
+        if age > max_age_s:
+            return None, f"older than {max_age_s / 3600:.0f}h ({age / 3600:.1f}h)"
+        saved_model = str(task.get("model_name") or "").strip()
+        cur_model = str(current_model or "").strip()
+        if saved_model and cur_model and saved_model != cur_model:
+            return None, f"model changed ({saved_model!r} -> {cur_model!r})"
     saved_capabilities = session_capabilities_from_run_state(state)
     state["session_capabilities"] = saved_capabilities
     if current_session_capabilities is not None:
@@ -425,20 +426,13 @@ def is_incomplete_run_state(run_state: RunState) -> bool:
         return False
     if is_terminal_commit_only_state(run_state):
         return True
-    top_status = str(run_state.get("status") or "").lower()
     task = dict(run_state.get("task") or {})
     goal = str(task.get("goal") or run_state.get("goal") or "").strip()
     task_id = str(task.get("task_id") or run_state.get("run_id") or "").strip()
     if not goal or not task_id:
         return False
     status = str(task.get("status") or run_state.get("status") or "").lower()
-    output = dict(run_state.get("output") or {})
-    completion = str(output.get("completion_status") or "").lower()
-    if status in _TERMINAL:
-        return False
-    if completion in {"ok", "failed", "cancelled"} and status == "completed":
-        return False
-    return True
+    return status not in _TERMINAL
 
 
 def load_main_chat_resume_state(

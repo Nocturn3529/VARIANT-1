@@ -1,11 +1,3 @@
-"""Deck browser tabs and their runs: run-end cleanup and fail-closed mentions.
-
-Tabs the model opens belong to the run that opened them. When the run ends,
-the Deck closes the unmarked ones (they stay in its reopen history). A tab
-the user mentions in a message resolves only to that exact tab; if it closed
-or changed, the model is told it is unavailable and never given another tab.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -28,19 +20,16 @@ def _request() -> Request:
 
 
 async def cleanup_run_tabs(owner_chat_id: str, run_id: str, *, request: Request | None = None) -> None:
-    """Ask the Deck to close this run's unmarked agent tabs.
-
-    A closed or missing Deck is fine: it reconciles against the active runs
-    it receives when it registers again.
-    """
-
     if not owner_chat_id or not run_id:
         return
     try:
-        await (request or _request())(
+        result = await (request or _request())(
             {"action": "cleanup_run", "owner_chat_id": owner_chat_id, "run_id": run_id},
             timeout=10.0,
         )
+        closed = result.get("closed") if isinstance(result, Mapping) else None
+        if isinstance(closed, list) and closed:
+            _LOG.info("Deck run %s closed %d temporary browser tab(s) at cleanup", run_id, len(closed))
     except Exception as exc:
         _LOG.debug("Deck tab cleanup for run %s deferred: %s", run_id, type(exc).__name__)
 
@@ -89,17 +78,25 @@ async def resolve_tab_references(
         result = await (request or _request())(
             {"action": "tabs", "owner_chat_id": owner_chat_id}, timeout=5.0,
         )
-        for tab in (result or {}).get("tabs") or ():
-            if isinstance(tab, Mapping):
-                live[str(tab.get("id") or tab.get("tab_id") or "")] = tab
+        if result.get("ok", True) is not True:
+            raise ValueError("tab inventory failed")
+        for tab in result.get("tabs") or ():
+            if not isinstance(tab, Mapping) or tab.get("owner_chat_id") != owner_chat_id:
+                raise ValueError("tab owner mismatch")
+            identity = tab.get("id") or tab.get("tab_id")
+            if not identity or identity in live or tab.get("tab_id", identity) != identity:
+                raise ValueError("ambiguous tab identity")
+            live[identity] = tab
     except Exception:
         live = {}
     notes = []
     for row in rows:
+        if row["owner_chat_id"] and row["owner_chat_id"] != owner_chat_id:
+            notes.append("[Mentioned browser tab is unavailable in this chat. Do not substitute another tab.]")
+            continue
         tab = live.get(row["tab_id"])
         same = bool(
             tab is not None
-            and row["owner_chat_id"] in {"", owner_chat_id}
             and str(tab.get("title") or "") == row["title"]
             and str(tab.get("url") or "") == row["url"]
         )

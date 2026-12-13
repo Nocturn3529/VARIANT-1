@@ -121,6 +121,27 @@ jobs:
           eval "$(dbus-launch --sh-syntax)"
           xvfb-run -a backend/.venv/bin/python scripts/ci-linux-desktop.py
 
+  backend-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements-macos-arm64.lock
+      - name: Install locked macOS backend dependencies
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install -r backend/requirements-macos-arm64.lock
+          backend/.venv/bin/python -m pip check
+      - name: Isolated backend regression suite
+        run: node scripts/test-python.js tests -vv -o faulthandler_timeout=300
+
   macos-package:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -158,8 +179,8 @@ jobs:
         run: npm run build:deck
       - name: Build the frozen backend
         run: npm run build:backend
-      - name: Exercise the freshly frozen kernel
-        run: npm run test:kernel:frozen
+      - name: Exercise the freshly frozen backend and kernel
+        run: npm run test:frozen
       - name: Check native runtime inputs
         run: node scripts/check-native-runtime.js
       - name: Build DMG and ZIP with ad-hoc app signing
@@ -228,8 +249,8 @@ jobs:
         run: npm run build:deck
       - name: Build the frozen backend
         run: npm run build:backend
-      - name: Exercise the freshly frozen kernel
-        run: npm run test:kernel:frozen
+      - name: Exercise the freshly frozen backend and kernel
+        run: npm run test:frozen
       - name: Check native runtime inputs
         run: node scripts/check-native-runtime.js
       - name: Unsigned AppImage and deb
@@ -453,8 +474,8 @@ jobs:
         run: npm run build:deck
       - name: Build the frozen backend
         run: npm run build:backend
-      - name: Exercise the freshly frozen kernel
-        run: npm run test:kernel:frozen
+      - name: Exercise the freshly frozen backend and kernel
+        run: npm run test:frozen
       - name: Check native runtime inputs
         run: node scripts/check-native-runtime.js
       - name: Unsigned NSIS installer
@@ -564,7 +585,7 @@ jobs:
     # qualification passed. The owner reviews and publishes the draft; the
     # installed app sees an update only once it is published.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [backend, backend-linux, frontend-scripts, linux-qualify, macos-qualify, windows-qualify]
+    needs: [backend, backend-linux, backend-macos, frontend-scripts, linux-qualify, macos-qualify, windows-qualify]
     runs-on: ubuntu-latest
     permissions:
       contents: write

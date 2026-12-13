@@ -1,5 +1,5 @@
 'use strict';
-const {app, ipcMain, session, webContents} = require('electron');
+const {app, ipcMain, webContents} = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -10,6 +10,8 @@ const ID = /^download-[0-9a-f-]{36}$/;
 
 function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender, isNativeHost, getRetainedGuest, log = () => {}}) {
   const records = new Map(), bindings = new Map(), items = new Map();
+  const finalizers = new Set();
+  let metadataDirty = false;
   const instance = crypto.randomUUID();
   let directory, loaded = false, disposed = false, notifyTimer;
   function staging() {
@@ -36,7 +38,16 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
     try {
       const target = path.join(staging(), 'index.json'), temporary = target + '.new';
       fs.writeFileSync(temporary, JSON.stringify([...records.values()]));fs.renameSync(temporary, target);
-    } catch (error) { log('[browser-download] could not retain metadata: ' + error.message); }
+      metadataDirty = false;
+    } catch (error) {
+      metadataDirty = true;
+      log('[browser-download] could not retain metadata: ' + error.message);
+    }
+  }
+  async function waitForFinalizers() {
+    while (finalizers.size) await Promise.all([...finalizers]);
+    if (metadataDirty) persist();
+    if (metadataDirty) throw new Error('Could not save browser downloads before restarting.');
   }
   function publish() {
     if (disposed || notifyTimer) return;
@@ -91,7 +102,12 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
       } else if (state === 'interrupted') { row.status='interrupted';row.error='The download was interrupted.';persist(); }
       publish();
     });
-    item.once('done', async (_event, state) => {
+    item.once('done', (_event, state) => {
+      const pending = finish(state);
+      finalizers.add(pending);
+      pending.finally(() => finalizers.delete(pending));
+    });
+    async function finish(state) {
       items.delete(id);
       if (state === 'completed' && row.status !== 'cancelled' && row.status !== 'error') {
         row.status='finalizing';publish();
@@ -104,7 +120,7 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
       } else if (row.status !== 'error') row.status = state === 'cancelled' ? 'cancelled' : 'interrupted';
       if (row.status !== 'completed') await removeFile(row).catch(error => log('[browser-download] cleanup: '+error.message));
       persist();publish();
-    });
+    }
   }
   ipcMain.handle('workbench:browser:bind', (event, tabId, guestId, operationId) => {
     const retained = getRetainedGuest?.(guestId);
@@ -147,10 +163,16 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
     }
     return {ok:false,error:'unknown_download_action'};
   });
-  const ready = app.whenReady().then(() => { if (!disposed) session.fromPartition('persist:variant1-preview').on('will-download', download); });
-  return {ready, dispose() {
+  const sessions = new Set();
+  function watchSession(previewSession) {
+    if (disposed || sessions.has(previewSession)) return;
+    sessions.add(previewSession);
+    previewSession.on('will-download', download);
+  }
+  return {ready:app.whenReady(), watchSession, waitForFinalizers, dispose() {
     disposed=true;clearTimeout(notifyTimer);
-    if (app.isReady()) session.fromPartition('persist:variant1-preview').removeListener('will-download', download);
+    for (const store of sessions) store.removeListener('will-download', download);
+    sessions.clear();
     for (const item of items.values()) item.cancel();
   }};
 }

@@ -6,8 +6,12 @@ const os=require('node:os');
 const {execFile}=require('node:child_process');
 const {promisify}=require('node:util');
 const execute=promisify(execFile);
-const {createGitReviewReader,repositoryFile,MAX_CONTEXT}=require('../electron-workbench-review');
+const {createGitReviewReader,repositoryFile,parseGitBranch,MAX_CONTEXT}=require('../electron-workbench-review');
 const {projectGitDiff,COMMAND_BYTES}=require('../electron-workbench-diff');
+
+assert.equal(parseGitBranch('## release/1.2.3...origin/release/1.2.3 [ahead 1, behind 2]'),'release/1.2.3');
+assert.equal(parseGitBranch('## Initial commit on dotted.name'),'dotted.name');
+assert.equal(parseGitBranch('## HEAD (no branch)'),'HEAD (detached)');
 
 (async()=>{
   const temporary=await fs.mkdtemp(path.join(os.tmpdir(),'variant1-review-read-'));
@@ -80,6 +84,9 @@ const {projectGitDiff,COMMAND_BYTES}=require('../electron-workbench-diff');
     await put('renamed file.txt',baseLines.replace('line 150\n','staged 150\n'));await git('add','--','renamed file.txt');await put('renamed file.txt',baseLines.replace('line 150\n','working 150\n'));await put('fresh.txt','Untracked\n');await put('new binary.bin',Buffer.from([2,0,4]));
     const indexBefore=await fs.readFile(path.join(root,'.git','index'));
     const staged=await reader.diff(root,'renamed file.txt',{scope:'staged'});const unstaged=await reader.diff(root,'renamed file.txt',{scope:'unstaged'});const total=await reader.diff(root,'renamed file.txt',{scope:'uncommitted'});
+    assert.match(unstaged.discardRevision,/^[0-9a-f]{64}$/);
+    assert.equal(staged.discardRevision,undefined);
+    assert.equal(total.discardRevision,undefined);
     const liveFiles=await reader.files(root,{scope:'uncommitted'});assert.equal(liveFiles.branch,'main');
     const mixed=liveFiles.files.find(row=>row.path==='renamed file.txt');assert.equal(mixed.status,'MM');assert.equal(mixed.staged,true);assert.equal(mixed.unstaged,true);
     await fs.mkdir(path.join(root,'backend'));await put('backend/new.txt','Nested untracked\n');
@@ -94,6 +101,15 @@ const {projectGitDiff,COMMAND_BYTES}=require('../electron-workbench-diff');
     assert.equal((await reader.diff(root,'fresh.txt',{scope:'uncommitted'})).fullContents,true);const binary=await reader.diff(root,'new binary.bin',{scope:'unstaged'});assert.equal(binary.binary,true);assert.equal(binary.originalBytes,3);
     assert.equal((await reader.diff(root,'../outside',{scope:'uncommitted'})).ok,false);assert.equal((await reader.diff(root,'C:\\outside',{scope:'uncommitted'})).ok,false);assert.equal((await reader.diff(root,'other.txt',{scope:'uncommitted'})).ok,false);
     assert.deepEqual(await fs.readFile(path.join(root,'.git','index')),indexBefore,'scope reads leave the staged index untouched');
+    const raced=createGitReviewReader({gitRoot:async()=>root,repositoryFile,readGit:async(args,options)=>{
+      const result=await readGit(args,options);
+      if(args.includes('--patch'))await put('renamed file.txt','Edited during review\n');
+      return result;
+    }});
+    const changed=await raced.diff(root,'renamed file.txt',{scope:'unstaged'});
+    assert.equal(changed.ok,false,'a change between reading the patch and issuing its receipt is refused');
+    assert.equal(changed.discardRevision,undefined);
+    await put('renamed file.txt',baseLines.replace('line 150\n','working 150\n'));
     await fs.unlink(path.join(root,'other.txt'));clock+=1001;
     let deleted=(await reader.files(root,{scope:'unstaged'})).files.find(row=>row.path==='other.txt');
     assert.equal(deleted.status,' D');assert.equal(deleted.staged,false);assert.equal(deleted.unstaged,true);

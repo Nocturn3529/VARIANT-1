@@ -1,4 +1,7 @@
 export {default as SessionRuntimePopover} from "../shell/SessionRuntimePopover";
+export {AgentTeamPanel} from "../chat/AgentTeamPanel";
+export {PeerDialog} from "../peers/PeerDialog";
+export {ConnectorDialog} from "../peers/ConnectorDialog";
 export {PaletteDialog} from "../ui/PaletteDialog";
 export {AutomationsDestination} from "../AutomationsDestination";
 export {OverviewDestination} from "../OverviewDestination";
@@ -7,3 +10,8 @@ export {ReviewPanel} from "../context/ReviewPanel";
 export {FilesPanel} from "../context/FilesPanel";
 export {LayoutPresetEditor} from "../workbench/LayoutPresetEditor";
 export {HistoryMatchNavigation} from "../chat/HistoryMatchNavigation";
+export {ComposerContextPanel} from "../chat/ComposerContextPanel";
+export {ComposerTools} from "../chat/ComposerTools";
+export {default as ModelPickerMenu} from "../chat/ModelPickerMenu";
+export {PaneMenu} from "../workbench/PaneMenu";
+export {TerminalPanel} from "../context/TerminalPanel";

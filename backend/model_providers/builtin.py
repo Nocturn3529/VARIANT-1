@@ -12,11 +12,14 @@ from model_runtime.nous_catalog import DEFAULT_MODEL as DEFAULT_HERMES_MODEL
 from .base import ProviderProfile
 
 _OPENCODE_COMMON_WIRES = (
-    {"patterns": ("gpt-*", "grok-*", "muse-spark-*"), "api_style": "openai", "wire_transport": "responses"},
+    {"patterns": ("gpt-*", "grok-*", "muse-spark-*", "muse-ember-1.1-free",
+                  "crouton-alpha-free", "subq-savant-1.4-free"),
+     "api_style": "openai", "wire_transport": "responses"},
     {"patterns": ("claude-*",), "api_style": "anthropic"},
     {"patterns": ("gemini-*",), "api_style": "gemini"},
 )
-_OPENCODE_QWEN_MESSAGES = ("qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus")
+_OPENCODE_QWEN_MESSAGES = ("qwen3.8-flash", "qwen3.7-max", "qwen3.7-plus", "qwen3.6-plus", "qwen3.5-plus",
+                           "qwen4-max", "qwen4-max-free")
 
 
 _OPENAI_REASONING_RULES = (

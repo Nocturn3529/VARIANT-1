@@ -100,7 +100,7 @@ def test_save_config_is_atomic(tmp_path):
     cfg_path = tmp_path / "config.json"
     r = _router()
     r.config_path = str(cfg_path)
-    r.set_mode("cloud")  # triggers save_config
+    r.commit_default_model_route("cloud")  # triggers save_config
     saved = json.loads(cfg_path.read_text(encoding="utf-8"))
     assert saved["mode"] == "cloud"
     assert "vision" not in saved

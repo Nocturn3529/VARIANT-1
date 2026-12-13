@@ -2,11 +2,11 @@ import {PeerTranscriptMessage} from "../peers/PeerTranscriptMessage";
 import {CopyButton} from "../ui/CopyButton";
 import {Icon} from "../ui/Icon";
 import {formatGoalDuration} from "../protocol/goals";
+import {ChatGarden} from "../motion/WelcomeGarden";
 import {BrandMark} from "../ui/BrandMark";
 import {
   lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -40,9 +40,9 @@ import {
 
 const DEFAULT_TURN_HEIGHT = 180;
 const OVERSCAN = 8;
-const NEAR_BOTTOM_PX = 80;
 const FRESH_MESSAGE_MS = 260;
 const EMPTY_FRESH_IDS: ReadonlySet<string> = new Set();
+import {LazySurface} from "../ui/LazySurface";
 const HistoryMatchNavigation = lazy(() => import("../deferred/destinations").then(module=>({default:module.HistoryMatchNavigation})));
 
 type IndexedMessage = {
@@ -395,10 +395,38 @@ const ChatTurnGroup = memo(function ChatTurnGroup({
 });
 
 
+function CompletionAnnouncement({active, runId, admissionId, optimisticId, messages, error}: {
+  active: boolean; runId: string; admissionId: string; optimisticId: string | null; messages: ChatMessage[]; error: string;
+}) {
+  const owner = useRef<{runId: string; admissionId: string; optimisticId: string | null; messages: ChatMessage[]} | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  useEffect(() => {
+    const previous = owner.current;
+    owner.current = active ? {runId, admissionId, optimisticId, messages} : null;
+    if (active || error) {
+      setAnnouncement("");
+      return;
+    }
+    if (!previous) return;
+    let reply: ChatMessage | undefined;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      if (messages[index].role === "assistant") { reply = messages[index]; break; }
+    }
+    if (!reply || previous.messages.includes(reply) || reply.outcome || reply.streaming || !reply.text.trim()) return;
+    if (previous.admissionId && reply.admissionId && reply.admissionId !== previous.admissionId) return;
+    const matches = previous.runId ? reply.runId === previous.runId
+      : previous.optimisticId && reply.optimisticTurnId === previous.optimisticId;
+    if (matches) setAnnouncement(`VARIANT-1 replied: ${reply.text.trim()}`);
+  }, [active, runId, admissionId, optimisticId, messages, error]);
+  return <div className="chat-completion-announcement" role="status" aria-live="polite" aria-atomic="true">
+    {active ? "" : announcement}
+  </div>;
+}
+
 export function ChatMessageList() {
   const {
     messages:liveMessages, streaming:liveStreaming, streamText, turnActive:liveTurnActive, speechKey, speechPhase, turnSteps,
-    lastError:liveError, activeTurnId, runtime, sessionId, connected, inputQueue,
+    lastError:liveError, activeTurnId, runtime, sessionId, connected, inputQueue, draft,
   } = useChatState();
   const match = useHistoryMatch();
   const historyWindow = match?.hit.id === sessionId ? match.window : undefined;
@@ -458,16 +486,11 @@ export function ChatMessageList() {
   const columnRef = useRef<HTMLDivElement | null>(null);
   const heightsRef = useRef<number[]>([]);
   const stickToBottomRef = useRef(true);
+  const lastFollowTop = useRef(0);
   const turnWasActiveRef = useRef(liveStreaming || liveTurnActive);
-  const announceWasActiveRef = useRef(liveStreaming || liveTurnActive);
   const previousHistoryWindow = useRef(historyWindow);
-  const lastStreamingTextRef = useRef("");
-  const assistantCountAtTurnStartRef = useRef(
-    messages.filter(item => item.role === "assistant").length,
-  );
+  const previousSession = useRef(sessionId);
   const [windowRange, setWindowRange] = useState({start: 0, end: 0, topPad: 0, bottomPad: 0});
-  const [scrollVersion, setScrollVersion] = useState(0);
-  const [completedAnnouncement, setCompletedAnnouncement] = useState("");
 
   const total = turns.length;
 
@@ -507,12 +530,11 @@ export function ChatMessageList() {
 
   const recompute = useCallback((forceBottom = false) => {
     const next = computeWindow(forceBottom);
-    setWindowRange({
-      start: next.start,
-      end: next.end,
-      topPad: next.topPad,
-      bottomPad: next.bottomPad,
-    });
+    setWindowRange(previous =>
+      previous.start === next.start && previous.end === next.end &&
+      previous.topPad === next.topPad && previous.bottomPad === next.bottomPad
+        ? previous
+        : {start: next.start, end: next.end, topPad: next.topPad, bottomPad: next.bottomPad});
   }, [computeWindow]);
 
   const turnTop = useCallback((index: number) => {
@@ -534,44 +556,65 @@ export function ChatMessageList() {
   }, [transcriptTurns,turnTop,recompute]);
 
   useLayoutEffect(()=>{
-    if (previousHistoryWindow.current === historyWindow) return;
+    if (previousHistoryWindow.current === historyWindow && previousSession.current === sessionId) return;
+    previousSession.current = sessionId;
     previousHistoryWindow.current = historyWindow;
     heightsRef.current = [];
+    lastFollowTop.current = 0;
     stickToBottomRef.current = !historyWindow && !match;
     recompute(stickToBottomRef.current);
-  }, [historyWindow,match,recompute]);
+  }, [sessionId,historyWindow,match,recompute]);
 
   useLayoutEffect(() => {
-    recompute(stickToBottomRef.current);
-  }, [turns, scrollVersion, recompute]);
-
-  useLayoutEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    if (stickToBottomRef.current) {
-      scroll.scrollTop = scroll.scrollHeight;
+    const active = liveStreaming || liveTurnActive;
+    if (active && !turnWasActiveRef.current && !match) {
+      lastFollowTop.current = 0;
+      stickToBottomRef.current = true;
     }
-  }, [turns, windowRange]);
+    turnWasActiveRef.current = active;
+    recompute();
+  }, [turns, recompute, liveStreaming, liveTurnActive, match]);
 
-  useEffect(() => {
+  const followEnd = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !stickToBottomRef.current) return;
+    const end = scroll.scrollHeight - scroll.clientHeight;
+    const top = scroll.scrollTop;
+    if (end - top >= 1) {
+      if (top < lastFollowTop.current) {
+        stickToBottomRef.current = false;
+        return;
+      }
+      scroll.scrollTop = end;
+    }
+    lastFollowTop.current = scroll.scrollTop;
+  }, []);
+
+  useLayoutEffect(followEnd, [turns, windowRange, followEnd]);
+
+  useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
     const onScroll = () => {
-      const near = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= NEAR_BOTTOM_PX;
-      stickToBottomRef.current = near;
-      setScrollVersion(v => v + 1);
+      stickToBottomRef.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 1;
+      if (stickToBottomRef.current) lastFollowTop.current = scroll.scrollTop;
+      recompute();
     };
     scroll.addEventListener("scroll", onScroll, {passive: true});
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(() => setScrollVersion(v => v + 1));
+      ro = new ResizeObserver(() => {
+        followEnd();
+        recompute();
+      });
       ro.observe(scroll);
+      if (columnRef.current && (streaming || turnActive)) ro.observe(columnRef.current);
     }
     return () => {
       scroll.removeEventListener("scroll", onScroll);
       ro?.disconnect();
     };
-  }, []);
+  }, [followEnd, recompute, streaming, turnActive]);
 
   useLayoutEffect(() => {
     const column = columnRef.current;
@@ -590,34 +633,6 @@ export function ChatMessageList() {
     });
     if (changed) recompute(false);
   }, [windowRange, turns, recompute]);
-
-  useEffect(() => {
-    const active = liveStreaming || liveTurnActive;
-    if (active && !turnWasActiveRef.current && !match) {
-      stickToBottomRef.current = true;
-      setScrollVersion(version => version + 1);
-    }
-    turnWasActiveRef.current = active;
-  }, [liveStreaming, liveTurnActive, match]);
-
-  useEffect(() => {
-    const active = liveStreaming || liveTurnActive;
-    if (liveStreaming && streamText.trim()) lastStreamingTextRef.current = streamText;
-    if (active && !announceWasActiveRef.current) {
-      assistantCountAtTurnStartRef.current = liveMessages.filter(item => item.role === "assistant").length;
-      setCompletedAnnouncement("");
-    }
-    if (!active && announceWasActiveRef.current) {
-      const assistants = liveMessages.filter(item => item.role === "assistant" && item.text);
-      const latest = assistants.length > assistantCountAtTurnStartRef.current
-        ? assistants[assistants.length - 1]
-        : null;
-      const text = String(latest?.text || lastStreamingTextRef.current || "").trim();
-      setCompletedAnnouncement(liveError ? "" : (text ? `VARIANT-1 replied: ${text}` : "VARIANT-1 finished responding."));
-      lastStreamingTextRef.current = "";
-    }
-    announceWasActiveRef.current = active;
-  }, [liveMessages, liveStreaming, streamText, liveTurnActive, liveError]);
 
   const freshStateRef = useRef<{
     session: string | null;
@@ -715,18 +730,14 @@ export function ChatMessageList() {
   }, [messages, recompute, userTurnIndexes]);
 
   return <div className="messages-frame">
-  {match && match.hit.id === sessionId ? <Suspense fallback={null}><HistoryMatchNavigation match={match} messages={messages}
-    viewport={scrollRef} reveal={revealMatch}/></Suspense> : null}
-  <div
-    className="chat-completion-announcement"
-    role="status"
-    aria-live="polite"
-    aria-atomic="true"
-  >{completedAnnouncement}</div>
-  {lastError ? <div className="chat-turn-error" role="alert">{lastError}</div> : null}
+  {match && match.hit.id === sessionId ? <LazySurface key={`match-${sessionId}`} label="Search result" fallback={null}><HistoryMatchNavigation match={match} messages={messages}
+    viewport={scrollRef} reveal={revealMatch}/></LazySurface> : null}
+  <CompletionAnnouncement key={`completion-${sessionId || ""}`} active={liveStreaming || liveTurnActive} runId={liveRunId}
+    admissionId={bound ? snapshot.admissionId : ""} optimisticId={activeTurnId} messages={liveMessages} error={liveError}/>
   <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>
-      {empty ? <div className="runtime-chat-empty">
+      {empty ? <div className="runtime-chat-empty" data-writing={!!draft || undefined}>
+        <ChatGarden sessionId={sessionId}/>
         <div className="chat-brand" role="img" aria-label="VARIANT-1">
           <BrandMark variant="wordmark" height={34} mutation={runtime?.mutationEffectiveEnabled}
             phase={!connected ? "offline" : runtime?.kernelState === "busy" ? "running" : "idle"}/>

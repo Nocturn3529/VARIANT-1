@@ -4,7 +4,6 @@ import {playSpeechPlayback} from "./runtime/SpeechPlayback";
 import type {
   CapabilitiesInfo,
   GeneralState,
-  LocalModelInfo,
   RuntimeContext,
   SpeechProviderInfo,
   VoiceOption,
@@ -21,9 +20,6 @@ const store = createModuleStore<GeneralState>({
     model: "",
     inferenceRuntime: "llamacpp",
     capabilities: null,
-    installedModels: [],
-    modelsFolder: "models\\user",
-    modelsScanning: false,
     modelsSwitching: false,
     sttProvider: "local",
     ttsProvider: "kokoro",
@@ -42,10 +38,9 @@ const store = createModuleStore<GeneralState>({
     ttsConfigKey: "",
     voicesError: "",
     speechReceipt: null,
+    speechPending: {},
   },
 });
-
-let modelScanGeneration = 0;
 
 export function setGeneralContext(next: RuntimeContext) {
   store.setContext(next);
@@ -54,6 +49,12 @@ export function setGeneralContext(next: RuntimeContext) {
 export function setGeneralConnection(status: string) {
   const open = status === "connected";
   if (store.getState().connected === open) return;
+  if(!open) {
+    for(const timer of speechTimers.values())clearTimeout(timer);
+    if(speechTimers.size)notifyGeneral("Speech changes are unconfirmed. Reconnect to check the saved settings.");
+    speechTimers.clear();
+    store.setState({speechPending:{}, modelsLoaded:false});
+  }
   store.setConnected(open);
 }
 
@@ -63,6 +64,33 @@ export function sendGeneral(payload: WsCommand) {
 
 export function notifyGeneral(message: string) {
   store.getContext()?.notify(message);
+}
+
+const speechTimers=new Map<string,ReturnType<typeof setTimeout>>();
+
+function settleSpeech(requestId:string,error?:string) {
+  const speechPending={...store.getState().speechPending};
+  const key=Object.keys(speechPending).find(key=>speechPending[key]===requestId);
+  if(!key)return;
+  clearTimeout(speechTimers.get(requestId));
+  speechTimers.delete(requestId);
+  delete speechPending[key];
+  store.setState({speechPending});
+  if(error)notifyGeneral(error);
+}
+
+export function setSpeechOption(key:"tts_provider"|"stt_provider"|"auto_tts"|"voice"|"speed",value:string|boolean|number) {
+  const {connected,speechPending}=store.getState();
+  if(speechPending[key])return;
+  const requestId=crypto.randomUUID();
+  store.setState({speechPending:{...speechPending,[key]:requestId}});
+  speechTimers.set(requestId,setTimeout(()=>{
+    settleSpeech(requestId,"Speech change unconfirmed. Check the refreshed settings.");
+    sendGeneral({type:"config:get"});
+  },15_000));
+  if(!connected || !sendGeneral({type:"tts:set",key,value,request_id:requestId})) {
+    settleSpeech(requestId,"Could not save speech settings. Reconnect and try again.");
+  }
 }
 
 function applyConfig(
@@ -137,24 +165,9 @@ export function ingestGeneral(message: Record<string, unknown>) {
     return;
   }
   if (type === "models") {
-    modelScanGeneration += 1;
-    const items = Array.isArray(message.items) ? message.items : [];
     store.setState({
       connected: true,
-      installedModels: items.map(item => {
-        const row = (item || {}) as Record<string, unknown>;
-        return {
-          name: String(row.name || ""),
-          path: String(row.path || ""),
-          vision: !!row.vision,
-          mmproj: String(row.mmproj || ""),
-          sizeBytes: Number(row.size_bytes || 0),
-        } satisfies LocalModelInfo;
-      }).filter(item => item.path || item.name),
-      modelsFolder: String(
-        message.folder || store.getState().modelsFolder || "models\\user"
-      ),
-      modelsScanning: false,
+      modelsLoaded: Array.isArray(message.items) && typeof message.current === "string",
       model: String(message.current || ""),
       modelsSwitching: !!message.switching,
     });
@@ -169,8 +182,6 @@ export function ingestGeneral(message: Record<string, unknown>) {
       notifyGeneral(`Could not switch local model: ${String(message.error || "unknown error")}`);
       return;
     }
-    modelScanGeneration += 1;
-    store.setState({modelsScanning: false});
     notifyGeneral(`Could not scan models\\user: ${String(message.error || "unknown error")}`);
     return;
   }
@@ -218,6 +229,7 @@ export function ingestGeneral(message: Record<string, unknown>) {
     return;
   }
   if (type === "speech:accepted" || type === "speech:rejected") {
+    settleSpeech(String(message.request_id || ""),type==="speech:rejected" ? String(message.error || "Could not save speech settings.") : "");
     store.setState({speechReceipt: {
       requestId: String(message.request_id || ""),
       accepted: type === "speech:accepted",
@@ -250,49 +262,16 @@ export function refreshGeneral() {
   void loadLocalShellSettings();
 }
 
-export function isActiveModel(
-  model: {name?: string; path?: string},
-  currentModel: string,
-): boolean {
-  const normalize = (value: unknown) => String(value || "")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/\/{2,}/g, "/")
-    .replace(/\/$/, "")
-    .toLowerCase();
-  const current = normalize(currentModel);
-  if (!current || !current.includes("/")) return false;
-  return normalize(model.path) === current;
-}
-
-export function scanUserModels() {
-  const generation = ++modelScanGeneration;
-  store.setState({modelsScanning: true});
-  if (!sendGeneral({type: "model:list"})) {
-    store.setState({modelsScanning: false});
-    notifyGeneral("Backend offline — model folder was not scanned");
-    return false;
-  }
-  window.setTimeout(() => {
-    if (generation !== modelScanGeneration || !store.getState().modelsScanning) return;
-    modelScanGeneration += 1;
-    store.setState({modelsScanning: false});
-    notifyGeneral("Model scan timed out");
-  }, 20_000);
-  notifyGeneral("Scanning models\\user…");
-  return true;
-}
-
 export async function openUserModelFolder() {
   try {
     const result = await store.getContext()?.api?.openAppPath?.("modelsUser");
-    if (result && result.ok === false) {
-      notifyGeneral(result.reason || "Could not open models\\user");
+    if (!result?.ok) {
+      notifyGeneral(result?.reason || "Could not open the models folder.");
       return false;
     }
     return true;
   } catch {
-    notifyGeneral("Could not open models\\user");
+    notifyGeneral("Could not open the models folder.");
     return false;
   }
 }

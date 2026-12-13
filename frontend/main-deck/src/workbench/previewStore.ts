@@ -27,9 +27,12 @@ export type PreviewTab = Readonly<{
   dirty?: boolean;
   navigation?: {revision: number; url: string};
   committedUrl?: string;
+  openerId?: string;
   viewport?: ViewportSize;
   origin?: "agent";
   agentRunId?: string;
+  openedRunId?: string;
+  shownByAgent?: true;
   agentMark?: Readonly<{kind: "deliverable" | "handoff"; runId: string}>;
 }>;
 
@@ -49,6 +52,8 @@ type PreviewState = Readonly<{
 
 const STORAGE_KEY = "variant1.workbench.preview-tabs.v1";
 
+const browserSelection = new Map<string, string>();
+
 function persistedTabs(): PreviewTab[] {
   try {
     const raw: unknown = JSON.parse(window.localStorage?.getItem(STORAGE_KEY) || "[]");
@@ -64,12 +69,15 @@ function persistedTabs(): PreviewTab[] {
       const restoredUrl = kind === "url" ? committedUrl || safePageUrl(target.url) || "about:blank" : undefined;
       let viewport: ViewportSize | undefined;
       try { if (kind === "url" && tab.viewport) viewport = parseBrowserViewport(tab.viewport as Record<string, unknown>) || undefined; } catch {  }
+      if (kind === "url" && tab.selectedBrowser === true) browserSelection.set(String(tab.ownerChatId || ""), tab.id);
       const mark = tab.agentMark as Record<string, unknown> | undefined;
       const agent = kind === "url" && tab.origin === "agent" && typeof tab.agentRunId === "string" && !!tab.agentRunId;
       return [{
         id: tab.id,
         ownerChatId: String(tab.ownerChatId || ""),
+        ...(kind === "url" && typeof tab.openedRunId === "string" ? {openedRunId: tab.openedRunId} : {}),
         ...(committedUrl ? {committedUrl} : {}),
+        ...(kind === "url" && tab.shownByAgent === true ? {shownByAgent: true as const} : {}),
         viewport,
         ...(agent ? {origin: "agent" as const, agentRunId: tab.agentRunId as string,
           ...((mark?.kind === "deliverable" || mark?.kind === "handoff") && typeof mark.runId === "string"
@@ -90,10 +98,10 @@ function persistedTabs(): PreviewTab[] {
   }
 }
 
-const restored = persistedTabs();
+const restored = [...new Map(persistedTabs().map(tab => [tab.id, tab])).values()];
 const store = createExternalStore<PreviewState>({
   tabs: restored,
-  selectedId: restored[0]?.id || "",
+  selectedId: "",
   pages: {},
 });
 
@@ -101,8 +109,8 @@ function persist(tabs: readonly PreviewTab[]): void {
   if(detachedChatId())return;
   try {
     window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(
-      tabs.filter(tab => tab.target.kind === "url" || tab.target.kind === "file" || tab.target.kind === "directory")
-        .map(tab => ({...tab, navigation: undefined, dirty: false, target: {...tab.target, content: undefined}})),
+      tabs.filter(tab => !tab.openerId && (tab.target.kind === "url" || tab.target.kind === "file" || tab.target.kind === "directory"))
+        .map(tab => ({...tab, selectedBrowser: browserSelection.get(tab.ownerChatId || "") === tab.id || undefined, navigation: undefined, dirty: false, target: {...tab.target, content: undefined}})),
     ));
   } catch {
   }
@@ -110,8 +118,12 @@ function persist(tabs: readonly PreviewTab[]): void {
 
 function patch(value: Partial<PreviewState>): void {
   const next = {...store.getState(), ...value};
+  if (value.selectedId) {
+    const selected = next.tabs.find(tab => tab.id === value.selectedId);
+    if (selected?.target.kind === "url") browserSelection.set(selected.ownerChatId || "", selected.id);
+  }
   store.replaceState(next);
-  if (value.tabs) persist(next.tabs);
+  if (value.tabs || value.selectedId) persist(next.tabs);
 }
 
 function uniqueId(prefix: string): string {
@@ -123,9 +135,15 @@ function fileTabId(target: PreviewTarget): string {
   return `${target.kind}:${target.path || target.source || target.url}`;
 }
 
-function selectedBrowserId(tabs: readonly PreviewTab[]): string {
-  const selected = tabs.find(tab => tab.id === store.getState().selectedId && tab.target.kind === "url");
-  return selected?.id || [...tabs].reverse().find(tab => tab.target.kind === "url")?.id || uniqueId("url");
+export function browserPartition(owner = ""): string {
+  return owner ? "variant1-preview-chat-" + Array.from(new TextEncoder().encode(owner),
+    byte => byte.toString(16).padStart(2, "0")).join("") : "variant1-preview-unowned";
+}
+
+export function selectedBrowserId(tabs: readonly PreviewTab[]): string | undefined {
+  const id = browserSelection.get(tabs[0]?.ownerChatId || "");
+  return tabs.find(tab => tab.id === id && tab.target.kind === "url")?.id
+    || [...tabs].reverse().find(tab => tab.target.kind === "url")?.id;
 }
 
 export function usePreviewState(): PreviewState {
@@ -149,12 +167,12 @@ export function openPreview(target: PreviewTarget, options: {newBrowser?: boolea
   const preferredId = `${ownerChatId}:${fileTabId(target)}`;
   const occupied = [...state.tabs, ...closedTabs].some(tab => tab.id === preferredId && fileTabId(tab.target) !== fileTabId(target));
   const id = target.kind === "url"
-    ? (options.newBrowser ? uniqueId("url") : selectedBrowserId(owned))
+    ? (options.newBrowser ? uniqueId("url") : selectedBrowserId(owned) || uniqueId("url"))
     : existingFile?.id ?? (occupied ? uniqueId(target.kind) : preferredId);
   const existing = state.tabs.findIndex(tab => tab.id === id);
   const navigation = target.kind === "url" ? {revision: (state.tabs[existing]?.navigation?.revision || 0) + 1, url: target.url} : undefined;
   const next: PreviewTab = {id, ownerChatId, target, navigation,
-    ...(target.kind === "url" && options.agentRun ? {origin: "agent" as const, agentRunId: options.agentRun} : {})};
+    ...(target.kind === "url" && options.agentRun ? {origin: "agent" as const, agentRunId: options.agentRun, openedRunId: options.agentRun} : {})};
   if (options.background && existing < 0) backgroundPlacements.add(id);
   patch({
     tabs: existing < 0
@@ -190,6 +208,13 @@ export function openBrowser(url = "about:blank", options: {newTab?: boolean; own
   return openPreview({kind: "url", source: safe, url: safe, label: "Browser"}, {newBrowser: options.newTab, ownerChatId: options.ownerChatId, background: options.background, agentRun: options.agentRun});
 }
 
+export function selectOrOpenBrowser(chatId: string): string {
+  const id = selectedBrowserId(store.getState().tabs.filter(tab => (tab.ownerChatId || "") === chatId));
+  if (!id) return openBrowser("about:blank", {newTab:true, ownerChatId:chatId});
+  selectPreview(id);
+  return id;
+}
+
 export function requestBrowserNavigation(id: string, url: string): void {
   const safe = allowedBrowserUrl(url);
   const state = store.getState();
@@ -222,8 +247,21 @@ export function markAgentTab(id: string, kind: "deliverable" | "handoff", runId:
   return true;
 }
 
+export function noteBrowserShown(id: string): void {
+  backgroundPlacements.delete(id);
+  const {tabs} = store.getState();
+  if (!tabs.some(tab => tab.id === id && !tab.shownByAgent)) return;
+  patch({tabs: tabs.map(tab => tab.id === id ? {...tab, shownByAgent: true} : tab)});
+}
+
+export function agentTabRetention(tab: PreviewTab) {
+  if (tab.origin !== "agent") return;
+  if (tab.agentMark && tab.agentMark.runId === tab.agentRunId) return tab.agentMark.kind;
+  return tab.shownByAgent ? "shown" : undefined;
+}
+
 function temporaryFor(tab: PreviewTab, ended: (runId: string) => boolean): boolean {
-  return tab.origin === "agent" && !!tab.agentRunId && ended(tab.agentRunId) && tab.agentMark?.runId !== tab.agentRunId;
+  return tab.origin === "agent" && !!tab.agentRunId && ended(tab.agentRunId) && !agentTabRetention(tab);
 }
 
 export function closeAgentRunTabs(ownerChatId: string, runId: string): string[] {
@@ -245,6 +283,18 @@ export function setBrowserViewport(id: string, viewport: ViewportSize | null): v
   patch({tabs: tabs.map(item => item.id === id ? {...item, viewport: viewport || undefined} : item)});
 }
 
+export function adoptBrowserPopup(id: string, openerId: string, raw: unknown, background: boolean): boolean {
+  const state = store.getState();
+  const opener = state.tabs.find(tab => tab.id === openerId && tab.target.kind === "url");
+  const url = safePageUrl(raw);
+  if (!opener || !url || state.tabs.some(tab => tab.id === id)) return false;
+  const tab: PreviewTab = {id, ...(id.startsWith("popup:") ? {openerId} : {}), ownerChatId: opener.ownerChatId,
+    target: {kind: "url", source: url, url, label: "Browser"}};
+  if (background) backgroundPlacements.add(id);
+  patch({tabs:[...state.tabs, tab], ...(background ? {} : {selectedId:id})});
+  return true;
+}
+
 export function adoptBrowserTab(id: string, url: string, ownerChatId = getSessionState().displayedSessionId || "", background = false, agentRun = ""): void {
   const state = store.getState();
   const safe = allowedBrowserUrl(url);
@@ -252,7 +302,7 @@ export function adoptBrowserTab(id: string, url: string, ownerChatId = getSessio
   const index = state.tabs.findIndex(tab => tab.id === id);
   if (background && index < 0) backgroundPlacements.add(id);
   patch({
-    tabs: index < 0 ? [...state.tabs, {id, target, ownerChatId, ...(agentRun ? {origin: "agent" as const, agentRunId: agentRun} : {})}]
+    tabs: index < 0 ? [...state.tabs, {id, target, ownerChatId, ...(agentRun ? {origin: "agent" as const, agentRunId: agentRun, openedRunId: agentRun} : {})}]
       : state.tabs.map((tab, at) => at === index ? {...tab, target} : tab),
     ...(background ? {} : {selectedId: id}),
   });
@@ -290,7 +340,8 @@ export function openOutputPreview(target: Omit<PreviewTarget, "kind">, ownerChat
 }
 
 export function selectPreview(id: string): void {
-  if (store.getState().tabs.some(tab => tab.id === id)) patch({selectedId: id});
+  const state=store.getState();
+  if (state.selectedId !== id && state.tabs.some(tab => tab.id === id)) patch({selectedId: id});
 }
 
 const closedTabs: PreviewTab[] = [];
@@ -327,20 +378,37 @@ export function guardEditorUnload(view: Window, confirmDiscard?: (message: strin
 }
 function closeTabs(ids: readonly string[],confirmed=false): boolean {
   if(!confirmed && !canClosePreviewTabs(ids))return false;
-  const state=store.getState(),closing=state.tabs.filter(tab=>ids.includes(tab.id));
-  const index = Math.max(0, state.tabs.findIndex(tab => tab.id === state.selectedId));
-  const tabs = state.tabs.filter(tab => !ids.includes(tab.id));
+  const state=store.getState();
+  const removed = new Set(ids);
+  for (const tab of state.tabs) if (tab.openerId && removed.has(tab.openerId)) removed.add(tab.id);
+  const closing = state.tabs.filter(tab => removed.has(tab.id));
+  const tabs = state.tabs.filter(tab => !removed.has(tab.id));
+  const neighbor = (tab: PreviewTab, browserOnly = false) => {
+    const owned = state.tabs.filter(item => item.ownerChatId === tab.ownerChatId
+      && (!browserOnly || item.target.kind === "url"));
+    const available = owned.filter(item => !removed.has(item.id));
+    return available.find(item => item.id === tab.openerId)
+      || owned.slice(owned.indexOf(tab) + 1).find(item => !removed.has(item.id)) || available.at(-1);
+  };
+  const selected = closing.find(tab => tab.id === state.selectedId);
   const pages = {...state.pages};
   for (const tab of closing) {
     if(tab.target.kind==="url")destroyRetainedBrowser(tab.id);
     forgetFileDocument(tab.id);
     delete pages[tab.id];
-    closedTabs.push({...tab, dirty: false});
+    backgroundPlacements.delete(tab.id);
+    const owner = tab.ownerChatId || "";
+    if (browserSelection.get(owner) === tab.id) {
+      const next = neighbor(tab, true);
+      if (next) browserSelection.set(owner, next.id);
+      else browserSelection.delete(owner);
+    }
+    if (!tab.openerId) closedTabs.push({...tab, dirty: false});
   }
   if (closedTabs.length > 20) closedTabs.splice(0, closedTabs.length - 20);
   patch({
     tabs, pages,
-    selectedId: tabs.some(tab => tab.id === state.selectedId) ? state.selectedId : tabs[Math.min(index, tabs.length - 1)]?.id || "",
+    ...(selected ? {selectedId:neighbor(selected)?.id || ""} : {}),
   });
   return true;
 }
@@ -356,8 +424,14 @@ export function forgetChatPreviews(chatId:string):string[] {
   return [...new Set(ids)];
 }
 
-export function reopenPreview(id?: string): string | null {
-  const index = id ? closedTabs.map(tab => tab.id).lastIndexOf(id) : closedTabs.length - 1;
+export function closedPreviewOwner(id: string): string | undefined {
+  return [...closedTabs].reverse().find(tab => tab.id === id)?.ownerChatId;
+}
+
+export function reopenPreview(id?: string, owner?: string): string | null {
+  let index = closedTabs.length - 1;
+  while (index >= 0 && ((id && closedTabs[index].id !== id)
+    || (owner !== undefined && closedTabs[index].ownerChatId !== owner))) index--;
   if (index < 0) return null;
   const tab = userOwned(closedTabs.splice(index, 1)[0]);
   const state = store.getState();
@@ -365,16 +439,20 @@ export function reopenPreview(id?: string): string | null {
   return tab.id;
 }
 
-export function closeOtherPreviews(id: string): boolean {
-  const state = store.getState();
-  if (!state.tabs.some(tab => tab.id === id)) return false;
-  return closeTabs(state.tabs.filter(tab => tab.id !== id && tab.ownerChatId === state.tabs.find(t=>t.id===id)?.ownerChatId).map(tab => tab.id));
+export function previewCloseCandidates(id: string, visibleIds: readonly string[]) {
+  const {tabs} = store.getState();
+  const tab = tabs.find(item => item.id === id);
+  if (!tab || !visibleIds.includes(id)) return {others:[], right:[]};
+  const owned = new Set(tabs.filter(item => item.ownerChatId === tab.ownerChatId).map(item => item.id));
+  const group = visibleIds.filter(item => owned.has(item));
+  return {others:group.filter(item => item !== id), right:group.slice(group.indexOf(id) + 1)};
 }
 
-export function closePreviewsToRight(id: string): boolean {
-  const state = store.getState();
-  const index = state.tabs.findIndex(tab => tab.id === id);
-  return index >= 0 && closeTabs(state.tabs.slice(index + 1).filter(tab=>tab.ownerChatId===state.tabs[index].ownerChatId).map(tab => tab.id));
+export function closeSiblingPreviews(id: string, candidates: readonly string[]): boolean {
+  const selecting = candidates.includes(store.getState().selectedId);
+  if (!closeTabs(candidates)) return false;
+  if (selecting) selectPreview(id);
+  return true;
 }
 
 export function setPreviewDirty(id: string, dirty: boolean): void {

@@ -8,13 +8,12 @@ function load(name,overrides){const file=path.join(root,name),local=createRequir
 
 (async()=>{
   const handlers=new Map(),deck={},avatar={},commands=[],trashed=[];
-  const repo=path.join(root,'virtual-repository');let untracked='new.txt',escapedParent=false;
+  const repo=path.join(root,'virtual-repository');
   const electron={ipcMain:{handle:(id,fn)=>handlers.set(id,fn),on(){}},BrowserWindow:{},
     shell:{trashItem:async target=>trashed.push(target)}};
-  const fakeFs={...fs,existsSync:()=>true,statSync:()=>({isDirectory:()=>true}),promises:{...fs.promises,
-    realpath:async target=>escapedParent && target===path.join(repo,'link')?path.dirname(repo):target}};
+  const fakeFs={...fs,existsSync:()=>true,statSync:()=>({isDirectory:()=>true})};
   const ipc=load('electron-deck-ipc.js',{'electron':electron,fs:fakeFs,child_process:{execFile:(file,args,options,callback)=>{
-    commands.push({file,args,options});callback(null,args.includes('rev-parse')?repo:args.includes('status')?`## main\0?? ${untracked}\0`:'','');}}});
+    commands.push({file,args,options});callback(null,args.includes('rev-parse')?repo:'','');}}});
   ipc.registerDeckIpc({app:{},appRoot:root,getDeckWindow:()=>deck,getMonitorWindow:()=>null,
     isTrustedIpcSender:(event,expected)=>event.sender===expected,readSettings:()=>({avatar:{size:240},secret:'must-not-leak'})});
   const run=handlers.get('workbench:git:run');
@@ -25,11 +24,8 @@ function load(name,overrides){const file=path.join(root,name),local=createRequir
   assert.equal((await run({sender:deck},'stage',repo,{file:'file with spaces.txt'})).ok,true);
   assert.equal(commands.at(-1).options.env.GIT_LITERAL_PATHSPECS,'1');
   assert.equal(commands.at(-1).args.at(-1),'file with spaces.txt');
-  assert.equal((await run({sender:deck},'revert',repo,{file:'new.txt'})).ok,true);
-  assert.equal(trashed[0],path.join(repo,'new.txt'));
-  untracked='link/new.txt';escapedParent=true;
-  assert.equal((await run({sender:deck},'revert',repo,{file:untracked})).ok,false);
-  assert.equal(trashed.length,1,'junction parents cannot redirect repository trash outside the root');
+  assert.equal((await run({sender:deck},'revert',repo,{file:'new.txt'})).conflict,true);
+  assert.equal(trashed.length,0,'untracked files require the reviewed revision');
   assert.equal((await handlers.get('workbench:fs:unwatch')({sender:avatar},'missing')).ok,false);
 
 
@@ -61,5 +57,5 @@ function load(name,overrides){const file=path.join(root,name),local=createRequir
   assert.ok(made.some(target=>target.endsWith(path.join('runtimes','playwright'))),'one mkdir failure does not skip remaining independent folders');
   assert.ok(logs.some(line=>line.includes('could not create data directory')&&line.includes('permission denied')));
   assert.ok(logs.some(line=>line.includes('could not seed speech instructions')));
-  console.log('Bug hunt Electron: concrete Git paths, junction trash fence, unwatch trust, latest navigation and boot diagnostics passed');
+  console.log('Bug hunt Electron: concrete Git paths, discard revision requirement, unwatch trust, latest navigation and boot diagnostics passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -1,11 +1,12 @@
-import {openChatView,chatViewId} from "../workbench/chatViewStore";
+import {dockChat, openDetachedChat, useChatWindows} from "../workbench/chatWindowStore";
+import {focusChat,openChatView,chatViewId,useChatViews} from "../workbench/chatViewStore";
 import {chooseChatProject,useChatProjects} from "../state/chatProjectStore";
+import {macKeyboard} from "../ui/keyboardShortcuts";
 import {Icon} from "../ui/Icon";
-import {KernelGlyph} from "../motion/KernelGlyph";
-import {useChatState} from "../chatStore";
+import {getCachedChatState, getDisplayedChatState, subscribe} from "../chat/stateCore";
 import {focusMainComposer, useSurfaceDocument} from "../ui/SurfaceDocument";
 import {createPortal} from "react-dom";
-import {useEffect, useLayoutEffect, useMemo, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from "react";
 import {
   deleteSessionConfirmed,
   renameSession,
@@ -14,8 +15,7 @@ import {
   setSessionArchived,
   setSessionPinned,
   setSessionSearchQuery,
-  switchSession,
-  openHistoryMatch,
+  openHistoryMatch, getSessionState,
   retrySessionNavigation,
   returnToDisplayedSession,
   useSessionState,
@@ -52,6 +52,9 @@ function SessionMenu({
   onRename: () => void;
   onRequestDelete: () => void;
 }) {
+  const primary = useSessionState().displayedSessionId === session.id;
+  const tiled = useChatViews().some(row => row.id === session.id);
+  const detached = useChatWindows().windows.some(row => row.chat_id === session.id);
   const ownerDocument = useSurfaceDocument();
   const ownerWindow = ownerDocument.defaultView || window;
   const menuRef = useRef<HTMLDivElement>(null);
@@ -63,12 +66,14 @@ function SessionMenu({
     if (!menu) return;
     const place = () => {
       const rect = menu.getBoundingClientRect();
+      const width = Math.max(menu.offsetWidth, rect.width);
+      const height = Math.max(menu.offsetHeight, rect.height);
       const anchor = returnFocus?.getBoundingClientRect();
       const rawTop = anchor ? anchor.bottom + 4 : position.top;
-      const top = Math.max(8, Math.min(rawTop, ownerWindow.innerHeight - rect.height - 8));
+      const top = Math.max(8, Math.min(rawTop, ownerWindow.innerHeight - height - 8));
       const placement: "top" | "bottom" = anchor && top < anchor.top ? "top" : "bottom";
       const next = {
-        left: Math.max(8, Math.min((anchor?.right ?? position.left) - rect.width, ownerWindow.innerWidth - rect.width - 8)),
+        left: Math.max(8, Math.min((anchor?.right ?? position.left) - width, ownerWindow.innerWidth - width - 8)),
         top,
         placement,
       };
@@ -141,9 +146,13 @@ function SessionMenu({
         items[next]?.focus();
       }}
     >
-      <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"right"))}>Open beside</button>
-      <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>openChatView(session.id,session.title,"bottom"))}>Open below</button>
-      {window.variant1Deck?.openChatWindow ? <button className="runtime-session-menu__item" role="menuitem" onClick={()=>activate(()=>{void window.variant1Deck?.openChatWindow?.(session.id,session.title);})}>Detach chat</button>:null}
+      {detached ? <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title))}>Dock chat</button> : <>
+        {!primary && (tiled ? <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => focusChat(session.id))}>Focus chat</button> : <>
+          <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title, "right"))}>Open beside</button>
+          <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => openChatView(session.id, session.title, "bottom"))}>Open below</button>
+        </>)}
+        {window.variant1Deck?.openChatWindow && <button className="runtime-session-menu__item" role="menuitem" onClick={() => activate(() => void openDetachedChat(session.id, session.title))}>Detach chat</button>}
+      </>}
       <button className="runtime-session-menu__item" role="menuitem" type="button" onClick={rename}>
         Rename
       </button>
@@ -179,11 +188,27 @@ function SessionMenu({
   );
 }
 
+function SessionActivity({id}: {id: string}) {
+  const label = useSyncExternalStore(subscribe, () => {
+    if (!getDisplayedChatState().connected) return "Reconnecting";
+    const chat = getCachedChatState(id);
+    if (chat?.stopPending) return "Stopping";
+    if (chat?.pause?.state === "paused") return "Paused";
+    if (chat?.pause?.state === "pausing") return "Pausing";
+    return "Working";
+  });
+  if (label !== "Working") return <span className="history-item__status" role="img" aria-label={label} title={label}>
+    <Icon name={label === "Reconnecting" ? "refresh" : label === "Stopping" ? "stop" : "pause"}/>
+  </span>;
+  return <span className="history-pulse" role="img" aria-label="Working" title="Agent working">
+    <i/><i/><i/><i/><i/><i/><i/><i/>
+  </span>;
+}
+
 function SessionButton({
   session,
   active,
   working,
-  mutation = false,
   hasQuestion = false,
   menuOpen = false,
   onMenu,
@@ -192,7 +217,6 @@ function SessionButton({
   session: SessionSummary;
   active: boolean;
   working: boolean;
-  mutation?: boolean;
   hasQuestion?: boolean;
   menuOpen?: boolean;
   onMenu: (button: HTMLButtonElement) => void;
@@ -213,16 +237,18 @@ function SessionButton({
       type="button"
       aria-current={active ? "true" : undefined}
       onClick={() => {
-        if (search) openHistoryMatch(search.index);
-        else { switchSession(session.id); focusMainComposer(); }
+        if (search) dockChat(session.id, () => {
+          if (getSessionState().searchResults?.[search.index] === search.hit) openHistoryMatch(search.index);
+        });
+        else focusChat(session.id);
         closeMobileHistory();
       }}
     >
-      {working ? <KernelGlyph seed={session.id} size={16} phase="running" mutation={mutation}/> : null}
       {search ? <span className="history-item__match"><span className="history-item__title">{title}</span>
         <small>{search.hit.kind === "title" ? "Conversation title" : search.hit.role === "user" ? "Input" : "VARIANT-1"}{search.hit.snippet ? " · " + search.hit.snippet : ""}</small>
       </span> : <span className="history-item__title">{title}</span>}
-      {hasQuestion ? <span className="history-item__question" aria-label="Answer needed" title="Answer needed">?</span> : null}
+      {hasQuestion ? <span className="history-item__question" role="img" aria-label="Answer needed" title="Answer needed">?</span>
+        : working ? <SessionActivity id={session.id}/> : null}
     </button>
     <button
       type="button"
@@ -239,7 +265,6 @@ function SessionButton({
 
 export function HistoryRail() {
   const sessionState = useSessionState();
-  const chat = useChatState();
   const questionChats = useQuestionChatIds();
   const [menuPosition, setMenuPosition] = useState({left: 8, top: 8});
   const [menuTrigger, setMenuTrigger] = useState<HTMLButtonElement | null>(null);
@@ -292,7 +317,7 @@ export function HistoryRail() {
     >
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>New chat</span>
-      <kbd>Ctrl N</kbd>
+      <kbd>{macKeyboard() ? "⌘ N" : "Ctrl N"}</kbd>
     </button>
 
     <button type="button" className="history-utility-button" aria-haspopup="dialog" onClick={() => navigateTo("automations")}>
@@ -334,7 +359,6 @@ export function HistoryRail() {
               search={{hit,index}}
               active={sessionState.historyMatch?.index === index && hit.id === sessionState.displayedSessionId}
               working={sessionState.workingSessionIds.includes(hit.id)}
-              mutation={hit.id === chat.sessionId && !!chat.runtime?.mutationEffectiveEnabled}
               hasQuestion={questionChats.includes(hit.id)}
               menuOpen={hit.id === sessionState.openMenuId}
               onMenu={button => openMenu(hit, button)}
@@ -351,7 +375,6 @@ export function HistoryRail() {
                 session={session}
                 active={session.id === sessionState.displayedSessionId}
                 working={sessionState.workingSessionIds.includes(session.id)}
-                mutation={session.id === chat.sessionId && !!chat.runtime?.mutationEffectiveEnabled}
                 hasQuestion={questionChats.includes(session.id)}
                 menuOpen={session.id === sessionState.openMenuId}
                 onMenu={button => openMenu(session, button)}

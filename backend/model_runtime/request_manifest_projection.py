@@ -683,11 +683,20 @@ def _generation(payload: dict, transport: str, rendered_tool_count: int) -> dict
     reasoning_effort = payload.get("reasoning_effort")
     if isinstance(reasoning, dict):
         reasoning_effort = reasoning.get("effort", reasoning_effort)
+    output_config = payload.get("output_config")
+    if isinstance(output_config, dict):
+        reasoning_effort = output_config.get("effort", reasoning_effort)
+    thinking_config = config.get("thinkingConfig")
+    if isinstance(thinking_config, dict):
+        reasoning_effort = thinking_config.get("thinkingLevel", reasoning_effort)
     template = payload.get("chat_template_kwargs")
     thinking_enabled = template.get("enable_thinking") \
         if isinstance(template, dict) and "enable_thinking" in template else None
     if isinstance(reasoning, dict) and isinstance(reasoning.get("enabled"), bool):
         thinking_enabled = reasoning["enabled"]
+    thinking = payload.get("thinking")
+    if isinstance(thinking, dict) and thinking.get("type") in ("adaptive", "enabled", "disabled"):
+        thinking_enabled = thinking["type"] != "disabled"
     if not isinstance(thinking_enabled, bool):
         thinking_enabled = None
     tool_choice = payload.get("tool_choice")

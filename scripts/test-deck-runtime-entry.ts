@@ -70,7 +70,6 @@ import {
   parseChatWsMessage,
 } from "../frontend/main-deck/src/protocol";
 import {getGeneralState, ingestGeneral} from "../frontend/main-deck/src/generalStore";
-import {isActiveModel} from "../frontend/main-deck/src/generalStore";
 import {
   beginTurnReceipt,
   noteReceiptTool,
@@ -93,6 +92,8 @@ import {
   conversationTimelineEntry,
 } from "../frontend/main-deck/src/chat/ConversationTimeline";
 import {applySession} from "../frontend/main-deck/src/chat/session";
+import {setChatConnection} from "../frontend/main-deck/src/chat/connection";
+import {checkPendingMutation} from "../frontend/main-deck/src/chat/mutationSync";
 import {
   getChatState,
   getComposerRevision,
@@ -103,6 +104,7 @@ import {
 } from "../frontend/main-deck/src/chat/stateCore";
 import {
   __resetSessionContextStoreForTests,
+  currentCatalogModel,
   getSessionContextState,
   ingestSessionContext,
   requestSessionContext,
@@ -1143,6 +1145,7 @@ function testMutationToggleProtocolStoreAndSnapshots(): void {
     getChatState().mutationTogglePending,
     "a same-revision snapshot is not proof that the pending command settled",
   );
+  assert.equal(getChatState().runtime?.mutationEnabled, true, "the confirmed value remains visible until an authoritative reply");
   ingestChat({
     type: "chat:session",
     session: {
@@ -1190,6 +1193,73 @@ function testMutationToggleProtocolStoreAndSnapshots(): void {
     null,
     "same-session snapshots also settle commands after a turn starts",
   );
+  turnController.end({status: "complete", force: true});
+}
+
+function testMutationSettlementAndRecovery(): void {
+  __resetTurnStoreForTests();
+  const sent: Array<Record<string, unknown>> = [];
+  const id = "mutation-recovery";
+  setChatContext({send(command) { sent.push(command); return true; }, notify() {}, isOpen: () => true});
+  setChatState({...initialChatState(), connected: true, sessionId: id, runtime: mutationRuntime()});
+  const receive = (message: Record<string, unknown>) => ingestChat(parseChatWsMessage(message));
+  const run = {session_id: id, source: "chat", admission_id: "old-admission", run_id: "old-run"};
+  const idle = {busy: false, mutation_enabled: false, mutation_toggle_available: true, mutation_authority_revision: 7};
+  const busy = {...idle, busy: true, active_admission_id: run.admission_id, active_run_id: run.run_id,
+    mutation_toggle_available: false, mutation_toggle_reason: "Finish the current task"};
+  receive({type: "start", ...run});
+  receive({type: "chat:runtime", id, runtime: busy});
+  assert.equal(setMutationWriteEnabled(true), false);
+  receive({type: "done", ...run, text: "Finished"});
+  sent.length = 0;
+  receive({type: "run:settled", ...run, status: "complete"});
+  assert.ok(sent.some(message => message.type === "chat:runtime:get" && message.id === id));
+  receive({type: "chat:runtime", id, runtime: idle});
+  receive({type: "chat:runtime", id, runtime: busy});
+  receive({type: "chat:session", session: {id, messages: [], runtime: busy}});
+  assert.equal(getChatState().runtime?.mutationToggleAvailable, true, "an old busy snapshot cannot restore the lock or hide the control");
+  assert.equal(setMutationWriteEnabled(true), true);
+  const first = getChatState().mutationTogglePending!;
+  receive({type: "chat:runtime:mutation:set:rejected", id, enabled: true, error: "no identity"});
+  assert.equal(getChatState().mutationTogglePending?.requestId, first.requestId);
+  checkPendingMutation();
+  const read = sent.at(-1)!;
+  assert.equal(read.type, "chat:runtime:get");
+  assert.ok(read.request_id);
+  receive({type: "chat:runtime", id, request_id: "mutation-check-other", runtime: idle});
+  assert.equal(getChatState().mutationTogglePending?.requestId, first.requestId);
+  receive({type: "chat:runtime", id, request_id: read.request_id, runtime: idle});
+  assert.equal(getChatState().mutationTogglePending, null, "a correlated read releases a lost rejection");
+  assert.equal(sent.filter(row => row.type === "chat:runtime:mutation:set").length, 1, "recovery never reissues the write");
+  assert.equal(setMutationWriteEnabled(true), true);
+  const second = getChatState().mutationTogglePending!;
+  const success = {type: "chat:runtime:mutation:set:done", id, enabled: true, effective_enabled: true, authority_revision: 8};
+  receive({...success, request_id: first.requestId});
+  assert.equal(getChatState().mutationTogglePending?.requestId, second.requestId);
+  receive({...success, request_id: second.requestId});
+  receive({type: "chat:runtime", id, runtime: idle});
+  assert.equal(getChatState().runtime?.mutationAuthorityRevision, 8);
+  assert.equal(getChatState().runtime?.mutationEnabled, true, "an older snapshot cannot roll back the saved switch");
+
+  assert.equal(setMutationWriteEnabled(false), true);
+  const beforeReconnect = sent.length;
+  setChatConnection("offline");
+  setChatConnection("connected");
+  const afterReconnect = sent.slice(beforeReconnect);
+  assert.equal(afterReconnect.some(row => row.type === "chat:runtime:mutation:set"), false);
+  const recheck = afterReconnect.find(row => row.type === "chat:runtime:get" && row.request_id);
+  assert.ok(recheck, "reconnect asks for the saved state");
+  receive({type: "chat:runtime", id, request_id: recheck.request_id, runtime: {...idle, mutation_authority_revision: 9}});
+  assert.equal(getChatState().mutationTogglePending, null);
+  assert.equal(getChatState().runtime?.mutationEnabled, false);
+  resetWireStatus("chat");
+  setChatState({...getChatState(), connected: true});
+
+  receive({type: "chat:runtime", id, runtime: {...busy, active_admission_id: "next", active_run_id: "next-run",
+    mutation_authority_revision: 9, mutation_enabled: false}});
+  receive({type: "run:settled", ...run, status: "complete"});
+  assert.equal(turnController.snapshot().runId, "next-run");
+  assert.equal(setMutationWriteEnabled(true), false, "a late settlement cannot unlock a queued successor");
   turnController.end({status: "complete", force: true});
 }
 
@@ -1934,14 +2004,22 @@ async function testAttachmentCommitIsolation(): Promise<void> {
 function testCanonicalLocalModelIdentity(): void {
   const first = "C:\\VARIANT-1\\models\\user\\repo-a\\model.gguf";
   const second = "C:\\VARIANT-1\\models\\user\\repo-b\\model.gguf";
-  assert.equal(isActiveModel({path: first}, "c:/variant-1/models/user/repo-a/model.gguf"), true,
-    "full local-model identities should normalize slash and case differences");
-  assert.equal(isActiveModel({name: "model.gguf", path: first}, "model.gguf"), false,
-    "a basename must not activate one of multiple same-named repository models");
-  assert.equal(isActiveModel({name: "model.gguf", path: second}, "model.gguf"), false,
-    "ambiguous basenames must leave every candidate inactive");
-  assert.equal(isActiveModel({name: "repo-a/model.gguf", path: first}, "repo-a/model.gguf"), false,
-    "relative display names must not bypass canonical full-path identity");
+  const choose = (model: string) => currentCatalogModel({
+    ...getSessionContextState(), route: "local", model,
+    modelProviders: [{
+      id: "local", mode: "local", name: "Local", description: "", supportsReasoning: false,
+      supportsVision: false, discovery: "", warning: "",
+      models: [first, second, "/models/Case.gguf"].map(id => ({
+        id, label: "model.gguf", detail: "", selectable: true, vision: false, reasoningEfforts: [],
+      })),
+    }],
+  })?.id;
+  assert.equal(choose("c:/variant-1/models/user/repo-a/model.gguf"), first,
+    "full Windows paths normalize slash and case differences");
+  assert.equal(choose(second), second, "a different folder with the same filename stays distinct");
+  assert.equal(choose("model.gguf"), undefined, "a basename cannot select either model");
+  assert.equal(choose("repo-a/model.gguf"), undefined, "relative names cannot bypass canonical identity");
+  assert.equal(choose("/models/case.gguf"), undefined, "POSIX case remains significant");
 
   ingestGeneral({
     type: "models",
@@ -1972,6 +2050,8 @@ function testCanonicalLocalModelIdentity(): void {
 }
 
 async function testDurableTerminalRuntime(): Promise<void> {
+  const previousChat=getSessionState().displayedSessionId;
+  noteDisplayedSession("durable-terminal");
   const sent: Array<Record<string, unknown>> = [];
   setTerminalContext({
     send(command) {
@@ -1982,7 +2062,8 @@ async function testDurableTerminalRuntime(): Promise<void> {
   });
   setTerminalConnection("connected");
   assert.equal(getTerminalSnapshot().supported, true);
-  assert.equal(sent[0]?.type, "execution:get",
+  assert.ok(sent.every(command=>command.chat_id), "every refresh has a chat owner");
+  assert.equal(sent.find(command=>command.chat_id==="durable-terminal")?.type, "execution:get",
     "backend connection must hydrate the durable execution snapshot");
 
   const opening = openNewTerminal("C:/workspace");
@@ -2052,6 +2133,7 @@ async function testDurableTerminalRuntime(): Promise<void> {
   assert.equal(writeTerminalInputFor("terminal-1", "echo bypass\n"), false,
     "terminal input must not fall back to an Electron-spawned shell");
   disposeTerminalRuntime();
+  noteDisplayedSession(previousChat);
 }
 
 function testNavigationAndVoiceOwnership(): void {
@@ -2176,6 +2258,7 @@ export async function run(): Promise<void> {
   testMutationToggleProtocolStoreAndSnapshots();
   testRunSettlementProtocol();
   testMutationToggleControlReasons();
+  testMutationSettlementAndRecovery();
   testTurnReceiptHelpers();
   testWireStatusColdStart();
   testWorkbenchLayoutHelpers();

@@ -5,9 +5,11 @@ const {spawn}=require('node:child_process');
 const root=path.resolve(__dirname,'..'),temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-chat-windows-'));
 const out = require('./native-test-artifacts')('chat-windows');
 fs.writeFileSync(path.join(temp,'preload.cjs'),`const {contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('variant1Deck',{
+ tryChildPicker:()=>ipcRenderer.invoke('chat-window:pickFolder'),
  listChatWindows:()=>ipcRenderer.invoke('chat-window:list'),manageChatWindow:(id,action)=>ipcRenderer.invoke('chat-window:manage',id,action),
  onChatWindowsChanged:cb=>{const listener=(_e,value)=>cb(value);ipcRenderer.on('chat-window:changed',listener);return()=>ipcRenderer.removeListener('chat-window:changed',listener);},
- getBackendInfo:()=>ipcRenderer.invoke('test:backend'),openChatWindow:(id,title)=>ipcRenderer.invoke('chat-window:open',id,title),
+ getBackendInfo:()=>ipcRenderer.invoke('test:backend'),openChatWindow:(id,title,draft)=>ipcRenderer.invoke('chat-window:open',id,title,draft),
+ onReturnChatDraft:cb=>{const listener=(_e,id,input)=>cb(id,input);ipcRenderer.on('chat-window:return-draft',listener);return()=>ipcRenderer.removeListener('chat-window:return-draft',listener);},
  getAppInfo:()=>ipcRenderer.invoke('app:getInfo'),getUpdateState:()=>ipcRenderer.invoke('update:getState'),
  onNavigate:cb=>{const listener=(_e,view)=>cb(view);ipcRenderer.on('deck:navigate',listener);return()=>ipcRenderer.removeListener('deck:navigate',listener);}
 });`);
@@ -32,6 +34,7 @@ app.whenReady().then(async()=>{
   socket.on('message',raw=>{const m=JSON.parse(String(raw));frames.push({role,...m});
    if(m.type==='kernel:inventory:get')send({type:'kernel:inventory:result',request_id:m.request_id,items:[{chat_id:sid,title:sid,state:'ready',generation:1,busy:true,current_cell:sid==='chat-b'?{label:'Working with data'}:null,queued_cells:sid==='chat-b'?2:0}]});
    if(m.type==='chat:sessions')send({type:'chat:sessions',active_id:'main-a',items:[{id:'main-a',title:'Main chat',project:{root:'C:/Example/Project',name:'Project'}},{id:'chat-b',title:'Detached chat'},{id:'chat-c',title:'Third chat'}]});
+   if(m.type==='model:options')send({type:'model:options',session_id:m.id,request_id:m.request_id,providers:[{id:'local',name:'Local',mode:'local',models:['fixture']}]});
    if(m.type==='chat:context')send({type:'chat:context',session_id:m.id,status:'ready',cached_input_tokens:m.id==='chat-b'?460:0,cached_input_tokens_reported:true});
    if(m.type==='chat:runtime:mutation:set')send({type:'chat:runtime:mutation:set:done',id:m.id,request_id:m.request_id,enabled:m.enabled,effective_enabled:m.enabled,authority_revision:1});
    if(m.type==='chat:session:get')send({type:'chat:session',session:session()});
@@ -96,12 +99,17 @@ app.whenReady().then(async()=>{
  console.log('Native layouts: four scoped presets, docked Review growth, and complete auxiliary panel hiding passed');
  console.log("CHAT_TEST_READY");
  const mainSocket=sockets.find(connection=>!connection.pinned).socket;
+ const painted = selector => '(()=>{const c=document.querySelector("'+selector+'"); return c && c.getContext("2d").getImageData(0,0,c.width,c.height).data.some(x=>x>0)})()';
+ await wait(main,painted(".chat-garden .garden-mascot"));
+ await wait(main,painted(".chat-garden .garden-scene"));
+ assert.equal(await main.webContents.executeJavaScript('document.querySelector(".messages-scroll").scrollHeight===document.querySelector(".messages-scroll").clientHeight'),true);
  function turnFrame(socket,chatId,frame) {
   socket.send(JSON.stringify({source:'chat',session_id:chatId,admission_id:'admission-'+chatId,run_id:'run-'+chatId,...frame}));
  }
  turnFrame(mainSocket,'main-a',{type:'start'});
  turnFrame(mainSocket,'main-a',{type:'token',token:'Main chat stream'});
  await wait(main,'document.querySelector(".chat-turn--live")?.textContent.includes("Main chat stream")');
+ assert.equal(await main.webContents.executeJavaScript('!!document.querySelector(".chat-garden")'),false,'the first message removes the garden');
  const response=await main.webContents.executeJavaScript('window.variant1Deck.openChatWindow("chat-b","Detached chat")');assert.equal(response.ok,true);
 
  await wait(main,'document.querySelector(".window-count")?.textContent==="1"');
@@ -114,6 +122,21 @@ app.whenReady().then(async()=>{
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  assert.ok(sockets.some(s=>s.role==='detached_chat'&&s.pinned==='chat-b'));
  await wait(child,'!!document.querySelector(".section-footer .footer-mutation")');
+ await wait(child,painted(".chat-garden .garden-mascot"));
+ const dialog=require('electron').dialog, originalPicker=dialog.showOpenDialog;
+ const picks=[];
+ dialog.showOpenDialog=async(owner,options)=>{
+   picks.push({owner,options});
+   return {canceled:picks.length!==1,filePaths:['/example/project']};
+ };
+ try {
+   assert.equal(await main.webContents.executeJavaScript('window.variant1Deck.tryChildPicker()'),null);
+   assert.equal(picks.length,0,'the main window cannot open the detached picker');
+   assert.equal(await child.webContents.executeJavaScript('window.variant1Deck.pickFolder()'),'/example/project');
+   assert.equal(picks[0].owner,child);
+   assert.deepEqual(picks[0].options.properties,['openDirectory']);
+   assert.equal(await child.webContents.executeJavaScript('window.variant1Deck.pickFolder()'),null,'cancel discards even a returned path');
+ } finally {dialog.showOpenDialog=originalPicker;}
  assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".window-actions")'), process.platform!=='darwin');
  const peer=sockets.find(s=>s.role==='detached_chat');peer.socket.send(JSON.stringify({type:'chat:session',session:{id:'foreign',title:'Wrong chat',messages:[]}}));await pause(100);
  assert.match(await child.webContents.executeJavaScript('document.querySelector(".titlebar__name").textContent'),/Detached chat/);
@@ -137,8 +160,13 @@ app.whenReady().then(async()=>{
  assert.equal(await child.webContents.executeJavaScript('typeof window.variant1Deck.installUpdate'), 'undefined');
  peer.socket.send(JSON.stringify({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{supported:true,installed:false}}));
  peer.socket.send(JSON.stringify({type:'chat:context',session_id:'chat-b',route:'local',model:'fixture',model_configured:true}));
- await wait(child,'!!document.querySelector(".composer-engine button")');
- await child.webContents.executeJavaScript('document.querySelector(".composer-engine button").click()');
+ await wait(child,'document.querySelector("#model-button")?.title.includes("fixture")');
+ assert.equal(await child.webContents.executeJavaScript('!!document.querySelector(".composer-engine")'),false);
+ await child.webContents.executeJavaScript('document.querySelector("#model-button").click()');
+ await wait(child,'!!document.querySelector(".model-picker__provider[data-filter$=local]")');
+ await child.webContents.executeJavaScript('document.querySelector(".model-picker__provider[data-filter$=local]").click()');
+ await wait(child,'!!document.querySelector(".model-picker__engine")');
+ await child.webContents.executeJavaScript('document.querySelector(".model-picker__engine").click()');
  await wait(child,'!!document.querySelector(".settings-rail")');
  await child.webContents.executeJavaScript('[...document.querySelectorAll(".settings-rail button")].find(b=>b.textContent.includes("About")).click()');
  await wait(child,'[...document.querySelectorAll("button")].some(b=>b.textContent==="Open updates")');
@@ -160,15 +188,39 @@ app.whenReady().then(async()=>{
 
  main.setSize(1680,1000);
  await main.webContents.executeJavaScript(${JSON.stringify("[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')==='Hide right panel')?.click();[...document.querySelectorAll('.workbench-editbar button')].find(b=>b.textContent==='Done')?.click()")});await pause(100);
- // Open two different chats through their real history menus.
- for(const [id,label] of [['chat-b','Open beside'],['chat-c','Open below']]) {
+ const deck = code => main.webContents.executeJavaScript(code);
+ const clickHistory = id => deck('document.querySelector('+JSON.stringify('[data-session-id="'+id+'"] .history-item__select')+').click()');
+ const chooseChat = async (id,label) => {
+   await deck('document.querySelector('+JSON.stringify('[data-session-id="'+id+'"] .history-item__menu')+').click()');
+   await wait(main,'[...document.querySelectorAll("[role=menuitem]")].some(b=>b.textContent==='+JSON.stringify(label)+')');
+   await deck('[...document.querySelectorAll("[role=menuitem]")].find(b=>b.textContent==='+JSON.stringify(label)+').click()');
+ };
+ // Detached and docked selections both focus the live view.
+ const switchCount=()=>frames.filter(f=>f.type==='chat:session:switch' && f.role!=='detached_chat').length;
+ const previous=switchCount();
+ await clickHistory('chat-b');await pause(120);
+ assert.equal(switchCount(),previous);
+ assert.equal(manager.list().length,1);
+ assert.equal(await deck('document.querySelectorAll("iframe.workbench-chat-frame").length'),0);
+ await clickHistory('main-a');
+ await wait(main,'document.querySelector("[data-session-id=main-a] .history-item__select")?.getAttribute("aria-current")==="true"');
+ // Move the native window into the deck, then open a different chat below.
+
+ for(const [id,label] of [['chat-b','Dock chat'],['chat-c','Open below']]) {
   await main.webContents.executeJavaScript('document.querySelector('+JSON.stringify('[data-session-id="'+id+'"] .history-item__menu')+').click()');await pause(30);
   assert.equal(await main.webContents.executeJavaScript('[...document.querySelectorAll("[role=menuitem]")].some(b=>b.textContent==="Open as tab")'),false);
   await main.webContents.executeJavaScript('[...document.querySelectorAll("[role=menuitem]")].find(b=>b.textContent==='+JSON.stringify(label)+').click()');
  }
  await wait(main,'document.querySelectorAll("iframe.workbench-chat-frame").length===2');
  await wait(main,'[...document.querySelectorAll("iframe.workbench-chat-frame")].every(f=>f.contentDocument.querySelector("#composer-input")&&!f.contentDocument.querySelector(".startup-cover"))');
+ assert.equal(manager.list().length,0,'Dock chat waits until the detached window is gone');
+ assert.equal(child.isDestroyed(),true);
  assert.equal(sockets.filter(s=>s.role==='detached_chat').length,3,'one attachment per detached/embedded chat view');
+ const beforeFocus=switchCount();
+ await clickHistory('chat-b');await pause(120);
+ assert.equal(switchCount(),beforeFocus);
+ assert.equal(await deck('document.querySelectorAll("iframe.workbench-chat-frame").length'),2);
+ assert.equal(await deck('document.activeElement?.dataset.chatId'),'chat-b');
  assert.equal(frames.filter(f=>f.role==='detached_chat'&&f.type==='browser:host:register').length,0);
  const frameIds=await main.webContents.executeJavaScript('[...document.querySelectorAll("iframe.workbench-chat-frame")].map(f=>new URL(f.src).searchParams.get("detached_chat"))');
  assert.deepEqual(frameIds.sort(),['chat-b','chat-c']);
@@ -226,14 +278,43 @@ app.whenReady().then(async()=>{
  await pause(150);
  assert.deepEqual(frames.filter(f=>f.type==='chat').map(f=>f.session_id).sort(),['chat-b','chat-c'],'each composer dispatches to its own canonical chat');
  console.log('Chat layout: native window inventory and two simultaneous pinned chat panes passed');
- child.hide();
+ const typeDraft=(view,text,tile='')=>view.webContents.executeJavaScript('('+((text,id)=>{
+   const doc=id ? document.querySelector('iframe[data-chat-id="'+id+'"]').contentDocument : document;
+   const w=doc.defaultView, input=doc.getElementById('composer-input');
+   Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(input,text);
+   input.dispatchEvent(new w.Event('input',{bubbles:true}));
+ }).toString()+')('+JSON.stringify(text)+','+JSON.stringify(tile)+')');
+ await typeDraft(main,'tile draft','chat-b');
+ await chooseChat('chat-b','Detach chat');
+ await wait(main,'!document.querySelector("iframe[data-chat-id=chat-b]")');
+ assert.equal(manager.list().length,1,'the detached chat has a single owner');
+ const movedChild=manager.list()[0];
+ await wait(movedChild,'!!document.querySelector("#composer-input") && !document.querySelector(".startup-cover")');
  await main.webContents.executeJavaScript('window.variant1Deck.openChatWindow("chat-b","Detached chat")');assert.equal(manager.list().length,1);
- await child.webContents.executeJavaScript('window.variant1Deck.close()');await pause(150);assert.equal(manager.list().length,0);assert.equal(main.isDestroyed(),false);
+ assert.equal(manager.list()[0],movedChild);
+ assert.equal(await movedChild.webContents.executeJavaScript('document.querySelector("#composer-input").value'),'tile draft','the moved chat keeps its composer');
+ await typeDraft(movedChild,'returned draft');
+ await movedChild.webContents.executeJavaScript('window.variant1Deck.close()');await pause(150);assert.equal(manager.list().length,0);assert.equal(main.isDestroyed(),false);
  assert.equal(frames.filter(f=>['chat:session:new','chat:stop','cancel'].includes(f.type) && f!==cancellations[0]).length,0,'opening/closing a view cannot submit or cancel work');
+ await wait(main,'document.querySelector("iframe[data-chat-id=chat-b]")?.contentDocument?.querySelector("#composer-input")?.value==="returned draft"');
+ assert.equal(await deck('document.querySelector("#composer-input").value'),'');
+ await typeDraft(main,'main to native');
+ await chooseChat('main-a','Detach chat');
+ await wait(main,'!!document.querySelector(".workbench-chat-away") && !document.querySelector("#composer-input")');
+ assert.equal(manager.list().length,1);
+ const detachedMain=manager.list()[0];
+ await wait(detachedMain,'document.querySelector("#composer-input")?.value==="main to native"');
+ assert.ok(!JSON.stringify(await deck('window.variant1Deck.listChatWindows()')).includes('main to native'));
+ await typeDraft(detachedMain,'back in main');
+ await deck('document.querySelector(".workbench-chat-away button:last-child").click()');
+ await wait(main,'!document.querySelector(".workbench-chat-away") && !!document.querySelector("#composer-input")');
+ assert.equal(manager.list().length,0);
+ assert.equal(await deck('document.querySelector("#composer-input").value'),'back in main');
+ console.log('Main and tiled drafts survived a native round trip without creating a duplicate composer.');
  const legacyGroup = (id,panes,active) => ({type:'group',id,panes,active,tabStrip:'always'});
  const savedBoard = {type:'split',id:'old-vertical',orientation:'column',weights:[1,2],children:[
    legacyGroup('old-history',['history','chatview:chat-b'],'chatview:chat-b'),
-   legacyGroup('old-tools',['workspace','owned:files:main-a','chatview:chat-c','owned:review:main-a'],'owned:review:main-a'),
+   legacyGroup('old-tools',['workspace','owned:files:main-a','chatview:main-a','chatview:chat-c','owned:review:main-a'],'owned:review:main-a'),
  ]};
  await main.webContents.executeJavaScript('localStorage.setItem('+JSON.stringify(layoutKey)+','+JSON.stringify(JSON.stringify(savedBoard))+');localStorage.setItem("variant1.workbench.hidden.v1","{}")');
  const reloaded=new Promise(resolve=>main.webContents.once('did-finish-load',resolve));
@@ -252,10 +333,12 @@ app.whenReady().then(async()=>{
  assert.deepEqual(restoredBoard.tabIds,['owned:files:main-a','owned:review:main-a']);
  assert.equal(restoredBoard.selected,'owned:review:main-a');
  console.log('Saved tabbed layout reopened as three chat tiles, a fixed Sessions rail and the original active Review tab.');
+ assert.equal(await deck('localStorage.getItem("variant1.workbench.layout.v1").includes("chatview:main-a")'),false,'restoring a primary chat alias removes the redundant tile');
+ await require(${JSON.stringify(path.join(root,'scripts/native-dock-checks.js'))})({deck,main,pause,wait,manager,chooseChat,out:${JSON.stringify(out)}});
  fs.writeFileSync(${JSON.stringify(path.join(out,'chat-window-frames.json'))},JSON.stringify(frames,null,2));
  console.log('Native chat windows: startup cover, compact pinned view, no host takeover, foreign snapshot rejection, reuse and view-only close passed');
 }).catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{if(manager)manager.closeAll();for(const {socket} of sockets)socket.terminate();if(server)server.close();app.exit(process.exitCode||0);});
 `);
 const child=spawn(require('electron'),[path.join(temp,'main.cjs')],{windowsHide:true,stdio:'inherit',cwd:root});
-const timer=setTimeout(()=>child.kill(),45000);
+const timer=setTimeout(()=>child.kill(),60000);
 child.once('exit',code=>{clearTimeout(timer);process.exitCode=code===0?0:1;const absolute=path.resolve(temp);if(path.dirname(absolute)===path.resolve(os.tmpdir())&&path.basename(absolute).startsWith('variant1-chat-windows-'))fs.rmSync(absolute,{recursive:true,force:true,maxRetries:4,retryDelay:150});});

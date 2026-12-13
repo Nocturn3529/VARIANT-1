@@ -21,6 +21,20 @@ function filename(value: string) {
   return value.split(/[\\/]/).filter(Boolean).pop() || value;
 }
 
+const UNOBSERVED_DETAIL = "The turn settled without an observed result for this step.";
+
+export function unobservedStep(step: ChatTurnStep): ChatTurnStep {
+  return {...step, status: "interrupted", rawStatus: "result_unobserved",
+    detail: [step.detail, UNOBSERVED_DETAIL].filter(Boolean).join("\n")};
+}
+
+export function observedStep(step: ChatTurnStep): ChatTurnStep {
+  if (step.rawStatus !== "result_unobserved") return step;
+  const detail = step.detail?.endsWith(UNOBSERVED_DETAIL)
+    ? step.detail.slice(0, -UNOBSERVED_DETAIL.length).trimEnd() : step.detail;
+  return {...step, detail: detail || undefined};
+}
+
 export function stepFailed(step: ChatTurnStep): boolean {
   return step.status === "error" || step.status === "timed_out";
 }

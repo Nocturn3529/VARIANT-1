@@ -3,10 +3,11 @@ import {act} from "react";
 import {createRoot} from "react-dom/client";
 import {ProviderRoutingSettings} from "../frontend/main-deck/src/ProviderRoutingSettings";
 import {ExternalContextSettings} from "../frontend/main-deck/src/ExternalContextSettings";
+import {HistoryRail} from "../frontend/main-deck/src/shell/HistoryRail";
 import * as routing from "../frontend/main-deck/src/providerRoutingStore";
 import * as context from "../frontend/main-deck/src/externalContextSettingsStore";
 import {setSessionContextContext, ingestSessionContext, __resetSessionContextStoreForTests} from "../frontend/main-deck/src/sessionContextStore";
-import {setSessionContext,setSessionConnection,ingestSessions} from "../frontend/main-deck/src/state/sessionStore";
+import {setSessionContext,setSessionConnection,ingestSessions,setSessionSearchQuery} from "../frontend/main-deck/src/state/sessionStore";
 import {getAppState,navigateTo} from "../frontend/main-deck/src/state/appStore";
 import type {RuntimeContext} from "../frontend/main-deck/src/types";
 const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
@@ -58,7 +59,30 @@ export async function run(){
     await act(async()=>{routing.editProviderRouting({...config,max_attempts:13});routing.saveProviderRouting();});assert.match(routing.getProviderRouting().error,/1 to 12/);
     await act(async()=>{routing.editProviderRouting(draft);routing.saveProviderRouting();});const accepted=last('provider-recovery:set');
     await act(async()=>replyRouting(accepted,{config:draft,revision:'r3'}));assert.match(host.textContent!,/Routing settings saved/);
-    await act(async()=>root.render(<ExternalContextSettings/>));
+    // Hold the session list reply while Session context opens over the history rail.
+    const renderContext = (open: boolean) => root.render(<><HistoryRail/>{open && <ExternalContextSettings/>}</>);
+    await act(async()=>renderContext(false));
+    const history = host.querySelector('#history-list')!;
+    const beforeRefresh = history.textContent;
+    const beforeOpen = sent.length;
+    await act(async()=>renderContext(true));
+    assert.ok(sent.slice(beforeOpen).some(command=>command.type==='chat:sessions'), 'Settings still refreshes the session list');
+    assert.equal(history.textContent, beforeRefresh, 'refresh must not insert a loading row above existing conversations');
+    const updated = {type:'chat:sessions',active_id:'chat-a',items:[{id:'chat-a',title:'Renamed session'},{id:'chat-b',title:'Second session'}]};
+    await act(async()=>ingestSessions(updated));
+    assert.match(history.textContent!, /Renamed session/);
+    assert.match(host.querySelector('[aria-label="Context session"]')!.textContent!, /Renamed session/);
+
+    await act(async()=>{
+      renderContext(false);
+      setSessionSearchQuery('Second');
+      ingestSessions({type:'chat:search:results',query:'Second',items:[updated.items[1]]});
+    });
+    const hit = history.querySelector('.history-item__match');
+    assert.ok(hit);
+    await act(async()=>renderContext(true));
+    assert.equal(history.querySelector('.history-item__match'), hit, 'active search results stay mounted during refresh');
+    await act(async()=>{ingestSessions(updated);setSessionSearchQuery('');});
     await act(async()=>context.chooseContextChat('chat-a'));const oldViews=last('external-context:request','views');
     await act(async()=>context.chooseContextChat('chat-b'));
     await act(async()=>replyContext(oldViews,{items:[{view_id:'wrong-view'}]}));assert.equal(context.getExternalContextSettings().views.length,0,'late old-session views ignored');

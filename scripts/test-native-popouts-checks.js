@@ -127,9 +127,12 @@ module.exports = async function testNativePopouts({client, browser, waitFor, web
     }
     await waitFor(client, `document.querySelector('.workbench-files')`, 'requested project Files pane');
     const filesId = await client.evaluate(`document.querySelector('.workbench-files').closest('[data-group-id]').dataset.groupId`);
-    const filesTitle = path.basename(root);
+    const filesTitle = 'Files';
+    const filesOwner = await client.evaluate(`document.querySelector('.workbench-files').closest('[data-group-id]').querySelector('.workbench-owner')?.textContent`);
+    assert.ok(filesOwner && filesOwner.endsWith(' · '+path.basename(root)), 'the Files tab names its chat before its project');
     await click(client, `Detach ${filesTitle} panel`);
     const files = await childFor(`pane:${filesId}`);
+    assert.equal(await files.evaluate(`document.querySelector('.native-window-identity button')?.textContent`),filesOwner);
     await waitFor(files, `document.querySelectorAll('.workbench-file-row').length > 0`, 'native file tree');
     await files.evaluate(`document.querySelector('.workbench-file-row').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 100, clientY: 100})); true`);
     await waitFor(files, `document.querySelector('[role="menu"]')`, 'native file menu');
@@ -226,7 +229,9 @@ module.exports = async function testNativePopouts({client, browser, waitFor, web
     const beforeNew = await client.evaluate(`document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length`);
     await waitFor(client, `!document.querySelector('[aria-label="New terminal"]').disabled`, 'terminal creation enabled');
     await click(client, 'New terminal');
-    try { await waitFor(client, `document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length === ${beforeNew + 1}`, 'second deliberate terminal', 60000); }
+    try { await waitFor(client, `document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length === ${beforeNew + 1}
+      && !document.querySelector('[aria-label="New terminal"]').disabled
+      && document.querySelector('.workbench-terminal-rail [data-terminal-id][aria-pressed="true"]:not([data-terminal-id="${originalTerminal}"])')`, 'second deliberate terminal selected and acknowledged', 60000); }
     catch (error) { throw new Error(error.message + '\n' + await client.evaluate(`document.querySelector('.workbench-terminal-pane').innerText`) + '\n' + websocketFrames.filter(frame => /terminal:|execution:/.test(frame)).slice(-12).join('\n')); }
     const secondTerminal = await client.evaluate(`document.querySelector('.workbench-terminal-rail [data-terminal-id][aria-pressed="true"]').dataset.terminalId`);
     const opensBeforeSwitch = websocketFrames.filter(frame => frame.includes('>') && frame.includes('"type":"terminal:open"')).length;

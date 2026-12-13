@@ -43,6 +43,7 @@ from model_runtime.request_policy import (
     resolve_cloud_request_policy,
 )
 from llm_stream_diagnostics import StreamDiagnostics
+from llm_usage import merge_reported_usage
 from model_runtime.provider_recovery import (
     REQUEST_BUDGET, annotate_provider_error, classify_provider_error,
 )
@@ -367,18 +368,20 @@ async def call_anthropic(router, messages, sampling, key, image_b64=None,
                         raise stream_error
                     etype = obj.get("type")
                     if etype == "message_start":
-                        u = obj.get("message", {}).get("usage") or {}
+                        u = obj.get("message", {}).get("usage")
                         if isinstance(u, dict):
-                            usage.update(u)
+                            usage = merge_reported_usage(usage, u)
+                            observe_provider_chunk(router, event_hooks.request_ref, {"usage": u})
                     elif etype == "message_delta":
                         if stream_diagnostics is not None:
                             stream_diagnostics.note_finish_reason(
                                 (obj.get("delta") or {}).get("stop_reason"))
                         if (obj.get("delta") or {}).get("stop_reason"):
                             saw_terminal = True
-                        u = obj.get("usage") or {}
+                        u = obj.get("usage")
                         if isinstance(u, dict):
-                            usage.update(u)
+                            usage = merge_reported_usage(usage, u)
+                            observe_provider_chunk(router, event_hooks.request_ref, {"usage": u})
                     elif etype == "content_block_start":
                         block_index = int(obj.get("index", block_index + 1))
                         block = obj.get("content_block") or {}
@@ -558,7 +561,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                         raise stream_error
                     response_identity.update(provider_response_identity(obj))
                     if isinstance(obj.get("usage"), dict):
-                        usage = obj["usage"]
+                        usage = merge_reported_usage(usage, obj["usage"])
                     choices = obj.get("choices") or []
                     if not choices:
                         continue
@@ -606,8 +609,8 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                     joined = "".join(reasoning)
                     out_chars += len(joined)
                     yield joined
-        comp = usage.get("completion_tokens") or usage.get("output_tokens")
-        if not comp and out_chars:
+        comp = usage.get("completion_tokens", usage.get("output_tokens"))
+        if comp is None and out_chars:
             comp = out_chars // 4
         raw_usage = dict(usage) if isinstance(usage, dict) else {}
         cached = _cached_prompt_tokens(raw_usage)
@@ -807,7 +810,9 @@ async def call_gemini(router, messages, sampling, key, json_mode=False, image_b6
                     if stream_error is not None:
                         raise stream_error
                     if isinstance(obj.get("usageMetadata"), dict):
-                        usage = obj["usageMetadata"]
+                        frame = obj["usageMetadata"]
+                        usage = merge_reported_usage(usage, frame)
+                        observe_provider_chunk(router, event_hooks.request_ref, {"usage": frame})
                     if stream_diagnostics is not None:
                         for candidate in obj.get("candidates") or []:
                             if isinstance(candidate, dict):

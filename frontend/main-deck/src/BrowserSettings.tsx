@@ -11,7 +11,7 @@ import {SettingsSection} from "./ui/Settings";
 import {notifyToast} from "./state/toastStore";
 
 const MODES: readonly {id: BrowserSelection["mode"]; title: string; description: string}[] = [
-  {id: "embedded", title: "Inside VARIANT-1", description: "Browse in the chat workspace with VARIANT-1’s saved browser session."},
+  {id: "embedded", title: "Inside VARIANT-1", description: "Each chat has its own sign-ins until you quit VARIANT-1. Tabs reopen by URL."},
   {id: "managed", title: "Managed browser", description: "Use VARIANT-1’s own persistent Chromium profile."},
   {id: "personal", title: "My browser profile", description: "Use a managed copy of a browser profile you select."},
   {id: "cdp", title: "Connect an existing browser", description: "Attach to a browser’s debugging endpoint. Disconnecting leaves its existing browser context open."},

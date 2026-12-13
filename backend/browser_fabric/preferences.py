@@ -8,7 +8,7 @@ from typing import Any, Callable
 import uuid
 
 from core_invariants import canonical_json
-from .models import BrowserConflict, BrowserUnavailable, BrowserNotFound, BrowserValidationError
+from .models import BrowserConflict, BrowserUnavailable, BrowserNotFound, BrowserScopeMismatch, BrowserValidationError
 from .personal_profiles import BrowserProfileRequired, discover_browsers, selected_source
 from .settings import MODES, normalize_options, settings_catalog
 
@@ -100,6 +100,25 @@ class BrowserPreferences:
             except Exception:
                 pass
 
+    @staticmethod
+    def _needs_login(observation: Any) -> bool:
+        return any(item.visible and (str(item.role).lower() in {'password', 'passwordbox'}
+                   or str(item.input_type).lower() == 'password') for item in observation.elements)
+
+    def _live_state(self, session: Any, prior: dict) -> dict:
+        status = {'browser_session_id': session.session_id, 'message': '', 'actions': []}
+        target_id = session.current_target_id
+        if not target_id:
+            return {**status, 'state': 'idle', 'message': 'No browser tab is open for this chat.'}
+        if prior.get('state') == 'login_required' and prior.get('browser_session_id') == session.session_id:
+            target = self.store.get_target(target_id)
+            observed = self.store.latest_observation(target_id)
+            if (observed and observed.generation == session.generation
+                    and observed.document_epoch == target.document_epoch
+                    and observed.revision == target.observation_revision and self._needs_login(observed)):
+                return {**status, 'state': 'login_required', 'message': 'The page presents a login form.'}
+        return {**status, 'state': 'ready'}
+
     async def refresh_state(self, chat_id: str) -> dict:
         """Check embedded host inventory without creating tabs or replaying work."""
         from work_fabric.scope import WorkScope
@@ -110,31 +129,34 @@ class BrowserPreferences:
         if row['selection']['mode'] != 'embedded':
             return self.state(chat_id)
         scope = WorkScope(chat_id=chat_id)
-        session = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, scope=scope)
+        session = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, kind='embedded', scope=scope)
         if session is None or not self.matches(session, row['selection'], chat_id):
             await self._state(chat_id, 'idle', 'No browser session is open for this chat.')
             return self.state(chat_id)
+        failure = None
         try:
             session = await self.fabric.reconcile_current_page(
-                session.session_id, scope=scope, create_if_empty=False,
+                session.session_id, scope=scope, create_if_empty=False, report_failure=False,
             )
         except BrowserUnavailable as exc:
-            await self.connection_failed(chat_id, session, exc)
+            failure = exc
+        current = self.effective(chat_id)
+        if (chat_id in self._pending or chat_id in self._active
+                or current['revision'] != row['revision'] or current['selection'] != row['selection']):
             return self.state(chat_id)
-        target = (self.fabric.store.get_target(session.current_target_id)
-                  if session.current_target_id else None)
-        if target is None:
-            await self._state(chat_id, 'idle', 'No browser tab is open for this chat.',
-                              browser_session_id=session.session_id)
+        if failure is not None:
+            await self.connection_failed(chat_id, session, failure)
         else:
-            await self._state(chat_id, 'ready' if target.url and target.url != 'about:blank' else 'connecting',
-                              browser_session_id=session.session_id)
+            await self._state(chat_id, **self._live_state(session, current['state']))
         return self.state(chat_id)
 
     async def _state(self, chat_id: str, state: str, message: str = '', **fields) -> None:
         prior = self.store.browser_preference(chat_id)['state']
         retained = {key: prior[key] for key in ('adopted_profile_id',) if key in prior}
-        self.store.update_browser_preference(chat_id, state={'state': state, 'message': message, 'actions': [], **retained, **fields})
+        status = {'state': state, 'message': message, 'actions': [], **retained, **fields}
+        if status == prior:
+            return
+        self.store.update_browser_preference(chat_id, state=status)
         await self._publish(chat_id)
 
     async def set_selection(self, scope: str, chat_id: str, selection: Any, expected_revision: int | None = None) -> dict:
@@ -191,12 +213,14 @@ class BrowserPreferences:
     def selection_key(selection: dict) -> str:
         return hashlib.sha256(canonical_json(selection).encode()).hexdigest()
 
-    def adopt(self, chat_id: str, session: Any) -> None:
+    async def adopt(self, chat_id: str, session: Any) -> None:
         """Pin an explicitly opened legacy/profile handle without replacing it."""
         row = self.store.browser_preference(chat_id) if chat_id else {}
-        if chat_id and not row['selection']:
+        if chat_id and not row['selection'] and chat_id not in self._pending:
             self.store.update_browser_preference(chat_id, selection={'mode': session.kind},
-                state={'state': 'connecting', 'browser_session_id': session.session_id, 'adopted_profile_id': session.profile_id}, expected_revision=row['revision'])
+                state={**self._live_state(session, row['state']), 'adopted_profile_id': session.profile_id},
+                expected_revision=row['revision'])
+            await self._publish(chat_id)
 
     def matches(self, session: Any, selection: dict, chat_id: str = '') -> bool:
         if selection['mode'] == 'embedded':
@@ -224,14 +248,15 @@ class BrowserPreferences:
                         source = selected_source(await asyncio.to_thread(self.discover), selection) if selection['mode'] == 'personal' else None
                         saved = self.store.browser_preference(chat_id)['state']
                         candidates = [current_session_id, saved.get('browser_session_id')]
-                        prior = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, scope=scope)
+                        kind = 'embedded' if selection['mode'] == 'embedded' else 'managed'
+                        prior = self.fabric.session_for_owner(owner_kind='chat', owner_id=chat_id, kind=kind, scope=scope)
                         if prior is not None:
                             candidates.append(prior.session_id)
                         mismatched = []
                         for candidate in dict.fromkeys(filter(None, candidates)):
                             try:
-                                session = self.fabric.session(candidate)
-                            except BrowserNotFound:
+                                session = self.fabric.session(candidate, scope=scope)
+                            except (BrowserNotFound, BrowserScopeMismatch):
                                 continue
                             if session.state == 'closed':
                                 continue
@@ -246,19 +271,17 @@ class BrowserPreferences:
                                     adapter = self.fabric._adapters.get(session.session_id)
                                     if adapter is not None:
                                         adapter.capabilities = caps
-                                target = (self.fabric.store.get_target(session.current_target_id)
-                                          if session.current_target_id else None)
-                                state = 'ready' if target and target.url and target.url != 'about:blank' else 'connecting'
-                                await self._state(chat_id, state, browser_session_id=session.session_id)
+                                await self._state(chat_id, **self._live_state(session, saved))
                                 return session
-                            mismatched.append(session)
+                            if session.kind != 'embedded':
+                                mismatched.append(session)
                         if not open_if_needed:
                             raise BrowserUnavailable('No browser session is open for the selected profile.')
                         for old in mismatched:
                             if old.state != 'closed':
                                 await self.fabric.close_session(old.session_id, scope=scope)
                         await self._state(chat_id, 'connecting', 'Opening the selected browser profile.')
-                        options = {'kind': 'embedded' if selection['mode'] == 'embedded' else 'managed',
+                        options = {'kind': kind,
                                    'scope': scope, 'headless': not selection.get('headed', True),
                                    'metadata': {**metadata, 'selection_key': self.selection_key(selection),
                                                 'browser_settings': selection}}
@@ -268,7 +291,7 @@ class BrowserPreferences:
                                 metadata={'personal_source': source} if source is not None else {})
                             options['profile_id'] = profile.profile_id
                         session = await self.fabric.open_session(**options)
-                        await self._state(chat_id, 'connecting', 'Browser opened; waiting for page navigation.', browser_session_id=session.session_id)
+                        await self._state(chat_id, **self._live_state(session, saved))
                         return session
                     except BrowserUnavailable as exc:
                         if not open_if_needed:
@@ -284,19 +307,18 @@ class BrowserPreferences:
                 self._pending.pop(chat_id, None)
 
     async def observation(self, chat_id: str, observation: Any) -> None:
-        if not chat_id:
+        if not chat_id or chat_id in self._pending:
             return
         selection = self.effective(chat_id)['selection']
         session = self.fabric.session(observation.session_id)
         if not self.matches(session, selection, chat_id):
             return
-        needs_login = any(item.visible and (str(item.role).lower() in {'password', 'passwordbox'}
-                          or str(item.input_type).lower() == 'password') for item in observation.elements)
-        state = 'login_required' if needs_login else ('ready' if observation.url and observation.url != 'about:blank' else 'connecting')
+        needs_login = self._needs_login(observation)
+        state = 'login_required' if needs_login else 'ready'
         await self._state(chat_id, state, 'The page presents a login form.' if needs_login else '', browser_session_id=session.session_id)
 
     async def connection_failed(self, chat_id: str, session: Any, error: Exception) -> None:
-        if not chat_id:
+        if not chat_id or chat_id in self._pending:
             return
         selection = self.effective(chat_id)['selection']
         if self.matches(session, selection, chat_id):

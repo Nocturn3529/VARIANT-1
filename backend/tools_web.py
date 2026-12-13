@@ -9,12 +9,10 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Mapping
-from contextvars import ContextVar
 import html
-import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -47,9 +45,6 @@ def _normal_http_url(url: str) -> str:
 
 MAX_FETCH_BYTES = 2_000_000
 MAX_REDIRECTS = 5
-_LAST_FETCH_METADATA: ContextVar[dict] = ContextVar(
-    "variant1_last_static_fetch_metadata", default={}
-)
 
 
 _WS_RE = re.compile(r"[ \t\r\f]+")
@@ -133,53 +128,6 @@ def html_to_text(raw: str) -> str:
     return _NL_RE.sub("\n\n", "\n".join(lines)).strip()
 
 
-def _clean(s: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
-
-
-def normalize_result_url(link: str) -> str:
-    """Turn DDG redirect wrappers and protocol-relative links into direct URLs."""
-    link = html.unescape((link or "").strip())
-    if not link:
-        return ""
-    if link.startswith("//"):
-        link = "https:" + link
-    try:
-        parts = urlsplit(link)
-        host = (parts.netloc or "").lower()
-        if "duckduckgo.com" in host and ("/l/" in (parts.path or "") or parts.path in {"/l", "/l/"}):
-            qs = parse_qs(parts.query or "")
-            for key in ("uddg", "u"):
-                vals = qs.get(key) or []
-                if vals and vals[0]:
-                    return unquote(vals[0]).strip()
-        return link
-    except Exception:
-        return link
-
-
-def parse_ddg(body: str, n: int) -> list:
-    """Parse DuckDuckGo HTML results into (title, url, snippet) rows.
-    Order-independent: split on the result anchor class, then pull fields per block.
-    DDG redirect wrappers (``/l/?uddg=...``) are unwrapped to the destination URL.
-    """
-    rows = []
-    for block in re.split(r'class="result__a"', body)[1:]:
-        href_m = re.search(r'href="([^"]+)"', block)
-        title_m = re.search(r">(.*?)</a>", block, re.S)
-        snip_m = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
-        if not href_m or not title_m:
-            continue
-        title = _clean(title_m.group(1))
-        link = normalize_result_url(href_m.group(1))
-        snip = _clean(snip_m.group(1)) if snip_m else ""
-        if title and link:
-            rows.append((title, link, snip))
-        if len(rows) >= n:
-            break
-    return rows
-
-
 def _untrusted_web_content(kind: str, body: str) -> str:
     return (
         f"--- BEGIN UNTRUSTED {kind} CONTENT ---\n"
@@ -192,36 +140,6 @@ def _untrusted_web_content(kind: str, body: str) -> str:
 
 async def _sleep_backoff(attempt: int) -> None:
     await asyncio.sleep(min(2.5, 0.35 * (2 ** attempt)))
-
-
-async def ddg_static_search(query: str, n: int) -> list:
-    """POST DuckDuckGo HTML with browser-like headers and transient retries.
-
-    Returns (title, url, snippet) rows (possibly empty) for ``web_search``.
-    """
-    n = max(1, min(10, int(n or 5)))
-    query = (query or "").strip()
-    if not query:
-        return []
-    url = "https://html.duckduckgo.com/html/"
-    last_status = None
-    for attempt in range(WEB_HTTP_ATTEMPTS):
-        try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, trust_env=False) as client:
-                r = await client.post(url, data={"q": query}, headers=DEFAULT_WEB_HEADERS)
-            last_status = r.status_code
-            if r.status_code in (429, 500, 502, 503, 504) and attempt + 1 < WEB_HTTP_ATTEMPTS:
-                await _sleep_backoff(attempt)
-                continue
-            if r.status_code != 200:
-                return []
-            return parse_ddg(r.text, n)
-        except (httpx.TimeoutException, httpx.TransportError, OSError):
-            if attempt + 1 < WEB_HTTP_ATTEMPTS:
-                await _sleep_backoff(attempt)
-                continue
-            return []
-    return []
 
 
 async def search_web(query: str, n: int = 5, *, config: dict, router=None) -> dict:
@@ -426,60 +344,10 @@ async def _static_fetch_result(url: str, max_chars: int) -> dict:
     raise ToolError("fetch failed")
 
 
-async def _static_fetch_text(url: str, max_chars: int) -> tuple[str, str]:
-    """Compatibility projection for callers that only need text and note."""
-    result = await _static_fetch_result(url, max_chars)
-    _LAST_FETCH_METADATA.set({
-        "final_url": str(result.get("final_url") or url),
-        "redirects": list(result.get("redirects") or [url]),
-    })
-    return str(result.get("text") or ""), str(result.get("note") or "")
-
-
 async def fetch_text_result(url: str, max_chars: int = 8000) -> dict:
     url = _normal_http_url(url)
     max_chars = max(500, min(100_000, int(max_chars or 8000)))
-    _LAST_FETCH_METADATA.set({"final_url": url, "redirects": [url]})
-    text, note = await _static_fetch_text(url, max_chars)
-    metadata = dict(_LAST_FETCH_METADATA.get() or {})
-    return {
-        "text": text,
-        "note": note,
-        "final_url": str(metadata.get("final_url") or url),
-        "redirects": list(metadata.get("redirects") or [url]),
-    }
-
-
-async def fetch_text(url: str, max_chars: int = 8000) -> str:
-    """Read one bounded HTTP(S) text URL for web workflows."""
-    url = _normal_http_url(url)
-    max_chars = int(max_chars or 8000)
-    max_chars = max(500, min(100_000, max_chars))
-
-    text, note = await _static_fetch_text(url, max_chars)
-
-    if note:
-        return note
-
-    if not (text or "").strip():
-        return ""
-
-    return text
-
-
-async def fetch_document(url: str, max_chars: int = 20_000) -> dict:
-    """Return the bounded static reader as a structured document value."""
-    target = _normal_http_url(url)
-    limit = max(500, min(100_000, int(max_chars or 20_000)))
-    text = await fetch_text(target, limit)
-    return {
-        "schema": "variant1.static-document.v1",
-        "url": target,
-        "text": text,
-        "media_type": "text/plain; charset=utf-8",
-        "characters": len(text),
-        "truncated": text.endswith("\n…(truncated)"),
-    }
+    return await _static_fetch_result(url, max_chars)
 
 
 def _default_browser_kind() -> str:
@@ -575,13 +443,13 @@ def _target_ref(value: object) -> str:
     return target
 
 
-def _attach_browser_binding(fabric, session) -> None:
+async def _attach_browser_binding(fabric, session) -> None:
     binding = _browser_binding()
     scope = _browser_scope()
     session = fabric.session(session.session_id, scope=scope)
     preferences = getattr(fabric, 'preferences', None)
     if preferences is not None:
-        preferences.adopt(scope.chat_id, session)
+        await preferences.adopt(scope.chat_id, session)
     resume_url = ""
     for target in fabric.targets(session.session_id):
         if target.target_id == session.current_target_id:
@@ -628,7 +496,7 @@ def _format_observation(observation, max_chars: int) -> str:
         text = text[:max_chars] + "\n...(truncated)"
     body = f"Title: {observation.title}\nURL: {observation.url}\n\n"
     if controls:
-        body += "Interactive elements:\n" + "\n".join(controls) + f"\n\nPage text:\n"
+        body += "Interactive elements:\n" + "\n".join(controls) + "\n\nPage text:\n"
     body += text
     return _untrusted_web_content("BROWSER_PAGE", body)
 
@@ -660,7 +528,8 @@ def _session_constraint_conflicts(fabric, session, args: dict) -> list[str]:
         if args.get("profile_name") and str(args["profile_name"]) != profile.name:
             conflicts.append("profile_name")
         if args.get("persistent_profile") is not None:
-            if bool(args["persistent_profile"]) != bool(profile.persistent):
+            persistent = session.kind != "embedded" and profile.persistent
+            if bool(args["persistent_profile"]) != bool(persistent):
                 conflicts.append("persistent_profile")
     return conflicts
 
@@ -681,7 +550,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
             current_session_id=str(binding.fabric_session_id or ''),
             fallback=_default_browser_kind(), open_if_needed=open_if_needed,
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return fabric, session
     session_id = requested or str(binding.fabric_session_id or "").strip()
     if session_id:
@@ -694,7 +563,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
                     + ". Omit those creation options to use it, or omit session_id to select another browser."
                 )
             if not conflicts:
-                _attach_browser_binding(fabric, session)
+                await _attach_browser_binding(fabric, session)
                 return fabric, session
         except (BrowserNotFound, BrowserUnavailable, BrowserScopeMismatch, ToolError):
             if requested:
@@ -711,15 +580,13 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
                     prior.session_id, scope=scope,
                 )
                 if not _session_constraint_conflicts(fabric, session, args):
-                    _attach_browser_binding(fabric, session)
+                    await _attach_browser_binding(fabric, session)
                     return fabric, session
             except (BrowserNotFound, BrowserUnavailable, BrowserScopeMismatch, ToolError):
                 pass
     if not open_if_needed:
         raise ToolError("no browser session is open")
     initial_url = str(args.get("initial_url") or "")
-    if not initial_url:
-        initial_url = str(binding.resume_url or "")
     metadata = (
         dict(args.get("metadata") or {})
         if isinstance(args.get("metadata"), dict)
@@ -731,15 +598,18 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
     profile = fabric.profile(profile_id, scope=scope) if profile_id else None
     kind = str(args.get("kind") or (profile.kind if profile else _default_browser_kind()))
     if kind == "embedded" and (
-        args.get("headless") is True or args.get("persistent_profile") is False
+        args.get("headless") is True or args.get("persistent_profile") is True
         or (profile_name and profile_name != "main-deck")
     ):
-        raise ToolError("The built-in browser is visible and uses its persistent main-deck profile. Use kind='managed' for headless or disposable profiles.")
+        raise ToolError(
+            "The built-in browser is visible through this chat's panel and uses temporary site data until Quit. "
+            "Use kind='managed' for headless browsing or a persistent profile."
+        )
     if profile is None and profile_name:
         profile = fabric.store.find_profile(profile_name, kind, scope=scope)
     if profile is not None:
         if (profile.kind != kind or (profile_name and profile.name != profile_name)
-                or (args.get("persistent_profile") is not None
+                or (kind != "embedded" and args.get("persistent_profile") is not None
                     and bool(args["persistent_profile"]) != profile.persistent)):
             raise ToolError("The selected browser profile conflicts with the creation options. Select a matching profile or a new profile name.")
     session = await fabric.open_session(
@@ -749,10 +619,11 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
         persistent_profile=bool(args.get("persistent_profile", True)),
         headless=bool(args.get("headless", True)),
         initial_url=initial_url,
+        resume_url=str(binding.resume_url or ""),
         scope=scope,
         metadata=metadata,
     )
-    _attach_browser_binding(fabric, session)
+    await _attach_browser_binding(fabric, session)
     return fabric, session
 
 
@@ -763,8 +634,7 @@ async def _observe(fabric, session, args: dict, *, max_chars: int | None = None,
         key = "browser-phase:" + request_fingerprint(phase, {"caller_key": key})
     session, target = _current_target(fabric, session, str(args.get("target_id") or ""))
     observation = await fabric.observe(
-        session.session_id,
-        target_id=target.target_id,
+        target.page_ref(session.generation),
         max_chars=max_chars or max(1, min(int(args.get("max_chars") or 200_000), 2_000_000)),
         max_elements=max(0, min(int(args['max_elements'] if args.get('max_elements') is not None else 1_000), 5_000)),
         include_html=bool(args.get("include_html")),
@@ -772,7 +642,8 @@ async def _observe(fabric, session, args: dict, *, max_chars: int | None = None,
         scope=_browser_scope(),
         idempotency_key=key,
     )
-    _attach_browser_binding(fabric, session)
+    if not args.get("tab_id"):
+        await _attach_browser_binding(fabric, session)
     return observation
 
 
@@ -787,6 +658,17 @@ def _element_from_target(fabric, session, target: str):
         if qualified_target != page.target_id or not qualified_backend_ref:
             raise ToolError("element reference is stale; run browser.read again")
         backend_ref = qualified_backend_ref
+    if session.kind == "embedded":
+        from browser_fabric.adapters import normalize_embedded_target
+        from browser_fabric.models import BrowserValidationError
+
+        try:
+            normalize_embedded_target(backend_ref)
+        except BrowserValidationError:
+            raise ToolError(
+                "Invalid element target. Use a current element handle from browser.read() "
+                "for click or fill. CSS selectors are supported for element waits."
+            ) from None
     try:
         return observation.element(backend_ref)
     except Exception as exc:
@@ -871,7 +753,20 @@ async def _post_action_screenshot(
 
 
 async def _run_browser_seed(operation: str, args: dict):
-    fabric, session = await _ensure_session(args)
+    page_handle = None
+    if (requested := args.get("target_id")) is not None:
+        if isinstance(requested, Mapping):
+            if (requested.get("service") != "browser" or requested.get("kind") != "page"
+                    or not isinstance(requested.get("id"), str) or not requested["id"].strip()
+                    or type(requested.get("generation")) is not int):
+                raise ToolError("target_id needs a browser page handle or its string ID")
+            page_handle = requested
+            args = {**args, "target_id": requested["id"]}
+        elif not isinstance(requested, str):
+            raise ToolError("target_id needs a browser page handle or its string ID")
+    fabric, session = await _ensure_session(args, open_if_needed=page_handle is None)
+    if page_handle is not None and page_handle["generation"] != session.generation:
+        raise ToolError("Stale browser page. Get a current handle from session.pages()['items'].")
     scope = _browser_scope()
     if operation in {"navigate", "read", "screenshot"} and not args.get("target_id"):
         session = await fabric.reconcile_current_page(session.session_id, scope=scope)
@@ -935,7 +830,7 @@ async def _run_browser_seed(operation: str, args: dict):
             artifact_ref=ref,
             producer="browser_screenshot",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric,
             session,
@@ -971,7 +866,7 @@ async def _run_browser_seed(operation: str, args: dict):
             args,
             producer="browser_click",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric, session, target, result,
             f"clicked [{element.backend_ref}]",
@@ -994,7 +889,7 @@ async def _run_browser_seed(operation: str, args: dict):
             args,
             producer="browser_fill",
         )
-        _attach_browser_binding(fabric, session)
+        await _attach_browser_binding(fabric, session)
         return _browser_action_value(
             fabric, session, target, result,
             f"filled [{element.backend_ref}]",
@@ -1013,6 +908,18 @@ async def browser_navigate(args: dict):
 
 async def browser_read(args: dict):
     try:
+        if args.get("tab_id") is not None:
+            from tab_mentions import clean_tab_id
+            tab_id = clean_tab_id(args["tab_id"])
+            if not tab_id or args.get("session_id") is not None or args.get("target_id") is not None:
+                raise ToolError("Use one exact built-in tab_id without session_id or target_id.")
+            fabric = _require_fabric()
+            page = await fabric.mentioned_tab(tab_id, scope=_browser_scope())
+            session = fabric.session(page.session_id, scope=_browser_scope())
+            observation = await _observe(
+                fabric, session, {**args, "target_id": page.target_id}, max_chars=_max_chars(args),
+            )
+            return _browser_observation_value(fabric, observation, _max_chars(args))
         return await _run_browser_seed("read", args)
     except ToolError:
         raise
@@ -1041,12 +948,18 @@ async def browser_click(args: dict):
 
 
 async def browser_fill(args: dict):
+    from browser_fabric.models import BrowserInputRejected, BrowserUnknownEffect
+
     if args.get("target") in (None, "", {}, []):
         raise ToolError("browser.fill needs a 'target' reference from browser.read")
     if args.get("text") is None:
         raise ToolError("browser.fill needs 'text'")
     try:
         return await _run_browser_seed("fill", args)
+    except BrowserInputRejected as exc:
+        raise ToolError(str(exc), code="browser_input_rejected") from exc
+    except BrowserUnknownEffect as exc:
+        raise ToolError(str(exc), code="browser_unknown_effect") from exc
     except ToolError:
         raise
     except Exception as exc:

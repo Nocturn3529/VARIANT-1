@@ -8,6 +8,7 @@ import {UpdatesOverlay} from "../frontend/main-deck/src/ui/UpdatesOverlay";
 import {closeUpdatesModal, setAboutContext, useAboutState} from "../frontend/main-deck/src/aboutStore";
 import {closeSettings, getAppState, navigateTo, selectSettingsCategory} from "../frontend/main-deck/src/state/appStore";
 import {__resetTurnStoreForTests,turnController} from "../frontend/main-deck/src/state/turnStore";
+import {activeBrowserDownloads, installBrowserDownloads} from "../frontend/main-deck/src/workbench/browserDownloads";
 import type {UpdateState} from "../frontend/main-deck/src/types";
 
 function Probe() {
@@ -62,6 +63,18 @@ export async function run() {
     assert.ok(button("Update ready"));
     await click("Restart and install");
     assert.deepEqual(calls.at(-1),"install","nothing running: install without a prompt");assert.equal(confirms.length,0);
+    const stopDownloads = installBrowserDownloads({workbenchDownloads:async()=>({
+      ok:true, downloads:[{download_id:"D",tab_id:"tab", status:"finalizing"}],
+    })});
+    await Promise.resolve();
+    assert.equal(activeBrowserDownloads(), 1);
+    calls.length=0;await click("Restart and install");
+    assert.match(confirms.pop() || "", /wait for 1 browser download to finish verification/);
+    assert.deepEqual(calls, []);
+    stopDownloads();
+    const clearDownloads = installBrowserDownloads({workbenchDownloads:async()=>({ok:true,downloads:[]})});
+    await Promise.resolve();
+    clearDownloads();
     // A running task makes the restart ask first.
     await act(async()=>turnController.begin({sessionId:"A",admissionId:"a1",runId:"r1"}));
     calls.length=0;await click("Restart and install");

@@ -43,9 +43,14 @@ def register(on):
             service = runtime.peers
             source = f"chat:{chat_id}"
             if operation == "list":
-                value = service.list_peers(kind=str(message.get("kind") or ""),
-                                           status=str(message.get("status") or ""),
-                                           limit=_number(message.get("limit"), 100, 100))
+                limit = max(1, _number(message.get("limit"), 100, 100))
+                offset = _number(message.get("offset"), 0, 2**31 - 1)
+                rows = service.list_peers(kind=str(message.get("kind") or ""),
+                                          status=str(message.get("status") or ""),
+                                          query=_text(message.get("query", ""), "query", optional=True),
+                                          limit=limit + 1, offset=offset)
+                value = {"items": rows[:limit], "has_more": len(rows) > limit,
+                         "next_offset": offset + limit if len(rows) > limit else None}
             elif operation == "get":
                 value = service.get_peer(_text(message.get("peer_id"), "peer_id"))
             elif operation == "inbox":
@@ -53,7 +58,9 @@ def register(on):
                 if direction not in {"incoming", "outgoing", "all"}:
                     raise ValueError("Unknown inbox direction")
                 value = service.inbox(source, after=_number(message.get("after"), 0, 2**63 - 1),
-                                      limit=_number(message.get("limit"), 50, 100), direction=direction)
+                                      limit=_number(message.get("limit"), 50, 100), direction=direction,
+                                      newest=message.get("newest") is True,
+                                      before=_number(message.get("before"), 0, 2**63 - 1))
             elif operation == "inspect":
                 if message.get("lookup_request_id"):
                     value = service.inspect_request(source, _text(message["lookup_request_id"], "lookup_request_id"))

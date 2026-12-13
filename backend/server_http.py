@@ -12,7 +12,7 @@ import json
 import time
 from typing import Any, Callable
 
-from fastapi import Request, WebSocket, WebSocketDisconnect
+from fastapi import Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from security import matches_ascii_token, secretstore
@@ -472,42 +472,3 @@ async def websocket_endpoint(srv: Any, websocket: WebSocket,
                 )
             clients = len(getattr(srv.hub, "active", ()) or ())
             print(f"[ws] close clients={clients}", flush=True)
-
-
-async def activity_websocket_endpoint(
-    srv: Any,
-    websocket: WebSocket,
-    *,
-    activity_token: str,
-) -> None:
-    """Read-only, data-minimised presence feed for the avatar overlay.
-
-    This socket is deliberately never attached to a ``ConnectionSession`` and
-    never enters the command dispatcher.  Any application frame sent by the
-    client closes the connection, so possession of this scoped token cannot be
-    upgraded into chat, credential, configuration, or cancellation authority.
-    """
-    token = websocket.query_params.get("token", "")
-    if not matches_ascii_token(token, activity_token):
-        await websocket.close(code=1008)
-        return
-
-    await websocket.accept()
-    srv.hub.add_presence_subscriber(websocket)
-    print("[ws:activity] open", flush=True)
-    try:
-        await websocket.send_json({
-            "type": "hello",
-            "engine_ready": bool(srv.router.engine_ready),
-        })
-        while True:
-            event = await websocket.receive()
-            if event.get("type") == "websocket.disconnect":
-                break
-            await websocket.close(code=1008)
-            break
-    except WebSocketDisconnect:
-        pass
-    finally:
-        srv.hub.remove_presence_subscriber(websocket)
-        print("[ws:activity] close", flush=True)

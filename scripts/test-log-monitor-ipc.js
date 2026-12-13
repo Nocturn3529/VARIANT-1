@@ -25,15 +25,16 @@ let deckWindow = deck, monitorWindow = monitor;
 const roles = {getDeckWindow: () => deckWindow, getMonitorWindow: () => monitorWindow};
 const {isTrustedIpcSender} = require("../electron-app-boot").createWindowSecurity(roles);
 const logLines = [];
+const snapshot = {sequence: 2, lines: ["fixture entry"]};
 let opens = 0;
 moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
-  ...roles, isTrustedIpcSender, log: value => logLines.push(value), getLogBuffer: () => ["fixture entry"],
+  ...roles, isTrustedIpcSender, log: value => logLines.push(value), getLogSnapshot: () => snapshot,
   openMonitorWindow: () => { opens++; }});
 const open = handlers.get("deck:openMonitor");
 const history = handlers.get("logs:getHistory");
 const log = listeners.get("log");
 assert.equal(open(from(deck)).ok, true);
-assert.deepEqual(history(from(monitor)), ["fixture entry"]);
+assert.deepEqual(history(from(monitor)), snapshot);
 assert.equal(open(from(monitor)).ok, false);
 assert.equal(history(from(deck)).length, 0);
 log(from(deck), "Deck"); log(from(monitor), "Monitor");
@@ -64,4 +65,32 @@ assert.deepEqual(logLines, ["[renderer] Deck", "[renderer] Monitor", "[renderer]
 const main = fs.readFileSync(path.join(root, "main.js"), "utf8");
 assert.match(main, /registerDeckIpc\(\{[\s\S]*getMonitorWindow:[\s\S]*openMonitorWindow,/,
   "the actual main process must provide the monitor opener to the IPC bridge");
-console.log("Deck and Monitor IPC: exact live window, main frame, named shared logging and main-process wiring passed");
+async function testOverlappingHistory() {
+  const {JSDOM} = require("jsdom");
+  const {window} = new JSDOM(fs.readFileSync(path.join(root, "frontend/monitor.html"), "utf8"),
+    {runScripts: "outside-only", pretendToBeVisual: true});
+  try {
+    let line, resolveHistory, resolveClear;
+    window.variant1Monitor = {
+      onLogLine(callback) { line = callback; },
+      getLogHistory: () => new Promise(resolve => { resolveHistory = resolve; }),
+      clearLogs: () => new Promise(resolve => { resolveClear = resolve; }),
+    };
+    window.eval(fs.readFileSync(path.join(root, "frontend/monitor.js"), "utf8"));
+    const shown = () => Array.from(window.document.querySelectorAll(".log-line"), el => el.textContent);
+    line("same", 2);
+    line("same", 3);
+    resolveHistory({lines: ["first", "same"], sequence: 2});
+    await new Promise(resolve => setImmediate(resolve));
+    line("late overlap", 2);
+    assert.deepEqual(shown(), ["first", "same", "same"]);
+    window.document.querySelector("#btn-clear").click();
+    line("before clear", 4);
+    line("after clear", 6);
+    resolveClear({lines: ["cleared"], sequence: 5});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(shown(), ["cleared", "after clear"]);
+  } finally { window.close(); }
+}
+testOverlappingHistory().then(() => console.log("Deck and Monitor IPC, history overlap and clear passed"))
+  .catch(error => {console.error(error); process.exitCode = 1;});

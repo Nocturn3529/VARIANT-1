@@ -2,10 +2,11 @@
 
 
 const path = require('path');
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BaseWindow, BrowserWindow, Menu } = require('electron');
 const DECK_ROUTES = require('./deck-routes.json');
 
 const DECK_VIEWS = new Set(DECK_ROUTES.primary);
+const SETTINGS_VIEWS = new Set(DECK_ROUTES.desktopSettings.map(id => 'settings:' + id));
 const windowFrame = process.platform === 'darwin'
   ? {titleBarStyle: 'hidden', trafficLightPosition: {x: 12, y: 10}}
   : {frame: false};
@@ -119,7 +120,7 @@ function createAppWindows(deps) {
   function getMonitorWindow() { return monitorWindow; }
 
   function openDeckWindow(initialView = 'chat') {
-    const targetView = initialView === 'updates' || DECK_VIEWS.has(initialView) ? initialView : 'chat';
+    const targetView = initialView === 'updates' || DECK_VIEWS.has(initialView) || SETTINGS_VIEWS.has(initialView) ? initialView : 'chat';
 
     if (deckWindow && !deckWindow.isDestroyed()) {
       if (deckReveal && !deckReveal.isRevealed()) deckReveal.reveal('reopen');
@@ -157,8 +158,10 @@ function createAppWindows(deps) {
       ...windowIconOption(),
       webPreferences: {
         preload: path.join(appRoot, 'deck-preload.js'),
-        additionalArguments: process.platform === 'darwin' && process.env.VARIANT1_E2E_SMOKE !== '1' && !app.commandLine.hasSwitch('headless')
-          ? ['--variant1-desktop-permission-onboarding'] : [],
+        additionalArguments: process.env.VARIANT1_E2E_SMOKE === '1' || app.commandLine.hasSwitch('headless') ? [] : [
+          '--variant1-model-setup',
+          ...(process.platform === 'darwin' ? ['--variant1-desktop-permission-onboarding'] : []),
+        ],
         contextIsolation: true,
         webviewTag: true,
         nodeIntegration: false,
@@ -249,11 +252,13 @@ function createAppWindows(deps) {
   };
 }
 
-function installMacCloseMenu(getDeckWindow) {
+function installMacCloseMenu(getDeckWindow, focusedBrowser) {
   if (process.platform !== 'darwin') return;
   const close = {label: 'Close Pane or Window', accelerator: 'Command+W', click: (_item, focused) => {
+    const browser = focusedBrowser?.(focused || BaseWindow.getFocusedWindow());
+    focused = browser?.host || focused;
     if (focused && focused === getDeckWindow() && !focused.webContents.isLoadingMainFrame()) {
-      focused.webContents.send('deck:close-focused-pane');
+      focused.webContents.send('deck:close-focused-pane', browser?.tabId);
     } else {
       focused?.close();
     }

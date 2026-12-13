@@ -10,16 +10,16 @@ from __future__ import annotations
 import re
 
 MAX_TAB_MENTIONS = 8
-_TAB_ID = re.compile(r"^[A-Za-z0-9_.-]{1,200}$")
+_TAB_ID = re.compile(r"(?:url:|popup:)?[A-Za-z0-9_.-]{1,200}")
 _NOTE = re.compile(
-    r"^\[Mentioned browser tab ([A-Za-z0-9_.-]{1,200})( is unavailable)?: (.*)\]\nURL: (.*)$",
+    rf"^\[Mentioned browser tab ({_TAB_ID.pattern})( is unavailable)?: (.*)\]\nURL: (.*)$",
     re.MULTILINE,
 )
 
 
 def clean_tab_id(value: object) -> str:
     text = str(value or "").strip()
-    return text if _TAB_ID.match(text) else ""
+    return text if len(text) <= 200 and _TAB_ID.fullmatch(text) else ""
 
 
 def _one_line(value: object, limit: int) -> str:
@@ -29,8 +29,8 @@ def _one_line(value: object, limit: int) -> str:
 def tab_mention_note(tab_id: str, title: str, url: str, *, available: bool) -> str:
     head = f"[Mentioned browser tab {tab_id}{'' if available else ' is unavailable'}: {_one_line(title, 300)}]"
     body = (
-        "It is open in this chat's built-in browser. Use that exact page from the "
-        "browser session's pages(); do not open a new tab for it."
+        f"Read this chat's exact built-in tab with browser.read(tab_id={tab_id!r}). "
+        "Verify its URL and title before acting. If it changed or closed, stop and report that."
         if available else
         "It was closed or changed after the user mentioned it. Do not use or open a "
         "different tab in its place; tell the user it is unavailable."

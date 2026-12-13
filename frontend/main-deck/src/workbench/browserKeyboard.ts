@@ -21,7 +21,7 @@ const modifiers: Record<string, string> = {
 
 export function browserKeyInput(value: unknown): {keyCode: string; modifiers: string[]} {
   const invalid = (detail: string): never => {
-    throw new BrowserCommandError("UNSUPPORTED_BROWSER_KEY", `${detail}. Use a printable ASCII character, ArrowRight/Left/Up/Down, Home, End, Enter, Tab, or an Electron accelerator key; chords use modifiers such as Control+ArrowRight. Use fill for Unicode text.`, "keys");
+    throw new BrowserCommandError("UNSUPPORTED_BROWSER_KEY", `${detail}. Use a printable ASCII character, ArrowRight/Left/Up/Down, Home, End, Enter, Tab, or an Electron accelerator key. For a shortcut, try Control+ArrowRight. Use fill for text.`, "keys");
   };
   if (typeof value !== "string" || !value || value.length > 500) return invalid("Keys must be a nonempty string of at most 500 characters");
   const parts = value.split("+");
@@ -35,9 +35,9 @@ export function browserKeyInput(value: unknown): {keyCode: string; modifiers: st
   const resolvedModifiers = parts.map(part => {
     const token = part.trim().toLowerCase();
     if (token === "controlormeta") return /Mac/i.test(navigator.platform) ? "meta" : "control";
-    return Object.hasOwn(modifiers, token) ? modifiers[token] : invalid(`Unsupported modifier ${JSON.stringify(part)}`);
+    return Object.hasOwn(modifiers, token) ? modifiers[token] : invalid("Unsupported modifier");
   });
   const keyCode = /^[\x20-\x7e]$/.test(key) ? key : namedKeys.get(key.toLowerCase());
-  if (!keyCode) return invalid(`Unsupported key ${JSON.stringify(key)}`);
+  if (!keyCode) return invalid("Unsupported key");
   return {keyCode, modifiers: resolvedModifiers};
 }

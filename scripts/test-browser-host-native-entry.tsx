@@ -7,8 +7,9 @@ import {getSessionState,noteDisplayedSession,ingestSessions} from "../frontend/m
 /** Isolated native diagnostic. Never imported or packaged by the application. */
 import {createRoot} from "react-dom/client";
 import {Workbench} from "../frontend/main-deck/src/workbench/Workbench";
+import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
 import {ingestBrowserHost, setBrowserHostConnection, setBrowserHostContext} from "../frontend/main-deck/src/workbench/browserHostBridge";
-import {detachWorkbenchPane, getWorkbenchState, hidePane, moveWorkbenchPane, PANE, toggleRightPanels} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {chatPaneId, closeFocusedPane, detachWorkbenchPane, getWorkbenchState, revealPane, hidePane, moveWorkbenchPane, PANE, rightPanelsHidden, toggleRightPanels} from "../frontend/main-deck/src/workbench/workbenchStore";
 import {closeNativeWindow,dockAllNativeWindows,installNativeWindowBridge} from "../frontend/main-deck/src/workbench/nativeWindowStore";
 import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
 import {installBrowserDownloads} from "../frontend/main-deck/src/workbench/browserDownloads";
@@ -33,8 +34,28 @@ document.addEventListener("securitypolicyviolation", event => console.error("E01
 createRoot(document.getElementById("variant1-react-root")!).render(<div className="app-shell chat-shell" style={{display: "block", height: "100vh"}}><Workbench api={window.variant1Deck || null}/></div>);
 Object.assign(window, {e01: {
   checkWorkbench,
+  closeInMain: closeFocusedPane,
+  panels() {
+    const message = {type:"chat:sessions", items:["chat-alice","chat-bobby"].map(id=>({id,title:"New chat",project:{name:"Shared",root:"C:/Example/Variant"}}))};
+    ingestSessions(message);
+    ingestChatProjects(message);
+    noteDisplayedSession("chat-alice");
+  },
+  filesAndReview() {
+    for (const kind of ["files","review"]) revealPane(chatPaneId(kind,"chat-alice"));
+  },
+  reviewBeside(id:string) {
+    const group = findGroupOfPane(getWorkbenchState().layout,"preview:"+id)!;
+    moveWorkbenchPane(chatPaneId("review","chat-alice"),group.id,"right");
+  },
+  move(id:string, group:string, edge:"right"|"center") {
+    moveWorkbenchPane("preview:"+id,group,edge);
+    return findGroupOfPane(getWorkbenchState().layout,"preview:"+id)?.id;
+  },
   displayedChat: () => getSessionState().displayedSessionId,
   toggleRightPanels,
+  rightPanelsHidden,
+  syncPaneFromActivity,
   command(command: Record<string, unknown>) {
     const id = `native-e01-${++next}`;
     return new Promise(resolve => {

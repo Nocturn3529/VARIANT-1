@@ -24,7 +24,8 @@ def chunk(delta):
 
 
 @pytest.mark.asyncio
-async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mirrored", [False, True])
+async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monkeypatch, mirrored):
     sessions = open_sessions(tmp_path / "chats")
     sid = sessions.create_session()
     run = Variant1RunContext.create(source="chat", run_id="nous-thought-test", session_id=sid)
@@ -36,6 +37,11 @@ async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monk
                 {"type": "reasoning.text", "text": "Inspect **the file**."},
                 {"type": "reasoning.encrypted", "data": "OPAQUE_FIXTURE"}]})
             yield chunk({"reasoning": " Then verify it."})
+            if mirrored:
+                # Some providers replay their plaintext on the summary channel
+                # at the end of a call, with different chunk boundaries.
+                for piece in ("Inspect **the", " file**. Then verify it."):
+                    yield chunk({"reasoning_details": [{"type": "reasoning.summary", "summary": piece}]})
             first.set()
             await release.wait()
             yield chunk({"content": "I’ll open the file.", "tool_calls": [
@@ -80,7 +86,9 @@ async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monk
     assert len({row["summary_id"] for row in frames}) == 1
     assert frames[-1]["status"] == "done" and frames[-1]["summary_revision"] > frames[0]["summary_revision"]
     assert result.text == "I’ll open the file."
-    sessions.append_messages(sid, _durable_turn_messages(session, "Inspect the file", "Verified.", mood="neutral"))
+    transcript = _durable_turn_messages(session, "Inspect the file", "Verified.", mood="neutral")
+    assert [s["id"] for s in transcript[-1]["provider_summaries"]] == [frame["summary_id"]]
+    sessions.append_messages(sid, transcript)
     saved = open_sessions(tmp_path / "chats").get_session(sid)["messages"][-1]
     assert saved["text"] == "Verified."
     thought, narration = saved["steps"]
@@ -101,11 +109,14 @@ async def test_nous_live_thought_survives_reconnect_and_reopening(tmp_path, monk
 ])
 async def test_only_enabled_plaintext_carriers_are_displayed(tmp_path, monkeypatch, provider, policy, eligible):
     lines = [chunk({"thinking":"Readable with signature. ","signature":"SIG_FIXTURE"}),
-             chunk({"reasoning_content": "Direct text. "}), chunk({"reasoning_details": [
+             chunk({"reasoning_content": "Direct text. ", "reasoning_details": [
+                 {"type": "reasoning.text", "text": "Direct text. "},
+                 {"type": "reasoning.summary", "summary": "Provider "},
+             ]}), chunk({"reasoning_details": [
         {"type":"reasoning.encrypted","data":"OPAQUE_FIXTURE"},
         {"type":"reasoning.text","text":"Readable detail. ", "signature":"SIGNATURE_FIXTURE"},
         {"type":"reasoning.text","text":"Returned text", "encrypted_content":"CIPHER_FIXTURE"},
-        {"type":"reasoning.summary","summary":"Provider summary"},
+        {"type":"reasoning.summary","summary":"summary"},
         {"type":"unknown","text":"HIDDEN_FIXTURE"}]}), chunk({"content":"Answer"}), "data: [DONE]"]
     monkeypatch.setattr(cloud.httpx, "AsyncClient", _client_for(_StreamResponse(lines)))
     router = LLMRouter({}, str(tmp_path))

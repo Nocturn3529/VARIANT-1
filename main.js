@@ -41,14 +41,15 @@ const {
   logBackendStream,
   flushLogStreams,
   getLogBuffer,
+  getLogSnapshot,
   clearLogBuffer,
   subscribeLog,
 } = createLogger(() => LOG_DIR);
 
-subscribeLog((line) => {
+subscribeLog((line, sequence) => {
   try {
     if (monitorWindow && !monitorWindow.isDestroyed()) {
-      monitorWindow.webContents.send('logs:line', line);
+      monitorWindow.webContents.send('logs:line', line, sequence);
     }
   } catch (_) {  }
 });
@@ -74,13 +75,14 @@ const updates = createUpdateService({
   },
   prepareInstall: async () => {
     if (!await closeDeckBeforeQuit(deckWindow)) return false;
-    await Promise.allSettled([session.defaultSession, session.fromPartition('persist:variant1-preview')]
-      .flatMap((store) => [store.flushStorageData(), store.cookies.flushStore()]));
+    const store = session.defaultSession;
+    await Promise.allSettled([store.flushStorageData(), store.cookies.flushStore()]);
     await backend.stopBackend();
     const backendStop = await backend.confirmBackendStopped();
     if (!backendStop.stopped) {
       throw new Error(`the backend is still running (process ${backendStop.remaining.join(', ') || 'unknown'})`);
     }
+    await browserDownloads.waitForFinalizers();
   },
   resumeAfterFailedInstall: () => { openDeckWindow('settings'); return backend.startBackend(); },
 });
@@ -177,6 +179,7 @@ app.on('child-process-gone', (_event, details) => {
 
 let chatWindows = null;
 const security = createWindowSecurity({
+  watchPreviewDownloads: store => browserDownloads.watchSession(store),
   getChatWindows: () => chatWindows?.list() || [],
   getDeckWindow: () => deckWindow,
   getMonitorWindow: () => monitorWindow,
@@ -218,10 +221,12 @@ registerBackendIpc({
   ipcMain,
   isTrustedIpcSender: (event) => !!deckWindow && isTrustedIpcSender(event, deckWindow),
   getInfo: () => backend.getInfo(),
+  getStatus: backend.getStatus,
+  retryBackend: backend.retryBackend,
 });
 
 chatWindows = require('./electron-chat-windows').createChatWindows({appRoot:APP_ROOT,getDeckWindow:()=>deckWindow,openDeckWindow,
-  getBackendInfo:()=>backend.getInfo(),isTrustedIpcSender,hardenAppWindow});
+  getBackendInfo:()=>backend.getInfo(),getBackendStatus:backend.getStatus,isTrustedIpcSender,hardenAppWindow});
 
 // Decoded once, lazily (after ready); undefined means "use the executable icon".
 let windowIcon = null;
@@ -252,12 +257,14 @@ function ensureAppWindows() {
 }
 
 function openDeckWindow(initialView = 'chat') {
+  if (isQuitting) return null;
   ensureAppWindows().openDeckWindow(initialView);
   deckWindow = ensureAppWindows().getDeckWindow();
   return deckWindow;
 }
 
 function openMonitorWindow() {
+  if (isQuitting) return null;
   ensureAppWindows().openMonitorWindow();
   monitorWindow = ensureAppWindows().getMonitorWindow();
   return monitorWindow;
@@ -265,7 +272,7 @@ function openMonitorWindow() {
 
 function installTray() {
   // Dev runs only: a packaged .app keeps its crisp bundle icon in the Dock.
-  installMacCloseMenu(() => deckWindow);
+  installMacCloseMenu(() => deckWindow, browserViews.focusedBrowser);
   applyDockIcon({ app, appRoot: APP_ROOT, log: logToFile });
   tray = createTray({
     appRoot: APP_ROOT,
@@ -290,12 +297,14 @@ registerDeckIpc({
   writeSettings: (s) => writeSettings(s),
   log: logToFile,
   getLogBuffer,
+  getLogSnapshot,
   clearLogBuffer,
   updates,
 });
 
 registerAppLifecycle({
   app,
+  signalSource: process,
   protocol,
   appRoot: APP_ROOT,
   initDataDir,

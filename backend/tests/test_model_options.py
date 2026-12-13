@@ -152,3 +152,28 @@ async def test_personal_grant_or_disabled_key_alone_does_not_offer_api_models(na
     assert router.discovery_calls == []
     info["api_key_configured"] = True
     assert any(row["id"] == name for row in (await model_options(host, "chat-1"))["providers"])
+
+
+@pytest.mark.asyncio
+async def test_local_options_match_session_support_matrix():
+    from session_catalog.profiles import ACTION_SURFACE
+    from session_catalog.support import SupportMatrix
+
+    router = _Router()
+    router.cfg = {"local": {"model": ""}}
+    router.engine = SimpleNamespace(request_adapter="llama_cpp.openai_chat_completions", mmproj="")
+    router._support_matrix = SupportMatrix.from_config({"action_surface": {"support_matrix": [{
+        "profile": ACTION_SURFACE, "provider": "local", "model": "*qwen3.5-4b*",
+        "adapter": "llama_cpp.*", "status": "qualified",
+    }]}})
+    record = SimpleNamespace(identity=SimpleNamespace(action_surface=ACTION_SURFACE))
+    runtime = SimpleNamespace(
+        sessions=_Sessions(), session_runtimes=SimpleNamespace(ensure_runtime=lambda sid: record),
+        models=SimpleNamespace(scan_models=lambda: [
+            {"path": "Qwen3.5-4B.gguf"}, {"path": "Example-7B.gguf"},
+        ]),
+    )
+    result = await model_options(SimpleNamespace(router=router, require_runtime=lambda: runtime), "chat-1")
+    valid, invalid = result["providers"][0]["models"]
+    assert valid["selectable"]
+    assert not invalid["selectable"] and invalid["disabled_reason"]

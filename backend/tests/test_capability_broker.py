@@ -285,6 +285,24 @@ async def test_broken_cancellation_authority_is_typed_and_fences_dispatch(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("code,uncertain", [
+    ("browser_input_rejected", False), ("browser_unknown_effect", True),
+])
+async def test_browser_edit_receipts_distinguish_confirmed_refusal_from_unknown(tmp_path, code, uncertain):
+    async def edit(_args):
+        raise ToolError("Inspect the field", code=code)
+
+    broker, _, _, _ = _broker(tmp_path, Tool(
+        "browser", "browser", edit, params={}, effect_class="external_side_effect",
+    ))
+    receipt = await broker.invoke(broker.ref_for_name("browser", catalog_release_id=TEST_RELEASE), {}, _context())
+    assert receipt.error.code == code
+    assert receipt.error.cause_class == "capability"
+    assert receipt.error.may_have_applied is uncertain
+    assert not receipt.error.retryable
+
+
+@pytest.mark.asyncio
 async def test_user_disabled_facility_is_not_reported_as_model_failure(tmp_path):
     async def disabled(_args):
         raise ToolError(

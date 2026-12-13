@@ -130,7 +130,12 @@ under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows
 separate cursor during desktop actions. To finish setup later, open
 **Settings → Desktop control → Allow CuaDriver** in VARIANT-1.
 
-After launch, configure a supported provider or local runtime in the app.
+On a fresh profile, the model guide offers a local model or a cloud provider.
+Choose **Set up later** to keep writing without sending your draft. Select
+**Continue setup** in the composer to return to the guide. When you confirm a
+cloud model, VARIANT-1 saves it for new chats and then applies it to the open
+chat. Other chats keep their saved selections.
+
 Provider Settings distinguishes saved accounts from recently checked connections.
 Use **Check** to refresh a service's status; model listing access does not certify
 every model's inference availability. Reconnect Nous Portal in Settings through

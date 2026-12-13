@@ -321,8 +321,9 @@ function PerformanceValue({primary, detail}: {primary: string; detail: string}) 
 }
 
 export function ModelUsageWidget({
-  telemetry,
+  telemetry,live,
 }: {
+  live:boolean;
   telemetry: Record<string, unknown> | null;
 }) {
   const {usage, models, performanceModels, days, activityDays} = useMemo(
@@ -430,7 +431,7 @@ export function ModelUsageWidget({
   const peakHour = peakHours[0] ? numeric(peakHours[0].hour) : null;
 
   return <section
-    className={`overview-model-usage deck-instrument${telemetry ? " is-live" : " is-waiting"}`}
+    className={`overview-model-usage deck-instrument${live ? " is-live" : " is-waiting"}`}
     aria-labelledby="model-usage-title"
   >
     <header className="model-usage-header deck-instrument__header">
@@ -455,8 +456,8 @@ export function ModelUsageWidget({
         </div>
         <span
           className="model-usage-state deck-instrument__status"
-          data-state={telemetry ? "live" : "waiting"}
-        ><i />{telemetry ? "Live telemetry" : "Waiting for model usage"}</span>
+          data-state={live ? "live" : "waiting"}
+        ><i />{live ? "Live telemetry" : telemetry ? "Last reported usage" : "Waiting for model usage"}</span>
       </div>
     </header>
 

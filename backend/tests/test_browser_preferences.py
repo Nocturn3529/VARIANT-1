@@ -91,9 +91,11 @@ async def test_discovery_does_not_select_or_launch_and_default_cannot_rebind_cha
         assert owner.launches == 0
         await fabric.preferences.set_selection('default', '', {'mode': 'managed'}, 0)
         first = await open_chat(fabric, 'chat-a')
+        assert fabric.preferences.state('chat-a')['state'] == 'ready'
         await fabric.preferences.set_selection('default', '', {'mode': 'embedded'}, 1)
         again = await open_chat(fabric, 'chat-a')
         assert again.session_id == first.session_id
+        assert fabric.preferences.state('chat-a')['state'] == 'ready'
         assert fabric.preferences.effective('chat-a')['selection'] == {'mode': 'managed'}
         assert fabric.preferences.effective('chat-b')['selection'] == {'mode': 'embedded'}
         with pytest.raises(BrowserConflict):
@@ -132,6 +134,7 @@ async def test_locked_profile_retries_the_suspended_startup_and_stop_clears_wait
     try:
         state = await waiting(fabric, 'chat-a')
         assert state['state'] == 'profile_locked'
+        assert await fabric.preferences.refresh_state('chat-a') == state
         assert owner.launches == 1 and owner.closes == 1
         owner.locked = False
         await fabric.preferences.resolve('chat-a', state['pending_operation_id'], 'retry')

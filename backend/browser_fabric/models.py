@@ -75,6 +75,10 @@ class BrowserCommandError(BrowserFabricError):
         self.phase = phase
 
 
+class BrowserInputRejected(BrowserCommandError):
+    pass
+
+
 class BrowserUnknownEffect(BrowserFabricError):
     """A dispatched mutation ended without an authoritative observation."""
 
@@ -648,6 +652,7 @@ __all__ = [
     "SESSION_STATES",
     "TARGET_STATES",
     "BrowserCommandError",
+    "BrowserInputRejected",
     "BrowserConflict",
     "BrowserExpectedState",
     "BrowserFabricError",

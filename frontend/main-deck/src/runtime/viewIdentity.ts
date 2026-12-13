@@ -15,6 +15,9 @@ export function installDockedChatBridge():void {
     const api=window.parent.variant1Deck;if(!api)return;
     window.variant1Deck={getBackendInfo:()=>api.getBackendInfo?.() || Promise.resolve(null),
       onBackendStatus:callback=>api.onBackendStatus?.(callback),
+      getBackendStatus:()=>api.getBackendStatus?.() || Promise.resolve(null),
+      openMainWindow:()=>api.openMainWindow?.() || Promise.resolve({ok:false}),
+      openDeckSettings:category=>api.openDeckSettings?.(category) || Promise.resolve({ok:false}),
       openDeckUpdates:()=>api.openDeckUpdates?.() || Promise.resolve({ok:false}),
       getPathForFile:file=>api.getPathForFile?.(file) || "",
       openExternal:url=>api.openExternal?.(url)};

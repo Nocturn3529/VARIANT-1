@@ -650,23 +650,17 @@ class ToolsConfig:
         self._commit(mutate)
 
 from tools_web import (  # noqa: E402 — after core types
-    DEFAULT_WEB_HEADERS,
-    DEFAULT_WEB_UA,
-    MAX_FETCH_BYTES,
-    MAX_REDIRECTS,
-    WEB_HTTP_ATTEMPTS,
-    _untrusted_web_content,
     browser_click,
     browser_fill,
     browser_navigate,
     browser_read,
     browser_screenshot,
-    ddg_static_search,
-    html_to_text,
-    normalize_result_url,
-    web_search,
 )
 
+_BROWSER_TARGET = {
+    "type": "any", "required": False,
+    "desc": "An exact browser page handle or its string ID in this session.",
+}
 BROWSER_OBJECT_METHODS = (
     {
         "name": "navigate",
@@ -676,8 +670,8 @@ BROWSER_OBJECT_METHODS = (
             "selection, which defaults to the built-in browser. An explicit user "
             "browser/tab request takes precedence. kind='embedded' selects VARIANT-1's in-app browser and "
             "kind='managed' selects an isolated managed browser. "
-            "Read result.surface/browser_kind to identify the actual surface; use result.page "
-            "and result.session to continue in that browser."
+            "Read result.surface, result.browser_kind and result.owner_chat_id. Reuse result.page and "
+            "result.session. A restored built-in URL does not establish a signed-in session."
         ),
         "effect_class": "external_side_effect",
         "parallel_safe": False,
@@ -686,8 +680,7 @@ BROWSER_OBJECT_METHODS = (
             "max_chars": {"type": "integer", "required": False},
             "session_id": {"type": "string", "required": False,
                            "desc": "Select an exact existing session. Conflicting kind/profile/headless options are rejected."},
-            "target_id": {"type": "string", "required": False,
-                          "desc": "Select an existing page by its returned target ID."},
+            "target_id": dict(_BROWSER_TARGET),
             "kind": {
                 "type": "string",
                 "required": False,
@@ -696,8 +689,10 @@ BROWSER_OBJECT_METHODS = (
             },
             "profile_id": {"type": "string", "required": False},
             "profile_name": {"type": "string", "required": False},
-            "persistent_profile": {"type": "boolean", "required": False},
-            "headless": {"type": "boolean", "required": False, "desc": "Managed-browser creation constraint. The built-in browser is always visible."},
+            "persistent_profile": {"type": "boolean", "required": False,
+                                   "desc": "Use a managed profile for persistent site data. Built-in site data lasts until Quit."},
+            "headless": {"type": "boolean", "required": False,
+                         "desc": "Managed-browser creation constraint. Built-in tabs may be hidden or detached."},
             "include_html": {"type": "boolean", "required": False},
             "include_screenshot": {"type": "boolean", "required": False},
             "max_elements": {"type": "integer", "required": False},
@@ -708,7 +703,9 @@ BROWSER_OBJECT_METHODS = (
     {
         "name": "read",
         "description": (
-            "Read the current page and return text plus stable element references."
+            "Read a page and return result.text plus result.elements. Omit target_id to read the "
+            "current tab, or pass a page handle or page.id. Use page.observe() for an exact handle. "
+            "For a mentioned built-in tab use tab_id alone, which preserves the browser selection."
         ),
         "effect_class": "read",
         "parallel_safe": False,
@@ -718,7 +715,9 @@ BROWSER_OBJECT_METHODS = (
             "include_html": {"type": "boolean", "required": False},
             "include_screenshot": {"type": "boolean", "required": False},
             "session_id": {"type": "string", "required": False},
-            "target_id": {"type": "string", "required": False},
+            "target_id": dict(_BROWSER_TARGET),
+            "tab_id": {"type": "string", "required": False,
+                       "desc": "Exact built-in tab ID from this chat's mention or page.tab_id. Omit target_id and session_id."},
             "idempotency_key": {"type": "string", "required": False},
         },
     },
@@ -729,7 +728,7 @@ BROWSER_OBJECT_METHODS = (
         "parallel_safe": False,
         "params": {
             "session_id": {"type": "string", "required": False},
-            "target_id": {"type": "string", "required": False},
+            "target_id": dict(_BROWSER_TARGET),
         },
     },
     {
@@ -813,8 +812,8 @@ def register_builtins(registry: ToolRegistry, *, web_search_handler):
         methods=BROWSER_OBJECT_METHODS,
         handler=browser,
         category="browser",
-        schema_revision="variant1.browser-seed.v2",
-        handler_revision="variant1.browser-seed-handler.v2",
+        schema_revision="variant1.browser-seed.v4",
+        handler_revision="variant1.browser-seed-handler.v4",
         effect_class="external_side_effect",
         may_return_secrets=True,
     )

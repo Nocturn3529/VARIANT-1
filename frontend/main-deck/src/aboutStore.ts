@@ -3,7 +3,7 @@ import {useSyncExternalStore} from "react";
 import {detachedChatId} from "./runtime/viewIdentity";
 import { createModuleStore } from "./state/createModuleStore";
 import { getSessionState } from "./state/sessionStore";
-import { activeBrowserDownloads } from "./workbench/browserDownloads";
+import { activeBrowserDownloads, finalizingBrowserDownloads } from "./workbench/browserDownloads";
 import type { AboutState, DoctorFinding, RuntimeApi, RuntimeContext, UpdateState } from "./types";
 
 export type AboutStoreState = AboutState & {
@@ -142,10 +142,13 @@ export function openUpdateRelease() {
 }
 
 export function restartInterruptions(): string {
-  const tasks = getSessionState().workingSessionIds.length, downloads = activeBrowserDownloads();
+  const tasks = getSessionState().workingSessionIds.length;
+  const verifying = finalizingBrowserDownloads();
+  const downloads = activeBrowserDownloads() - verifying;
   return [
     tasks ? `${tasks} running ${tasks === 1 ? "task" : "tasks"} will stop` : "",
     downloads ? `${downloads} browser ${downloads === 1 ? "download" : "downloads"} will be cancelled` : "",
+    verifying ? `restart will wait for ${verifying} browser ${verifying === 1 ? "download" : "downloads"} to finish verification` : "",
   ].filter(Boolean).join(" and ");
 }
 
@@ -284,8 +287,8 @@ export async function openAboutPath(key: string) {
 }
 
 export function runHealthCheck() {
-  sendAbout({type: "doctor:run"});
-  notifyAbout("Running health checks…");
+  const sent=store.getState().connected && sendAbout({type: "doctor:run"});
+  notifyAbout(sent ? "Running health checks…" : "Could not start the health check. Reconnect and try again.");
 }
 
 export function useAboutState() {

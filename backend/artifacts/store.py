@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import errno
 from contextlib import closing, contextmanager, nullcontext
-import json
 import os
 import re
 import sqlite3
@@ -313,7 +312,7 @@ class ContentAddressedArtifactStore:
         digest = hashlib.sha256()
         total = 0
         try:
-            with open(source, "rb") as reader, os.fdopen(fd, "wb") as writer:
+            with os.fdopen(fd, "wb") as writer, open(source, "rb") as reader:
                 while True:
                     chunk = reader.read(size)
                     if not chunk:

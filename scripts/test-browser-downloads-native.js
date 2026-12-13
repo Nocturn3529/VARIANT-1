@@ -32,7 +32,8 @@ fs.mkdirSync(out, {recursive:true});
     });
     app.whenReady().then(async()=>{
       boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
-      session.fromPartition('persist:variant1-preview').on('will-download',(_event,item,contents)=>{
+      nativeDownloads?.watchSession(session.fromPartition('variant1-preview-unowned'));
+      session.fromPartition('variant1-preview-unowned').on('will-download',(_event,item,contents)=>{
         events.push({event:'will-download',guest:contents?.id,filename:item.getFilename()});
         if(${JSON.stringify(probe)})item.setSavePath(${JSON.stringify(path.join(temp,'download.bin'))});
         else assert.ok(item.getSavePath().startsWith(${JSON.stringify(path.join(temp,'data/browser/download-staging'))}),'the native owner stages the download before a save dialog can open');

@@ -409,6 +409,79 @@ async def test_detached_same_chat_switch_hydrates_without_changing_global_defaul
     assert sessions.get_active() == main_default
 
 
+def test_correlated_runtime_refresh_unlocks_only_after_turn_release(server, monkeypatch):
+    from session_catalog.support import SupportMatrix
+
+    app = server.APP
+    installed = app.require_runtime()
+    sessions, registry = installed.sessions, installed.session_runtimes
+    sid = sessions.create_session()
+    registry.ensure_runtime(sid)
+    route = {"mode": "cloud", "provider": "opencode-go", "model": "kimi-k3.1-pro"}
+    assert sessions.set_model_route(sid, route)
+    console = {"console_profile": "fixture", "console_models": {route["model"]: "openai"}}
+    matrix = SupportMatrix.from_config({"cloud": {"oauth": {route["provider"]: console}}})
+    monkeypatch.setattr(app.router, "_support_matrix", matrix)
+    with TestClient(server.app).websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
+        def refresh(request_id):
+            ws.send_json({"type": "chat:runtime:get", "id": sid, "request_id": request_id})
+            message = receive_until(ws, "chat:runtime")
+            assert message["id"] == sid and message["request_id"] == request_id
+            return message["runtime"]
+
+        admission = registry.try_reserve_run(sid)
+        assert admission
+        try:
+            before = refresh("tool-in-flight")
+            assert before["busy"] and not before["mutation_toggle_available"]
+        finally:
+            registry.finish_run(admission, status="completed")
+        idle = refresh("after-settled")
+        assert not idle["busy"] and idle["mutation_toggle_available"], idle["mutation_toggle_reason"]
+        assert not idle["mutation_enabled"]
+        ws.send_json({
+            "type": "chat:runtime:mutation:set", "id": sid, "enabled": True,
+            "expected_revision": idle["mutation_authority_revision"], "request_id": "user-change",
+        })
+        done = receive_until(ws, "chat:runtime:mutation:set:done")
+        assert done["request_id"] == "user-change" and done["effective_enabled"]
+        successor = registry.try_reserve_run(sid)
+        assert successor
+        try:
+            current = refresh("successor-active")
+            assert current["busy"] and current["mutation_enabled"] and not current["mutation_toggle_available"]
+        finally:
+            registry.finish_run(successor, status="completed")
+        ws.send_json({"type": "chat:runtime:get", "id": sid})
+        assert "request_id" not in receive_until(ws, "chat:runtime")
+
+
+def test_context_refresh_reports_latest_input_even_when_the_next_turn_is_smaller(server, monkeypatch):
+    app = server.APP
+    sessions = app.require_runtime().sessions
+    sid = sessions.create_session()
+    route = {"mode": "cloud", "provider": "opencode-go", "model": "kimi-k3.1-pro"}
+    assert sessions.set_model_route(sid, route)
+    history = []
+    monkeypatch.setattr(app.router, "model_request_manifest_snapshot", lambda: {"items": list(history)})
+    with TestClient(server.app).websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
+        for index, count in enumerate((62500, 4500), start=1):
+            history.append({
+                "manifest_id": f"call-{index}", "captured_at": float(index),
+                "run": {"session_id": sid, "run_id": f"run-{index}"},
+                "route": {**route, "selected_mode": route["mode"]},
+                "budget": {"context_limit_tokens": 1048576},
+                "usage": {"input_tokens": count, "measurement": "provider_reported"},
+            })
+            ws.send_json({"type": "chat:context", "id": sid, "request_id": f"refresh-{index}"})
+            frame = receive_until(ws, "chat:context")
+            assert frame["request_id"] == f"refresh-{index}" and frame["session_id"] == sid
+            assert frame["manifest_id"] == f"call-{index}" and frame["used_tokens"] == count
+            assert frame["measurement"] == "provider_reported"
+        ws.send_json({"type": "chat:context", "id": sid})
+        assert "request_id" not in receive_until(ws, "chat:context")
+
+
 def test_mutation_authority_protocol_settles_and_rejects_with_request_id(server):
     client = TestClient(server.app)
     with client.websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:

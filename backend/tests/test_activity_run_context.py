@@ -11,7 +11,6 @@ from observability.activity import (
     WSHub,
     emit_activity,
     new_run,
-    presence_projection,
 )
 from run_context import Variant1RunContext, bind_run_context, clear_run_context
 
@@ -275,7 +274,7 @@ async def test_hub_closes_a_socket_that_falls_too_far_behind():
 
 
 @pytest.mark.asyncio
-async def test_presence_subscriber_gets_only_minimised_allowed_messages():
+async def test_activity_hub_only_delivers_to_current_connections():
     class Socket:
         def __init__(self):
             self.messages = []
@@ -285,9 +284,10 @@ async def test_presence_subscriber_gets_only_minimised_allowed_messages():
 
     hub = WSHub()
     full = Socket()
-    presence = Socket()
+    removed = Socket()
     hub.add(full)
-    hub.add_presence_subscriber(presence)
+    hub.add(removed)
+    hub.remove(removed)
 
     sensitive_activity = {
         "type": "activity",
@@ -310,14 +310,4 @@ async def test_presence_subscriber_gets_only_minimised_allowed_messages():
         {"type": "config", "api_key": "must-not-cross"},
         {"type": "proactive", "mood": "happy", "text": "private inbox text"},
     ]
-    assert presence.messages == [
-        {
-            "type": "activity",
-            "event": "task:start",
-            "run_id": "run-1",
-            "source": "chat",
-            "mood": "focused",
-        },
-        {"type": "proactive", "mood": "happy"},
-    ]
-    assert presence_projection({"type": "chat:token", "token": "secret"}) is None
+    assert removed.messages == []

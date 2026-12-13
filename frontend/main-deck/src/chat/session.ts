@@ -18,6 +18,7 @@ import {
   parseTurnSteps,
   reconcileActiveTranscript,
 } from "./messages";
+import {pendingAfterSnapshot} from "./mutationSync";
 import {ACTION_SURFACE} from "./runtimeProfile";
 import type {ChatRuntimeState, ChatState, ChatTurnStep} from "./types";
 import {MAX_TURN_STEPS} from "./preview";
@@ -30,6 +31,7 @@ import {refreshComposerGoal} from "./goals";
 import {refreshAgentTeam} from "./agentTeam";
 import {restoreRecoveryNotice,dismissRecoveryNotice} from "./recovery";
 import {persistTrace} from "./annotations";
+import {adoptBusyTurn} from "./executionRecovery";
 
 function parseRuntime(value: unknown): ChatRuntimeState | null {
   if (!value || typeof value !== "object") return null;
@@ -42,7 +44,7 @@ function parseRuntime(value: unknown): ChatRuntimeState | null {
     ? row.children as Record<string, unknown>
     : {};
   const actionSurface = String(row.action_surface || ACTION_SURFACE);
-  return {
+  const runtime: ChatRuntimeState = {
     inputQueue:parseInputQueueSnapshot(row.input_queue) || undefined,
     busy: typeof row.busy === "boolean" ? row.busy : undefined,
     activeAdmissionId: String(row.active_admission_id || ""),
@@ -82,32 +84,34 @@ function parseRuntime(value: unknown): ChatRuntimeState | null {
     mutationToggleLocked: Boolean(row.mutation_toggle_locked),
     mutationToggleReason: String(row.mutation_toggle_reason || ""),
   };
+  const previous = getChatState().runtime;
+  const pending = getChatState().mutationTogglePending;
+  if (previous && (runtime.mutationAuthorityRevision < previous.mutationAuthorityRevision
+    || (pending && runtime.mutationAuthorityRevision === previous.mutationAuthorityRevision && runtime.mutationEnabled !== previous.mutationEnabled))) {
+    return {...runtime, mutationEnabled: previous.mutationEnabled, mutationEffectiveEnabled: previous.mutationEffectiveEnabled,
+      mutationAuthorityRevision: previous.mutationAuthorityRevision, mutationToggleAvailable: previous.mutationToggleAvailable,
+      mutationToggleLocked: previous.mutationToggleLocked, mutationToggleReason: previous.mutationToggleReason};
+  }
+  return runtime;
 }
 
-export function applyRuntimeSnapshot(id: string, value: unknown): void {
+export function applyRuntimeSnapshot(id: string, value: unknown, requestId?: string): void {
   const state = getChatState();
   if (id && state.sessionId && id !== state.sessionId) return;
+  if (requestId?.startsWith("mutation-check-") && requestId !== state.mutationTogglePending?.readId) return;
   const runtime = parseRuntime(value);
   if (!runtime) return;
   if(runtime.inputQueue)applyInputQueue(runtime.inputQueue);
   else refreshInputQueue();
   if (runtimeConflictsWithActiveRun(runtime)) return;
   hydrateTurn(runtime);
-  const mutationSettled = Boolean(
-    state.mutationTogglePending
-    && runtime.mutationEnabled === state.mutationTogglePending.enabled
-    && runtime.mutationAuthorityRevision
-      > state.mutationTogglePending.baseRevision
-  );
   replaceChatState({
     ...getChatState(),
     connected: true,
     runtime,
     pause:runtime.busy===false ? null : getChatState().pause,
     stopPending: runtime.busy === false ? false : getChatState().stopPending,
-    mutationTogglePending: mutationSettled
-      ? null
-      : state.mutationTogglePending,
+    mutationTogglePending: pendingAfterSnapshot(runtime, requestId),
   });
   restorePauseFromRuntime(runtime);
   emit();
@@ -119,8 +123,7 @@ function hydrateTurn(runtime: ChatRuntimeState | null): void {
   if (state.initialSubmission) return;
   if (runtime.busy) {
     dismissRecoveryNotice();
-    if (!turn.isActive()) turn.begin({sessionId:state.sessionId || "", admissionId:runtime.activeAdmissionId, runId:runtime.activeRunId});
-    else turn.bind(runtime.activeAdmissionId, runtime.activeRunId);
+    adoptBusyTurn(runtime.activeAdmissionId, runtime.activeRunId);
   } else if (runtime.busy === false && turn.snapshot().admissionId) turn.end({status:"complete"});
 }
 
@@ -194,19 +197,13 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
   const candidateRuntime = parseRuntime(session.runtime);
   const parsedRuntime = candidateRuntime && !runtimeConflictsWithActiveRun(candidateRuntime) ? candidateRuntime : null;
   hydrateTurn(parsedRuntime);state = getChatState();
-  const mutationSettledBySnapshot = Boolean(
-    state.mutationTogglePending
-    && parsedRuntime
-    && parsedRuntime.mutationEnabled === state.mutationTogglePending.enabled
-    && parsedRuntime.mutationAuthorityRevision
-      > state.mutationTogglePending.baseRevision
-  );
+  const mutationTogglePending = pendingAfterSnapshot(parsedRuntime);
 
   if (sharedTurnActive()) {
     const turnSession = turnApi()?.getSessionId() || state.sessionId || "";
     if (id && turnSession && id !== turnSession) return;
     const acceptPrefix=!state.initialSubmission && (!candidateRuntime || !runtimeConflictsWithActiveRun(candidateRuntime));
-    const delivered=new Set(acceptPrefix?messages.map(row=>row.ticketId).filter((id):id is string=>!!id):[]);
+    const delivered=new Set(acceptPrefix?messages.filter(row=>row.role==="user").map(row=>row.ticketId).filter((id):id is string=>!!id):[]);
     const snapshot = acceptPrefix ? parseRunSnapshot(session.run_snapshot, turnApi().snapshot().runId || parsedRuntime?.activeRunId || "",
       turnApi().snapshot().admissionId || parsedRuntime?.activeAdmissionId || "") : null;
     replaceChatState({
@@ -218,9 +215,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
       messages: acceptPrefix?reconcileActiveTranscript(state.messages,messages,state.activeTurnId):state.messages,
       pendingActiveInputs:state.pendingActiveInputs.filter(input=>!delivered.has(input.optimisticTurnId)),
       runtime: parsedRuntime || state.runtime,
-      mutationTogglePending: mutationSettledBySnapshot
-        ? null
-        : state.mutationTogglePending,
+      mutationTogglePending,
     });
     noteDisplayedSession(id);
     restorePauseFromRuntime(parsedRuntime);
@@ -233,6 +228,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     return;
   }
 
+  const delivered = new Set(messages.filter(row => row.role === "user").map(row => row.ticketId));
   let nextMessages = messages;
   let recoveredTrace = false;
   const recoveredRun=turnApi().snapshot().runId;
@@ -240,7 +236,7 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     nextMessages=nextMessages.map(message=>{
       if(message.role!=="assistant" || message.runId!==recoveredRun || message.steps?.some(step=>!step.peerMessage))return message;
       recoveredTrace=true;
-      return {...message,steps:state.turnSteps};
+      return {...message,admissionId:message.admissionId || turnApi().snapshot().admissionId,steps:state.turnSteps};
     });
   }
   if (!sessionChanged) {
@@ -261,11 +257,9 @@ export function applySession(session: Record<string, unknown>, navigation?: Chat
     queuedFollowUps: 0,
     activeTurnId: null,
     turnSteps: [],
-    pendingActiveInputs: [],
-    mutationTogglePending: sessionChanged || mutationSettledBySnapshot
-      ? null
-      : state.mutationTogglePending,
-    runtime: parsedRuntime,
+    pendingActiveInputs: state.pendingActiveInputs.filter(item => !delivered.has(item.optimisticTurnId)),
+    mutationTogglePending,
+    runtime: parsedRuntime || (candidateRuntime ? state.runtime : null),
   });
   setSubtitle("Connected locally", "ready");
   if(recoveredTrace)persistTrace({type:"chat:session:annotate",id,run_id:recoveredRun!,steps:state.turnSteps});

@@ -13,6 +13,7 @@ import {
   useTerminalState,
 } from "../context/terminalStore";
 import {useTerminalSlot} from "./terminalSlot";
+import {terminalShortcut, terminalShortcutLabel} from "./terminalShortcuts";
 import {notifyToast} from "../state/toastStore";
 
 function terminalTheme() {
@@ -127,6 +128,7 @@ function TerminalInstance({id,active,live,output,outputStart,cols,rows,chatId,on
     const selectionListener = terminal.onSelectionChange(() => onSelection(terminal.hasSelection() ? selected : null));
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== "keydown") return true;
+      if (terminalShortcut(event)) return false;
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && key === "c") {
         if (terminal.hasSelection()) void clipboard.writeText(terminal.getSelection());
@@ -274,7 +276,7 @@ export function PersistentTerminalSurface({chatId = "", onSelection, onTransfer}
       output={state.output} outputStart={state.outputStart} cols={selected.cols} rows={selected.rows} key={selected.id}
     /> : <div className="workbench-terminal-empty">
       <button type="button" disabled={!state.connected || state.opening} onClick={() => void openNewTerminal(undefined,chatId)}><Icon name="terminal"/>{state.opening ? "Opening terminal…" : "Open terminal"}</button>
-      <small>{state.connected ? "Ctrl+Shift+` opens a new terminal" : "Waiting for the backend"}</small>
+      <small>{state.connected ? `${terminalShortcutLabel("open")} opens a new terminal` : "Waiting for the backend"}</small>
     </div>}
   </div>, ownerDocument.body);
 }

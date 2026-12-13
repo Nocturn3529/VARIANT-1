@@ -1,10 +1,12 @@
-import {lazy, Suspense, useLayoutEffect, useRef, useState} from "react";
+import {LazySurface} from "../ui/LazySurface";
+import {lazy, useLayoutEffect, useRef, useState} from "react";
 import {createPortal} from "react-dom";
 import {version} from "../../../../package.json";
 import {setMutationWriteEnabled, shallowChatSelection, useChatSelection} from "../chatStore";
 import {openUpdatesModal} from "../aboutStore";
 import {Icon} from "../ui/Icon";
 import {mutationToggleControlState} from "../chat/mutationControl";
+import {useChatWindows} from "../workbench/chatWindowStore";
 import {useSessionState} from "../state/sessionStore";
 import {useSessionContextState} from "../sessionContextStore";
 import {detachedChatId} from "../runtime/viewIdentity";
@@ -39,16 +41,16 @@ function ChatFooterControls({open, setOpen}: {open: boolean; setOpen: (value: bo
     <button type="button" className="footer-cache" ref={anchor} data-cache={cacheState} title={cacheDetail}
       aria-label={`Prompt cache ${cacheState}. Open session runtime`} aria-haspopup="dialog" aria-expanded={open}
       onClick={() => setOpen(!open)}>
-      <Icon name="layers"/>Cache {cacheState === "unknown" ? "—" : cacheState}
+      <Icon name="cache"/>Cache {cacheState === "unknown" ? "—" : cacheState}
     </button>
-    {open && <Suspense fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
+    {open && <LazySurface label="Session runtime" onDismiss={() => setOpen(false)} fallback={null}><SessionRuntimePopover key={chat.sessionId} anchor={anchor}
       sessionId={navigating ? "" : chat.sessionId || ""} cache={measured ? cached : null}
-      onClose={() => setOpen(false)}/></Suspense>}
+      onClose={() => setOpen(false)}/></LazySurface>}
     {mutation.visible && <button type="button" className="footer-mutation" aria-label="Mutation"
       aria-pressed={mutation.checked} aria-busy={!!chat.pending || undefined} disabled={!!blocked || mutation.disabled}
       title={blocked || (mutation.disabled ? mutation.title : `${mutation.title}. Turn ${mutation.checked ? "off" : "on"} tool authoring for this chat.`)}
       onClick={() => setMutationWriteEnabled(!mutation.checked, chat.sessionId)}>
-      <Icon name="edit"/>Mutation <span>{mutation.valueText}</span>
+      <Icon name="helix"/>Mutation <span>{mutation.valueText}</span>
     </button>}
   </>;
 }
@@ -75,6 +77,8 @@ export function DockedChatFooter() {
 export function FooterStatus() {
   const workbench = useWorkbenchState();
   const {runtimeOpen} = useAppState();
+  const primaryId = useSessionState().displayedSessionId;
+  const detached = useChatWindows().windows.some(row => row.chat_id === primaryId);
   const focused = findGroup(workbench.layout, workbench.activeGroupId)?.active;
   const primary = findGroupOfPane(workbench.layout, PANE.workspace)?.active;
   const docked = !detachedChatId() && [focused, primary].find(pane =>
@@ -88,7 +92,7 @@ export function FooterStatus() {
   useLayoutEffect(() => { window.dispatchEvent(new Event(footerChanged)); }, [owner, runtimeOpen]);
   return <div className="section-footer__status">
     <div className="section-footer__session" key={owner} data-footer-chat={owner} data-runtime-open={runtimeOpen}>
-      {owner ? null : <ChatFooterControls open={runtimeOpen} setOpen={setRuntimeOpen}/>}
+      {owner || detached ? null : <ChatFooterControls open={runtimeOpen} setOpen={setRuntimeOpen}/>}
     </div>
     <button type="button" className="footer-version" aria-haspopup="dialog" aria-label={`Open updates for VARIANT-1 v${version}`}
       title="Open updates" onClick={openUpdatesModal}>v{version}<Icon name="chevron"/></button>

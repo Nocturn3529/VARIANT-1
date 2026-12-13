@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+from web_search import search as metasearch
 
 import tools_web as tools
 
@@ -25,42 +27,14 @@ async def _web_search(args):
     return await tools.web_search(args, config={"provider": "variant1"})
 
 
-class _Response:
-    def __init__(self, status_code=200, text=""):
-        self.status_code = status_code
-        self.text = text
-
-
-def _make_httpx_client(responses):
-    """Return a fake AsyncClient class that yields responses in order for POST."""
-    queue = list(responses)
-
-    class _Client:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def post(self, *args, **kwargs):
-            if not queue:
-                return _Response(status_code=500, text="")
-            return queue.pop(0)
-
-    return _Client
-
-
 def test_normalize_result_url_unwraps_ddg_redirect():
     wrapped = "//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage&rut=abc"
-    assert tools.normalize_result_url(wrapped) == "https://example.com/page"
-    assert tools.normalize_result_url("https://example.com/direct") == "https://example.com/direct"
+    assert metasearch.normalize_url(wrapped) == "https://example.com/page"
+    assert metasearch.normalize_url("https://example.com/direct") == "https://example.com/direct"
 
 
 def test_parse_ddg_unwraps_uddg_and_keeps_direct_links():
-    rows = tools.parse_ddg(_DDG_HTML, 5)
+    rows = metasearch.parse_ddg_html(_DDG_HTML, 5)
     assert rows == [
         ("Example Result A", "https://example.com/a", "First snippet text."),
         ("Wrapped B", "https://example.com/b", "Second snippet text."),
@@ -68,24 +42,15 @@ def test_parse_ddg_unwraps_uddg_and_keeps_direct_links():
 
 
 @pytest.mark.asyncio
-async def test_ddg_static_search_retries_on_429_then_succeeds(monkeypatch):
-    monkeypatch.setattr(
-        "httpx.AsyncClient",
-        _make_httpx_client([
-            _Response(status_code=429, text=""),
-            _Response(status_code=200, text=_DDG_HTML),
-        ]),
-    )
-    sleeps = []
-
-    async def _fake_sleep(_):
-        sleeps.append(True)
-
-    monkeypatch.setattr(tools, "_sleep_backoff", _fake_sleep)
-    rows = await tools.ddg_static_search("query", 5)
-    assert len(rows) == 2
-    assert rows[1][1] == "https://example.com/b"
-    assert sleeps  # at least one backoff after 429
+async def test_configured_ddg_retries_on_429_then_succeeds(monkeypatch):
+    client = AsyncMock()
+    client.post.side_effect = [httpx.Response(429), httpx.Response(200, text=_DDG_HTML)]
+    monkeypatch.setattr(metasearch, "_ENGINE_HEALTH", {})
+    result = await metasearch._run_engine("ddg", "query", 5, client)
+    assert result["attempts"] == client.post.await_count == 2
+    assert result["status"] == "healthy"
+    assert len(result["rows"]) == 2
+    assert result["rows"][1][1] == "https://example.com/b"
 
 
 @pytest.mark.asyncio
@@ -117,9 +82,9 @@ async def test_web_search_reads_complete_url_when_static_is_rich():
     rich = "A" * 500
 
     async def _rich(_url, _max):
-        return rich, ""
+        return {"text": rich, "note": "", "final_url": _url, "redirects": [_url]}
 
-    with patch.object(tools, "_static_fetch_text", new=AsyncMock(side_effect=_rich)):
+    with patch.object(tools, "_static_fetch_result", new=AsyncMock(side_effect=_rich)):
         out = await _web_search({"query": "https://example.com/"})
 
     assert rich in out
@@ -130,9 +95,9 @@ async def test_web_search_complete_http_url_matches_schema_contract(monkeypatch)
     rich = "HTTP content " * 40
 
     async def _rich(_url, _max):
-        return rich, ""
+        return {"text": rich, "note": "", "final_url": _url, "redirects": [_url]}
 
-    monkeypatch.setattr(tools, "_static_fetch_text", _rich)
+    monkeypatch.setattr(tools, "_static_fetch_result", _rich)
 
     out = await _web_search({"query": "http://example.com/article"})
 
@@ -143,9 +108,9 @@ async def test_web_search_complete_http_url_matches_schema_contract(monkeypatch)
 @pytest.mark.asyncio
 async def test_web_search_accepts_explicit_url_alias_and_rejects_ambiguity(monkeypatch):
     async def _rich(_url, _max):
-        return "explicit URL content", ""
+        return {"text": "explicit URL content", "note": "", "final_url": _url, "redirects": [_url]}
 
-    monkeypatch.setattr(tools, "_static_fetch_text", _rich)
+    monkeypatch.setattr(tools, "_static_fetch_result", _rich)
 
     out = await _web_search({"url": "http://example.com/article"})
 
@@ -167,9 +132,9 @@ async def test_web_search_query_length_is_bounded():
 @pytest.mark.asyncio
 async def test_web_search_url_read_is_honest_when_static_is_empty():
     async def _empty(_url, _max):
-        return "", ""
+        return {"text": "", "note": "", "final_url": _url, "redirects": [_url]}
 
-    with patch.object(tools, "_static_fetch_text", new=AsyncMock(side_effect=_empty)):
+    with patch.object(tools, "_static_fetch_result", new=AsyncMock(side_effect=_empty)):
         out = await _web_search({"query": "https://example.com/"})
 
     assert "empty body" in out.lower() or "browser.navigate" in out
@@ -179,9 +144,9 @@ async def test_web_search_url_read_is_honest_when_static_is_empty():
 @pytest.mark.asyncio
 async def test_web_search_url_read_accepts_mocked_loopback_http(monkeypatch):
     async def _loopback(_url, _max):
-        return "local service response", ""
+        return {"text": "local service response", "note": "", "final_url": _url, "redirects": [_url]}
 
-    monkeypatch.setattr(tools, "_static_fetch_text", _loopback)
+    monkeypatch.setattr(tools, "_static_fetch_result", _loopback)
     out = await _web_search({"query": "http://127.0.0.1/secret"})
 
     assert "local service response" in out

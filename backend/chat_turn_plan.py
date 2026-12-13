@@ -9,6 +9,23 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 
+class TranscriptCommitRequired(RuntimeError):
+    pass
+
+
+def transcript_guard(chat):
+    def check(chat_id: str) -> None:
+        from agent_engine.snapshot_utils import is_terminal_commit_only_state
+
+        snapshot = getattr(chat, "snapshot_resume_state", None)
+        if callable(snapshot):
+            state, _ = snapshot(chat_id)
+            if is_terminal_commit_only_state(state):
+                raise TranscriptCommitRequired("transcript_commit_required")
+
+    return check
+
+
 @dataclass(frozen=True)
 class AttachmentPlan:
     """Composer text / vision / transcript display for one turn."""

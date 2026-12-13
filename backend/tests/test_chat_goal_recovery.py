@@ -227,7 +227,7 @@ async def test_first_submission_only_consumed_at_actual_admission(tmp_path):
     assert not recovered.store.admit_turn("owner", first["goal_id"], "second-attempt", submission=True)
     repeated = await recovered.submit("owner", "request", "First turn")
     assert repeated["goal_id"] == first["goal_id"] and len(restarted.launched) == 1
-    recovered.pause_for_stop("owner")
+    await recovered.pause_for_stop_async("owner")
     restarted.launched[0].done.set_result(None)
     await restarted.launched[0].task
 
@@ -252,7 +252,7 @@ async def test_idle_submission_wakes_after_last_obstacle_clears(tmp_path, obstac
             assert goal["submission_pending"] and not host.launched
     await asyncio.sleep(0)
     assert [turn.source for turn in host.launched] == ["goal:submit"]
-    service.pause_for_stop("owner")
+    await service.pause_for_stop_async("owner")
     await service.shutdown()
     host.launched[0].done.set_result(None)
     await host.launched[0].task
@@ -283,7 +283,7 @@ async def test_explicit_new_work_survives_a_predecessor_still_settling_stop(tmp_
     host, service = _service(tmp_path)
     original = await service.submit("owner", "first", "First")
     old = host.launched[0]
-    service.pause_for_stop("owner")
+    await service.pause_for_stop_async("owner")
     if next_action == "resume":
         next_goal = await service.control("owner", original["goal_id"], "resume")
     else:
@@ -295,7 +295,7 @@ async def test_explicit_new_work_survives_a_predecessor_still_settling_stop(tmp_
     assert len(host.launched) == 2
     assert host.launched[1].run.work_scope.goal_id == next_goal["goal_id"]
     assert host.launched[1].source == ("goal:continue" if next_action == "resume" else "goal:submit")
-    service.pause_for_stop("owner")
+    await service.pause_for_stop_async("owner")
     host.launched[1].done.set_result(None)
     await host.launched[1].task
 

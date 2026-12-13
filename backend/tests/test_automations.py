@@ -433,7 +433,7 @@ async def test_automation_work_handler_rejects_every_non_success_status(
     workflows = WorkflowService(host)
     execution = SimpleNamespace(
         job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
-                            owner_id=task["id"], job_id="fixture-job"),
+                            owner_id=task["id"], job_id="fixture-job", progress={}),
         cancellation_requested=lambda: False,
     )
 
@@ -461,7 +461,7 @@ async def test_automation_work_handler_propagates_durable_cancellation(monkeypat
     cancellation_checks = iter((False, True))
     execution = SimpleNamespace(
         job=SimpleNamespace(input_manifest={"task": task, "checkpoint_scope": "job"},
-                            owner_id=task["id"], job_id="fixture-job"),
+                            owner_id=task["id"], job_id="fixture-job", progress={}),
         cancellation_requested=lambda: next(cancellation_checks),
     )
 
@@ -531,7 +531,7 @@ async def test_legacy_jobs_require_proof_of_occurrence_isolation_before_retry(tm
     job.attempt = 2
     await workflow._automation_job(execution)
     assert job.progress["checkpoint_scope"] == "job"
-    assert [call.kwargs["job_id"] for call in worker.await_args_list] == ["old-job", "old-job"]
+    assert [call.kwargs["job_id"] for call in worker.await_args_list] == ["old-job"]
 
 
 @pytest.mark.asyncio
@@ -991,3 +991,25 @@ def test_invalid_saved_interval_does_not_block_healthy_tasks(tmp_path):
     restored = AutomationStore(str(tmp_path / "tasks.json"))
     assert next(row for row in restored.list() if row["id"] == bad["id"])["schedule_error"]
     assert [claim["task"]["id"] for claim in restored.claim_due_tasks(good["schedule_started_at"] + 120)] == [good["id"]]
+
+
+def test_malformed_schedules_are_rejected_and_do_not_block_other_tasks(tmp_path):
+    store = AutomationStore(str(tmp_path / "schedules.json"))
+    good = store.add("Valid", "Run", {"type": "interval", "seconds": 90})
+    invalid = [
+        {"type": "daily", "time": ""}, {"type": "weekdays", "time": "24:60"},
+        {"type": "weekly", "time": "noon"}, {"type": "weekly", "day": "bad"},
+        {"type": "cron", "expr": 123}, ["wrong type"],
+    ]
+    for i, trigger in enumerate(invalid):
+        with pytest.raises(ValueError):
+            store.add("Invalid", "Do nothing", trigger)
+        with pytest.raises(ValueError):
+            store.update(good["id"], {"trigger": trigger})
+        store.tasks.insert(0, dict(good, id=f"invalid-{i}", trigger=trigger))
+
+    rows = store.list()
+    assert all(row["schedule_error"] and not row["schedule_runnable"] for row in rows[:-1])
+    assert rows[-1]["schedule"] == "every 90 sec"
+    due = store.claim_due_tasks(good["schedule_started_at"] + 90)
+    assert [claim["task"]["id"] for claim in due] == [good["id"]]

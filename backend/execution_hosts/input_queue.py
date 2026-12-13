@@ -22,14 +22,14 @@ class InputQueue:
         self._closed = False
         self._thread = None
 
-    def submit(self, raw):
+    def submit(self, raw, *, write_id=""):
         raw = bytes(raw)
         with self._condition:
             if self._closed:
                 raise ExecutionUnavailable("stdin is closed for this process generation")
             if self._pending_bytes + len(raw) > self.max_bytes or len(self._queue) + bool(self._active) >= self.max_writes:
                 raise ExecutionValidationError("stdin backpressure: pending input queue is full; inspect delivery before retrying")
-            identity = "input_" + uuid.uuid4().hex
+            identity = write_id or "input_" + uuid.uuid4().hex
             receipt = {"write_id": identity, "state": "queued", "accepted_bytes": len(raw),
                        "written_bytes": 0, "cancel_requested": False}
             self.on_result(dict(receipt))

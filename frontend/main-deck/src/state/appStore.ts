@@ -1,5 +1,6 @@
 import DECK_ROUTES from "../../../../deck-routes.json";
-import {closeCompactPane, hidePane, PANE, revealPane} from "../workbench/workbenchStore";
+import {SETTINGS_PAGES} from "./settingsCatalog";
+import {closeCompactPane, PANE, revealPane} from "../workbench/workbenchStore";
 import {getDeckRuntime} from "../runtime/runtimeBridge";
 import {createExternalStore} from "./createModuleStore";
 import {focusNativeWindow, nativeUtilityKey} from "../workbench/nativeWindowStore";
@@ -44,14 +45,18 @@ const validViews = new Set<PrimaryView>(PRIMARY_VIEWS);
 export function isPrimaryView(value: string): value is PrimaryView {
   return validViews.has(value as PrimaryView);
 }
-const requestedInitialView = validViews.has(initialView as PrimaryView)
+export function desktopSettingsCategory(view: string | null): SettingsCategory | undefined {
+  return SETTINGS_PAGES.find(({id}) => DECK_ROUTES.desktopSettings.includes(id) && view === `settings:${id}`)?.id;
+}
+const initialCategory = desktopSettingsCategory(initialView);
+const requestedInitialView = initialCategory ? "settings" : validViews.has(initialView as PrimaryView)
   ? initialView as PrimaryView
   : "chat";
 const store = createExternalStore<AppState>({
   view: requestedInitialView === "memory" ? "settings" : requestedInitialView === "runtime" ? "chat" : requestedInitialView,
   runtimeOpen: requestedInitialView === "runtime",
   settingsReturnView: "chat",
-  settingsCategory: requestedInitialView === "memory" ? "session-context" : "general",
+  settingsCategory: requestedInitialView === "memory" ? "session-context" : initialCategory ?? "general",
 });
 
 export function navigateTo(view: PrimaryView): void {
@@ -93,10 +98,6 @@ export function selectSettingsCategory(category: SettingsCategory): void {
   if (state.settingsCategory === category) return;
   store.setState({settingsCategory: category});
   getDeckRuntime()?.setSettingsCategory(category);
-}
-
-export function collapseHistory(): void {
-  hidePane(PANE.history);
 }
 
 export function revealHistory(): void {

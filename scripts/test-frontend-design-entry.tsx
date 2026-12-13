@@ -5,11 +5,16 @@ import {ConfirmDialog} from "../frontend/main-deck/src/ui/ConfirmDialog";
 import {SurfaceDocumentContext} from "../frontend/main-deck/src/ui/SurfaceDocument";
 import {inferRuntimeStageIndex, LocalRuntimePanel} from "../frontend/main-deck/src/ProviderCenter";
 import {ingest as ingestPlatform} from "../frontend/main-deck/src/store";
-import {act} from "react";
+import {act,lazy} from "react";
+import {LazySurface} from "../frontend/main-deck/src/ui/LazySurface";
+import {ToastHost} from "../frontend/main-deck/src/ui/ToastHost";
+import {notifyToast} from "../frontend/main-deck/src/state/toastStore";
+import {SettingsOverlay} from "../frontend/main-deck/src/SettingsOverlay";
 import {createRoot} from "react-dom/client";
 import {TurnActivity} from "../frontend/main-deck/src/chat/TurnActivity";
 import {RunResults} from "../frontend/main-deck/src/chat/RunResults";
 import {traceRows, traceSummary} from "../frontend/main-deck/src/chat/traceModel";
+import {ChatGarden, mascotForChat, WelcomeGarden} from "../frontend/main-deck/src/motion/WelcomeGarden";
 import {kernelSamples, kernelSeed, MUTATION_INK} from "../frontend/main-deck/src/motion/kernelField";
 import {AppearanceBindings, getAppearance, setAppearance} from "../frontend/main-deck/src/state/appearanceStore";
 import {AppearanceSettings} from "../frontend/main-deck/src/ui/AppearanceSettings";
@@ -81,6 +86,24 @@ export async function run() {
     assert.equal(host.querySelector('.trace-entry__headline')?.textContent,"Inspecting files","folded preview strips formatting markers");
     await act(async () => root.render(<TurnActivity key="child-test" steps={cells} live={false} streamText="" turnStartedAt={100} ownerLabel="Check measurements"/>));
     assert.equal(host.querySelector('.execution-trace__owner')!.textContent, 'Check measurements', 'subagent attribution remains');
+    const reasoning = {...thought, id:"reasoning", summarySource:"provider_reasoning", summaryState:"done",
+      status:"done", segment:1, detail:"**Inspecting files**\n\nRead the configuration."} as const;
+    const echo = {...reasoning, id:"summary", summarySource:"provider_summary"} as const;
+    const different = {...echo, id:"distinct", detail:"**Inspecting files**\n\nCheck the imports."};
+    const paired = [reasoning, echo, cells[0], {...reasoning,id:"again",segment:2}, {...echo,id:"again-summary",segment:2}, different];
+    assert.deepEqual(traceRows(paired).map(row=>row.step.id), ["reasoning", cells[0].id, "again", "distinct"]);
+    assert.match(traceSummary(paired).label, /3 thoughts/);
+    for (const other of [{...echo,segment:2}, {...echo,summaryState:"discarded" as const}, {...reasoning,id:"repeat"}, different]) {
+      assert.equal(traceRows([reasoning, other]).length, 2, "keep independent events and discarded attempts");
+    }
+    assert.equal(traceRows([reasoning, cells[0], echo]).length, 3, "a tool call separates thought events");
+    for (const marker of ["[Preview truncated: 18000 characters total]", "[Summary truncated]", "[Thought truncated]"]) {
+      const detail = "Same visible prefix\n" + marker;
+      assert.equal(traceRows([{...reasoning,detail},{...echo,detail}]).length,2,"matching previews may have different endings");
+    }
+    await act(async () => root.render(<TurnActivity key="stored" steps={paired} live={false} streamText="" turnStartedAt={100}/>));
+    assert.deepEqual([...host.querySelectorAll(".trace-entry--thought .trace-entry__headline")].map(node=>node.textContent),
+      ["Inspecting files", "Read the configuration.", "Check the imports."], "a shared heading does not obscure distinct thoughts");
     const savedThought = 'Supplied thought summary. '.repeat(40);
     assert.equal(parseTurnSteps([{...thought, detail: savedThought}])![0].detail, savedThought, 'reload preserves thought text beyond 400 characters');
     assert.equal(activityPresentation({...cells[0], argsPreview: '{"code":"print(\\"hello\\")\\nnext'}).input, 'print("hello")\nnext');
@@ -100,6 +123,9 @@ export async function run() {
       {...measured, id:"unobserved", callId:"pending", rawStatus:"running", cellAction:undefined, resultPreview:"partial output"},
     ]}/>));
     assert.equal(host.querySelector(".message-results summary")?.textContent,"2 retained tool results · 1 skipped");
+    await act(async () => root.render(<TurnActivity steps={[{...measured, omittedBefore:2}]} live={false} streamText="" turnStartedAt={0}/>));
+    assert.ok(host.querySelector(".trace-entry"), "the retained activity stays visible");
+    assert.doesNotMatch(host.textContent || "", /View earlier evidence/);
     assert.equal(traceActionLabel({...browserCell, status: 'ok'}, false), 'Opened browser page');
     assert.equal(traceActionLabel({...browserCell, status: 'error'}, false), 'Browser navigation failed');
     assert.equal(traceActionLabel({...browserCell, argsPreview: JSON.stringify({code: 'print("browser.navigate()")'})}, true), 'Running Python');
@@ -178,7 +204,31 @@ export async function run() {
     await act(async()=>root.render(<TurnActivity key="blank" steps={[{...thought,detail:" "}]} live streamText="" turnStartedAt={Date.now()}/>));
     assert.equal(host.querySelector(".trace-entry--thought"),null);
     assert.equal(host.querySelectorAll(".execution-trace__waiting .trace-progress").length,1,"empty summaries leave one honest live status");
-    await act(async () => root.render(<><AppearanceBindings/><AppearanceSettings/></>));
+    const draws = Array.from({length: 1000}, (_, i) => mascotForChat(`chat-${i}`));
+    assert.ok(draws.filter(species => species === "sprout").length > 750);
+    for (const guest of ["moth", "snail"]) {
+      const visits = draws.filter(species => species === guest).length;
+      assert.ok(visits > 70 && visits < 130, `${guest} makes occasional visits`);
+    }
+    const id = "chat-" + draws.indexOf("moth");
+    await act(async () => root.render(<><AppearanceBindings/><AppearanceSettings/><WelcomeGarden/><ChatGarden sessionId={id}/></>));
+    const scene = host.querySelector<HTMLSelectElement>('[aria-label="New chat canvas"]')!;
+    assert.equal(scene.value, "meadow");
+    for (const name of ["cells", "fireflies", "mascot", "logo", "meadow"]) {
+      await act(async () => { scene.value = name; scene.dispatchEvent(new Event("change", {bubbles: true})); });
+      assert.equal(JSON.parse(window.localStorage.getItem("variant1.appearance.v1")!).scene, name);
+      assert.equal(host.querySelector(".welcome-garden .garden-mascot")?.getAttribute("data-mascot"), "sprout");
+      const visitor = host.querySelector(".chat-garden .garden-mascot");
+      if (name === "logo") assert.equal(visitor, null);
+      else assert.equal(visitor?.getAttribute("data-mascot"), "moth", "a scene change keeps the same visitor");
+    }
+    await act(async () => {
+      window.localStorage.setItem("variant1.appearance.v1", JSON.stringify({scene: "unknown", density: "compact"}));
+      window.dispatchEvent(new window.StorageEvent("storage", {key: "variant1.appearance.v1"}));
+    });
+    assert.equal(scene.value, "meadow", "an unknown scene from another window falls back safely");
+    assert.equal(getAppearance().density, "compact");
+    await act(async () => setAppearance({density: "comfortable"}));
     await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Compact')!.click());
     assert.equal(getAppearance().density, "compact"); assert.equal(document.documentElement.dataset.density, "compact");
     await act(async () => setAppearance({density: "comfortable", motion: "reduced"}));
@@ -207,6 +257,38 @@ export async function run() {
 
     __resetSessionStoreForTests(); __resetTurnStoreForTests(); commands.length = 0;
     setChatState({...initialChatState(), sessionId: "design-chat", connected: true, draft: "Do this next", turnActive: true});
+    const failure=new Error("Fixture chunk missing");
+    const MissingSettings=lazy(async()=>{throw failure;});
+    const show=(open:boolean)=>root.render(<><ChatComposer/>{open && <LazySurface label="Settings" onDismiss={()=>show(false)}><MissingSettings/></LazySurface>}</>);
+    await act(async()=>show(false));
+    const input=host.querySelector<HTMLTextAreaElement>("#composer-input")!;
+    const previousError=console.error;
+    console.error=(...args)=>{if(!args.some(arg=>arg===failure || String(arg).includes("Fixture chunk missing")))previousError(...args);};
+    try {await act(async()=>show(true));}finally{console.error=previousError;}
+    assert.match(host.querySelector("dialog[open] [role=alert]")!.textContent!,/Could not open Settings/);
+    await act(async()=>host.querySelector<HTMLButtonElement>('[aria-label="Close settings"]')!.click());
+    assert.equal(host.querySelector("dialog[open]"),null);
+    assert.equal(host.querySelector("#composer-input"),input);assert.equal(input.value,"Do this next");
+    await act(async()=>root.render(null));
+    const settings=(category:"general"|"providers",confirm=false)=>root.render(<>
+      <SettingsOverlay category={category} onClose={()=>{}}/>
+      {confirm && <ConfirmDialog title="Remove item" message="Continue?" danger onConfirm={()=>{}} onCancel={()=>{}}/>}
+      <ToastHost/>
+    </>);
+    await act(async()=>settings("general"));
+    const main=host.querySelector<HTMLElement>(".settings-overlay__main")!;
+    main.scrollTop=415;
+    const select=host.querySelector<HTMLSelectElement>('[aria-label="Settings page"]')!;
+    select.focus();
+    await act(async()=>settings("providers"));
+    assert.equal(main.scrollTop,0);assert.equal(document.activeElement,select);
+    await act(async()=>notifyToast("Settings saved"));
+    assert.equal(host.querySelector("dialog[open] .toast.visible")?.textContent,"Settings saved");
+    await act(async()=>settings("providers",true));
+    const nested=document.querySelector(".deck-confirm-dialog")!;
+    assert.ok(nested.contains(document.activeElement));
+    assert.equal(nested.querySelector(".toast.visible")?.textContent,"Settings saved");
+    await act(async()=>root.render(null));
     pushTurnStep({kind: 'thinking', label: 'Thinking', key: 'thinking', detail: 'First ', appendDetail: true, status: 'running'});
     pushTurnStep({kind: 'thinking', label: 'Thinking', key: 'thinking', detail: 'summary.', appendDetail: true, status: 'running'});
     settleRunningThinking();
@@ -238,7 +320,11 @@ export async function run() {
     try {
       Object.defineProperty(window,"innerWidth",{configurable:true,value:1024});Object.defineProperty(window,"innerHeight",{configurable:true,value:768});
       HTMLElement.prototype.getBoundingClientRect=function(){
-        if(this.id==="runtime-session-menu")return {left:0,top:0,right:180,bottom:304,width:180,height:304,x:0,y:0,toJSON(){}};
+        if(this.id==="runtime-session-menu"){
+          // The intro animation temporarily shrinks the painted bounds.
+          Object.defineProperties(this, {offsetWidth:{value:180,configurable:true},offsetHeight:{value:304,configurable:true}});
+          return {left:0,top:0,right:177,bottom:299,width:177,height:299,x:0,y:0,toJSON(){}};
+        }
         if(this.classList.contains("history-item__menu"))return {left:980,top:720,right:1010,bottom:744,width:30,height:24,x:980,y:720,toJSON(){}};
         return bounds.call(this);
       };
@@ -453,6 +539,22 @@ export async function run() {
       host.querySelector("#messages-scroll")?.dispatchEvent(new Event("scroll"));
     });
     assert.equal(host.querySelectorAll(".message--user.is-fresh").length, 0, "refresh/scroll remount does not re-trigger is-fresh");
+
+    // The renderer can receive a token before Chromium delivers a pending scroll event.
+    const viewport=host.querySelector<HTMLElement>("#messages-scroll")!;
+    let contentHeight=1800;
+    Object.defineProperties(viewport,{clientHeight:{value:500},scrollHeight:{get:()=>contentHeight}});
+    await act(async()=>setChatState({...getChatState(),streaming:true,turnActive:true,streamText:"First"}));
+    assert.equal(viewport.scrollTop,1300);
+    viewport.scrollTop-=4;
+    contentHeight+=20;
+    await act(async()=>setChatState({...getChatState(),streamText:"First update"}));
+    assert.equal(viewport.scrollTop,1296,"a token cannot reclaim the first four pixels of a scroll");
+    viewport.scrollTop=1320;
+    await act(async()=>{viewport.dispatchEvent(new Event("scroll"));});
+    contentHeight+=20;
+    await act(async()=>setChatState({...getChatState(),streamText:"First update and more"}));
+    assert.equal(viewport.scrollTop,1340,"returning to the end resumes follow");
 
     console.log("design behavior: ordered/folded traces, failure disclosure, density/motion, palette navigation, queued delivery, seeded geometry, placement validation, correlated delete, two-doc confirm, runtime stages, and fresh-message tracking passed");
   } finally {

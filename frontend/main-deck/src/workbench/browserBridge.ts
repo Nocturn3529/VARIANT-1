@@ -1,12 +1,13 @@
 import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./browserLifecycle";
-import {allowedBrowserUrl, getPreviewState, noteBrowserPage, setBrowserViewport, type BrowserPageState} from "./previewStore";
+import {agentTabRetention, allowedBrowserUrl, browserPartition, selectedBrowserId, getPreviewState, noteBrowserPage, setBrowserViewport, type BrowserPageState} from "./previewStore";
 import {applyBrowserViewport, browserWindowSize, DEFAULT_BROWSER_VIEWPORT, measureBrowserViewport, nextBrowserLayoutFrame, parseBrowserViewport} from "./browserViewport";
 import {downloadsForTab, findStartedDownload, isDownloadCommand, runBrowserDownloadCommand} from "./browserDownloads";
+import {canFill, fillBrowserElement} from "./browserFill";
 import {browserKeyInput} from "./browserKeyboard";
 import {waitForBrowserElement} from "./browserElementWait";
 
 export type WorkbenchWebview = HTMLElement & {
-  getBrowserPresentation?:()=>{visible:boolean;attached:boolean;viewport?:{width:number;height:number}};
+  getBrowserPresentation?:()=>{partition?:unknown;visible:boolean;attached:boolean;viewport?:{width:number;height:number}};
   flushLayout?:(settleTransfer?:boolean)=>Promise<void>;
   loadURL?: (url: string) => Promise<void>;
   getURL?: () => string;
@@ -18,6 +19,7 @@ export type WorkbenchWebview = HTMLElement & {
   reload?: () => void | Promise<void>;
   reloadIgnoringCache?: () => void | Promise<void>;
   executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+  insertText?: (text: string) => Promise<void>;
   selectAll?: () => void | Promise<void>;
   sendInputEvent?: (event: Record<string, unknown>) => void | Promise<void>;
   openDevTools?: () => void;
@@ -127,13 +129,31 @@ export function activateWorkbenchBrowser(id: string): void {
   if (handles.has(id)) activeId = id;
 }
 
-export function workbenchBrowserTargets(ownerChatId?: string): Array<BrowserPageState & {id:string; active:boolean; owner_chat_id:string; opened_by:"agent" | "user"; kept?:"deliverable" | "handoff"}> {
-  const preview=getPreviewState();
-  return preview.tabs.filter(tab=>tab.target.kind==="url" && (ownerChatId===undefined || (tab.ownerChatId || "")===ownerChatId)).map(tab=>({
-    ...(preview.pages[tab.id] || {title:tab.target.label,url:tab.target.url,canGoBack:false,canGoForward:false,loading:false}),...(handles.has(tab.id) ? state(handles.get(tab.id)!) : {}),
-    id:tab.id,active:tab.id===preview.selectedId,owner_chat_id:tab.ownerChatId || "",
-    opened_by:tab.origin==="agent" ? "agent" : "user",...(tab.origin==="agent" && tab.agentMark && tab.agentMark.runId===tab.agentRunId ? {kept:tab.agentMark.kind} : {}),
-  }));
+export function workbenchBrowserTargets(ownerChatId?: string) {
+  const preview = getPreviewState();
+  const tabs = preview.tabs.filter(t => t.target.kind === "url" && (ownerChatId === undefined || (t.ownerChatId || "") === ownerChatId));
+  const selections = new Map<string, string | undefined>();
+  return tabs.map(tab => {
+    const owner = tab.ownerChatId || "";
+    if (!selections.has(owner)) selections.set(owner, selectedBrowserId(tabs.filter(t => (t.ownerChatId || "") === owner)));
+    const handle = handles.get(tab.id);
+    const guest = handle?.webview;
+    const presentation = guest?.getBrowserPresentation?.();
+    const partition = presentation?.partition || guest?.getAttribute?.("partition");
+    const rect = !presentation && guest?.getBoundingClientRect?.();
+    const shown = !!guest?.isConnected && !guest.ownerDocument?.hidden
+      && (presentation?.visible ?? !!(rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0
+        && guest.ownerDocument?.defaultView?.getComputedStyle(guest).visibility !== "hidden"));
+    return {
+      ...(preview.pages[tab.id] || {title:tab.target.label,url:tab.target.url,canGoBack:false,canGoForward:false,loading:false}),
+      ...(handle ? state(handle) : {}),
+      id:tab.id, active:tab.id === selections.get(owner), owner_chat_id:owner, shown,
+      opened_by:tab.origin === "agent" || tab.openedRunId ? "agent" as const : "user" as const,
+      ...(tab.openedRunId ? {opened_run_id:tab.openedRunId} : {}),
+      ...(owner && partition === browserPartition(owner) ? {storage_scope:"chat_until_quit" as const} : {}),
+      kept:agentTabRetention(tab),
+    };
+  });
 }
 
 export async function waitForWorkbenchBrowser(tabId = "", timeoutMs = 5000, signal?: AbortSignal, visible = false, requireDocument = true): Promise<boolean> {
@@ -208,7 +228,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
     }
     const selector = [
       'a[href]','button','input','textarea','select','summary',
-      '[contenteditable="true"]','[role="button"]','[role="link"]',
+      '[contenteditable="true"]','[contenteditable=""]','[contenteditable="plaintext-only"]','[role="button"]','[role="link"]',
       '[role="checkbox"]','[role="radio"]','[role="tab"]','[role="menuitem"]',
       '[role="textbox"]','[role="combobox"]','[role="option"]','[tabindex]'
     ].join(',');
@@ -244,6 +264,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
       || (element.labels?.length ? [...element.labels].map(item => item.innerText).join(' ') : '')
       || element.innerText || (inputType(element) === 'password' ? '' : element.value)
     ).slice(0, 500);
+    const fillable = ${canFill};
     const elements = [];
     for (const element of document.querySelectorAll(selector)) {
       if (elements.length >= maxElements) break;
@@ -260,8 +281,7 @@ function pageSnapshotScript(epoch: number, maxElements: number, maxChars: number
       const elementRole = role(element);
       const disabled = element.matches(':disabled') || element.getAttribute('aria-disabled') === 'true';
       const actions = disabled ? ['hover'] : ['click', 'hover', 'keys'];
-      if (!disabled && !element.readOnly && (element.isContentEditable ||
-        ((elementRole === 'textbox' || elementRole === 'combobox') && 'value' in element && inputType(element) !== 'file'))) actions.push('fill');
+      if (fillable(element)) actions.push('fill');
       if (!disabled && element instanceof HTMLSelectElement) actions.push('select');
       elements.push({
         ref, role: elementRole, name: name(element), input_type: inputType(element), actions,
@@ -558,20 +578,7 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
   }
   if (action === "fill") {
     const ref = targetRef(command.target || command.backend_ref, handle.epoch);
-    const text = JSON.stringify(String(command.text || ""));
-    await executeElement(ref, `
-      element.focus?.();
-      const value = ${text};
-      const descriptor = Object.getOwnPropertyDescriptor(
-        element.constructor?.['proto' + 'type'], 'value'
-      );
-      if (element.isContentEditable) element.textContent = value;
-      else if (descriptor?.set) descriptor.set.call(element, value);
-      else element.value = value;
-      element.dispatchEvent(new Event('input', {bubbles:true}));
-      element.dispatchEvent(new Event('change', {bubbles:true}));
-      return true;
-    `);
+    await fillBrowserElement(webview, ref, String(command.text ?? ""), executeElement, signal);
     return {ok: true, message: `filled [${ref}]`, state: current()};
   }
   if (action === "select") {
@@ -616,7 +623,10 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     if (!expression) throw new Error("Browser evaluate needs an expression");
     let value: unknown;
     try {
-      value = await execute(expression, true);
+      const source = Object.hasOwn(command, "arg")
+        ? `(\n${expression}\n)(JSON.parse(${JSON.stringify(JSON.stringify(command.arg))}))`
+        : expression;
+      value = await execute(source, true);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!(error instanceof BrowserCommandError) && /could not be cloned|could not be serialized/i.test(message)) {

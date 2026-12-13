@@ -38,6 +38,7 @@ def job_handle_envelope(
     context: InvocationContext,
 ) -> dict[str, Any]:
     """Return a bounded envelope; the live JobRecord remains host-owned."""
+    requires_idle = job.input_manifest.get("requires_idle_kernel") is True
     progress: dict[str, Any] = {}
     for key in ("phase", "current", "total", "percent", "message"):
         value = job.progress.get(key)
@@ -80,12 +81,16 @@ def job_handle_envelope(
             },
             {
                 "name": "wait",
-                "description": "Wait up to timeout_s for a terminal job state.",
+                "description": (
+                    "This job requires an idle kernel. Waiting in that kernel returns "
+                    "a deferred status until the current cell finishes."
+                    if requires_idle else "Wait up to timeout_s for a terminal job state."
+                ),
                 "params": [{
                     "name": "timeout_s", "type": "float", "required": False,
                     "default": 30.0,
                 }],
-                "returns": "job",
+                "returns": "job or deferred status" if requires_idle else "job",
             },
             {
                 "name": "events",

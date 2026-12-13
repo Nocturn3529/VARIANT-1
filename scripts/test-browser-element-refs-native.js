@@ -18,7 +18,7 @@ const temp=fs.mkdtempSync(path.join(os.tmpdir(),'variant1-element-refs-'));
     const receipt={checks:[],commands:[],snapshots:[],window_intervals:[]};const check=(label,fn)=>{fn();receipt.checks.push(label)};
     app.whenReady().then(async()=>{
       boot.registerVariant1Protocol(protocol,${JSON.stringify(temp)});
-      session.fromPartition('persist:variant1-preview').on('will-download',(_event,item)=>{downloads++;item.setSavePath(${JSON.stringify(path.join(temp,'fixture.download'))});item.once('done',(_e,state)=>resolveDownload(state));});
+      session.fromPartition('variant1-preview-unowned').on('will-download',(_event,item)=>{downloads++;item.setSavePath(${JSON.stringify(path.join(temp,'fixture.download'))});item.once('done',(_e,state)=>resolveDownload(state));});
       server=http.createServer((req,res)=>{if(req.url==='/fixture.zip'){res.writeHead(200,{'Content-Disposition':'attachment; filename="fixture.zip"','Content-Type':'application/zip'});res.end('IDENTITY-FIXTURE');}else{res.setHeader('Content-Type','text/html');res.end(${JSON.stringify(html)})}});
       await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base='http://127.0.0.1:'+server.address().port;
       win=new BrowserWindow({show:false,width:1100,height:740,webPreferences:{preload:${JSON.stringify(path.join(temp,'preload.cjs'))},contextIsolation:true,sandbox:true,nodeIntegration:false,webviewTag:true,backgroundThrottling:false}});

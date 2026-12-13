@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ws_dispatch
+from host_chat_service import ChatService
 from chat_session import ConnectionSession
 from tests.support.conversation_sessions import open_sessions
 from session_runtime import SessionRuntimeRegistry, SessionRuntimeRepository
@@ -18,11 +19,7 @@ def _chat_stack(tmp_path, run_task):
     store = open_sessions(tmp_path / "chats")
     store.bind_runtime_lifecycle(runtimes.ensure_runtime)
     sid = store.create_session()
-    chat = SimpleNamespace(
-        run_task=run_task,
-    )
     runtime = SimpleNamespace(
-        chat=chat,
         sessions=store,
         session_runtimes=runtimes,
         kernel=SimpleNamespace(interrupt=AsyncMock(return_value={
@@ -34,6 +31,8 @@ def _chat_stack(tmp_path, run_task):
         hub=SimpleNamespace(broadcast=AsyncMock()),
         tools_cfg=None,
     )
+    runtime.chat = ChatService(server, transcript=None, models=None)
+    runtime.chat.run_task = run_task
     return server, runtimes, repository, ConnectionSession(viewed_session_id=sid), sid
 
 
@@ -45,13 +44,14 @@ def test_connection_session_does_not_own_a_second_active_input_queue():
 
 @pytest.mark.asyncio
 async def test_inventory_stop_before_turn_entry_releases_only_its_admission(tmp_path):
-    from host_chat_service import launch_reserved_chat_turn
     run = AsyncMock()
     server, registry, _repo, session, sid = _chat_stack(tmp_path, run)
     socket = AsyncMock()
     registry.attach(sid, session.attachment_id, session, socket)
     admission = registry.try_reserve_run(sid, attachment_id=session.attachment_id)
-    task = launch_reserved_chat_turn(server, run, socket, "work", session, runtime_admission_id=admission)
+    task = server.require_runtime().chat.launch_reserved_turn(
+        socket, "work", session, runtime_admission_id=admission,
+    )
     idle = []
     registry.register_idle_listener(lambda chat: idle.append((chat, session.busy, registry.active_admission(chat))))
     await ws_dispatch.HANDLERS["chat:runtime:action"](server, socket, session,

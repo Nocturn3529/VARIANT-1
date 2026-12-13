@@ -21,6 +21,8 @@ const chatDestination = [
   read('frontend/main-deck/src/ChatDestination.tsx'),
   read('frontend/main-deck/src/chat/ChatComposer.tsx'),
   read('frontend/main-deck/src/chat/ModelPicker.tsx'),
+  read('frontend/main-deck/src/chat/ModelPickerMenu.tsx'),
+  read('frontend/main-deck/src/chat/modelCatalog.ts'),
 ].join('\n');
 const pipeline = read('backend/chat_pipeline.py');
 const chatStream = read('backend/chat_stream.py');
@@ -29,7 +31,8 @@ const wsConfig = read('backend/ws_config.py');
 assert.match(chatStream, /def stream_meta/);
 assert.match(chatStream, /def infer_turn_source/);
 assert.match(chatStream, /def bind_turn_identity/);
-assert.match(pipeline, /from chat_stream import bind_turn_identity, infer_turn_source, stream_meta/);
+assert.match(pipeline, /\bbind_turn_identity\s*\(/);
+assert.match(pipeline, /\bstream_meta\s*\(/);
 assert.match(chatStream, /["']client_id["']/);
 assert.match(chatStream, /["']source["']/);
 

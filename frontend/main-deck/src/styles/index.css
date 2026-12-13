@@ -9,10 +9,14 @@
 @import url("./workspace-overlays.css");
 @import url("./refinement.css");
 @import url("./composer.css");
+@import url("./chat-notices.css");
+@import url("./model-picker.css");
 @import url("./composer-motion.css");
 @import url("./activity.css");
 @import url("./updates.css");
 @import url("./motion.css");
+@import url("./garden.css");
+@import url("./modelSetup.css");
 :root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
   animation-duration: 0.01ms !important;
   animation-delay: 0ms !important;

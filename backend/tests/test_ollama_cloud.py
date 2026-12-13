@@ -45,7 +45,7 @@ def test_ollama_is_one_fixed_cloud_only_provider():
     with pytest.raises(ValueError, match="fixed loopback"):
         router.set_provider_options("ollama", {"base_url": "https://example.invalid"})
     with pytest.raises(ollama_cloud.OllamaCloudError, match="non-cloud"):
-        router.set_cloud_model("ollama", "qwen2.5:3b")
+        router.commit_default_model_route("cloud", provider="ollama", model="qwen2.5:3b")
 
 
 @pytest.mark.asyncio

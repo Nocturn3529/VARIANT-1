@@ -21,7 +21,7 @@ function section(label, action) {
 section("Electron and renderer syntax", () => {
   const files = [
     ...fs.readdirSync(root).filter(name => /^electron-[\w-]+\.js$/.test(name)),
-    "main.js", "deck-preload.js", "monitor-preload.js", "popout-preload.js",
+    "main.js", "chat-preload.js", "deck-preload.js", "monitor-preload.js", "popout-preload.js",
     "frontend/monitor.js", "frontend/main-deck/public/mic-capture-processor.js",
     "frontend/main-deck/dev/fixture-loader.js",
   ];
@@ -111,6 +111,7 @@ const tests = [
   "test-electron-backend.js",
   "test-electron-updates.js",
   "test-about-updates.js",
+  "test-deck-startup.js",
   "test-desktop-settings.js",
   "test-isolation-cleanup.test.js",
   "setup-python.test.js",

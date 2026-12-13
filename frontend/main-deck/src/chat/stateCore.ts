@@ -20,7 +20,7 @@ export function disconnectSubmissionOrigin() {
   if (submissionOrigin) awaitingSubmissionOrigin = true;
   submissionOrigin = "";
 }
-export function newInitialTicket():string | null {
+export function newSubmissionTicket():string | null {
   if (awaitingSubmissionOrigin) return null;
   const uuid=crypto.randomUUID();
   return submissionOrigin ? `${submissionOrigin}.${uuid}` : `turn-${uuid}`;
@@ -75,6 +75,21 @@ export function retainChatDraft(id:string,text:string,title="New chat"):void {
   else {sessions.set(id,{...current,draft});revisions.set(id,(revisions.get(id)||0)+1);}
 }
 
+export type ChatDraft = Pick<ChatState, "draft" | "attachments" | "references"> & {composing: boolean};
+
+export function restoreChatDraft(id: string, input: ChatDraft): void {
+  const current = getCachedChatState(id) || {...initialChatState(), sessionId: id};
+  const {draft, references, attachments, composing} = input;
+  const update = {draft, references, attachments, goal: {...current.goal, composing}};
+  if (id === state.sessionId) patchChatState(update);
+  else {
+    const next = {...current, ...update};
+    revokeRemovedAttachmentUrls(current, next);
+    sessions.set(id, next);
+    revisions.set(id, (revisions.get(id) || 0) + 1);
+  }
+}
+
 export function activateChatState(id: string): void {
   if (state.sessionId === id) { focusTurnSession(id); return; }
   const prior = state;
@@ -85,7 +100,7 @@ export function activateChatState(id: string): void {
   sessions.set(id, state);focusTurnSession(id);
   for (const [key, value] of sessions) {
     if (sessions.size <= 8) break;
-    if (value.recoveredInput) continue;
+    if (value.recoveredInput || value.initialSubmission || value.mutationTogglePending) continue;
     const activeGoal=!!value.goal.goal && value.goal.goal.status!=="complete";
     const unconfirmedTrace=value.messages.some(message=>message.tracePersistence==="pending" || message.tracePersistence==="failed");
     if (key !== id && !value.turnActive && !value.runtime?.busy && value.speechPhase==="idle" && !value.attachmentsPreparing && !value.draft && !value.attachments.length && !value.references.length && !value.pendingActiveInputs.length && !value.inputQueue.snapshot?.items.length && !value.inputQueue.action && !value.goal.pending && !activeGoal && !unconfirmedTrace && !value.agentTeam.active && !value.agentTeam.selectedId && canReleaseChatProjection(key)) {

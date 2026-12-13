@@ -922,7 +922,7 @@ class CapabilityBroker:
                 slot_id=context.slot_id,
                 slot_version=context.slot_version,
             )
-        except Exception as exc:
+        except Exception:
             synthetic = CapabilityRef(
                 capability_id=str(name or "unknown"),
                 schema_revision="unavailable",
@@ -1246,6 +1246,7 @@ class CapabilityBroker:
                     "stale_execution_handle",
                     "artifact_destination_exists",
                     "desktop_invalid_target",
+                    "browser_input_rejected",
                 }
             )
             receipt = self._error_receipt(
