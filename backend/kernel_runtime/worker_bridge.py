@@ -90,7 +90,11 @@ class Variant1CapabilityFailure:
         )
 
     def __repr__(self) -> str:
-        arguments = repr(self.arguments)
+        # Keep arguments available for explicit recovery without duplicating
+        # typed field values in the default display of toolbelt.last_failure().
+        arguments = ("<hidden browser arguments>" if self.code in {
+            "browser_input_rejected", "browser_unknown_effect",
+        } else repr(self.arguments))
         if len(arguments) > 1_200:
             arguments = arguments[:1_197] + "..."
         message = " ".join(str(self.message or "").split())
@@ -887,9 +891,19 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
     families retain their existing API (including real methods named get).
     """
 
-    __slots__ = ()
+    # Only fresh observation results supply these aliases. They are local
+    # references, never part of a handle's serialized identity or metadata.
+    __slots__ = ("_browser_snapshot",)
 
     def __getattr__(self, name: str) -> Any:
+        if self.service == "browser" and not name.startswith("_"):
+            snapshot = getattr(self, "_browser_snapshot", {})
+            if name in snapshot:
+                return snapshot[name]
+            if self.kind == "page" and name == "text":
+                raise AttributeError("This page has no captured text. Use page.observe().text.")
+            if self.kind == "session" and name == "current":
+                raise AttributeError("Use session.pages()['current'] for the current live tab.")
         if self.service == "browser" and self.kind == "page":
             if name == "page":
                 return self
@@ -902,6 +916,8 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
         return super().__getattr__(name)
 
     def __getitem__(self, name: str) -> Any:
+        if self.service == "browser" and name in getattr(self, "_browser_snapshot", {}):
+            return getattr(self, name)
         if (self.service == "browser" and self.kind == "page"
                 and (name == "page" or name == "session" and "session" in self.metadata)):
             return getattr(self, name)
@@ -923,7 +939,7 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
 
     def __dir__(self) -> list[str]:
         related = {"page"} if self.service == "browser" and self.kind == "page" else set()
-        return sorted(set(super().__dir__()) | related | {
+        return sorted(set(super().__dir__()) | related | set(getattr(self, "_browser_snapshot", {})) | {
             key for key in self.metadata if key.isidentifier() and not key.startswith("_")
         })
 
@@ -1653,7 +1669,20 @@ def _decode_host_result(value: Any, bridge: Any, *, _unpacked: bool = False) -> 
         if decoded.get("schema") == "variant1.artifact-save-result.v1":
             return Variant1ArtifactSaveResult(decoded)
         if decoded.get("schema") == "variant1.browser-observation-result.v1":
-            return Variant1BrowserObservation(decoded)
+            observation = Variant1BrowserObservation(decoded)
+            page, session = decoded.get("page"), decoded.get("session")
+            if isinstance(page, Variant1ResourceHandle) and (page.service, page.kind) == ("browser", "page"):
+                if isinstance(observation.get("text"), str):
+                    object.__setattr__(page, "_browser_snapshot", {"text": observation["text"]})
+                # An observation of a background page must never claim that
+                # the user selected it. The live selection is session.pages().
+                if (isinstance(session, Variant1ResourceHandle)
+                        and (session.service, session.kind) == ("browser", "session")
+                        and session.id == page.metadata.get("session_id")
+                        and session.generation == page.generation
+                        and session.metadata.get("current_target_id") == page.id):
+                    object.__setattr__(session, "_browser_snapshot", {"current": page})
+            return observation
         if decoded.get("schema") == "variant1.browser-action-view.v1":
             return Variant1BrowserResult(decoded)
         if decoded.get("schema") == "variant1.desktop-elements.v1":

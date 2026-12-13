@@ -677,6 +677,25 @@ A saved URL is only used to restore an empty browser. The Deck keeps tabs
 shown to the user through panel toggles and end-of-turn cleanup. Unseen
 temporary tabs can still be cleaned up unless marked for handoff or delivery.
 
+Browser observations are snapshots. `result.page.text` refers to the same
+captured text as `result.text`. If the observed page was selected,
+`result.session.current` returns that page without another host call.
+Use `result.session.pages()['current']` for a live selection and
+`page.observe()` for fresh text and controls. Read, navigate and screenshot
+accept a page handle or its string ID. An element supplied to
+`page.fill(element, text)` must belong to that tab and its current document.
+The embedded host verifies the resulting field value across two samples
+after editing. A refusal before input is a failed operation. An edit that
+cannot be confirmed retains an uncertain outcome and must be inspected
+before any retry. Filling a field does not submit it.
+
+`page.wait(selector=css, timeout_ms=5000)` returns when the element is
+visible. Other supported states include `attached`, `detached` and `hidden`.
+Choose a condition that distinguishes a new response from an existing one.
+The embedded host runs a bare `page.evaluate(expression)` as supplied.
+With `arg`, it calls the supplied function once with one JSON value,
+including an explicit `None` passed as JavaScript `null`.
+
 Native browser moves retain their live pages rather than reloading them.
 Passive readiness updates do not change the browser-selection CAS revision;
 default adoption uses the observed selection epoch, including older state-only

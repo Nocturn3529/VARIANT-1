@@ -1246,6 +1246,7 @@ class CapabilityBroker:
                     "stale_execution_handle",
                     "artifact_destination_exists",
                     "desktop_invalid_target",
+                    "browser_input_rejected",
                 }
             )
             receipt = self._error_receipt(

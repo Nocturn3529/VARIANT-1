@@ -370,7 +370,7 @@ async def test_kernel_seed_returns_fluent_handles_for_absorbed_capabilities(tmp_
         "pages", "new_page", "history", "start_trace", "close",
     }
     assert page_method_names == {
-        "observe", "navigate", "keys", "wait", "evaluate", "close",
+        "observe", "navigate", "keys", "wait", "evaluate", "fill", "close",
     }
     assert element_method_names == {"click", "hover"}
     assert pages["current"]["$variant1_handle"]["kind"] == "page"

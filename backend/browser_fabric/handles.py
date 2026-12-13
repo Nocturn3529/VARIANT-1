@@ -38,16 +38,16 @@ _INCLUDE_SCREENSHOT = {
 
 def _wait_method(adapter_kind: str) -> dict[str, Any]:
     params = [
-        {"name": "condition", "type": "str", "required": False, "default": "timeout"},
+        {"name": "condition", "type": "str", "required": False, "default": None},
         {"name": "selector", "type": "str", "required": False, "default": None},
         {"name": "state", "type": "str", "required": False, "default": None},
         {"name": "timeout_ms", "type": "int", "required": False, "default": None},
         _INCLUDE_SCREENSHOT,
     ]
     description = (
-        "Wait for condition='timeout' or condition='element'. For an element, pass a CSS selector "
-        "and state='visible' (default), 'hidden', 'attached', or 'detached'. Observe fresh handles "
-        "after the wait."
+        "Pass a CSS selector to wait for an element and return as soon as its state matches. "
+        "Use state='visible' (default), 'hidden', 'attached', or 'detached'. "
+        "Observe fresh handles after the wait. Without a selector or condition the wait is a fixed timeout."
     )
     if adapter_kind == "embedded":
         description += " Embedded element waits are capped at 20000 milliseconds."
@@ -89,7 +89,7 @@ _PAGE_METHODS = [
         {'name': 'height', 'type': 'int', 'required': False, 'default': None},
         {'name': 'mode', 'type': 'str', 'required': False, 'default': 'fixed'},
     ]),
-    _method("observe", "Return BrowserObservation with .page, .session, .elements and .snapshot. A verified attachment-only target instead returns its completed download and document_state; no document is implied.", [
+    _method("observe", "Return a fresh observation with .text, .page, .session, .elements and .snapshot. An attachment-only result has a completed download and document_state.", [
         {"name": "max_chars", "type": "int", "required": False, "default": 200000},
         {"name": "max_elements", "type": "int", "required": False, "default": 1000},
         {"name": "include_html", "type": "bool", "required": False, "default": False},
@@ -104,7 +104,12 @@ _PAGE_METHODS = [
         "name": "keys", "type": "str", "required": True,
     }, _INCLUDE_SCREENSHOT], variadic_kwargs=True),
     _wait_method(""),
-    _method("evaluate", "Evaluate JavaScript in this page. For portable expressions, invoke functions, e.g. (() => document.title)(); return JSON data, not functions or DOM nodes. The action result exposes value, page, operation_id and download state.", [
+    _method("fill", "Fill an editable element from this page's observation. Check the field before submitting. Use an empty string to clear it.", [
+        {"name": "element", "type": "object", "required": True},
+        {"name": "text", "type": "str", "required": True},
+        _INCLUDE_SCREENSHOT,
+    ], variadic_kwargs=True),
+    _method("evaluate", "Evaluate a JavaScript expression, or supply a function expression with arg to call it once with one JSON value. For example page.evaluate('(x) => x + 1', arg=2).value returns 3. Return JSON data. Inspect the page after an uncertain effect before retrying.", [
         {"name": "expression", "type": "str", "required": True},
         {"name": "arg", "type": "any", "required": False, "default": None},
         _INCLUDE_SCREENSHOT,
@@ -165,7 +170,7 @@ def _page_methods(capabilities: Iterable[str], *, adapter_kind: str) -> list[dic
         names.add("navigate")
     names.update(
         name for name in (
-            "observe", "keys", "wait", "evaluate", "set_viewport",
+            "observe", "keys", "wait", "evaluate", "set_viewport", "fill",
         )
         if name in supported
     )

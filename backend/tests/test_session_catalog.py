@@ -837,6 +837,9 @@ def test_explore_mount_advertises_one_compact_browser_object(catalog_stack):
     assert "page.mark('handoff')" in document["mount_card"]
     assert "page.show()['shown']" in document["mount_card"]
     assert "stay open after the turn" in document["mount_card"]
+    for hint in ("page.observe().text", "element.fill(text)", "page.wait(selector=", "arg=value",
+                 "Verify the edit", "requested site and tab", "['current']"):
+        assert hint in document["mount_card"]
     assert "navigates the current tab" in document['mount_card']
     assert "result.session.new_page(url) opens another tab" in document['mount_card']
     assert "result.session.history('downloads'" in document["mount_card"]

@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from .interactive import BrowserHostCommandError
 from .models import (
     BrowserCommandError,
+    BrowserInputRejected,
     BrowserStaleReference,
     BrowserUnavailable,
     BrowserUnsupported,
@@ -913,6 +914,8 @@ class ManagedPlaywrightAdapter(BrowserAdapter):
             expression = str(params.get("expression") or "")
             if not expression or len(expression) > 65_536:
                 raise BrowserValidationError("evaluate expression must contain 1 to 65536 characters")
+            if "arg" not in params:
+                return json_value(await page.evaluate(expression))
             return json_value(await page.evaluate(expression, json_value(params.get("arg"))))
         if action == "screenshot":
             identity = await page.evaluate(_DOCUMENT_IDENTITY)
@@ -1101,6 +1104,10 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         except BrowserUnsupported:
             raise
         except BrowserHostCommandError as exc:
+            if exc.phase == action and (action, exc.code) in {
+                ("keys", "UNSUPPORTED_BROWSER_KEY"), ("fill", "FILL_NOT_EDITABLE"),
+            }:
+                raise BrowserInputRejected(str(exc), code=exc.code, phase=exc.phase) from exc
             if exc.code == "STALE_ELEMENT_REFERENCE" or (
                 not exc.code and "element reference is stale" in str(exc).casefold()
             ):

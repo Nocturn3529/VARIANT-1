@@ -21,9 +21,21 @@ class BrowserHostCommandError(RuntimeError):
     """A correlated failure returned by the Deck, with its command metadata."""
 
     def __init__(self, result: dict) -> None:
-        super().__init__(str(result.get("error") or "visible browser command failed"))
         self.code = str(result.get("code") or "")
         self.phase = str(result.get("phase") or "")
+        # Older hosts include the rejected key or modifier verbatim. Never
+        # let typed values reach exception chains or durable diagnostics.
+        safe = {
+            "UNSUPPORTED_BROWSER_KEY": (
+                "Unsupported browser key. Use a single key or chord such as Enter or Control+L. "
+                "For text, use element.fill(text) on a fresh editable element."
+            ),
+            "FILL_NOT_EDITABLE": "The target is not editable. Observe the page and choose an editable field.",
+            "FILL_UNCONFIRMED": (
+                "The editor did not confirm the change. Inspect the field before retrying or submitting."
+            ),
+        }.get(self.code)
+        super().__init__(safe or str(result.get("error") or "visible browser command failed"))
 
 
 class BrowserHostBroker:

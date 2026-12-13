@@ -18,6 +18,8 @@ from .handles import (
 )
 from .models import (
     BrowserExpectedState,
+    BrowserInputRejected,
+    BrowserUnknownEffect,
     ElementRef,
     PageRef,
     SessionRecord,
@@ -106,6 +108,7 @@ def _page_ref(session: SessionRecord, target: TargetRecord) -> PageRef:
 
 def _element_ref(
     runtime: Any, context: InvocationContext, value: Any,
+    *, action: str,
 ) -> tuple[SessionRecord, TargetRecord, ElementRef]:
     if not isinstance(value, Mapping):
         raise ToolError("element must be an ElementRef or browser element handle identity")
@@ -137,6 +140,11 @@ def _element_ref(
         or observation.document_epoch != target.document_epoch
     ):
         raise ToolError("stale browser element handle from another page document")
+    if action == "fill" and not any(
+        item.backend_ref == backend_ref and "fill" in item.actions
+        for item in observation.elements
+    ):
+        raise ToolError("Use an editable field from a fresh observation.", code="browser_input_rejected")
     try:
         return session, target, observation.element(backend_ref)
     except Exception as exc:
@@ -495,6 +503,17 @@ async def _handle_router(
         session = _session(runtime, context, target.session_id)
         _require_current_handle(identity, session)
         page = _page_ref(session, target)
+        if method == "fill":
+            options = dict(arguments)
+            field = options.pop("element", None)
+            if (not isinstance(field, Mapping) or field.get("service") != "browser"
+                    or field.get("kind") != "element"):
+                raise ToolError("page.fill(element, text) requires a field from page.observe().elements")
+            if str(field.get("id") or "").partition(":")[0] != target.target_id:
+                raise ToolError("The field belongs to another tab. Observe this page before filling it.")
+            # Use the element route for its observation, document and scope
+            # checks. Never look up the field on a different current page.
+            return await _handle_router(host, context, field, "fill", options)
         if method == "observe":
             observation = await runtime.observe(
                 page,
@@ -571,7 +590,7 @@ async def _handle_router(
         raise ToolError(f"unsupported browser.page method: {method}")
 
     if kind == "element":
-        session, target, element = _element_ref(runtime, context, identity)
+        session, target, element = _element_ref(runtime, context, identity, action=method)
         if method not in _ELEMENT_ACTIONS:
             raise ToolError(f"unsupported browser.element method: {method}")
         action_options = {
@@ -590,8 +609,10 @@ async def _handle_router(
         if method == "click":
             result = await runtime.click(element, scope=_scope(context), **action_options)
         elif method == "fill":
+            if not isinstance(arguments.get("text"), str):
+                raise ToolError("fill requires a string. Use an empty string to clear the field.")
             result = await runtime.fill(
-                element, str(arguments.get("text") or ""), scope=_scope(context),
+                element, arguments["text"], scope=_scope(context),
                 **action_options,
             )
         elif method == "select":
@@ -638,10 +659,15 @@ def register_browser_fabric_tools(host: Any) -> None:
     routers = getattr(host, "remote_handle_routers", None)
     if not isinstance(routers, dict):
         raise TypeError("host.remote_handle_routers must be a dictionary")
-    routers["browser"] = (
-        lambda context, identity, method, arguments:
-        _handle_router(host, context, identity, method, arguments)
-    )
+    async def dispatch(context, identity, method, arguments):
+        try:
+            return await _handle_router(host, context, identity, method, arguments)
+        except BrowserInputRejected as exc:
+            raise ToolError(str(exc), code="browser_input_rejected") from exc
+        except BrowserUnknownEffect as exc:
+            raise ToolError(str(exc), code="browser_unknown_effect") from exc
+
+    routers["browser"] = dispatch
 
 
 __all__ = ["register_browser_fabric_tools"]

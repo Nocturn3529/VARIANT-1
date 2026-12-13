@@ -762,8 +762,7 @@ async def _observe(fabric, session, args: dict, *, max_chars: int | None = None,
         key = "browser-phase:" + request_fingerprint(phase, {"caller_key": key})
     session, target = _current_target(fabric, session, str(args.get("target_id") or ""))
     observation = await fabric.observe(
-        session.session_id,
-        target_id=target.target_id,
+        target.page_ref(session.generation),
         max_chars=max_chars or max(1, min(int(args.get("max_chars") or 200_000), 2_000_000)),
         max_elements=max(0, min(int(args['max_elements'] if args.get('max_elements') is not None else 1_000), 5_000)),
         include_html=bool(args.get("include_html")),
@@ -881,7 +880,20 @@ async def _post_action_screenshot(
 
 
 async def _run_browser_seed(operation: str, args: dict):
-    fabric, session = await _ensure_session(args)
+    page_handle = None
+    if (requested := args.get("target_id")) is not None:
+        if isinstance(requested, Mapping):
+            if (requested.get("service") != "browser" or requested.get("kind") != "page"
+                    or not isinstance(requested.get("id"), str) or not requested["id"].strip()
+                    or type(requested.get("generation")) is not int):
+                raise ToolError("target_id needs a browser page handle or its string ID")
+            page_handle = requested
+            args = {**args, "target_id": requested["id"]}
+        elif not isinstance(requested, str):
+            raise ToolError("target_id needs a browser page handle or its string ID")
+    fabric, session = await _ensure_session(args, open_if_needed=page_handle is None)
+    if page_handle is not None and page_handle["generation"] != session.generation:
+        raise ToolError("Stale browser page. Get a current handle from session.pages()['items'].")
     scope = _browser_scope()
     if operation in {"navigate", "read", "screenshot"} and not args.get("target_id"):
         session = await fabric.reconcile_current_page(session.session_id, scope=scope)
@@ -1051,12 +1063,18 @@ async def browser_click(args: dict):
 
 
 async def browser_fill(args: dict):
+    from browser_fabric.models import BrowserInputRejected, BrowserUnknownEffect
+
     if args.get("target") in (None, "", {}, []):
         raise ToolError("browser.fill needs a 'target' reference from browser.read")
     if args.get("text") is None:
         raise ToolError("browser.fill needs 'text'")
     try:
         return await _run_browser_seed("fill", args)
+    except BrowserInputRejected as exc:
+        raise ToolError(str(exc), code="browser_input_rejected") from exc
+    except BrowserUnknownEffect as exc:
+        raise ToolError(str(exc), code="browser_unknown_effect") from exc
     except ToolError:
         raise
     except Exception as exc:

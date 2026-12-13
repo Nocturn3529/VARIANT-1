@@ -70,7 +70,7 @@ def test_embedded_handles_advertise_only_executable_methods():
         broker=broker, context=context,
     )["$variant1_handle"]
     page_methods = {item["name"] for item in page_payload["methods"]["items"]}
-    assert page_methods == {"observe", "navigate", "keys", "wait"}
+    assert page_methods == {"observe", "navigate", "keys", "wait", "fill"}
 
     for adapter_kind in ("embedded", "managed"):
         payload = page_handle_envelope(

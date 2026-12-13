@@ -514,10 +514,17 @@ def _clean_traceback(exc: BaseException, filename: str) -> list[str]:
     worker_file = os.path.normcase(os.path.abspath(__file__))
 
     def frames_for(error: BaseException) -> list[traceback.FrameSummary]:
-        return [
+        frames = [
             frame for frame in traceback.extract_tb(error.__traceback__, limit=-24)
             if os.path.normcase(os.path.abspath(frame.filename)) != worker_file
         ]
+        if type(error).__name__ == "Variant1CapabilityError" and getattr(error, "code", None) in (
+            "browser_input_rejected", "browser_unknown_effect",
+        ):
+            # A literal may appear in the cell's source line even when the
+            # host has scrubbed the error itself. Retain the call locations.
+            return [traceback.FrameSummary(f.filename, f.lineno, f.name, line="") for f in frames]
+        return frames
 
     def bounded(text: str, cap: int = 1024) -> str:
         return truncated_text(text.rstrip("\n"), cap, marker="…")[0]

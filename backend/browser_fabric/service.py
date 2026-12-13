@@ -32,6 +32,7 @@ from .models import (
     BrowserConflict,
     BrowserExpectedState,
     BrowserFabricError,
+    BrowserInputRejected,
     BrowserNotFound,
     BrowserScopeMismatch,
     BrowserStaleReference,
@@ -56,6 +57,7 @@ from .keyboard import normalize_browser_keys
 from .viewport import image_dimensions, viewport_request
 
 
+_ARG_NOT_GIVEN = object()
 _PROFILE_ID_RE = re.compile(r"^profile_[0-9a-f]{32}$")
 _EFFECTFUL_ACTIONS = frozenset({
     "navigate", "back", "forward", "reload", "click", "fill", "select",
@@ -1117,6 +1119,8 @@ class BrowserFabric:
         payload = dict(json_value(params or {}))
         if clean_action == "keys":
             payload["keys"] = normalize_browser_keys(payload.get("keys"))
+        if clean_action == "wait" and not payload.get("condition"):
+            payload["condition"] = "element" if payload.get("selector") is not None else "timeout"
         if clean_action == 'set_viewport':
             payload = viewport_request(payload)
         if element is not None:
@@ -1245,7 +1249,7 @@ class BrowserFabric:
                     operation.operation_id, state, diagnostic=diagnostic
                 )
                 raise
-            except BrowserStaleReference as exc:
+            except (BrowserStaleReference, BrowserInputRejected) as exc:
                 self.store.transition_operation(
                     operation.operation_id, "failed", diagnostic=str(exc)
                 )
@@ -1321,15 +1325,17 @@ class BrowserFabric:
         return await self.perform(page, "keys", element=element, params=params, **controls)
 
     async def evaluate(
-        self, page: PageRef | str, expression: str, *, arg: Any = None, **kwargs: Any,
+        self, page: PageRef | str, expression: str, *, arg: Any = _ARG_NOT_GIVEN, **kwargs: Any,
     ) -> dict[str, Any]:
         params, controls = _action_arguments(kwargs)
-        params.update({"expression": expression, "arg": json_value(arg)})
+        params["expression"] = expression
+        if arg is not _ARG_NOT_GIVEN:
+            params["arg"] = json_value(arg)
         return await self.perform(
             page, "evaluate", params=params, **controls,
         )
 
-    async def wait(self, page: PageRef | str, *, condition: str = "timeout", **kwargs: Any) -> dict[str, Any]:
+    async def wait(self, page: PageRef | str, *, condition: str | None = None, **kwargs: Any) -> dict[str, Any]:
         params, controls = _action_arguments(kwargs)
         params["condition"] = condition
         return await self.perform(page, "wait", params=params, **controls)
