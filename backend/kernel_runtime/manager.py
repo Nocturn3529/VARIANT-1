@@ -51,6 +51,27 @@ from .capsules import (
 )
 
 
+def _kernel_supervisor(limits: KernelLimits) -> str:
+    configured = os.environ.get("VARIANT1_RUST_KERNEL_SUPERVISOR")
+    if configured is None:
+        return ""
+    if not os.path.isabs(configured):
+        raise KernelUnavailable("VARIANT1_RUST_KERNEL_SUPERVISOR requires an absolute executable path")
+    try:
+        path = os.path.realpath(configured, strict=True)
+    except (OSError, ValueError) as exc:
+        raise KernelUnavailable("Cannot resolve VARIANT1_RUST_KERNEL_SUPERVISOR") from exc
+    if not os.path.isfile(path) or not os.access(path, os.X_OK) or (
+        sys.platform == "win32" and not path.lower().endswith(".exe")
+    ):
+        raise KernelUnavailable("VARIANT1_RUST_KERNEL_SUPERVISOR must point to an executable file")
+    if sys.platform == "win32" and limits.max_processes == 1:
+        raise KernelUnavailable(
+            "VARIANT1_RUST_KERNEL_SUPERVISOR and its worker cannot share a Windows Job with max_processes=1"
+        )
+    return path
+
+
 class KernelRuntimeManager:
     """Process service mapping durable chat IDs to lazy kernel leases."""
 
@@ -82,6 +103,7 @@ class KernelRuntimeManager:
         self.app_root = os.path.abspath(app_root)
         self.limits = limits or KernelLimits()
         self.worker_executable = os.path.abspath(worker_executable) if worker_executable else ""
+        self.kernel_supervisor = _kernel_supervisor(self.limits)
         self.catalog_service = catalog_service
         self.new_kernel_allowed = new_kernel_allowed or (lambda: True)
         self.fanout_limit_resolver = fanout_limit_resolver
@@ -217,6 +239,11 @@ class KernelRuntimeManager:
             os.path.dirname(os.path.abspath(__file__)), "worker_main.py"
         )
         return [sys.executable, worker_main]
+
+    def supervise_worker(self, command: list[str]) -> list[str]:
+        if self.kernel_supervisor:
+            return [self.kernel_supervisor, "--", *command]
+        return command
 
     def namespace_document(
         self,
@@ -1414,10 +1441,12 @@ class KernelRuntimeManager:
                     str(chat_id)
                 ),
             }
+        launcher_pid = int(lease.process.pid) if lease.process is not None else None
         return {
             "state": str(lease.state),
             "generation": int(lease.generation),
-            "pid": int(lease.process.pid) if lease.process is not None else None,
+            "pid": lease.worker_pid if self.kernel_supervisor else launcher_pid,
+            **({"supervisor_pid": launcher_pid} if self.kernel_supervisor else {}),
             "workspace_root": lease.workspace_root,
             "workspace_roots": list(lease.workspace_roots),
             "workspace_revision": int(lease.workspace_revision),

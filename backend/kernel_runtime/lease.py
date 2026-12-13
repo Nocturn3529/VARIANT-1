@@ -46,12 +46,27 @@ from .repl_protocol import (
 )
 
 if TYPE_CHECKING:
+    import psutil
+
     from .manager import KernelRuntimeManager
 
 
 _BOOT_OUTPUT_FRAMES = 64
 _BACKGROUND_TAIL_BYTES = 64 * 1024
 _TRANSPORT_PENDING_FRAMES = 8
+_SUPERVISOR_SCHEMA = "variant1.kernel-supervisor.v1"
+
+
+def _wait_for_worker_exit(worker: psutil.Process) -> None:
+    import psutil
+
+    with suppress(psutil.NoSuchProcess):
+        if worker.is_running():
+            try:
+                worker.wait(timeout=2.0)
+            except psutil.TimeoutExpired:
+                if worker.is_running() and worker.status() != psutil.STATUS_ZOMBIE:
+                    raise
 
 
 def _drain_boot_output(transport: Any, sink: "deque[str]") -> None:
@@ -94,6 +109,7 @@ class _ReplTransport:
         *,
         max_frame_bytes: int = DEFAULT_MAX_REPL_FRAME_BYTES,
         background: Callable[[dict[str, Any]], None] | None = None,
+        supervisor_lost: Callable[[], None] | None = None,
     ) -> None:
         if process.stdin is None or process.stdout is None:
             raise KernelUnavailable("REPL worker pipes are unavailable")
@@ -109,7 +125,12 @@ class _ReplTransport:
         self._execution_id = ""
         self._last_terminal_id = ""
         self._closed = False
-        self.writer = ReplFrameWriter(self.stdin, pid=process.pid, max_frame_bytes=self.max_frame_bytes)
+        self._supervisor_lost = supervisor_lost
+        self.supervised = supervisor_lost is not None
+        self.writer = ReplFrameWriter(
+            self.stdin, pid=process.pid, max_frame_bytes=self.max_frame_bytes,
+            supervised=self.supervised,
+        )
         self._reader = threading.Thread(
             target=self._read_loop,
             name=f"variant1-repl-host-reader:{process.pid}",
@@ -135,6 +156,8 @@ class _ReplTransport:
             self._last_terminal_id = self._execution_id
             self._execution_id = ""
         self.queue.put_nowait(event)
+        if self._ready and "_transport_error" in event and self._supervisor_lost is not None:
+            self._supervisor_lost()
 
     def _post(self, event: dict[str, Any]) -> None:
         self._credits.acquire()
@@ -143,6 +166,10 @@ class _ReplTransport:
 
     def _read_loop(self) -> None:
         try:
+            if self.supervised:
+                hello = read_line(self.stdout, max_bytes=1024)
+                if hello != {"schema": _SUPERVISOR_SCHEMA, "type": "started", "pid": self.process.pid}:
+                    raise ReplProtocolError("Kernel supervisor did not identify this launcher")
             while not self._closed:
                 frame = read_line(
                     self.stdout, max_bytes=self.max_frame_bytes
@@ -150,6 +177,11 @@ class _ReplTransport:
                 if frame is None:
                     self._post({"_transport_error": "REPL worker closed its output"})
                     return
+                if self.supervised and frame.get("schema") == _SUPERVISOR_SCHEMA:
+                    if frame.get("type") != "written":
+                        raise ReplProtocolError("Unknown supervisor message")
+                    self.writer.confirm_execution(frame.get("id"))
+                    continue
                 try:
                     event = validate_event(frame)
                 except Exception as exc:
@@ -160,6 +192,9 @@ class _ReplTransport:
             if not self._closed:
                 with suppress(RuntimeError):
                     self._post({"_transport_error": str(exc) or type(exc).__name__})
+        finally:
+            if self.supervised:
+                self.writer.retire()
 
     def send(self, request_id: str, frame_type: str, **fields: Any) -> Future[None]:
         if self._closed:
@@ -360,6 +395,8 @@ class KernelLease:
         self._namespace_inventory_omitted = 0
         self._resource_snapshot: dict[str, Any] = {}
         self.worker_pid: int | None = None
+        self._supervised_worker: psutil.Process | None = None
+        self._disconnect_task: asyncio.Task[None] | None = None
         self._last_output_pressure: dict[str, Any] = {}
         self._background_events: list[dict[str, Any]] = []
         self._background_bytes = 0
@@ -888,7 +925,9 @@ class KernelLease:
                     )
                 ):
                     continue
-                if name == "GIT_CONFIG_COUNT" or name.startswith("GIT_CONFIG_VALUE_"):
+                if name in {"GIT_CONFIG_COUNT", "VARIANT1_RUST_KERNEL_SUPERVISOR"} or name.startswith(
+                    "GIT_CONFIG_VALUE_"
+                ):
                     continue
                 env[key] = value
             env.update({
@@ -989,7 +1028,7 @@ class KernelLease:
                     )
                 else:
                     popen_kwargs["start_new_session"] = True
-                self.process = subprocess.Popen(command, **popen_kwargs)
+                self.process = subprocess.Popen(self.manager.supervise_worker(command), **popen_kwargs)
             finally:
                 log_handle.close()
             try:
@@ -1016,6 +1055,7 @@ class KernelLease:
             self.transport = _ReplTransport(
                 self.process, max_frame_bytes=DEFAULT_MAX_REPL_FRAME_BYTES,
                 background=self._record_background_event,
+                supervisor_lost=self._supervisor_lost if self.manager.kernel_supervisor else None,
             )
             deadline = time.monotonic() + self.manager.limits.boot_timeout_s
             ready: dict[str, Any] | None = None
@@ -1050,6 +1090,12 @@ class KernelLease:
             if not self.bridge.handshaken:
                 raise KernelUnavailable("REPL did not complete the capability handshake")
             self.worker_pid = int(ready.get("pid") or self.process.pid)
+            if self.manager.kernel_supervisor:
+                import psutil
+
+                if self.worker_pid == self.process.pid or not self.job.contains_pid(self.worker_pid):
+                    raise KernelUnavailable("Worker is not a member of the supervised process tree")
+                self._supervised_worker = psutil.Process(self.worker_pid)
             self.state = "ready"
             self.last_used_at = time.monotonic()
             self.manager.emit(
@@ -1057,7 +1103,7 @@ class KernelLease:
                 status="ok",
                 chat_id=self.chat_id,
                 kernel_generation=self.generation,
-                pid=int(self.process.pid),
+                pid=self.worker_pid if self.manager.kernel_supervisor else int(self.process.pid),
                 transport="variant1.repl-protocol.v1",
             )
         except asyncio.CancelledError as cancellation:
@@ -1111,6 +1157,24 @@ class KernelLease:
                 )
                 + (f"; worker: {reported}" if reported else "")
             ) from exc
+
+    def _supervisor_lost(self) -> None:
+        if self._closed or self.state == "stopping":
+            return
+        self._disconnect_task = asyncio.create_task(
+            self._reap_disconnected(), name=f"kernel-disconnect:{self.chat_id}:{self.generation}"
+        )
+
+    async def _reap_disconnected(self) -> None:
+        async with self.execution_lock:
+            if self.state == "ready" and self.manager._leases.get(self.chat_id) is self:
+                try:
+                    await self.close(reason="supervisor_disconnected", hard=True)
+                except Exception as exc:
+                    self.manager.emit(
+                        "kernel:close_failed", status="error", chat_id=self.chat_id,
+                        kernel_generation=self.generation, error=str(exc),
+                    )
 
     def _accept_repl_resource(self, content: Any) -> None:
         if (
@@ -1411,6 +1475,14 @@ class KernelLease:
         transport = self.transport
         if transport is None:
             return await retire(reason)
+        supervised = getattr(transport, "supervised", False)
+
+        async def disconnected(close_reason: str) -> tuple[dict[str, Any] | None, bool]:
+            outcome = await retire(close_reason)
+            if supervised and terminal is None:
+                raise FrameWriteUncertain("Supervisor disconnected before the terminal receipt.")
+            return outcome
+
         if may_hard_kill:
             self.state = "stopping"
         grace_s = max(0.1, self.manager.limits.interrupt_grace_s)
@@ -1479,14 +1551,14 @@ class KernelLease:
                 and time.monotonic() >= deadline
             ):
                 emit_safe_boundary_wait()
-            if self.process is None or self.process.poll() is not None:
-                return await retire("process_died")
+            if self.process is None or (not supervised and self.process.poll() is not None):
+                return await disconnected("process_died")
             try:
                 event = await transport.receive(timeout_s=0.05)
             except asyncio.TimeoutError:
                 continue
             except ReplProtocolError:
-                return await retire(reason)
+                return await disconnected(reason)
             event_type = str(event.get("type") or "")
             event_id = str(event.get("id") or "")
             if event_type == "resource_snapshot":
@@ -1579,6 +1651,7 @@ class KernelLease:
             self._cell_cancellations[admission.execution_id] = cell_cancellation
             write: Future[None] | None = None
             submitted = False
+            supervised = getattr(transport, "supervised", False)
             try:
                 await self._sync_namespace(
                     admission.namespace_document,
@@ -1656,7 +1729,12 @@ class KernelLease:
                             submission=write,
                         )
                         break
-                    if self.process is None or self.process.poll() is not None:
+                    if self.process is None or (not supervised and self.process.poll() is not None):
+                        if supervised:
+                            if terminal is None:
+                                raise FrameWriteUncertain("Supervisor closed before the terminal receipt.")
+                            hard_restarted = True
+                            break
                         status = "kernel_died"
                         error_code = "kernel_process_died"
                         error_message = "The VARIANT-1 CPython REPL exited during the cell."
@@ -1669,6 +1747,12 @@ class KernelLease:
                         event = await transport.receive(timeout_s=0.05)
                     except asyncio.TimeoutError:
                         continue
+                    except ReplProtocolError:
+                        if not supervised or terminal is None:
+                            raise
+                        await self.close(reason="supervisor_disconnected_after_done", hard=True)
+                        hard_restarted = True
+                        break
                     event_id = str(event.get("id") or "")
                     event_type = str(event.get("type") or "")
                     if event_type == "resource_snapshot":
@@ -1804,7 +1888,7 @@ class KernelLease:
             except BaseException as exc:
                 if not submitted:
                     status, error_code = "error", "kernel_cell_not_submitted"
-                elif write is not None and terminal is None:
+                elif terminal is None and (write is not None or supervised):
                     status, error_code = "unknown_effect", "kernel_submission_unconfirmed"
                 else:
                     status, error_code = "protocol_error", "kernel_protocol_error"
@@ -1998,6 +2082,12 @@ class KernelLease:
             try:
                 self.job.terminate_and_close()
                 self.job = None
+            except Exception as exc:
+                failures.append(exc)
+        if self._supervised_worker is not None:
+            try:
+                await asyncio.to_thread(_wait_for_worker_exit, self._supervised_worker)
+                self._supervised_worker = None
             except Exception as exc:
                 failures.append(exc)
         if transport is not None:

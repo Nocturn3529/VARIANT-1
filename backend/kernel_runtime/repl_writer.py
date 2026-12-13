@@ -11,6 +11,9 @@ from typing import Any, BinaryIO
 from .repl_protocol import ReplProtocolError, encode_line, request_frame
 
 
+_SUPERVISOR_WRITE_TIMEOUT_S = 30.0
+
+
 class FrameNotSent(ReplProtocolError):
     """The frame never reached an OS write."""
 
@@ -28,11 +31,14 @@ def check_write(write: Future[None]) -> None:
 
 
 class ReplFrameWriter:
-    def __init__(self, stream: BinaryIO, *, pid: int, max_frame_bytes: int) -> None:
+    def __init__(self, stream: BinaryIO, *, pid: int, max_frame_bytes: int,
+                 supervised: bool = False) -> None:
         self._stream = stream
         self._limit = max_frame_bytes
         self._queue: SimpleQueue = SimpleQueue()
-        self._lock = threading.Lock()
+        self._lock = threading.Condition()
+        self._supervised = supervised
+        self._awaiting = None
         self._pending: set[Future[None]] = set()
         self._retired = False
         self._thread = threading.Thread(target=self._run, name=f"variant1-repl-writer:{pid}", daemon=True)
@@ -59,7 +65,15 @@ class ReplFrameWriter:
             self._retired = True
             for write in self._pending:
                 write.cancel()
+            self._lock.notify_all()
             self._queue.put(None)
+
+    def confirm_execution(self, request_id: str) -> None:
+        with self._lock:
+            if not request_id or self._awaiting != request_id:
+                raise ReplProtocolError("Unexpected supervisor write confirmation")
+            self._awaiting = None
+            self._lock.notify_all()
 
     async def wait_stopped(self) -> None:
         await asyncio.to_thread(self._thread.join, 2.0)
@@ -86,6 +100,10 @@ class ReplFrameWriter:
             return
         if not write.set_running_or_notify_cancel():
             return
+        confirm = self._supervised and kind == "execute"
+        if confirm:
+            with self._lock:
+                self._awaiting = request_id
         try:
             remaining = memoryview(raw)
             while remaining:
@@ -96,6 +114,14 @@ class ReplFrameWriter:
                     raise OSError("worker stdin did not accept a valid byte count")
                 remaining = remaining[count:]
             self._stream.flush()
+            if confirm:
+                with self._lock:
+                    self._lock.wait_for(
+                        lambda: self._awaiting is None or self._retired,
+                        timeout=_SUPERVISOR_WRITE_TIMEOUT_S,
+                    )
+                    if self._awaiting is not None:
+                        raise OSError("Supervisor did not confirm delivery to worker stdin")
         except Exception as exc:
             self.retire()
             write.set_exception(FrameWriteUncertain(str(exc) or type(exc).__name__))
