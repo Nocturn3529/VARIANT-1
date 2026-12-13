@@ -344,3 +344,90 @@ fn mutation_storage_refuses_links_to_unrelated_databases() -> Result<()> {
     assert_eq!(std::fs::read_to_string(&target)?, "untouched");
     Ok(())
 }
+
+#[test]
+fn retirement_clears_only_the_exact_chat_and_rolls_back_all_state_on_fault() -> Result<()> {
+    let app = Setup::new()?;
+    let id = app.install(&app.enable()?, 7, "create", "echo")?["draft_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lease = app.lease()?;
+    let record = json!({"slot_id":app.slot(7),"draft_id":id,"version":1,"ok":false,"error":{"code":"example"}});
+    app.store.invocation(&lease, &record)?;
+    let neighbor = "test:second";
+    app.catalog.mount(neighbor, "build", 1)?;
+    app.store.observe_generation(neighbor, 1)?;
+    app.store.set_authority(neighbor, true, 0, "neighbor")?;
+    let second = app.store.lease(neighbor, 1, true)?;
+    app.install(&second, 7, "create", "other_echo")?;
+    let other = app.store.history(neighbor, 100)?;
+    let before = app.store.history(CHAT, 100)?;
+    let path = app.root.path().join("kernel-mounts.sqlite3");
+    let db = Connection::open(&path)?;
+    let tables = [
+        "mutation_invocation",
+        "mutation_probation",
+        "mutation_failure",
+        "mutation_activation",
+        "mutation_version",
+        "mutation_receipt",
+        "mutation_draft",
+        "mutation_authority",
+        "mounts",
+    ];
+    let counts = || -> Result<usize> {
+        let mut total = 0;
+        for table in tables {
+            total += db.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE chat_id=?"),
+                [CHAT],
+                |r| r.get::<_, usize>(0),
+            )?;
+        }
+        Ok(total)
+    };
+    let n = counts()?;
+    assert!(n >= tables.len());
+    db.execute_batch(
+        "CREATE TRIGGER simulate_failure BEFORE DELETE ON mutation_draft
+        WHEN OLD.chat_id='test' BEGIN SELECT RAISE(ABORT,'interrupted retirement'); END;",
+    )?;
+    assert!(app.catalog.retire_chat(CHAT).is_err());
+    assert_eq!(counts()?, n);
+    assert_eq!(app.store.history(CHAT, 100)?, before);
+    app.store.check(&lease, true)?;
+    assert!(app.catalog.peek(CHAT).is_ok());
+    db.execute_batch("DROP TRIGGER simulate_failure;")?;
+    let restarted = Catalog::open(app.root.path(), vec![])?;
+    assert_eq!(restarted.retire_chat(CHAT)?, n);
+    assert_eq!(counts()?, 0);
+    assert!(app.store.check(&lease, false).is_err());
+    assert!(app.store.invocation(&lease, &record).is_err());
+    assert!(app.store.draft(CHAT, &id).is_err());
+    assert!(app.store.active_for(&lease, &app.slot(7), 1, "").is_err());
+    assert!(app.propose(&lease, 8, "create", "late").is_err());
+    assert!(app.store.set_authority(CHAT, true, 0, "late").is_err());
+    assert!(app.store.observe_generation(CHAT, GENERATION + 1).is_err());
+    assert!(app.catalog.mount(CHAT, "build", GENERATION + 1).is_err());
+    assert!(restarted
+        .structural_rebase(CHAT, app.catalog.release_id(), lease.mount_revision)
+        .is_err());
+    let reopened = Storage::open(app.root.path())?;
+    assert!(reopened.set_authority(CHAT, true, 0, "late").is_err());
+    assert!(reopened.observe_generation(CHAT, 1).is_err());
+    assert_eq!(app.catalog.retire_chat(CHAT)?, 0);
+    assert_eq!(counts()?, 0);
+    assert_eq!(reopened.history(neighbor, 100)?, other);
+    assert!(reopened.lease(neighbor, 1, true).is_ok());
+    assert!(reopened.authority(neighbor)?["operator_allowed"] == true);
+    assert_eq!(
+        db.query_row(
+            "SELECT COUNT(*) FROM catalog_retired_chat WHERE chat_id=?",
+            [CHAT],
+            |r| r.get::<_, usize>(0)
+        )?,
+        1
+    );
+    Ok(())
+}

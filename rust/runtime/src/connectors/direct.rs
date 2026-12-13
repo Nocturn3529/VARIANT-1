@@ -72,6 +72,7 @@ impl DirectCall {
     }
 
     fn admit(&self, tx: &Connection) -> Result<Option<Value>> {
+        McpRegistry::check_owner(tx, &self.chat)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS mcp_request_v2(
             server_id TEXT NOT NULL, request_id TEXT NOT NULL, generation INTEGER NOT NULL,

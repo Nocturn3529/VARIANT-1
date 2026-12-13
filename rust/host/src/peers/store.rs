@@ -1,14 +1,14 @@
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     path::Path,
     time::Duration,
 };
 
 pub(super) struct Writer {
     pub db: Connection,
-    _lock: File,
+    _lock: crate::FileLock,
 }
 
 pub(super) fn checked(path: &Path, create: bool) -> Result<bool> {
@@ -84,7 +84,7 @@ impl Writer {
         }
         let lock = options.open(path.with_file_name(".native-peers.lock"))?;
         ensure!(lock.metadata()?.is_file(), "invalid peer lock");
-        lock.try_lock().context("peer store already owned")?;
+        let lock = crate::FileLock::acquire(lock).context("peer store already owned")?;
         if !existed {
             options.create_new(true).open(path)?;
         }

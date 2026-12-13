@@ -496,6 +496,154 @@ impl Smoke {
         eprintln!("Native smoke step {}", self.step);
     }
 
+    fn turns(&mut self, app: &Desktop, ctx: &Context) {
+        use crate::{deck::turns::Pause, goals::Status};
+        assert_eq!(app.deck.active, self.first);
+        let Some(c) = app.deck.current() else { return };
+        let state = &c.controls;
+        let rows = &state.items;
+        let typing = app.composer.left_top() + vec2(60., 22.);
+        let goal = c.goals.current.as_ref();
+        let end = |text: &str| {
+            c.pending.is_none() && c.lines.last().is_some_and(|line| line.text == text)
+        };
+        let first = "Hold the first answer.";
+        let steer = "Prioritize amber.";
+        let remove = "Remove this before continuing.";
+        let later = "Follow with indigo.";
+        let second = "Hold until stopped.";
+        let parked = "Continue this note.";
+        let objective = "Check the notes.";
+        let button = match self.step {
+            150 if state.ready() && c.goals.synced && !c.goals.waiting() => {
+                assert!(goal.is_none());
+                self.click(typing);
+                None
+            }
+            151 | 155 | 160 | 163 | 170 | 173 => {
+                let input = match self.step {
+                    151 => first,
+                    155 => remove,
+                    160 => later,
+                    163 => steer,
+                    170 => second,
+                    _ => parked,
+                };
+                self.input.push(Event::Text(input.into()));
+                None
+            }
+            152 if c.draft == first => {
+                self.click(app.send.center());
+                None
+            }
+            153 if self.output.join("waiting-paused").exists() => Some("Pause"),
+            154 if state.pause == Pause::Pausing && state.ready() => {
+                self.click(typing);
+                None
+            }
+            156 if c.draft == remove => Some("Follow up"),
+            157 if state.ready() && rows.len() == 1 && rows[0].text == remove => Some("Queue · 1"),
+            158 => Some("Remove"),
+            159 if state.ready() && rows.is_empty() => {
+                self.click(typing);
+                None
+            }
+            161 if c.draft == later => Some("Follow up"),
+            162 if state.ready() && rows.len() == 1 => {
+                assert!(rows[0].follow_up);
+                self.click(typing);
+                None
+            }
+            164 if c.draft == steer => Some("Steer"),
+            165 if state.ready() && rows.len() == 2 => {
+                assert!(!rows[1].follow_up);
+                fs::write(self.output.join("release-paused"), []).unwrap();
+                None
+            }
+            166 if state.pause == Pause::Paused => Some("Queue · 2"),
+            167 if app.manager.targets.contains_key("Remove") => {
+                self.snapshot(ctx, "queue");
+                None
+            }
+            168 if self.output.join("queue.png").is_file() => Some("Resume"),
+            169 if end("Indigo next.") && rows.is_empty() && c.lines.len() == 8 => {
+                assert_eq!(c.lines[4].text, steer);
+                assert_eq!(c.lines[6].text, later);
+                self.click(typing);
+                None
+            }
+            171 if c.draft == second => {
+                self.click(app.send.center());
+                None
+            }
+            172 if self.output.join("waiting-cancelled").exists() && c.pending.is_some() => {
+                self.click(typing);
+                None
+            }
+            174 if c.draft == parked => Some("Follow up"),
+            175 if state.ready() && rows.len() == 1 => {
+                self.click(app.send.center());
+                None
+            }
+            176 if c.pending.is_none() && rows.len() == 1 && rows[0].state == "parked" => {
+                fs::write(self.output.join("release-cancelled"), []).unwrap();
+                None
+            }
+            177 => Some("Continue"),
+            178 if end("Continued once.") && rows.is_empty() && c.goals.synced => Some("Goal tab"),
+            179 => Some("Objective"),
+            180 => {
+                self.input.push(Event::Text(objective.into()));
+                None
+            }
+            181 if c.goals.objective == objective => Some("Budget"),
+            182 => {
+                self.input.push(Event::Text("200".into()));
+                None
+            }
+            183 if c.goals.budget == "200" => Some("Start goal"),
+            184 if end("All checked.") && goal.is_some_and(|g| g.status == Status::Budget) => {
+                let g = goal.unwrap();
+                assert_eq!(g.objective, objective);
+                assert_eq!(g.used, 322);
+                assert_eq!(g.budget, Some(200));
+                assert_eq!(c.lines.iter().filter(|r| r.text == parked).count(), 1);
+                self.snapshot(ctx, "goal");
+                None
+            }
+            185 if self.output.join("goal.png").is_file() => {
+                self.snapshot(ctx, "conversation");
+                self.step = 14;
+                return;
+            }
+            190 if c.goals.synced && goal.is_some_and(|g| g.status == Status::Budget) => {
+                assert!(end("All checked."));
+                assert!(rows.is_empty());
+                Some("Goal")
+            }
+            191 => Some("Clear"),
+            192 => Some("Clear goal"),
+            193 if c.goals.synced && goal.is_none() && !c.goals.waiting() => {
+                assert!(end("All checked."));
+                self.step = 33;
+                return;
+            }
+            _ => return,
+        };
+        if let Some(name) = button {
+            let Some(&center) = app.manager.targets.get(name) else {
+                return;
+            };
+            if self.target.replace(center) != Some(center) {
+                return;
+            }
+            self.target = None;
+            self.click(center);
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
+
     pub fn tick(&mut self, app: &mut Desktop, ctx: &Context) {
         if let Some(failure) = &app.failure {
             panic!("Smoke startup failed. {failure}")
@@ -511,6 +659,11 @@ impl Smoke {
         }
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
         let runtime = env::var("VARIANT1_NATIVE_RUNTIME").as_deref() == Ok("1");
+        let turns = env::var_os("VARIANT1_NATIVE_TURNS").is_some();
+        if self.step >= 150 {
+            self.turns(app, ctx);
+            return;
+        }
         if self.step >= 130 {
             self.runtime(app, ctx);
             return;
@@ -703,6 +856,10 @@ impl Smoke {
                     self.step = 23;
                     return;
                 }
+                if turns {
+                    self.step = 150;
+                    return;
+                }
                 if env::var_os("VARIANT1_NATIVE_MANAGE").is_some() {
                     self.step = 40;
                     return;
@@ -847,6 +1004,13 @@ impl Smoke {
             }
             31 if app.deck.ready() && app.deck.active == self.second => {
                 let c = chat.unwrap();
+                if turns {
+                    if !c.goals.synced {
+                        return;
+                    }
+                    assert!(c.goals.current.is_none());
+                    assert!(c.controls.items.is_empty());
+                }
                 if runtime {
                     assert!(!c.mutation.enabled());
                 }
@@ -880,6 +1044,10 @@ impl Smoke {
                 let c = chat.unwrap();
                 assert_eq!(c.lines[1].text, "The amber notebook is here.");
                 assert_eq!(c.route["model"], "restart-amber");
+                if turns {
+                    self.step = 190;
+                    return;
+                }
                 if runtime {
                     self.step = 140;
                     return;

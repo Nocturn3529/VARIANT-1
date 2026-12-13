@@ -365,7 +365,14 @@ fn only_charge_original_goal_and_preserve_idempotency_after_reopening() -> Resul
     assert!(run(&db, cross)?["goal"].is_null());
     assert_eq!(current(&db)?["tokens_used"], 0);
     run(&db, json!({"action":"delete_chat"}))?;
+    run(&db, json!({"action":"delete_chat"}))?;
     assert!(current(&db)?.is_null());
+    let late =
+        json!({"action":"submit","request_id":"late","objective":"resurrect","run_id":"late"});
+    assert!(run(&db, late.clone()).is_err());
+    let mut other = late;
+    other["chat_id"] = "neighbor".into();
+    assert_eq!(run(&db, other)?["objective"], "resurrect");
     assert_eq!(
         db.query_row("SELECT count(*) FROM chat_goal_usage", [], |r| r
             .get::<_, i64>(0))?,

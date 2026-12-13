@@ -2,6 +2,9 @@ mod contract;
 mod ledger;
 mod process;
 
+#[cfg(all(test, unix))]
+mod tests;
+
 use super::{catalog, Extensions};
 use crate::artifacts::files::{regular_or_missing, Directory};
 use crate::bridge::Cancellation;
@@ -10,21 +13,23 @@ use anyhow::{bail, ensure, Context, Result};
 use contract::{required, Invocation};
 use process::Worker;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::{watch, OwnedRwLockReadGuard, RwLock, Semaphore};
 use tokio::task::spawn_blocking;
 
 const MAX_MESSAGE: usize = 4 << 20;
 
 struct Flight {
+    chat: String,
     cancel: watch::Sender<bool>,
     done: watch::Sender<Option<Result<Value, String>>>,
 }
 impl Flight {
-    fn new() -> Self {
+    fn new(chat: &str) -> Self {
         Self {
+            chat: chat.to_owned(),
             cancel: watch::channel(false).0,
             done: watch::channel(None).0,
         }
@@ -42,7 +47,21 @@ struct State {
     generation: u64,
     workers: Vec<Arc<Worker>>,
     pending: HashMap<String, Arc<Flight>>,
-    aliases: HashMap<String, String>,
+    aliases: HashMap<(String, String), String>,
+    retired: HashSet<String>,
+}
+
+struct Owner(File);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+struct Activity {
+    _owner: Arc<Owner>,
+    _guard: OwnedRwLockReadGuard<()>,
 }
 
 struct Host {
@@ -50,7 +69,8 @@ struct Host {
     state: Mutex<State>,
     slots: Semaphore,
     reconciliation: Value,
-    _owner: File,
+    owner: Arc<Owner>,
+    activity: Arc<RwLock<()>>,
 }
 
 #[derive(Clone)]
@@ -88,19 +108,34 @@ impl PluginWorkers {
         owner
             .try_lock()
             .context("plugin worker ledger already owned")?;
+        let owner = Arc::new(Owner(owner));
         let reconciliation = ledger::initialize(&extensions)?;
         Ok(Self(Arc::new(Host {
             extensions,
             state: Mutex::default(),
             slots: Semaphore::new(8),
             reconciliation,
-            _owner: owner,
+            owner,
+            activity: Arc::default(),
         })))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.state.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn activity(&self) -> Result<Activity> {
+        Ok(Activity {
+            _owner: self.0.owner.clone(),
+            _guard: self
+                .0
+                .activity
+                .clone()
+                .try_read_owned()
+                .context("plugin workers are shutting down")?,
+        })
+    }
+
     pub fn state(&self) -> Value {
         let state = self.lock();
         json!({"started":!state.closing,"workers":state.workers.iter().filter(|w|!w.stopped()).map(|w|w.state()).collect::<Vec<_>>(),
@@ -115,12 +150,37 @@ impl PluginWorkers {
 
     pub fn cancel(&self, id: &str) -> bool {
         let state = self.lock();
-        let operation = state.aliases.get(id).map_or(id, String::as_str);
+        let mut aliases = state
+            .aliases
+            .iter()
+            .filter(|((_, alias), _)| alias == id)
+            .map(|(_, owner)| owner.as_str());
+        let operation = aliases.next().unwrap_or(id);
+        if aliases.next().is_some() || (operation != id && state.pending.contains_key(id)) {
+            return false;
+        }
         if let Some(flight) = state.pending.get(operation) {
-            flight.cancel.send_replace(true);
-            return true;
+            return !flight.cancel.send_replace(true);
         }
         false
+    }
+
+    pub fn cancel_chat(&self, chat: &str) -> Result<usize> {
+        catalog::validate_chat(chat)?;
+        let (_activity, count) = {
+            let mut state = self.lock();
+            ensure!(!state.closing, "plugin workers are shutting down");
+            let activity = self.activity()?;
+            state.retired.insert(chat.to_owned());
+            let count = state
+                .pending
+                .values()
+                .filter(|flight| flight.chat == chat && !flight.cancel.send_replace(true))
+                .count();
+            (activity, count)
+        };
+        ledger::retire_chat(&self.0.extensions, chat)?;
+        Ok(count)
     }
 
     pub fn cancel_websocket(
@@ -134,12 +194,13 @@ impl PluginWorkers {
             !request_id.trim().is_empty() || !operation_id.trim().is_empty(),
             "target_request_id or operation_id is required"
         );
+        let alias = (chat.to_owned(), request_id.to_owned());
         let (id, flight) = {
             let state = self.lock();
             let id = if request_id.is_empty() {
                 operation_id
             } else {
-                let Some(owner) = state.aliases.get(request_id) else {
+                let Some(owner) = state.aliases.get(&alias) else {
                     return Ok(false);
                 };
                 if !operation_id.is_empty() && owner != operation_id {
@@ -147,7 +208,7 @@ impl PluginWorkers {
                 }
                 owner.as_str()
             };
-            let Some(flight) = state.pending.get(id) else {
+            let Some(flight) = state.pending.get(id).filter(|flight| flight.chat == chat) else {
                 return Ok(false);
             };
             (id.to_owned(), flight.clone())
@@ -156,7 +217,7 @@ impl PluginWorkers {
             return Ok(false);
         }
         let state = self.lock();
-        if (!request_id.is_empty() && state.aliases.get(request_id) != Some(&id))
+        if (!request_id.is_empty() && state.aliases.get(&alias) != Some(&id))
             || !state
                 .pending
                 .get(&id)
@@ -185,6 +246,7 @@ impl PluginWorkers {
             joins.spawn(async move { worker.shutdown().await });
         }
         while joins.join_next().await.is_some() {}
+        let _drained = self.0.activity.write().await;
         self.lock().workers.clear();
     }
 
@@ -219,8 +281,12 @@ impl PluginWorkers {
     ) -> Result<Value> {
         let ext = self.0.extensions.clone();
         let id = id.to_owned();
-        spawn_blocking(move || ledger::transition(&ext, &id, old, status, generation, value))
-            .await?
+        let activity = self.activity()?;
+        spawn_blocking(move || {
+            let _activity = activity;
+            ledger::transition(&ext, &id, old, status, generation, value)
+        })
+        .await?
     }
 
     async fn finish(
@@ -254,9 +320,9 @@ impl PluginWorkers {
             _=async { let _ = cancel.wait_for(|flag|*flag).await; }=>return self.finish(&request,id,false,cancelled()).await,
             slot=self.0.slots.acquire()=>slot?
         };
-        let host = self.clone();
+        let ext = self.0.extensions.clone();
         let key = id.to_owned();
-        let row = spawn_blocking(move || host.operation(&key)).await??;
+        let row = spawn_blocking(move || ledger::inspect(&ext, &key)).await??;
         if ledger::terminal(&row) {
             return ledger::receipt(&row, true);
         }
@@ -298,8 +364,12 @@ impl PluginWorkers {
                     Err(e)=>return self.finish(&request,id,false,json!({"code":"PluginWorkerLost","message":e.to_string()})).await
                 }
             };
-            self.change(id, "prepared", "dispatched", worker.generation, Value::Null)
+            let admitted = self
+                .change(id, "prepared", "dispatched", worker.generation, Value::Null)
                 .await?;
+            if ledger::terminal(&admitted) {
+                return ledger::receipt(&admitted, false);
+            }
             if *cancel.borrow() {
                 return self.finish(&request, id, true, cancelled()).await;
             }
@@ -326,7 +396,10 @@ impl PluginWorkers {
                 Err(e) => {
                     let error = json!({"code":"PluginWorkerLost","message":e.to_string()});
                     if request.safe() && retries == 0 {
-                        self.change(id, "dispatched", "prepared", 0, error).await?;
+                        let retried = self.change(id, "dispatched", "prepared", 0, error).await?;
+                        if ledger::terminal(&retried) {
+                            return ledger::receipt(&retried, false);
+                        }
                         retries += 1;
                         continue;
                     }
@@ -343,15 +416,21 @@ impl PluginWorkers {
         context: &Value,
         kind: &'static str,
     ) -> Result<Submission> {
-        ensure!(!self.lock().closing, "plugin workers are shutting down");
+        let preparation = {
+            let state = self.lock();
+            ensure!(!state.closing, "plugin workers are shutting down");
+            ensure!(!state.retired.contains(chat), "extension chat is retired");
+            self.activity()?
+        };
         let ext = self.0.extensions.clone();
         ensure!(
             ext.python.is_some(),
             "plugin execution requires a configured Python interpreter"
         );
-        let (chat, args, context) = (chat.to_owned(), args.clone(), context.clone());
+        let (owner, args, context) = (chat.to_owned(), args.clone(), context.clone());
         let (request, row) = spawn_blocking(move || {
-            let request = Invocation::resolve(&ext, &chat, &args, context, kind)?;
+            let _activity = preparation;
+            let request = Invocation::resolve(&ext, &owner, &args, context, kind)?;
             let row = ledger::prepare(&ext, &request)?;
             Ok::<_, anyhow::Error>((request, row))
         })
@@ -363,15 +442,21 @@ impl PluginWorkers {
             "effect_class":request.effect,"status":row["status"],"terminal":ledger::terminal(&row)});
         let mut state = self.lock();
         ensure!(!state.closing, "plugin workers are shutting down");
+        ensure!(!state.retired.contains(chat), "extension chat is retired");
+        let activity = self.activity()?;
+        let alias_key = (chat.to_owned(), alias.clone());
         ensure!(
             alias.is_empty()
                 || alias == &id
                 || (!state.pending.contains_key(alias)
-                    && state.aliases.get(alias).is_none_or(|owner| owner == &id)),
+                    && state
+                        .aliases
+                        .get(&alias_key)
+                        .is_none_or(|owner| owner == &id)),
             "request id is already attached to another plugin operation"
         );
         if ledger::terminal(&row) {
-            let flight = Arc::new(Flight::new());
+            let flight = Arc::new(Flight::new(chat));
             flight
                 .done
                 .send_replace(Some(ledger::receipt(&row, true).map_err(|e| e.to_string())));
@@ -382,7 +467,7 @@ impl PluginWorkers {
             });
         }
         if !alias.is_empty() {
-            state.aliases.insert(alias.clone(), id.clone());
+            state.aliases.insert(alias_key, id.clone());
         }
         if let Some(flight) = state.pending.get(&id) {
             return Ok(Submission {
@@ -391,18 +476,22 @@ impl PluginWorkers {
                 replayed: true,
             });
         }
-        let flight = Arc::new(Flight::new());
+        let flight = Arc::new(Flight::new(chat));
         state.pending.insert(id.clone(), flight.clone());
         let worker = flight.clone();
         let host = self.clone();
         tokio::spawn(async move {
+            let _activity = activity;
             let result = host
                 .execute(request, &id, worker.cancel.subscribe())
                 .await
                 .map_err(|e| e.to_string());
-            let mut state = host.lock();
-            state.aliases.retain(|_, operation| operation != &id);
-            state.pending.remove(&id);
+            {
+                let mut state = host.lock();
+                state.aliases.retain(|_, operation| operation != &id);
+                state.pending.remove(&id);
+            }
+            drop(host);
             worker.done.send_replace(Some(result));
         });
         Ok(Submission {

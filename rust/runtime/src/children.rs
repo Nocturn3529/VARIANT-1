@@ -1,5 +1,6 @@
 mod observe;
 mod outcomes;
+mod retirement;
 mod state;
 
 use crate::{

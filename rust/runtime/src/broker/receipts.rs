@@ -63,6 +63,19 @@ impl Receipts {
         Ok(())
     }
 
+    pub(super) fn pending_chat(&self, chat: &str) -> Result<usize> {
+        let db = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
+        Ok(db.query_row(
+            "SELECT count(*) FROM kernel_tool_admission a
+            WHERE chat_id=? AND NOT EXISTS(SELECT 1 FROM kernel_tool_outcome o WHERE o.id=a.id)",
+            [chat],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn admit(&self, call: &ToolCall) -> Result<String> {
         let id = fingerprint(&call.origin)?;
         let request = fingerprint(&call.args)?;

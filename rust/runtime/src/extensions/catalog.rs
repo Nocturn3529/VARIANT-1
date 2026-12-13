@@ -9,6 +9,35 @@ use std::time::Duration;
 
 const DATABASE: &str = "extensions.sqlite3";
 
+pub(super) fn validate_chat(chat: &str) -> Result<()> {
+    ensure!(
+        !chat.is_empty() && chat.trim() == chat && !chat.contains('\0'),
+        "invalid extension chat"
+    );
+    Ok(())
+}
+
+pub(super) fn check_chat(db: &Connection, chat: &str) -> Result<()> {
+    if !chat.is_empty() {
+        validate_chat(chat)?;
+        ensure!(
+            !db.prepare("SELECT 1 FROM extension_retired_chat_v2 WHERE chat_id=?")?
+                .exists([chat])?,
+            "extension chat is retired"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn retire_chat(db: &Connection, chat: &str) -> Result<()> {
+    validate_chat(chat)?;
+    db.execute(
+        "INSERT INTO extension_retired_chat_v2(chat_id,retired_at) VALUES(?,?) ON CONFLICT(chat_id) DO NOTHING",
+        params![chat,super::store::now()],
+    )?;
+    Ok(())
+}
+
 pub(super) fn connect(root: &Path, write: bool) -> Result<Connection> {
     let dir = Directory::open(root, false)?;
     let path = dir.path.join(DATABASE);
@@ -31,7 +60,13 @@ pub(crate) fn resolved(root: &Path, kind: &str, chat_id: &str) -> Result<Vec<Val
     if !regular_or_missing(&root.join(DATABASE))? {
         return Ok(Vec::new());
     }
-    let db = connect(root, false)?;
+    let mut connection = connect(root, false)?;
+    let db = connection.transaction()?;
+    if !chat_id.is_empty()
+        && db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='extension_retired_chat_v2'")?.exists([])?
+    {
+        check_chat(&db, chat_id)?;
+    }
     let mut stmt = db.prepare(
         "WITH selected AS (
           SELECT package_id,package_digest FROM extension_pin_v2 WHERE ?1<>'' AND chat_id=?1

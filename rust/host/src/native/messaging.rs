@@ -1,7 +1,8 @@
 use super::receipts::Totals;
 use super::{Admission, Native};
 use anyhow::{ensure, Context, Result};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -13,6 +14,26 @@ pub(super) struct Messaging {
     pub(super) gateway: Gateway,
     credentials: Option<MessagingCredentials>,
     links: OnceLock<Links>,
+    plugin_links: OnceLock<Links>,
+}
+
+fn plugin_grants(raw: &OsStr) -> Result<Value> {
+    let raw = raw
+        .to_str()
+        .filter(|s| s.len() <= 65536)
+        .context("invalid messaging plugin selection")?;
+    let grants: Value = serde_json::from_str(raw)
+        .ok()
+        .context("invalid messaging plugin selection")?;
+    ensure!(grants.as_array().is_some_and(|rows| (1..=16).contains(&rows.len()) && rows.iter().all(Value::is_object)), "invalid messaging plugin grants");
+    Ok(grants)
+}
+
+async fn stop_links(group: &OnceLock<Links>) -> Result<()> {
+    if let Some(links) = group.get() {
+        links.shutdown().await?;
+    }
+    Ok(())
 }
 
 impl Messaging {
@@ -31,15 +52,23 @@ impl Messaging {
             gateway,
             credentials,
             links: OnceLock::new(),
+            plugin_links: OnceLock::new(),
         })
     }
 
     pub(super) async fn start(&self, native: &Arc<Native>) -> Result<()> {
+        let plugins = std::env::var_os("VARIANT1_RUST_MESSAGING_PLUGINS");
         match std::env::var_os("VARIANT1_RUST_MESSAGING")
             .as_deref()
             .map(|s| s.to_str())
         {
-            None | Some(Some("0")) => return Ok(()),
+            None | Some(Some("0")) => {
+                ensure!(
+                    plugins.is_none(),
+                    "messaging plugins require explicit messaging activation"
+                );
+                return Ok(());
+            }
             Some(Some("1")) => (),
             _ => anyhow::bail!("invalid messaging selector"),
         }
@@ -47,6 +76,23 @@ impl Messaging {
             .credentials
             .as_ref()
             .context("messaging requires a service key")?;
+        if let Some(value) = plugins {
+            let grants = plugin_grants(&value)?;
+            let links = self
+                .gateway
+                .start_plugin_links(
+                    native.messaging_router(),
+                    credentials,
+                    &native.integrations.extensions,
+                    &native.integrations.plugins,
+                    &grants,
+                )
+                .await?;
+            ensure!(
+                self.plugin_links.set(links).is_ok(),
+                "messaging plugins already active"
+            );
+        }
         let links = self
             .gateway
             .start_links(native.messaging_router(), credentials.resolver())
@@ -56,15 +102,17 @@ impl Messaging {
     }
 
     pub(super) async fn shutdown(&self) -> Result<()> {
-        if let Some(links) = self.links.get() {
-            links.shutdown().await?;
-        }
-        Ok(())
+        let (direct, plugins) =
+            tokio::join!(stop_links(&self.links), stop_links(&self.plugin_links));
+        direct.and(plugins)
     }
 }
 
 impl Native {
     pub(super) async fn interactive_chat(&self, sid: &str) -> bool {
+        if self.deletions.blocked(sid) {
+            return false;
+        }
         let chat = sid.to_owned();
         matches!(self.db(move |s| s.is_gateway(&chat)).await, Ok(false))
     }

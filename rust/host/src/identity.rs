@@ -294,7 +294,7 @@ fn same_record(file: &fs::File, path: &Path) -> io::Result<bool> {
     }
 }
 
-fn read_record(path: &Path) -> io::Result<Option<(fs::File, Vec<u8>)>> {
+fn read_record(path: &Path) -> io::Result<Option<(crate::FileLock, Vec<u8>)>> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -312,9 +312,9 @@ fn read_record(path: &Path) -> io::Result<Option<(fs::File, Vec<u8>)>> {
     if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    file.try_lock()?;
+    let file = crate::FileLock::acquire(file)?;
     let mut bytes = Vec::new();
-    (&file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+    (&*file).take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_RECORD {
         return Err(io::ErrorKind::InvalidData.into());
     }

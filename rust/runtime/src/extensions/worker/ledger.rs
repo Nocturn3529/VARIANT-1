@@ -196,6 +196,7 @@ pub(super) fn prepare(ext: &Extensions, request: &Invocation) -> Result<Value> {
     let fields = json!({"package_digest":request.digest,"contribution_id":request.contribution,"handler":request.handler,"effect_class":request.effect});
     let hash = fingerprint(&fields, &request.kind, &arguments, &request.context)?;
     ext.transaction(|db|{
+        catalog::check_chat(db, request.context["chat_id"].as_str().unwrap_or_default())?;
         let prior:Option<(String,String)>=db.query_row(
             "SELECT operation_id, request_fingerprint FROM extension_worker_operation_v2 WHERE package_digest=? AND contribution_id=? AND dedupe_key=?",
             params![request.digest,request.contribution,dedupe], |r|Ok((r.get(0)?,r.get(1)?))).optional()?;
@@ -210,6 +211,33 @@ pub(super) fn prepare(ext: &Extensions, request: &Invocation) -> Result<Value> {
             params![id,dedupe,request.key,hash,request.id,request.digest,request.contribution,request.handler,request.effect,
                 stable(&arguments)?,stable(&request.context)?,now()])?;
         operation(db,&id)
+    })
+}
+
+pub(super) fn retire_chat(ext: &Extensions, chat: &str) -> Result<()> {
+    ext.transaction(|db| {
+        catalog::retire_chat(db, chat)?;
+        db.execute(
+            "UPDATE extension_worker_operation_v2
+                SET status=CASE WHEN status='dispatched' AND effect_class NOT IN ('pure','read')
+                                THEN 'unknown_effect' ELSE 'failed' END,
+                    error_json=?2, finished_at=?3
+              WHERE status IN ('prepared','dispatched')
+                AND CASE WHEN json_valid(context_json) THEN
+                    json_extract(context_json,'$.chat_id')=?1
+                    AND (json_extract(context_json,'$.work_scope.chat_id')=?1 OR
+                         (json_type(context_json,'$.work_scope') IS NULL AND
+                          json_extract(context_json,'$.surface') IS NOT 'websocket'))
+                    ELSE 0 END",
+            params![
+                chat,
+                stable(
+                    &json!({"code":"chat_retired","message":"plugin invocation was cancelled"})
+                )?,
+                now()
+            ],
+        )?;
+        Ok(())
     })
 }
 
@@ -255,8 +283,10 @@ pub(super) fn transition(
         let changed=db.execute("UPDATE extension_worker_operation_v2 SET status=?1,worker_generation=CASE WHEN ?2 THEN ?3 ELSE worker_generation END,
             attempt_count=attempt_count+?2,dispatched_at=CASE WHEN ?2 THEN ?4 ELSE dispatched_at END,finished_at=CASE WHEN ?5 THEN ?4 ELSE finished_at END,
             result_json=?6,error_json=?7 WHERE operation_id=?8 AND status=?9",params![status,dispatched,generation,now(),terminal,result,error,id,expected])?;
-        ensure!(changed==1,"plugin operation state changed");
-        operation(db,id)
+        let row = operation(db,id)?;
+        ensure!(changed==1 || (row["error"]["code"]=="chat_retired" && self::terminal(&row)),
+            "plugin operation state changed");
+        Ok(row)
     })
 }
 

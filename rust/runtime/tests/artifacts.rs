@@ -282,3 +282,124 @@ fn native_file_handles_reject_traversal_and_do_not_replace_existing_targets() ->
     assert_eq!(fs::read_dir(&scope.path)?.count(), 1);
     Ok(())
 }
+
+#[test]
+fn retiring_one_exact_scope_revokes_all_semantics_and_never_deletes_shared_objects() -> Result<()> {
+    let root = tempdir()?;
+    let cas = root.path().join("cas");
+    let target = "chat_1%";
+    let neighbor = "chat_1%:child";
+    let store = ArtifactStore::open(&cas)?;
+    let stale = ArtifactStore::open(&cas)?;
+    let shared = store.put_bytes(b"shared", "text/plain", "first", target)?;
+    assert_eq!(
+        store.put_bytes(b"shared", "text/plain", "second", target)?,
+        shared
+    );
+    let single = store.put_text("only one owner", "note", target)?;
+    for scope in [
+        neighbor,
+        "chatA1a",
+        "workspace:chat_1%",
+        "execution:process:chat_1%",
+    ] {
+        store.grant(&shared, scope, Some(target))?;
+    }
+    for invalid in ["", "  ", " chat_1%", "chat_1%\n", "chat_1%\0"] {
+        assert!(store.retire_scope(invalid).is_err());
+    }
+    assert_eq!(store.list_scope(target, 20, "")?.len(), 3);
+    assert_eq!(store.retire_scope(target)?, 3);
+    assert_eq!(stale.retire_scope(target)?, 0);
+    assert!(stale
+        .stat_semantic(&shared, target, "text/plain", "first")
+        .is_err());
+    assert!(stale.grant(&shared, "new-owner", Some(target)).is_err());
+    assert!(stale.grant(&shared, target, None).is_err());
+    assert!(stale.grant(&shared, target, Some(neighbor)).is_err());
+    assert!(stale.put_text("late", "late", target).is_err());
+    let late = format!("artifact://sha256/{:x}", Sha256::digest(b"late"));
+    assert!(!blob(&cas, &late).exists());
+    let input = root.path().join("late.txt");
+    fs::write(&input, b"late")?;
+    assert!(stale.put_file(&input, "", "late", target, 4096).is_err());
+    assert!(stale
+        .export_to(&shared, target, root.path().join("copy"), false)
+        .is_err());
+    assert!(!root.path().join("copy").exists());
+    drop(store);
+    drop(stale);
+    let reopened = ArtifactStore::open(&cas)?;
+    assert!(reopened.manifest(target, 50, "", true)?.items.is_empty());
+    assert!(reopened.read_bytes_scoped(&single, target).is_err());
+    assert!(reopened
+        .put_bytes(b"shared", "text/plain", "first", target)
+        .is_err());
+    assert!(reopened.grant(&shared, " chat_1% ", None).is_err());
+    assert!(reopened.list_scope("new-owner", 20, "")?.is_empty());
+    for scope in [
+        neighbor,
+        "chatA1a",
+        "workspace:chat_1%",
+        "execution:process:chat_1%",
+    ] {
+        assert_eq!(reopened.read_bytes_scoped(&shared, scope)?, b"shared");
+    }
+    assert!(reopened.stat(&single, None, true).is_ok());
+    assert!(reopened.stat(&shared, None, true).is_ok());
+    let db = Connection::open(cas.join("artifact-grants.sqlite3"))?;
+    for table in ["artifact_grant", "artifact_semantic_grant"] {
+        assert_eq!(
+            db.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE scope=?"),
+                [target],
+                |r| r.get::<_, usize>(0)
+            )?,
+            0
+        );
+        assert!(db.execute(&format!("INSERT OR IGNORE INTO {table}(scope,ref,sha256,bytes,media_type,kind,created_at)
+            SELECT ?,ref,sha256,bytes,media_type,kind,created_at FROM artifact_object WHERE ref=?"),params![target,shared]).is_err());
+        assert!(db
+            .execute(
+                &format!("UPDATE {table} SET scope=? WHERE scope=?"),
+                params![target, neighbor],
+            )
+            .is_err());
+    }
+    assert_eq!(reopened.retire_scope("empty")?, 0);
+    assert!(reopened.put_text("denied", "late", "empty").is_err());
+    Ok(())
+}
+
+#[test]
+fn retirement_fault_rolls_back_and_retry_after_reopen_removes_legacy_grants() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("artifact-grants.sqlite3");
+    let store = ArtifactStore::open(root.path())?;
+    let key = store.put_text("owned", "note", "owner")?;
+    let db = Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TRIGGER simulated_abort BEFORE DELETE ON artifact_grant
+        WHEN OLD.scope='owner' BEGIN SELECT RAISE(ABORT,'interrupted retirement'); END;",
+    )?;
+    assert!(store.retire_scope("owner").is_err());
+    drop(db);
+    drop(store);
+    let reopened = ArtifactStore::open(root.path())?;
+    assert_eq!(reopened.read_bytes_scoped(&key, "owner")?, b"owned");
+    let db = Connection::open(&path)?;
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM artifact_retired_scope", [], |r| {
+            r.get::<_, usize>(0)
+        })?,
+        0
+    );
+    db.execute_batch("DROP TRIGGER simulated_abort;")?;
+    assert_eq!(reopened.retire_scope("owner")?, 1);
+    drop(reopened);
+    drop(db);
+    let settled = ArtifactStore::open(root.path())?;
+    assert_eq!(settled.retire_scope("owner")?, 0);
+    assert!(settled.read_bytes_scoped(&key, "owner").is_err());
+    Ok(())
+}

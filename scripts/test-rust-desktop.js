@@ -28,6 +28,7 @@ const {values} = parseArgs({
     manage: {type: 'boolean'},
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
+    turns: {type: 'boolean'},
     runtime: {type: 'boolean'},
     catalog: {type: 'boolean'},
     captures: {type: 'string'},
@@ -387,6 +388,45 @@ print(json.dumps([[p.pid,p.create_time()] for p in services]))
   return JSON.parse(stdout);
 }
 
+function turnChecks(out, calls) {
+  const amber = scenarios[0].model;
+  const orders = [...scenarios.map(s => s.message), 'Hold the first answer.', 'Prioritize amber.', 'Follow with indigo.',
+    'Hold until stopped.', 'Continue this note.', 'Check the notes.'];
+  const entries = [];
+  let error;
+  return {
+    async reply(body) {
+      const index = calls.length;
+      calls.push(body.model);
+      try {
+        const user = body.messages.findLast(row => row.role === 'user');
+        assert.ok(index < orders.length && JSON.stringify(user?.content || '').includes(orders[index]),
+          'Unexpected instruction or delivery order at call ' + (index + 1));
+        entries.push(orders[index]);
+        if (index === 2 || index === 5) {
+          const flag = index === 2 ? 'paused' : 'cancelled';
+          await fs.writeFile(path.join(out, 'waiting-' + flag), 'waiting', {flag: 'wx'});
+          const limit = Date.now() + 25000;
+          while (!(await exists(path.join(out, 'release-' + flag)))) {
+            if (Date.now() >= limit) throw new Error('No release for ' + flag);
+            await delay(20);
+          }
+        }
+        if (index < 2) return {content: scenarios[index].answer};
+        return {content: ['Ready to prioritize.', 'Amber first.', 'Indigo next.', 'Stopped.', 'Continued once.', 'All checked.'][index-2]};
+      } catch (err) {
+        error = err;
+        throw err;
+      }
+    },
+    verify() {
+      if (error) throw error;
+      assert.deepEqual(entries, orders);
+      assert.deepEqual(calls, orders.map((_, index) => index === 1 ? scenarios[1].model : amber));
+    },
+  };
+}
+
 async function main() {
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
@@ -408,9 +448,10 @@ async function main() {
   if (values.tools || values.capabilities || values.screenshots)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   if (values['desktop-status']) assert.ok(nativeService, 'Desktop status requires the native Rust service');
-  if (values.runtime) {
+  if (values.turns) assert.ok(nativeService && !values.runtime, 'Use the native host and run --turns separately');
+  if (values.runtime || values.turns) {
     assert.ok(!values.tools && !values.capabilities && !values.questions && !agentBrowser &&
-      !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime separately');
+      !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
@@ -460,6 +501,7 @@ async function main() {
   }
   let provider, child, exit;
   const calls = [];
+  const turns = values.turns ? turnChecks(out, calls) : null;
   const automationModels = [];
   const pages = [];
   const nonce = randomUUID();
@@ -485,6 +527,7 @@ async function main() {
     await fs.mkdir(out, {recursive: true});
     if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
     if (values['desktop-status']) env.VARIANT1_NATIVE_DESKTOP_STATUS = '1';
+    if (turns) env.VARIANT1_NATIVE_TURNS = '1';
     if (values.runtime) env.VARIANT1_NATIVE_RUNTIME = '1';
     if (values.manage) {
       const folder = path.join(out, 'Violet project');
@@ -512,8 +555,9 @@ async function main() {
       usageFor: values.runtime ? () => {
         const prompt = [62368, 4354, 14709][calls.length - 1];
         return {prompt_tokens: prompt, completion_tokens: 12, total_tokens: prompt + 12};
-      } : undefined,
+      } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
+        if (turns) return turns.reply(body);
         if (tools) return tools.completionFor(body);
         const message = body.messages.findLast((row) => row.role === 'user');
         if (values.automations && JSON.stringify(message?.content || '').includes('Summarize the notes and list any open questions.')) {
@@ -608,7 +652,8 @@ async function main() {
       if (env.VARIANT1_RUST_HOST) {
         assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
       }
-      if (!tools)
+      if (turns) turns.verify();
+      else if (!tools)
         assert.deepEqual(
           calls,
           values.runtime ? [scenarios[0].model, scenarios[0].model, scenarios[1].model] : scenarios.map((row) => row.model),
@@ -642,6 +687,7 @@ async function main() {
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
           ...(values.runtime ? ['runtime.png'] : []),
+          ...(turns ? ['queue.png', 'goal.png'] : []),
           ...(values.catalog ? ['favorites.png', 'default.png'] : []),
         ]) {
           const capture = path.join(out, name);
@@ -692,12 +738,13 @@ async function main() {
         automations: !!values.automations,
         desktopStatus: !!values['desktop-status'],
         runtime: !!values.runtime,
+        controls: !!turns,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
           3 + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + (turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

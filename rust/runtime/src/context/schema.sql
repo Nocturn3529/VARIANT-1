@@ -36,3 +36,8 @@ CREATE TABLE IF NOT EXISTS context_canonical_latest(
   stream_id TEXT NOT NULL REFERENCES context_stream(stream_id) ON DELETE CASCADE,
   count INTEGER NOT NULL,PRIMARY KEY(source_chat_id,conversation_id));
 CREATE INDEX IF NOT EXISTS context_views_scope ON context_view(chat_id,child_id,created_at DESC,view_id DESC);
+CREATE TABLE IF NOT EXISTS context_tombstone(
+  chat_id TEXT PRIMARY KEY,retired_at REAL NOT NULL);
+CREATE TRIGGER IF NOT EXISTS context_owner_retired BEFORE INSERT ON context_view
+WHEN EXISTS(SELECT 1 FROM context_tombstone WHERE chat_id IN (NEW.chat_id,NEW.source_chat_id))
+BEGIN SELECT RAISE(ABORT,'retired context owner'); END;

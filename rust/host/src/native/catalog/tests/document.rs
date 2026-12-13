@@ -10,7 +10,7 @@ fn releasing_the_lock_does_not_wait_for_a_forked_descriptor_to_close() -> Result
     let dir = root.path().canonicalize()?;
     fs::write(dir.join("llm_config.json"), b"{}")?;
     let first = lock(&dir)?;
-    let inherited = first.0.try_clone()?;
+    let inherited = first.try_clone()?;
     assert!(inspect::<()>(&dir, |_| panic!("active writer was bypassed")).is_err());
     assert!(update::<()>(&dir, |_| panic!("active writer was bypassed")).is_err());
     drop(first);

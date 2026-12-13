@@ -8,6 +8,7 @@ mod context;
 mod continuity;
 mod controls;
 mod credentials;
+mod deletion;
 mod desktop;
 mod driver;
 mod execution;
@@ -17,6 +18,7 @@ mod jobs;
 mod local;
 mod mcp;
 mod messaging;
+mod model_endpoints;
 mod mutation;
 mod onboarding;
 mod policy;
@@ -122,6 +124,7 @@ pub struct Native {
     usage: Mutex<HashMap<String, (String, String, u64)>>,
     stopping: watch::Sender<bool>,
     drained: tokio::sync::Notify,
+    deletions: deletion::Deletions,
 }
 
 struct Listener {
@@ -214,6 +217,7 @@ impl Native {
             )?;
             let store = SessionStore::open(&profile)?;
             let ledger = Ledger::open(&profile)?;
+            ledger.tombstone(&store.pending_tombstones()?)?;
             ledger.startup()?;
             let work = WorkService::open(&profile, &owner, 4)?;
             work.goal(&json!({"action":"migrate"}))?;
@@ -302,10 +306,12 @@ impl Native {
             usage: Mutex::default(),
             stopping: watch::channel(false).0,
             drained: tokio::sync::Notify::new(),
+            deletions: Default::default(),
         });
         native.register_workers()?;
         native.register_children()?;
         native.register_extension_jobs()?;
+        native.recover_deletions().await?;
         native.work.start().await?;
         if let Err(error) = native.automations.start().await {
             let _ = native.stop().await;
@@ -328,6 +334,9 @@ impl Native {
     }
 
     pub async fn has_session(&self, id: &str) -> bool {
+        if self.deletions.blocked(id) {
+            return false;
+        }
         let sid = id.to_string();
         self.db(move |s| s.head(&sid)).await.is_ok()
     }
@@ -340,10 +349,10 @@ impl Native {
     pub async fn stop(&self) -> Result<()> {
         self.stopping.send_replace(true);
         self.cancel_owned(None);
+        let _deletions = self.deletions.serial.lock().await;
         let desktop = self.desktop.clone();
         let desktop = tokio::task::spawn_blocking(move || desktop.shutdown());
-        let speech = self.speech.shutdown().await;
-        let messaging = self.messaging.shutdown().await;
+        let (speech, messaging) = tokio::join!(self.speech.shutdown(), self.messaging.shutdown());
         let policy = self.policy.stop().await;
         let automation = self.automations.shutdown().await;
         let drain = timeout(Duration::from_secs(8), async {
@@ -523,6 +532,9 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if kind == "cloud:custom-endpoints:list" || kind.starts_with("cloud:custom-endpoint:") {
+            return self.model_endpoints(peer, msg).await;
+        }
         if let Some(owner) = pinned {
             if kind.starts_with("automation:") || kind == "automations:history" {
                 return send(out, json!({"type":"automation:error","request_id":request,"error":"main_deck_required"})).await;
@@ -559,6 +571,26 @@ impl Native {
         }
         if matches!(kind, "browser:host:register" | "browser:host:result") {
             return self.browser.receive(peer, msg).await;
+        }
+        if kind == "chat:session:delete" {
+            return self.delete_session(peer, msg).await;
+        }
+        if self.deletions.blocked(&peer.viewed)
+            && !matches!(
+                kind,
+                "chat:sessions"
+                    | "chat:session:new"
+                    | "chat:session:switch"
+                    | "chat:session:get"
+                    | "ping"
+            )
+        {
+            return send(
+                out,
+                json!({"type":"chat:session:error","error":"session_unavailable",
+                "session_id":peer.viewed,"request_id":request}),
+            )
+            .await;
         }
         if kind.starts_with("cloud:credential:") {
             return self.credentials(peer, msg).await;

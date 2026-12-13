@@ -1,4 +1,4 @@
-use super::{observe, JOB_KIND};
+use super::{observe, retirement, JOB_KIND};
 use crate::{
     artifacts::canonical,
     execution_store::{new_execution_id, normalize_scope},
@@ -12,7 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-type Operation<'a> = dyn Fn(&Value) -> Result<Value> + 'a;
+pub(super) type Operation<'a> = dyn Fn(&Value) -> Result<Value> + 'a;
 
 fn now() -> Result<f64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64())
@@ -54,6 +54,7 @@ fn schema(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn read(db: &Connection, parent: &str, id: &str) -> Result<Value> {
+    retirement::active(db, parent)?;
     let row:String=db.query_row("SELECT json_object('child_id',child_id,'child_chat_id',child_chat_id,'parent_chat_id',parent_chat_id,
         'name',name,'depth',1,'action_surface','trusted-local.v1','status',status,'work_job_id',job_id,'run_generation',generation,
         'created_at',created_at,'started_at',started_at,'completed_at',completed_at,'updated_at',updated_at,'deletion_state','',
@@ -399,6 +400,10 @@ pub fn apply(
         return observe::capacity(db);
     }
     let parent = required(req, "parent_chat_id", 512)?;
+    if action == "delete_chat" {
+        return retirement::delete(db, parent, cancel, now()?);
+    }
+    retirement::active(db, parent)?;
     if action == "spawn" {
         return spawn(db, parent, req, enqueue);
     }
@@ -426,14 +431,14 @@ pub fn apply(
         "handle_wait" => return Ok(row),
         "cancel" => {
             if !terminal(&row) && row["status"] != "interrupted" {
-                let job = cancel(
-                    &json!({"chat_id":parent,"job_id":row["work_job_id"],"reason":"parent_cancelled"}),
+                retirement::request_cancel(
+                    cancel,
+                    parent,
+                    id,
+                    generation,
+                    required(&row, "work_job_id", 512)?,
+                    "parent_cancelled",
                 )?;
-                ensure!(
-                    job["job_id"] == row["work_job_id"]
-                        && (job["status"] == "cancelled" || job["cancel_requested"] == true),
-                    "child cancellation not recorded"
-                );
             }
         }
         "restart" => {

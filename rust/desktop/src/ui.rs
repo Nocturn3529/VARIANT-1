@@ -2,9 +2,10 @@ mod automations;
 mod picker;
 mod settings;
 mod sidebar;
+mod turns;
 use crate::{
     art::*,
-    deck::{Deck, Outcome, Step},
+    deck::{Deck, Outcome, Step, turns::Pause},
     host::Config,
     transport::{Event as Wire, Link},
     widgets::*,
@@ -72,6 +73,7 @@ pub struct Desktop {
     sidebar: bool,
     list_only: bool,
     inspector: bool,
+    inspector_tab: turns::Tab,
     #[cfg(target_os = "macos")]
     pub browser: crate::browser::Browser,
     pub menu: bool,
@@ -117,6 +119,7 @@ impl Desktop {
             sidebar: true,
             list_only: false,
             inspector: false,
+            inspector_tab: turns::Tab::default(),
             menu: false,
             settings: settings::Settings::default(),
             manager: sidebar::Manager::default(),
@@ -175,7 +178,8 @@ impl Desktop {
                 break;
             };
             match event {
-                Wire::Online(epoch) => {
+                Wire::Online(epoch, origin) => {
+                    self.deck.bind_origin(&origin);
                     let cmd = self.deck.online(epoch);
                     self.post(Some(cmd));
                     #[cfg(target_os = "macos")]
@@ -259,7 +263,11 @@ impl Desktop {
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
             || self.deck.questions.waiting()
-            || self.deck.chats.values().any(|chat| chat.mutation.waiting())
+            || self
+                .deck
+                .chats
+                .values()
+                .any(|chat| chat.mutation.waiting() || chat.controls_waiting())
         {
             let command = self.deck.expire();
             self.post(command);
@@ -404,10 +412,14 @@ impl Desktop {
             11.,
             MUTED,
         );
-        let status = if self.deck.current().is_some_and(|c| c.pending.is_some()) {
-            "Working"
-        } else {
-            "Ready"
+        let status = match self.deck.current().filter(|c| c.pending.is_some()) {
+            None => "Ready",
+            Some(c) if c.pending.as_ref().is_some_and(|t| t.stopping) => "Stopping",
+            Some(c) => match c.controls.pause {
+                Pause::Paused => "Paused",
+                Pause::Pausing => "Pausing",
+                Pause::Running => "Working",
+            },
         };
         if connected {
             label(
@@ -500,6 +512,7 @@ impl Desktop {
     }
 
     fn toggle_details(&mut self) {
+        self.inspector_tab = turns::Tab::Details;
         self.inspector = !self.inspector;
         self.list_only = false;
         self.menu = false;
@@ -523,10 +536,26 @@ impl Desktop {
                 }
             })
         });
+        self.detail_tabs(&mut detail);
         ScrollArea::vertical()
-            .id_salt(("session-details", &self.deck.active))
+            .id_salt((
+                "session-details",
+                &self.deck.active,
+                self.inspector_tab as u8,
+            ))
             .auto_shrink([false, false])
-            .show(&mut detail, |ui| self.session_details(ui));
+            .show(&mut detail, |ui| {
+                ui.push_id(
+                    (&self.deck.active.clone(), self.inspector_tab as u8),
+                    |ui| {
+                        if self.inspector_tab == turns::Tab::Details {
+                            self.session_details(ui)
+                        } else {
+                            self.turn_panel(ui)
+                        }
+                    },
+                );
+            });
     }
 
     fn session_details(&mut self, detail: &mut Ui) {
@@ -607,6 +636,9 @@ impl Desktop {
                 for cmd in self.deck.refresh_runtime() {
                     self.post(Some(cmd));
                 }
+                for cmd in self.deck.refresh_control_state() {
+                    self.post(Some(cmd));
+                }
             }
         }
     }
@@ -629,6 +661,11 @@ impl Desktop {
                 self.deck
                     .current()
                     .and_then(|c| (!c.mutation.notice.is_empty()).then_some(c.mutation.notice))
+            })
+            .or_else(|| {
+                self.deck
+                    .current()
+                    .and_then(|c| (!c.controls.error.is_empty()).then_some(c.controls.error))
             })
             .or_else(|| (self.deck.epoch == 0).then_some("Connecting to the local host…"));
         let mut top = box_rect.top() - 10.;
@@ -663,10 +700,12 @@ impl Desktop {
                     if let Some(c) = self.deck.chats.get_mut(&active) {
                         c.notice.clear();
                         c.mutation.notice = "";
+                        c.controls.error = "";
                     }
                 }
             }
         }
+        top = self.turn_strip(ui, box_rect, top);
         let ask_bounds = Rect::from_min_max(
             pos2(box_rect.left(), rect.top() + 5.),
             pos2(box_rect.right(), top),
@@ -705,9 +744,15 @@ impl Desktop {
                                 activity(ui, &turn.steps);
                                 bubble(ui, false, &turn.reply, width);
                                 ui.horizontal(|ui| {
-                                    ui.add(Spinner::new().size(12.).color(GREEN));
+                                    if turn.stopping || chat.controls.pause != Pause::Paused {
+                                        ui.add(Spinner::new().size(12.).color(GREEN));
+                                    }
                                     ui.weak(if turn.stopping {
                                         "Stopping…"
+                                    } else if chat.controls.pause == Pause::Paused {
+                                        "Paused"
+                                    } else if chat.controls.pause == Pause::Pausing {
+                                        "Pausing after the current step…"
                                     } else {
                                         "Working…"
                                     });
@@ -747,13 +792,19 @@ impl Desktop {
             && self
                 .deck
                 .current()
-                .is_some_and(|c| !c.draft.trim().is_empty());
+                .is_some_and(|c| c.controls_idle() && !c.draft.trim().is_empty());
         let enter = engaged
             && !self.tasks.open
             && self.deck.library.edit.is_none()
             && !self.menu
             && !self.settings.open
-            && !waiting
+            && (!waiting
+                || self.deck.current().is_some_and(|c| {
+                    c.controls.ready()
+                        && c.pending
+                            .as_ref()
+                            .is_some_and(|t| !t.stopping && !t.admission.is_empty())
+                }))
             && send_enabled
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         if let Some(chat) = self.deck.chats.get_mut(&active) {
@@ -769,7 +820,11 @@ impl Desktop {
                             .desired_width(f32::INFINITY)
                             .desired_rows(2)
                             .frame(Frame::NONE)
-                            .hint_text("Ask VARIANT-1 anything…")
+                            .hint_text(if waiting && chat.controls.synced {
+                                "Steer with Enter, or choose Follow up…"
+                            } else {
+                                "Ask VARIANT-1 anything…"
+                            })
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
                     );
                 });
@@ -826,6 +881,20 @@ impl Desktop {
         }
         self.send =
             Rect::from_center_size(box_rect.right_bottom() - vec2(29., 28.), vec2(35., 35.));
+        let goal_button = self.deck.supports_turn_controls()
+            && !waiting
+            && self.send.left() - self.model.right() > 156.;
+        if goal_button {
+            let rect =
+                Rect::from_center_size(self.send.left_center() - vec2(36., 0.), vec2(54., 27.));
+            let hit = ui
+                .put(rect, Button::new("Goal").frame(false))
+                .on_hover_text("Manage this chat’s goal");
+            self.manager.watch("Goal", &hit);
+            if hit.clicked() {
+                self.open_tab(turns::Tab::Goal)
+            }
+        }
         if self.send.left() - self.model.right() > 90. {
             let usage =
                 Rect::from_center_size(self.model.right_center() + vec2(46., 0.), vec2(86., 28.));
@@ -868,7 +937,11 @@ impl Desktop {
                 });
             self.manager.watch("Context", &meter);
             if meter.clicked() {
-                self.toggle_details();
+                if self.inspector && self.inspector_tab != turns::Tab::Details {
+                    self.inspector_tab = turns::Tab::Details;
+                } else {
+                    self.toggle_details();
+                }
             }
         }
         let hit = ui
@@ -907,6 +980,10 @@ impl Desktop {
         if waiting && hit.clicked() {
             let cmd = self.deck.cancel();
             self.post(cmd);
+        } else if waiting && enter {
+            let cmd = self.deck.turn_action(crate::deck::turns::Action::Steer);
+            self.post(cmd);
+            ui.memory_mut(|m| m.request_focus(focus));
         } else if enter || hit.clicked() && send_enabled {
             let cmd = self.deck.submit();
             self.post(cmd);

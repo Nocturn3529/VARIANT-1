@@ -4,14 +4,14 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::Duration;
 use variant1_kernel_supervisor::bridge::canonicalize;
 
 pub(super) struct Writer {
     pub db: Connection,
-    _ownership: File,
+    _ownership: crate::FileLock,
 }
 
 pub(super) fn clean(raw: &str, max: usize, required: bool) -> Result<&str> {
@@ -203,7 +203,7 @@ pub(super) fn open(profile: &Path, path: &Path) -> Result<Writer> {
     }
     let lock = options.open(checked.join(".native-work.lock"))?;
     ensure!(lock.metadata()?.is_file(), "invalid worker lock");
-    lock.try_lock().context("native work store already owned")?;
+    let lock = crate::FileLock::acquire(lock).context("native work store already owned")?;
     let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE

@@ -429,7 +429,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import ws_dispatch
 from core_invariants import request_fingerprint
-from work_fabric.models import WorkActor
+from work_fabric.models import WorkActor, WorkConflict
 from work_fabric.service import WorkService
 
 root=Path(os.environ['VARIANT1_DATA_DIR'])
@@ -442,6 +442,12 @@ def schema(path):
 fresh=WorkService.open(str(root/'reference.sqlite3'))
 assert schema(db)==schema(root/'reference.sqlite3'), 'native schema differs'
 work=WorkService.open(data_dir=str(root/'data'),worker_id='python')
+try:
+    work.jobs.create('fixture',scope={'chat_id':'retired'})
+except WorkConflict as exc:
+    assert str(exc)=='chat retired'
+else:
+    raise AssertionError('native retirement lost on downgrade')
 before=work.repository.list_events()
 for event in before:
     assert event.request_fingerprint==request_fingerprint('work.event.append',dict(
@@ -540,6 +546,7 @@ async fn python_and_native_share_the_schema_fingerprints_and_terminal_receipts_w
     work.start_job(&owned, false).unwrap();
     work.settle(&owned, "succeeded", &json!({"result_ref":"done"}))
         .unwrap();
+    assert!(!work.retire_chat_jobs("retired").unwrap());
     work.shutdown().await.unwrap();
     drop(db);
     python_round_trip(dir.path(), "produce");

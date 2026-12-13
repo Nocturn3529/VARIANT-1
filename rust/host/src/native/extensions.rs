@@ -404,7 +404,7 @@ impl Native {
             "status" => Ok(
                 json!({"schema":"variant1.extension-runtime.v2","started":true,
                 "installed":ext.plugins("",500)?,"skills":ext.skills().list(chat)?,
-                "workers":plugins.state(),"mcp":self.integrations.connectors.registry()?.configured()?,"last_reconnect":{},
+                "workers":plugins.state(),"mcp":self.integrations.connectors.configured_for_chat(chat)?,"last_reconnect":{},
                 "limitations":{"oauth_pkce":"not_implemented","remote_marketplace":"not_implemented",
                     "worker_isolation":"process_and_import_path_isolation_not_os_sandbox","mcp_control":"scoped_operator"}}),
             ),

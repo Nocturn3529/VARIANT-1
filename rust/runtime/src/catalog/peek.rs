@@ -1,7 +1,7 @@
 use super::{
     legacy::table,
     state::{can_follow, selection},
-    Catalog, Mount, Selection, PROFILE,
+    Catalog, Mount, Selection, Storage, PROFILE,
 };
 use crate::kernel::legacy_runtime;
 use anyhow::{ensure, Result};
@@ -21,6 +21,7 @@ impl Catalog {
     fn read_view(&self, chat: &str) -> Result<(View, Selection)> {
         let mut db = self.0.store.connection()?;
         let tx = db.transaction()?;
+        Storage::require_active(&tx, chat)?;
         let current = tx
             .query_row(
                 "SELECT catalog_release_id,category_id,mount_revision,epoch FROM mounts

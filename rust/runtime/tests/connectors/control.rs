@@ -578,3 +578,54 @@ async fn revoked_revalidation_does_not_lock_a_session_during_shutdown() -> Resul
     assert_eq!(f.effects(), "");
     Ok(())
 }
+
+#[tokio::test]
+async fn retirement_invalidates_leases_subscriptions_and_credentials_without_disabling_other_chats(
+) -> Result<()> {
+    let Some(f) = Server::open()? else {
+        return Ok(());
+    };
+    f.server("connect").await?;
+    let lease = f.lease("tool").await?;
+    let resource = f.lease("resource").await?;
+    f.send("a",json!({"type":"mcp-v2:invoke","mcp_request_id":"subscribe","operation":"subscribe","lease":resource})).await?;
+    assert_eq!(f.api.configured_for_chat("a")?[0]["status"], "connected");
+    assert_eq!(f.api.configured_for_chat("b")?[0]["status"], "disconnected");
+    let registry = f.api.registry()?;
+    let generation = registry.configured()?[0]["generation"].as_u64().unwrap();
+    registry.subscribe_for("test", generation, "b", "fixture://sibling", true)?;
+    let row = registry.resolve("a", vec![])?.remove(0);
+    f.api.tombstone_chat("a").await?;
+    f.api.tombstone_chat("a").await?;
+    assert!(registry.subscriptions_for("test", "a")?.is_empty());
+    assert_eq!(
+        registry.subscriptions_for("test", "b")?,
+        vec!["fixture://sibling"]
+    );
+    assert!(registry
+        .subscribe_for("test", generation, "a", "fixture://late", true)
+        .is_err());
+    assert!(registry.materialize("a", &row).is_err());
+    assert!(f.api.cached_catalog("a").is_err());
+    assert!(f.server("reconnect").await.is_err());
+    assert!(f
+        .send("a", Server::call(&lease, "late", "after-retire"))
+        .await
+        .is_err());
+    assert_eq!(f.effects(), "");
+    f.api.shutdown().await?;
+    let reopened = make_api(f.root.path(), f.credential.clone())?;
+    assert!(reopened.configured_for_chat("a").is_err());
+    assert_eq!(
+        reopened.configured_for_chat("b")?[0]["status"],
+        "disconnected"
+    );
+    let msg = json!({"chat_id":"a","request_id":"socket","type":"mcp-v2:server","server_id":"test","action":"connect",
+        "approved_spec_digest":spec_digest("test",&f.spec)?,"spec":f.spec});
+    assert!(reopened
+        .control("a", f.root.path(), &msg, &Cancellation::default())
+        .await
+        .is_err());
+    assert_eq!(f.effects(), "");
+    reopened.shutdown().await
+}

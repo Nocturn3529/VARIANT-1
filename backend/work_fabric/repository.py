@@ -229,6 +229,10 @@ class WorkRepository:
                     CREATE INDEX IF NOT EXISTS idx_work_outbox_unsettled_sequence
                         ON work_outbox(event_sequence) WHERE status IN ('pending','leased');
 
+                    CREATE TABLE IF NOT EXISTS work_retired_chat (
+                        chat_id TEXT PRIMARY KEY NOT NULL CHECK (chat_id <> ''),
+                        retired_at REAL NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS work_job (
                         job_id TEXT PRIMARY KEY,
                         owner_kind TEXT NOT NULL,
@@ -1032,6 +1036,10 @@ class WorkRepository:
             "max_attempts": retries,
         })
         with self._write() as conn:
+            if resolved_scope.chat_id and conn.execute(
+                "SELECT 1 FROM work_retired_chat WHERE chat_id=?", (resolved_scope.chat_id,)
+            ).fetchone():
+                raise WorkConflict("chat retired")
             if clean_idem:
                 prior = conn.execute(
                     "SELECT * FROM work_job WHERE owner_kind=? AND owner_id=? "
@@ -1229,6 +1237,7 @@ class WorkRepository:
         excluded = tuple(dict.fromkeys(str(item) for item in exclude_job_ids))
         clauses = [
             "status='queued'", "available_at<=?", "cancel_requested=0",
+            "NOT EXISTS (SELECT 1 FROM work_retired_chat WHERE chat_id=work_job.chat_id)",
             "(attempt < max_attempts OR continuation=1)",
         ]
         params: list[Any] = [at]

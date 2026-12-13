@@ -95,6 +95,8 @@ By default, native mode accepts qualified endpoints on explicit loopback address
 
 Changing the default applies to future chats. It leaves the model pinned to each existing chat alone. A model selection or default change sends no prompt. Run the native desktop fixture with `--catalog --manage --relaunch` to check search, favorites, recent models, the saved default and separate routes across a restart.
 
+The authenticated main window can list custom endpoints with `cloud:custom-endpoints:list`. Use `cloud:custom-endpoint:validate` for an offline check before saving. Set `discover_models: true` on the endpoint only for an explicit network probe. The host bounds the response and rejects redirects. Discovery leaves the active credential position unchanged. Saving and activating are separate operations.
+
 On first launch the native host creates missing model, tools and messaging configuration files. It preserves existing files and pinned routes. To opt in to encrypted API keys, set `VARIANT1_RUST_MODEL_CREDENTIALS` to an absolute key file path. On Unix use a private Fernet key owned by the current user with permissions `0600`, a single link and a trusted directory chain. Windows uses current-user DPAPI. Keep this variable unset for the account-free tests. Its value is a path, never the API key.
 
 To create a first key in a fresh profile, set the desired model or service credential selector to the absolute path `$VARIANT1_DATA_DIR/private/secretstore.key` and set `VARIANT1_RUST_PROVISION_CREDENTIALS=1` for that launch. Keep the selector for subsequent launches and remove the provisioning flag. Back up the key securely with the profile. Provisioning refuses to replace an issued key that went missing. Restore the original key to regain access. Use the authenticated main window to manage individual credentials. A change to a credential pool leaves the model choice for each chat intact.
@@ -113,6 +115,7 @@ Leave the following selections unset when running the offline suite.
 
 - `VARIANT1_RUST_SERVICE_CREDENTIALS` selects an absolute private key file for speech and messaging. Model access has its own selector. A new speech key is bound to its configured endpoint. A changed destination or stale key invalidates the request. An out-of-process credential change can require a restart to refresh the status display.
 - Live messaging also requires `VARIANT1_RUST_MESSAGING=1` at startup and an enabled, authorized Telegram or Discord adapter in the profile. This can contact the provider and deliver replies. The native transport accepts text only and uses a separate conversation per route. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
+- An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
 - `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
 - A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
 
@@ -125,6 +128,10 @@ Only the authenticated main window can issue these requests. Include the viewed 
 3. After approval, send the identical request with `approved_invoke_digest` set to the returned `invoke_digest` and omit `preview`. The digest binds the chat, workspace, lease, operation, arguments and request identifiers. A changed request needs a new preview. Reuse a receipt to check a lost reply. Never submit a fresh ID to retry an uncertain effect.
 
 A project change disconnects the chat’s servers. No direct server reconnects automatically. Credential references without an authorized resolver remain unavailable.
+
+### Deleting a chat
+
+The main window sends `chat:session:delete` with the exact chat `id` and a fresh `request_id`. The host blocks new turns, stops active work and records the deletion before retiring the chat’s kernels, scoped tools, connected servers and child jobs. Project files and worktrees stay in place. A `chat:session:deleted` reply with `cleanup_pending: true` means retirement continues in the background. The host resumes unfinished cleanup on its next start. The [deletion tests](../backend/tests/test_rust_host_deletion.py) exercise this in disposable profiles.
 
 ### Native services
 

@@ -21,7 +21,7 @@ mod transcript;
 
 pub use attachments::ChatInput;
 pub(crate) use store::{id, now};
-pub use store::{SessionHead, SessionStore};
+pub use store::{DeletionPlan, SessionHead, SessionStore};
 
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OpenFlags};

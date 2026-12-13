@@ -6,6 +6,7 @@ use anyhow::{ensure, Context, Result};
 use controls::{Controls, Selection};
 use glob::Pattern;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -361,6 +362,10 @@ fn first(rows: &mut [Value], id: &str) {
 }
 
 impl ModelCatalog {
+    pub fn endpoint_fingerprint(id: &str) -> String {
+        format!("{:x}", Sha256::digest(id.trim().to_ascii_lowercase()))
+    }
+
     pub fn load(profile: &Path) -> Result<Self> {
         let path = profile.join("config/llm_config.json");
         let settings = match std::fs::read(path) {
@@ -381,6 +386,13 @@ impl ModelCatalog {
         let mut providers = Vec::new();
         let mut entries = HashMap::new();
         let mut seen = HashSet::new();
+        let retired = cloud
+            .get("retired_custom_endpoint_ids")
+            .map(|rows| {
+                rows.as_object()
+                    .context("invalid retired endpoint registry")
+            })
+            .transpose()?;
         for item in cloud["custom_endpoints"]
             .as_array()
             .into_iter()
@@ -389,6 +401,9 @@ impl ModelCatalog {
         {
             let id = field(item, "id");
             if !id.starts_with("custom-") || id.chars().count() > 80 {
+                continue;
+            }
+            if retired.is_some_and(|rows| rows.contains_key(&Self::endpoint_fingerprint(id))) {
                 continue;
             }
             ensure!(seen.insert(id), "duplicate provider identity");

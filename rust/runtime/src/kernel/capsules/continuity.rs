@@ -344,6 +344,7 @@ impl CapsuleStore<'_> {
         role: &str,
         document: &Value,
     ) -> Result<Value> {
+        crate::kernel::tombstone::guard_capsule(db, chat)?;
         let mut durable = document.clone();
         durable["recorded_at"] = now()?.into();
         ensure!(

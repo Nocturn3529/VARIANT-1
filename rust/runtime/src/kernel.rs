@@ -10,9 +10,10 @@ mod legacy;
 pub use legacy::legacy_runtime;
 mod notebook;
 mod resources;
+mod tombstone;
 mod worker;
 
-use crate::bridge::InvokeHandler;
+use crate::bridge::{Cancellation, InvokeHandler};
 use crate::output::{Output, OutputLimits};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -262,6 +263,7 @@ impl CellResult {
 
 struct Session {
     generation: u64,
+    tombstone: Cancellation,
     worker: Arc<AsyncMutex<Option<Worker>>>,
     pid: Option<u32>,
     monitor: Option<Arc<Monitor>>,
@@ -303,6 +305,7 @@ pub struct KernelManager(Arc<Core>);
 
 struct Stop {
     user: watch::Receiver<bool>,
+    tombstone: Cancellation,
     shutdown: watch::Receiver<bool>,
     dropped: oneshot::Receiver<()>,
     interrupt: watch::Receiver<u8>,
@@ -315,6 +318,7 @@ impl Stop {
 
     fn hard(&mut self) -> bool {
         *self.interrupt.borrow() == 2
+            || self.tombstone.is_cancelled()
             || *self.user.borrow()
             || *self.shutdown.borrow()
             || self
@@ -338,6 +342,7 @@ impl Stop {
         }
         tokio::select! {
             _ = self.interrupt.wait_for(|v| *v >= level) => (),
+            _ = self.tombstone.cancelled() => (),
             _ = raised(&mut self.user) => (),
             _ = raised(&mut self.shutdown) => (),
             _ = &mut self.dropped => (),
@@ -425,7 +430,9 @@ impl KernelManager {
 
     pub fn session_runtime(&self, chat: &str) -> Result<Value> {
         ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
-        legacy::session_runtime(&self.ledger()?.root, chat)
+        let ledger = self.ledger()?;
+        ledger.check_open(chat)?;
+        legacy::session_runtime(&ledger.root, chat)
     }
 
     pub(crate) fn fanout(&self) -> usize {
@@ -450,6 +457,7 @@ impl KernelManager {
         let mut registry = self.registry()?;
         ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
         if let Some(slot) = registry.sessions.get_mut(chat_id) {
+            ensure!(!slot.tombstone.is_cancelled(), "kernel chat tombstoned");
             let owned = slot.worker.clone();
             if let Ok(mut guard) = owned.try_lock() {
                 if guard.as_ref().is_some_and(|w| !w.live()) {
@@ -468,6 +476,7 @@ impl KernelManager {
             chat_id.to_owned(),
             Session {
                 generation,
+                tombstone: Cancellation::default(),
                 interrupt: None,
                 worker: Arc::new(AsyncMutex::new(None)),
                 pid: None,
@@ -506,6 +515,7 @@ impl KernelManager {
         let (_interrupt, receive) = watch::channel(0);
         let stop = Stop {
             user: cancel,
+            tombstone: Cancellation::default(),
             shutdown: self.0.stop.subscribe(),
             dropped,
             interrupt: receive,
@@ -520,16 +530,23 @@ impl KernelManager {
         binding: String,
         mut stop: Option<&mut Stop>,
     ) -> Result<Worker> {
-        async fn wait(stop: &mut Option<&mut Stop>) {
+        async fn wait(stop: &mut Option<&mut Stop>, tombstone: &Cancellation) {
             match stop {
                 Some(stop) => stop.wait().await,
-                None => std::future::pending().await,
+                None => tombstone.cancelled().await,
             }
         }
         let config = &self.0.config;
+        let tombstone = self
+            .registry()?
+            .sessions
+            .get(&request.chat_id)
+            .context("missing kernel chat")?
+            .tombstone
+            .clone();
         let _boot = tokio::select! {
             biased;
-            _ = wait(&mut stop) => bail!("cell cancelled before boot"),
+            _ = wait(&mut stop,&tombstone) => bail!("cell cancelled before boot"),
             permit = self.0.boots.acquire() => permit?,
         };
         self.allow_boot()?;
@@ -540,13 +557,12 @@ impl KernelManager {
             "cell cancelled while reserving a kernel slot"
         );
         ledger.begin_generation(&request.chat_id, request.generation)?;
-        let launch = tokio::select! {
-            biased;
-            _ = wait(&mut stop) => Err(anyhow::anyhow!("cell cancelled during boot")),
-            worker = timeout(config.boot_timeout,Worker::start(config,request,binding)) =>
-                worker.context("kernel boot deadline expired").and_then(|r|r),
-        };
-        let mut worker = match launch {
+        let started = Instant::now();
+        let launch = timeout(config.boot_timeout, Worker::start(config, request, binding))
+            .await
+            .context("kernel boot deadline expired")
+            .and_then(|r| r);
+        let (mut worker, nonce) = match launch {
             Ok(worker) => worker,
             Err(error) => {
                 self.advance(request)?;
@@ -554,6 +570,18 @@ impl KernelManager {
             }
         };
         worker.permit = permit;
+        let remaining = config.boot_timeout.saturating_sub(started.elapsed());
+        let ready = tokio::select! {
+            biased;
+            _ = wait(&mut stop,&tombstone) => Err(anyhow::anyhow!("cell cancelled during boot")),
+            result = timeout(remaining,worker.ready(request.generation,&nonce)) =>
+                result.context("kernel boot deadline expired").and_then(|r|r),
+        };
+        if let Err(error) = ready {
+            self.advance(request)?;
+            worker.quiesce().await?;
+            return Err(error);
+        }
         if stop.is_some() {
             if let Err(error) = worker.auto_restore(ledger).await {
                 self.advance(request)?;
@@ -591,6 +619,7 @@ impl KernelManager {
                 .sessions
                 .get(&request.chat_id)
                 .context("kernel chat missing")?;
+            stop.tombstone = session.tombstone.clone();
             (
                 session.worker.clone(),
                 registry
@@ -679,7 +708,7 @@ impl KernelManager {
         if !settled || !active.live() {
             outcome.retired = true;
         }
-        if outcome.retired {
+        if outcome.retired && !stop.tombstone.is_cancelled() {
             let worker = slot.take().unwrap();
             self.advance(&request)?;
             if let Err(e) = worker.close(false, config.shutdown_grace).await {
@@ -749,6 +778,7 @@ impl KernelManager {
                 .sessions
                 .get_mut(chat_id)
                 .context("kernel not found")?;
+            ensure!(!session.tombstone.is_cancelled(), "kernel chat tombstoned");
             ensure!(session.generation == generation, "stale kernel generation");
             if slot.is_some() {
                 session.advance("retired");
@@ -775,7 +805,10 @@ impl KernelManager {
             let grace = self.0.config.shutdown_grace;
             let ledger = self.ledger()?;
             tasks.spawn(async move {
-                if let Some(worker) = session.worker.lock().await.take() {
+                if let Some(mut worker) = session.worker.lock().await.take() {
+                    if session.tombstone.is_cancelled() {
+                        return worker.quiesce().await;
+                    }
                     worker
                         .retire_with_checkpoint(&ledger, "backend_shutdown", grace)
                         .await?;

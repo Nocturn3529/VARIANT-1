@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use variant1_kernel_supervisor::bridge::canonicalize;
 
 pub mod files;
+#[cfg(test)]
+mod retirement_tests;
 use files::{regular_or_missing, Directory, Stage};
 
 const PREFIX: &str = "artifact://sha256/";
@@ -150,6 +152,31 @@ impl ArtifactMetadata {
         Ok(())
     }
 
+    fn require_grant(&self, db: &Connection) -> Result<()> {
+        if !self.scope.is_empty()
+            && !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifact_semantic_grant
+             WHERE scope=? AND ref=? AND sha256=? AND bytes=? AND media_type=? AND kind=?)",
+                params![
+                    self.scope,
+                    self.artifact_ref,
+                    self.sha256,
+                    self.bytes,
+                    self.media_type,
+                    self.kind
+                ],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "artifact grant is no longer active",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     fn verify_to(
         &self,
         file: File,
@@ -174,7 +201,17 @@ impl ArtifactStore {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = Directory::open(root.as_ref(), true)?;
         for suffix in ["", "-wal", "-shm", "-journal"] {
-            regular_or_missing(&root.path.join(format!("{DATABASE}{suffix}")))?;
+            let path = root.path.join(format!("{DATABASE}{suffix}"));
+            if regular_or_missing(&path)? {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    ensure!(
+                        path.symlink_metadata()?.nlink() == 1,
+                        "shared artifact grant database"
+                    );
+                }
+            }
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
@@ -197,6 +234,42 @@ impl ArtifactStore {
         self.db
             .lock()
             .map_err(|_| anyhow!("artifact grants database lock poisoned"))
+    }
+
+    pub fn retire_scope(&self, scope: &str) -> Result<usize> {
+        ensure!(
+            !scope.is_empty() && scope == scope.trim() && !scope.chars().any(char::is_control),
+            "invalid artifact retirement scope"
+        );
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO artifact_retired_scope(scope,retired_at) VALUES(?,?)",
+            params![
+                scope,
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64()
+            ],
+        )?;
+        let grants = tx.execute("DELETE FROM artifact_semantic_grant WHERE scope=?", [scope])?;
+        tx.execute("DELETE FROM artifact_grant WHERE scope=?", [scope])?;
+        tx.commit()?;
+        Ok(grants)
+    }
+
+    fn check_target(&self, scope: &str) -> Result<()> {
+        let scope = scope.trim();
+        if !scope.is_empty()
+            && self.connection()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifact_retired_scope WHERE scope=?)",
+                [scope],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(
+                io::Error::new(io::ErrorKind::PermissionDenied, "artifact scope retired").into(),
+            );
+        }
+        Ok(())
     }
 
     fn shard(&self, digest: &str, create: bool) -> Result<Directory> {
@@ -242,6 +315,7 @@ impl ArtifactStore {
         media_type: &str,
         kind: &str,
         scope: &str,
+        before_commit: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<String> {
         let artifact_ref = format!("{PREFIX}{digest}");
         let media_type = if media_type.is_empty() {
@@ -291,6 +365,7 @@ impl ArtifactStore {
             )?;
             ensure!(matches, "artifact grant metadata conflict");
         }
+        before_commit(&tx)?;
         tx.commit()?;
         Ok(artifact_ref)
     }
@@ -302,15 +377,23 @@ impl ArtifactStore {
         kind: &str,
         scope: &str,
     ) -> Result<String> {
+        self.check_target(scope)?;
         let digest = format!("{:x}", Sha256::digest(data));
         let bytes = data.len() as u64;
         let dir = self.shard(&digest, true)?;
-        if !Self::valid_blob(&dir, &digest, bytes)? {
+        let pending = if Self::valid_blob(&dir, &digest, bytes)? {
+            None
+        } else {
             let mut stage = Stage::new(&dir)?;
             stage.writer().write_all(data)?;
-            stage.publish(&dir, digest.as_ref(), true)?;
-        }
-        self.record(&digest, bytes, media_type, kind, scope)
+            Some(stage)
+        };
+        self.record(&digest, bytes, media_type, kind, scope, |_| {
+            if let Some(stage) = pending {
+                stage.publish(&dir, digest.as_ref(), true)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn put_file(
@@ -321,6 +404,7 @@ impl ArtifactStore {
         scope: &str,
         max_bytes: u64,
     ) -> Result<String> {
+        self.check_target(scope)?;
         let source = std::path::absolute(path)?;
         let parent = Directory::open(
             source
@@ -337,10 +421,13 @@ impl ArtifactStore {
         let mut stage = Stage::new(&staging)?;
         let (digest, bytes) = transfer(file, stage.writer(), max_bytes, None)?;
         let dir = self.shard(&digest, true)?;
-        if !Self::valid_blob(&dir, &digest, bytes)? {
-            stage.publish(&dir, digest.as_ref(), true)?;
-        }
-        self.record(&digest, bytes, media_type, kind, scope)
+        let publish = !Self::valid_blob(&dir, &digest, bytes)?;
+        self.record(&digest, bytes, media_type, kind, scope, |_| {
+            if publish {
+                stage.publish(&dir, digest.as_ref(), true)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn put_text(&self, value: &str, kind: &str, scope: &str) -> Result<String> {
@@ -383,7 +470,7 @@ impl ArtifactStore {
                     actual == digest && length == bytes,
                     "artifact identity mismatch"
                 );
-                self.record(digest, bytes, DEFAULT_MEDIA, DEFAULT_KIND, "")?;
+                self.record(digest, bytes, DEFAULT_MEDIA, DEFAULT_KIND, "", |_| Ok(()))?;
                 ArtifactMetadata {
                     artifact_ref: artifact_ref.to_owned(),
                     sha256: digest.to_owned(),
@@ -454,6 +541,7 @@ impl ArtifactStore {
             "artifact exceeds {max_bytes} bytes"
         );
         item.verify_to(self.object(&item)?, writer, Some(check))?;
+        item.require_grant(&*self.connection()?)?;
         Ok(item)
     }
 
@@ -464,16 +552,22 @@ impl ArtifactStore {
         source_scope: Option<&str>,
     ) -> Result<ArtifactMetadata> {
         let target = clean_scope(target_scope)?;
+        self.check_target(target)?;
         let item = self.stat(artifact_ref, source_scope, true)?;
+        self.grant_verified(&item, target)
+    }
+
+    fn grant_verified(&self, item: &ArtifactMetadata, target: &str) -> Result<ArtifactMetadata> {
         self.record(
             &item.sha256,
             item.bytes,
             &item.media_type,
             &item.kind,
             target,
+            |tx| item.require_grant(tx),
         )?;
         self.lookup(
-            artifact_ref,
+            &item.artifact_ref,
             Some(target),
             Some((&item.media_type, &item.kind)),
         )
@@ -623,7 +717,11 @@ impl ArtifactStore {
         let mut stage = Stage::new(&parent)?;
         item.verify_to(file, stage.writer(), Some(check))?;
         let _guard = guard()?;
+        let mut db = self.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        item.require_grant(&tx)?;
         stage.publish(&parent, name, overwrite)?;
+        tx.commit()?;
         Ok(ArtifactExport {
             artifact_ref: item.artifact_ref,
             sha256: item.sha256,

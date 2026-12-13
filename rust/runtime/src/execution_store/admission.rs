@@ -106,6 +106,7 @@ impl ExecutionStore {
         let owner = normalize_owner(owner)?;
         let recipe = normalize_recipe(recipe)?;
         self.write(|db| {
+            ensure!(!retired(db,owner["scope"]["chat_id"].as_str().unwrap_or_default())?, "execution chat is retired");
             if let Some(record) = Kind::Process.find(db, id)? {
                 ensure!(record["owner"] == owner && record["recipe"] == recipe, "process_id is reserved for a different recipe or owner");
                 return Ok(Reservation { fresh: false, record });
@@ -192,6 +193,7 @@ impl ExecutionStore {
         );
         let owner = normalize_owner(owner)?;
         self.write(|db| {
+            ensure!(!retired(db,owner["scope"]["chat_id"].as_str().unwrap_or_default())?, "execution chat is retired");
             if let Some(mut record) = Kind::Terminal.find(db, id)? {
                 let (fingerprint, mut receipt) = terminal_launch(db, id)?;
                 ensure!(!fingerprint.is_empty(), "this terminal predates launch receipts");
@@ -290,5 +292,33 @@ impl ExecutionStore {
 
     pub fn terminal_launch(&self, id: &str) -> Result<(String, Value)> {
         self.read(|db| terminal_launch(db, id))
+    }
+}
+
+fn retired(db: &Connection, chat: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_chat_tombstone WHERE chat_id=?)",
+        [chat],
+        |r| r.get(0),
+    )?)
+}
+
+impl ExecutionStore {
+    pub(crate) fn retire_chat(&self, chat: &str) -> Result<()> {
+        ensure!(
+            !chat.is_empty() && chat == chat.trim() && !chat.chars().any(char::is_control),
+            "invalid execution chat"
+        );
+        self.write(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO execution_chat_tombstone(chat_id,retired_at) VALUES(?,?)",
+                params![chat, now()?],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn chat_retired(&self, chat: &str) -> Result<bool> {
+        self.read(|db| retired(db, chat))
     }
 }

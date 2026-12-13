@@ -223,6 +223,7 @@ impl Extensions {
     pub fn pin(&self, chat: &str, id: &str, version: &str) -> Result<Value> {
         ensure!(!chat.trim().is_empty(), "extension pin requires chat_id");
         self.transaction(|db|{
+            catalog::check_chat(db, chat)?;
             let hash:String=if version.is_empty(){
                 db.query_row("SELECT package_digest FROM extension_activation_v2 WHERE package_id=?",[id],|r|r.get(0))
             }else{
@@ -239,6 +240,7 @@ impl Extensions {
             return Ok(None);
         }
         let db = catalog::connect(&self.root, false)?;
+        catalog::check_chat(&db, chat)?;
         Ok(db.query_row("SELECT source_path,source_digest FROM extension_dev_mount_v2 WHERE chat_id=? AND package_id=?",
             [chat,id], |r|Ok((PathBuf::from(r.get::<_,String>(0)?),r.get(1)?))).optional()?)
     }
@@ -259,6 +261,7 @@ impl Extensions {
             return Ok(rows);
         }
         let db = catalog::connect(&self.root, false)?;
+        catalog::check_chat(&db, chat)?;
         let hash:Option<String>=db.query_row("SELECT COALESCE(
             (SELECT package_digest FROM extension_pin_v2 WHERE ?1<>'' AND chat_id=?1 AND package_id=?2),
             (SELECT package_digest FROM extension_activation_v2 WHERE package_id=?2))", [chat,id],|r|r.get(0))?;

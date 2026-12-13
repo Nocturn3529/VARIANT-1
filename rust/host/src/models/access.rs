@@ -1,4 +1,4 @@
-use super::{ChatClient, ChatProfile, ModelCatalog, ResponseError};
+use super::{ChatClient, ChatProfile, Discovery, ModelCatalog, ResponseError};
 use crate::credentials::{CredentialError, CredentialPools, CredentialStore};
 use reqwest::Url;
 use serde_json::Value;
@@ -152,6 +152,85 @@ impl ModelAccess {
 
     pub fn client(&self) -> Result<ChatClient, ResponseError> {
         ChatClient::authorized(Arc::downgrade(&self.identity))
+    }
+
+    pub fn custom_discovery(
+        settings: &Value,
+        selector: &Path,
+        provider: &str,
+        destination: &str,
+    ) -> Result<Discovery, CredentialError> {
+        Self::with_custom_key(
+            settings,
+            selector,
+            provider,
+            destination,
+            |profile, secret| {
+                Discovery::new(profile, Some(secret)).map_err(|_| CredentialError::InvalidToken)
+            },
+        )
+    }
+
+    pub fn verify_custom_key(
+        settings: &Value,
+        selector: &Path,
+        provider: &str,
+        destination: &str,
+    ) -> Result<(), CredentialError> {
+        Self::with_custom_key(
+            settings,
+            selector,
+            provider,
+            destination,
+            |profile, secret| {
+                profile
+                    .with_api_key(secret)
+                    .map(drop)
+                    .map_err(|_| CredentialError::InvalidToken)
+            },
+        )
+    }
+
+    fn with_custom_key<T>(
+        settings: &Value,
+        selector: &Path,
+        provider: &str,
+        destination: &str,
+        apply: impl FnOnce(ChatProfile, &str) -> Result<T, CredentialError>,
+    ) -> Result<T, CredentialError> {
+        let cloud = &settings["cloud"];
+        let row = cloud["custom_endpoints"]
+            .as_array()
+            .ok_or(INVALID)?
+            .iter()
+            .find(|row| row["id"] == provider)
+            .ok_or(INVALID)?;
+        if cloud["retired_custom_endpoint_ids"]
+            .get(ModelCatalog::endpoint_fingerprint(provider))
+            .is_some()
+            || [row, &cloud["provider_options"][provider]].iter().any(|v| {
+                v.get("enabled").is_some_and(|flag| flag != true)
+                    || v.get("synthetic_auth").is_some_and(|flag| flag != false)
+            })
+        {
+            return Err(INVALID);
+        }
+        let profile =
+            ChatProfile::custom(settings, provider, row["model"].as_str().ok_or(INVALID)?)
+                .map_err(|_| INVALID)?;
+        if profile.base_url() != destination {
+            return Err(CredentialError::InvalidDestination);
+        }
+        let isolated = Self::open(settings, selector)?;
+        let at = now()?;
+        isolated
+            .validate(settings, provider, destination, false, at)
+            .ok_or(INVALID)?;
+        let key = isolated
+            .pools
+            .resolve_model(provider, destination, at)?
+            .ok_or(INVALID)?;
+        key.with_secret_for(destination, |secret| apply(profile, secret))?
     }
 
     pub fn retire(&self) {

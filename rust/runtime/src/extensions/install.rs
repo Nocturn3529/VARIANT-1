@@ -185,6 +185,7 @@ impl Extensions {
         );
         let consume_mount = |db: &rusqlite::Connection| -> Result<()> {
             if let Some((chat, _)) = mount {
+                catalog::check_chat(db, chat)?;
                 let removed = db.execute(
                     "DELETE FROM extension_dev_mount_v2
                      WHERE chat_id=? AND package_id=? AND source_digest=? AND source_path=?",
@@ -319,11 +320,20 @@ impl Extensions {
         self.inspect(id, "", hash)
     }
 
+    pub fn clear_dev_mounts(&self, chat: &str) -> Result<usize> {
+        self.transaction(|db| {
+            catalog::retire_chat(db, chat)?;
+            Ok(db.execute("DELETE FROM extension_dev_mount_v2 WHERE chat_id=?", [chat])?)
+        })
+    }
+
     pub fn dev_mount(&self, path: impl AsRef<Path>, chat: &str) -> Result<Value> {
-        ensure!(!chat.trim().is_empty(), "developer mount requires chat_id");
+        catalog::validate_chat(chat)?;
+        catalog::check_chat(&catalog::connect(&self.root, false)?, chat)?;
         let root = Directory::open(path.as_ref(), false)?.path;
         let (snapshot, manifest) = self.prepare(&root, &|| false)?;
         self.transaction(|db| {
+            catalog::check_chat(db, chat)?;
             db.execute(
                 "INSERT OR REPLACE INTO extension_dev_mount_v2 VALUES(?,?,?,?,?,?)",
                 params![

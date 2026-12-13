@@ -21,6 +21,7 @@ fn live_status(slot: Option<Slot>, id: &str) -> Value {
 impl Connectors {
     pub fn cached_catalog(&self, chat: &str) -> Result<Vec<Value>> {
         ensure!(!chat.trim().is_empty(), "MCP catalog requires chat scope");
+        self.inner.ledger.open_chat(chat)?;
         let mut sessions = self
             .pool()?
             .iter()
@@ -69,6 +70,61 @@ impl Connectors {
             }
         }
         Ok(live_status(slot, id))
+    }
+
+    pub async fn tombstone_chat(&self, chat: &str) -> Result<()> {
+        ensure!(
+            !chat.is_empty()
+                && chat.len() <= 512
+                && chat == chat.trim()
+                && !chat.chars().any(char::is_control),
+            "invalid MCP owner"
+        );
+        let service = self.clone();
+        let chat = chat.to_owned();
+        tokio::spawn(async move {
+            let marked = service.inner.ledger.retire_chat(chat.clone()).await;
+            let disconnected = service.disconnect_chat(&chat).await;
+            if let Some(registry) = service.inner.registry.clone() {
+                spawn_blocking(move || registry.retire_chat(&chat)).await??;
+            }
+            marked?;
+            disconnected
+        })
+        .await?
+    }
+
+    pub fn configured_for_chat(&self, chat: &str) -> Result<Vec<Value>> {
+        let scope = self.scoped(chat)?;
+        let mut list = scope.registry()?.configured()?;
+        let mut inventory = None;
+        for row in &mut list {
+            if row["configuration_required"] == true {
+                continue;
+            }
+            let id = required(row, "server_id")?;
+            let slot = scope.pool()?.get(&(chat.to_owned(), id.into())).cloned();
+            let slot = if let Some(slot) = slot {
+                if inventory.is_none() {
+                    inventory = Some(scope.inventory(chat)?)
+                }
+                let current = inventory
+                    .as_mut()
+                    .and_then(|inv| inv.remove(id))
+                    .map(digest)
+                    .transpose()?;
+                (current.as_ref() == Some(&slot.registration) && !slot.revoked.is_cancelled())
+                    .then_some(slot)
+            } else {
+                None
+            };
+            let status = live_status(slot, id);
+            row.as_object_mut()
+                .context("invalid MCP configuration")?
+                .extend(status.as_object().unwrap().clone());
+        }
+        ensure!(!scope.detached(), "MCP status no longer available");
+        Ok(list)
     }
 
     pub async fn disconnect_chat(&self, chat: &str) -> Result<()> {
@@ -220,17 +276,10 @@ impl Connectors {
     ) -> Result<Value> {
         let action = required(msg, "action")?;
         if action == "list" {
-            let registry = self.registry()?.clone();
-            let mut list = spawn_blocking(move || registry.configured()).await??;
-            for row in &mut list {
-                if row["configuration_required"] == true {
-                    continue;
-                }
-                let public = self.status(target.chat, required(row, "server_id")?)?;
-                row.as_object_mut()
-                    .context("invalid MCP configuration")?
-                    .extend(public.as_object().unwrap().clone());
-            }
+            let service = self.clone();
+            let chat = target.chat.to_owned();
+            let list = spawn_blocking(move || service.configured_for_chat(&chat)).await??;
+            ensure!(!self.detached(), "MCP status no longer available");
             return Ok(json!(list));
         }
         let id = required(msg, "server_id")?;

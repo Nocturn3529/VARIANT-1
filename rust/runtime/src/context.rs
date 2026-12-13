@@ -117,7 +117,10 @@ impl SessionContext {
     }
 
     pub fn delete_chat(&self, chat: &str) -> Result<()> {
-        ensure!(!chat.trim().is_empty(), "missing context owner");
+        ensure!(
+            !chat.is_empty() && chat == chat.trim() && !chat.chars().any(char::is_control),
+            "missing context owner"
+        );
         self.0.delete_chat(chat)
     }
 

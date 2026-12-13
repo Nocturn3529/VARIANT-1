@@ -1,4 +1,5 @@
 mod discord;
+mod plugins;
 mod telegram;
 #[cfg(test)]
 mod tests;

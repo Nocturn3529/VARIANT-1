@@ -147,6 +147,36 @@ fn clear_subscriptions(db: &Connection, id: &str, at: f64) -> Result<()> {
 }
 
 impl McpRegistry {
+    pub(crate) fn check_owner(db: &Connection, chat: &str) -> Result<()> {
+        let retired: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mcp_retired_chat_v2 WHERE chat_id=?)",
+            [chat],
+            |r| r.get(0),
+        )?;
+        ensure!(!retired, "MCP owner retired");
+        Ok(())
+    }
+
+    pub(super) fn ensure_owner(&self, chat: &str) -> Result<()> {
+        self.access(|db| Self::check_owner(db, chat))
+    }
+
+    pub(crate) fn retire_chat(&self, chat: &str) -> Result<()> {
+        super::chat_scope(chat)?;
+        ensure!(!chat.is_empty(), "MCP chat required");
+        self.write(|db| {
+            db.execute(
+                "INSERT OR IGNORE INTO mcp_retired_chat_v2(chat_id,retired_at) VALUES(?,?)",
+                params![chat, now()?],
+            )?;
+            db.execute(
+                "DELETE FROM mcp_chat_subscription_v2 WHERE chat_id=?",
+                [chat],
+            )?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn preflight_subscription(
         db: &Connection,
         config: &Value,

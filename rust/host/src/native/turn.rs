@@ -78,7 +78,9 @@ impl Admission {
         };
         let mut active = native.active.lock().unwrap();
         ensure!(
-            !*native.stopping.borrow() && !active.contains_key(sid),
+            !*native.stopping.borrow()
+                && !active.contains_key(sid)
+                && !native.deletions.blocked(sid),
             "session busy"
         );
         active.insert(sid.to_owned(), run.clone());
@@ -370,7 +372,7 @@ impl Drop for Admission {
     fn drop(&mut self) {
         self.native.active.lock().unwrap().remove(&self.sid);
         self.native.browser.finish(&self.sid, &self.run.id);
-        self.native.drained.notify_one();
+        self.native.drained.notify_waiters();
     }
 }
 

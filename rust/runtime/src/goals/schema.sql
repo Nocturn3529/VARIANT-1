@@ -51,3 +51,10 @@ CREATE TABLE IF NOT EXISTS chat_goal_turn(
     UNIQUE(chat_id,run_id)
 );
 CREATE INDEX IF NOT EXISTS chat_goal_turn_streak ON chat_goal_turn(goal_id,objective_revision,ordinal);
+CREATE TABLE IF NOT EXISTS chat_goal_tombstone(
+    chat_id TEXT PRIMARY KEY,
+    retired_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS chat_goal_owner_retired BEFORE INSERT ON chat_goal
+WHEN EXISTS(SELECT 1 FROM chat_goal_tombstone WHERE chat_id=NEW.chat_id)
+BEGIN SELECT RAISE(ABORT,'retired goal owner'); END;

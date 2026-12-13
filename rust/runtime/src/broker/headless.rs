@@ -79,6 +79,7 @@ impl ToolRuntime {
             worker_runtime_id(source, key)? == chat,
             "worker does not own this runtime"
         );
+        ensure!(!self.0.manager.is_tombstoned(chat)?, "tool chat retired");
         self.0.receipts.bind_worker(chat, source, key.trim())?;
         Ok(if source == "child" {
             self.0.child.as_ref().unwrap_or(&self.0.headless)

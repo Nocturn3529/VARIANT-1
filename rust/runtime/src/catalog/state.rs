@@ -1,4 +1,4 @@
-use super::{category_id, Layout};
+use super::{category_id, Layout, Storage};
 use crate::artifacts::files::{regular_or_missing, Directory};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
@@ -66,6 +66,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS reset_grants ON mounts(chat_id, mount_revision) WHERE reason='explicit_reset';",
         )?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Storage::initialize_retirement(&tx)?;
         tx.execute(
             "INSERT OR IGNORE INTO catalog_layouts(release_id,source) VALUES(?1,?2)",
             params![layout.release, layout.source],
@@ -127,6 +128,7 @@ impl Store {
         );
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Storage::require_active(&tx, chat_id)?;
         let current = tx
             .query_row(
                 "SELECT catalog_release_id, category_id, mount_revision, epoch

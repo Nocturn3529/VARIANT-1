@@ -337,6 +337,9 @@ pub fn dispatch(
     if request.chat != chat_id {
         return Ok(request.rejected("execution_chat_unknown", "execution chat does not exist"));
     }
+    if service.store().chat_retired(chat_id)? {
+        return Ok(request.rejected("execution_chat_unknown", "execution chat is retired"));
+    }
     if cancelled() {
         return Ok(request.rejected("cancelled", "execution action cancelled"));
     }

@@ -4,6 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use tempfile::NamedTempFile;
+use variant1_host::FileLock;
 use variant1_kernel_supervisor::bridge::parse_payload;
 use zeroize::Zeroizing;
 
@@ -12,14 +13,6 @@ const MAX_SIZE: u64 = 64 * 1024 * 1024;
 #[cfg(test)]
 #[path = "tests/document.rs"]
 mod tests;
-
-struct SettingsLock(File);
-
-impl Drop for SettingsLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
-    }
-}
 
 fn regular(path: &Path, lock: bool) -> Result<Option<File>> {
     match fs::symlink_metadata(path) {
@@ -84,14 +77,13 @@ pub(in crate::native) fn load(dir: &Path) -> Result<Value> {
     Ok(json!({}))
 }
 
-fn lock(dir: &Path) -> Result<SettingsLock> {
+fn lock(dir: &Path) -> Result<FileLock> {
     ensure!(directory(dir)?, "missing settings directory");
     let file =
         regular(&dir.join("llm_config.json.lock"), true)?.context("missing settings lock")?;
-    file.try_lock()?;
-    let mut guard = SettingsLock(file);
-    if guard.0.metadata()?.len() == 0 {
-        guard.0.write_all(b"0")?;
+    let guard = FileLock::acquire(file)?;
+    if guard.metadata()?.len() == 0 {
+        (&*guard).write_all(b"0")?;
     }
     Ok(guard)
 }

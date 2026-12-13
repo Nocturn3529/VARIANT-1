@@ -237,6 +237,8 @@ async fn immutable_scoped_prefix_unicode_paging_dedup_and_integrity() -> Result<
         102
     );
     ctx.delete_chat(CHAT)?;
+    ctx.delete_chat(CHAT)?;
+    assert!(op(&ctx, CHAT, "capture", "", json!({})).is_err());
     assert!(op(&ctx, CHAT, "read", view, json!({})).is_err());
     assert_eq!(
         db.query_row("SELECT count(*) FROM context_text", [], |row| row
@@ -301,6 +303,7 @@ async fn capture_is_atomic_and_cannot_cross_child_or_owner_boundaries() -> Resul
     assert!(op(&ctx, CHAT, "read", key, json!({})).is_err());
     ctx.delete_chat("childchat_1")?;
     state.lock().unwrap().revoked = false;
+    assert!(op(&ctx, CHAT, "capture", "", json!({"child_id":"one"})).is_err());
     assert!(op(&ctx, CHAT, "status", key, json!({})).is_err());
     manager.shutdown().await
 }
@@ -599,8 +602,13 @@ async fn operator_exports_are_owner_checked_atomically_published_and_digest_veri
     assert_eq!(std::fs::read(&path)?, raw);
     assert_eq!(std::fs::read_dir(export.path())?.count(), 1);
     state.lock().unwrap().changed = false;
-    write(replace)?;
+    let receipt = write(replace)?;
     let md = std::fs::read_to_string(&path)?;
+    assert_eq!(
+        receipt["sha256"],
+        format!("{:x}", Sha256::digest(md.as_bytes()))
+    );
+    assert_eq!(receipt["bytes"], md.len());
     assert!(md.starts_with("# External session context") && md.contains(SOURCE));
     manager.shutdown().await
 }

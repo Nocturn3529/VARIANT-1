@@ -64,6 +64,10 @@ CREATE INDEX IF NOT EXISTS idx_work_outbox_delivery
 CREATE INDEX IF NOT EXISTS idx_work_outbox_unsettled_sequence
     ON work_outbox(event_sequence) WHERE status IN ('pending','leased');
 
+CREATE TABLE IF NOT EXISTS work_retired_chat (
+    chat_id TEXT PRIMARY KEY NOT NULL CHECK (chat_id <> ''),
+    retired_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS work_job (
     job_id TEXT PRIMARY KEY,
     owner_kind TEXT NOT NULL,

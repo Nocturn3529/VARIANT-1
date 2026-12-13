@@ -309,6 +309,16 @@ class KernelCellLedgerStore:
 
     def generation_floor(self, chat_id: str) -> int:
         with self._transaction() as connection:
+            tombstones = connection.execute(
+                "SELECT type FROM sqlite_master WHERE name='kernel_chat_tombstone'"
+            ).fetchone()
+            if tombstones is not None:
+                if tombstones[0] != "table":
+                    raise RuntimeError("invalid kernel tombstone registry")
+                if connection.execute(
+                    "SELECT 1 FROM kernel_chat_tombstone WHERE chat_id=?", (chat_id,)
+                ).fetchone() is not None:
+                    raise RuntimeError("kernel chat tombstoned")
             return max(
                 self._native_generation(connection, chat_id),
                 self._cell_generation(connection, chat_id),

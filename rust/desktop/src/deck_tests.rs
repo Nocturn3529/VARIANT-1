@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "runtime_tests.rs"]
 mod runtime;
+#[path = "turn_tests.rs"]
+mod turn_cases;
 
 fn session(id: &str) -> Value {
     json!({"type":"chat:session","session":{

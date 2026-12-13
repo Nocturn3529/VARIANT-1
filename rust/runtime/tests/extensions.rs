@@ -605,6 +605,237 @@ fn websocket_context(request: &str) -> Value {
         "request_id":request,"work_scope":{"chat_id":"c"}})
 }
 
+#[test]
+fn retired_chats_cannot_remount_repin_or_finish_promotion_after_reopen() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    let installed = tmp.path().join("installed");
+    let source = tmp.path().join("development");
+    package(&installed, "1.0.0")?;
+    package(&source, "2.0.0")?;
+    let original = service.install(&installed, true, &|| false)?;
+    service.pin("c", ID, "1.0.0")?;
+    for chat in ["C", "c"] {
+        service.dev_mount(&source, chat)?;
+    }
+    let digest = service.dev_mount_digest("c", ID)?;
+    for chat in ["", " ", "c ", " c", "c\0"] {
+        assert!(service.clear_dev_mounts(chat).is_err());
+    }
+    let retired = std::cell::Cell::new(false);
+    let revoke = || {
+        if !retired.replace(true) {
+            assert_eq!(service.clear_dev_mounts("c").unwrap(), 1);
+        }
+        false
+    };
+    assert!(service
+        .promote_dev_mount_checked("c", ID, &digest, &revoke)
+        .is_err());
+    assert!(retired.get());
+    assert_eq!(service.clear_dev_mounts("c")?, 0);
+    assert_eq!(service.dev_mount_digest("C", ID)?, digest);
+    assert!(source.join(MANIFEST).is_file());
+    assert_eq!(
+        service.inspect(ID, "1.0.0", "")?["package_digest"],
+        original["package_digest"]
+    );
+    drop(service);
+
+    let reopened = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    assert!(reopened.dev_mount(&source, "c").is_err());
+    assert!(reopened.dev_mount_digest("c", ID).is_err());
+    assert!(reopened.pin("c", ID, "").is_err());
+    assert!(reopened.list_contributions(ID, "c").is_err());
+    assert!(reopened.resolved_mcp_servers("c").is_err());
+    assert!(reopened.skills().list("c").is_err());
+    assert_eq!(reopened.clear_dev_mounts("c")?, 0);
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    assert!(db
+        .prepare("SELECT 1 FROM extension_pin_v2 WHERE chat_id='c'")?
+        .exists([])?);
+    assert!(!db
+        .prepare("SELECT 1 FROM extension_dev_mount_v2 WHERE chat_id='c'")?
+        .exists([])?);
+    assert_eq!(reopened.dev_mount_digest("C", ID)?, digest);
+    reopened.promote_dev_mount_checked("C", ID, &digest, &|| false)?;
+    assert_eq!(reopened.resolved_plugins("C")?[0]["package_digest"], digest);
+    assert!(reopened.resolved_plugins("c").is_err());
+    assert!(source.join(MANIFEST).is_file());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_drains_a_dropped_prepare_and_rejects_late_writes() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((service, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let marker = tmp.path().join("blocked");
+    let request = call("slow-write", json!({"marker":marker}), "prepare");
+    let context = websocket_context("prepare");
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    {
+        let admission = host.submit("c", &request, &context);
+        tokio::pin!(admission);
+        tokio::select! {
+            biased;
+            result = &mut admission => panic!("unblocked admission {result:?}"),
+            _ = tokio::task::yield_now() => {}
+        }
+    }
+    {
+        let shutdown = host.shutdown();
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => panic!("shutdown missed an outstanding ledger writer"),
+            _ = tokio::task::yield_now() => {}
+        }
+        assert_eq!(host.state()["started"], false);
+        assert!(host.cancel_chat("c").is_err());
+        db.execute_batch("COMMIT")?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), shutdown).await?;
+    }
+    let rows = host.operations(10)?;
+    assert!(rows.iter().all(|row| row["status"] == "prepared"));
+    assert!(host.submit("c", &request, &context).await.is_err());
+    assert!(host.cancel_chat("c").is_err());
+    assert!(PluginWorkers::open(service.clone()).is_err());
+    drop(host);
+    let reopened = PluginWorkers::open(service)?;
+    assert_eq!(reopened.operations(10)?, rows);
+    assert!(!marker.exists());
+    reopened.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retirement_fences_blocked_plugin_admission_and_prepared_receipts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((_, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let active = tmp.path().join("running");
+    let blocked = tmp.path().join("blocked");
+    let request = call("wait", json!({"marker":active}), "live");
+    let pending = call("slow-write", json!({"marker":blocked}), "pending");
+    let context = websocket_context("live");
+    let live = host.submit("c", &request, &context).await?;
+    wait_for(&active, "started").await?;
+
+    let db = rusqlite::Connection::open(tmp.path().join("extensions/extensions.sqlite3"))?;
+    db.execute(
+        "INSERT INTO extension_worker_operation_v2(
+             operation_id,dedupe_key,idempotency_key,request_fingerprint,
+             package_id,package_digest,contribution_id,handler,effect_class,status,
+             arguments_json,context_json,prepared_at)
+         SELECT 'orphan','orphan','orphan',request_fingerprint,
+                package_id,package_digest,contribution_id,handler,'write','prepared',
+                arguments_json,context_json,prepared_at
+           FROM extension_worker_operation_v2 WHERE operation_id=?",
+        [live["operation_id"].as_str().unwrap()],
+    )?;
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    let admission = host.submit("c", &pending, &context);
+    tokio::pin!(admission);
+    tokio::select! {
+        biased;
+        result = &mut admission => panic!("admission bypassed the locked ledger: {result:?}"),
+        _ = tokio::task::yield_now() => {}
+    }
+    let workers = host.clone();
+    let retired = tokio::task::spawn_blocking(move || workers.cancel_chat("c"));
+    wait_for(&active, "cancelled").await?;
+    db.execute_batch("COMMIT")?;
+    assert_eq!(retired.await??, 1);
+    assert!(admission.await.is_err());
+    settled(&host).await?;
+    assert_eq!(host.operation("orphan")?["status"], "failed");
+    assert!(host
+        .operations(100)?
+        .iter()
+        .all(|r| r["status"] == "failed"));
+    assert_eq!(host.cancel_chat("c")?, 0);
+    assert!(!blocked.exists());
+    host.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retired_chat_signals_each_owned_plugin_once_without_touching_peer_aliases() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let Some((service, host)) = workers(tmp.path())? else {
+        return Ok(());
+    };
+    let read = tmp.path().join("read");
+    let write = tmp.path().join("write");
+    let peer = tmp.path().join("peer");
+    let context = websocket_context("shared");
+    let mut args = call("wait", json!({"marker":read}), "read");
+    args["request_id"] = "shared".into();
+    let target = host.submit("c", &args, &context).await?;
+    let id = target["operation_id"].as_str().unwrap();
+    args["request_id"] = "alias".into();
+    let alias = host.submit("c", &args, &websocket_context("alias")).await?;
+    assert_eq!(alias["operation_id"], id);
+    let write_request = call("slow-write", json!({"marker":write}), "write");
+    let effect = host.submit("c", &write_request, &json!({})).await?;
+    let effect_id = effect["operation_id"].as_str().unwrap();
+    let mut peer_context = context.clone();
+    peer_context["chat_id"] = "C".into();
+    peer_context["work_scope"]["chat_id"] = "C".into();
+    let mut peer_args = call("wait", json!({"marker":peer}), "peer");
+    peer_args["request_id"] = "shared".into();
+    assert!(host.submit("C", &peer_args, &context).await.is_err());
+    let mut mismatch = peer_context.clone();
+    mismatch["work_scope"]["chat_id"] = "c".into();
+    assert!(host.submit("C", &peer_args, &mismatch).await.is_err());
+    let other = host.submit("C", &peer_args, &peer_context).await?;
+    let peer_id = other["operation_id"].as_str().unwrap();
+    for marker in [&read, &write, &peer] {
+        wait_for(marker, "started").await?;
+    }
+    assert!(!host.cancel("shared"));
+    for chat in ["", " ", "c ", " c", "c\0"] {
+        assert!(host.cancel_chat(chat).is_err());
+    }
+    assert_eq!(host.cancel_chat("c")?, 2);
+    assert_eq!(host.cancel_chat("c")?, 0);
+    assert!(!host.cancel_websocket("c", "shared", peer_id)?);
+    assert!(!host.cancel_websocket("c", "alias", id)?);
+    assert_eq!(host.operation(id)?["status"], "failed");
+    assert_eq!(host.operation(effect_id)?["status"], "unknown_effect");
+    assert_eq!(host.operation(peer_id)?["status"], "dispatched");
+    wait_for(&read, "cancelled").await?;
+    wait_for(&write, "cancelled").await?;
+    assert_eq!(fs::read_to_string(&peer)?, "started");
+    assert!(host.cancel_websocket("C", "shared", peer_id)?);
+    wait_for(&peer, "cancelled").await?;
+    settled(&host).await?;
+    assert!(host
+        .submit("c", &args, &websocket_context("alias"))
+        .await
+        .is_err());
+    host.shutdown().await;
+    drop(host);
+
+    let host = PluginWorkers::open(service)?;
+    assert!(host.submit("c", &write_request, &json!({})).await.is_err());
+    let fresh = call("echo", json!({"text":"test"}), "fresh");
+    assert!(host.invoke("c", &fresh, &json!({})).await.is_err());
+    assert_eq!(
+        host.invoke("C", &fresh, &json!({})).await?["result"]["text"],
+        "test"
+    );
+    assert_eq!(host.operation(effect_id)?["attempt_count"], 1);
+    assert_eq!(host.cancel_chat("c")?, 0);
+    assert_eq!(fs::read_to_string(&write)?, "cancelled");
+    host.shutdown().await;
+    Ok(())
+}
+
 async fn settled(host: &PluginWorkers) -> Result<()> {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while host.state()["inflight"] != 0 {

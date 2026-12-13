@@ -44,13 +44,18 @@ impl Native {
         self.session(peer, &next.session_id, Some(request)).await
     }
 
+    pub(super) async fn model_configuration(&self) -> Result<Value> {
+        let mut status = config(&self.catalog.default_route());
+        status["local"] = self.catalog.local.status();
+        status["voice"] = self.speech.state().await?;
+        Ok(status)
+    }
+
     pub(super) async fn read_settings(&self, peer: &Peer, msg: &Value) -> Result<()> {
         let kind = field(msg, "type");
         let request = field(msg, "request_id");
         if kind == "config:get" {
-            let mut status = config(&self.catalog.default_route());
-            status["local"] = self.catalog.local.status();
-            status["voice"] = self.speech.state().await?;
+            let mut status = self.model_configuration().await?;
             if !request.is_empty() {
                 status["request_id"] = request.into();
             }

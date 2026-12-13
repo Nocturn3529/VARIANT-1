@@ -257,7 +257,11 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub async fn start(config: &KernelConfig, req: &CellRequest, binding: String) -> Result<Self> {
+    pub async fn start(
+        config: &KernelConfig,
+        req: &CellRequest,
+        binding: String,
+    ) -> Result<(Self, String)> {
         let profile = profile(&config.profile)?;
         let document = namespace(req, &profile)?;
         let document_hash = digest(&document)?;
@@ -386,7 +390,7 @@ impl Worker {
                 let _ = sender.send(Err(error)).await;
             }
         });
-        let mut worker = Self {
+        let worker = Self {
             context,
             python_version: String::new(),
             implicit_environment: req.namespace["session"]["environment_digest"]
@@ -416,7 +420,11 @@ impl Worker {
             fonts,
             _directory: directory,
         };
-        let ready = worker.receive().await?;
+        Ok((worker, nonce))
+    }
+
+    pub(super) async fn ready(&mut self, generation: u64, nonce: &str) -> Result<()> {
+        let ready = self.receive().await?;
         let interpreter = ready["pid"]
             .as_u64()
             .and_then(|pid| u32::try_from(pid).ok())
@@ -429,18 +437,18 @@ impl Worker {
             .context("invalid interpreter version")?;
         ensure!(
             ready["type"] == "ready"
-                && interpreter_live(&worker.child, interpreter)
-                && major_minor == worker.profile["python_major_minor"]
+                && interpreter_live(&self.child, interpreter)
+                && major_minor == self.profile["python_major_minor"]
                 && patch.parse::<u16>().is_ok_and(|n| n.to_string() == patch)
-                && ready["generation"] == req.generation
+                && ready["generation"] == generation
                 && ready["nonce"] == nonce
-                && ready["runtime_profile_digest"] == worker.profile["digest"]
-                && worker.bridge.handshaken(),
+                && ready["runtime_profile_digest"] == self.profile["digest"]
+                && self.bridge.handshaken(),
             "worker readiness identity or handshake failed"
         );
-        worker.pid = interpreter;
-        worker.python_version = version.to_owned();
-        Ok(worker)
+        self.pid = interpreter;
+        self.python_version = version.to_owned();
+        Ok(())
     }
 
     pub fn live(&self) -> bool {
@@ -543,6 +551,28 @@ impl Worker {
             );
             return Ok(event["result"].clone());
         }
+    }
+
+    pub(super) async fn quiesce(&mut self) -> Result<()> {
+        let bridge = self.bridge.close().await;
+        self.reader.abort();
+        let owner = self.child.clone();
+        tokio::task::spawn_blocking(move || {
+            owner.terminate(true)?;
+            let start = std::time::Instant::now();
+            while owner.try_wait()?.is_none() || owner.active_process_count()? != 0 {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(3),
+                    "kernel processes still running"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        bridge?;
+        let _ = (&mut self.reader).await;
+        Ok(())
     }
 
     pub async fn close(mut self, orderly: bool, grace: Duration) -> Result<()> {

@@ -32,7 +32,7 @@ async function startChatFixture(dataDir, {completionFor, usageFor} = {}) {
       if (!models.includes(body.model)) return json(400, {error: {message: 'Unexpected fixture model'}});
 
       const chat = scenarios.find(item => item.model === body.model);
-      const reply = completionFor?.(body) || {content: chat?.answer || 'Ready.'};
+      const reply = await completionFor?.(body) || {content: chat?.answer || 'Ready.'};
       const usage = usageFor?.(body);
       const common = {id: 'chatcmpl-restart', model: body.model, created: Math.floor(Date.now() / 1000)};
       const finish_reason = reply.tool_calls ? 'tool_calls' : 'stop';

@@ -51,5 +51,24 @@ CREATE TABLE IF NOT EXISTS kernel_generation_watermark (
     chat_id TEXT PRIMARY KEY,
     generation INTEGER NOT NULL CHECK (generation > 0)
 );
+CREATE TABLE IF NOT EXISTS kernel_chat_tombstone (
+    chat_id TEXT NOT NULL PRIMARY KEY,
+    generation INTEGER NOT NULL CHECK (generation >= 0),
+    requested_at REAL NOT NULL,
+    completed_at REAL
+);
+CREATE TRIGGER IF NOT EXISTS kernel_chat_tombstone_no_delete
+BEFORE DELETE ON kernel_chat_tombstone
+BEGIN
+    SELECT RAISE(ABORT, 'kernel tombstones are permanent');
+END;
+CREATE TRIGGER IF NOT EXISTS kernel_chat_tombstone_only_complete
+BEFORE UPDATE ON kernel_chat_tombstone
+WHEN OLD.completed_at IS NOT NULL OR NEW.completed_at IS NULL
+    OR NEW.chat_id != OLD.chat_id OR NEW.generation != OLD.generation
+    OR NEW.requested_at != OLD.requested_at
+BEGIN
+    SELECT RAISE(ABORT, 'kernel tombstones may only complete once');
+END;
 CREATE INDEX IF NOT EXISTS kernel_cell_origin
     ON kernel_cell_ledger(chat_id, run_id, outer_tool_call_id);

@@ -4,6 +4,7 @@ mod pause;
 mod queue;
 mod schema;
 mod terminal;
+mod tombstone;
 
 pub use calls::CallPermit;
 pub use pause::Pause;

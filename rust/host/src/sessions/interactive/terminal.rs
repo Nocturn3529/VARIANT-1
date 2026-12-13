@@ -52,7 +52,7 @@ pub(super) fn settlement(
     ))
 }
 
-fn uncertain(db: &Connection, sid: &str, run: &str) -> Result<()> {
+pub(super) fn uncertain(db: &Connection, sid: &str, run: &str) -> Result<()> {
     db.execute(
         "UPDATE astb_outer_tool_call SET state='unknown_effect',updated_at=?1,
          error='interrupted_after_dispatch',

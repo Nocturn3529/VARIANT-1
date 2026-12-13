@@ -126,7 +126,7 @@ impl Invocation {
         ext: &Extensions,
         chat: &str,
         args: &Value,
-        context: Value,
+        mut context: Value,
         kind: &str,
     ) -> Result<Self> {
         let id = required(args, "package_id")?;
@@ -136,6 +136,20 @@ impl Invocation {
             arguments.is_object() && context.is_object(),
             "plugin arguments and context must be objects"
         );
+        if !chat.is_empty() || kind != "messaging_adapters" {
+            catalog::validate_chat(chat)?;
+        }
+        ensure!(
+            context.get("chat_id").is_none_or(|v| v == chat)
+                && context
+                    .get("work_scope")
+                    .is_none_or(|v| v["chat_id"] == chat)
+                && (context["surface"] != "websocket" || context["work_scope"]["chat_id"] == chat),
+            "plugin operation chat mismatch"
+        );
+        if !chat.is_empty() {
+            context["chat_id"] = chat.into();
+        }
         ensure!(
             stable(&arguments)?.len() <= MAX_MESSAGE && stable(&context)?.len() <= MAX_MESSAGE,
             "plugin input exceeds 4 MiB"

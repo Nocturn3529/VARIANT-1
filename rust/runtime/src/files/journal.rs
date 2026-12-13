@@ -250,10 +250,18 @@ impl Wal {
     }
 }
 
+struct Owner(File);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Journal {
     pub root: Directory,
     receipts: Directory,
-    _lock: File,
+    _lock: Owner,
 }
 
 impl Journal {
@@ -271,6 +279,7 @@ impl Journal {
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
             }
         }
+        let lock = Owner(lock);
         let receipts = root.child("receipts", true)?;
         Ok(Self {
             root,
@@ -503,4 +512,25 @@ impl Journal {
             .context("patch committed but durable cleanup remains pending")?;
         Ok(wal.reply)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn finished_patch_releases_lock_while_an_inherited_descriptor_is_open() -> Result<()> {
+    let path = tempfile::tempdir()?;
+    let journal = Journal::open(path.path(), &|| false)?;
+    let inherited = journal._lock.0.try_clone()?;
+    let attempts = std::cell::Cell::new(0);
+    let cancelled = || {
+        attempts.set(attempts.get() + 1);
+        attempts.get() > 1
+    };
+    assert!(Journal::open(path.path(), &cancelled).is_err());
+    drop(journal);
+    attempts.set(0);
+    let reopened = Journal::open(path.path(), &cancelled)?;
+    assert!(inherited.try_lock().is_err());
+    drop(reopened);
+    inherited.try_lock()?;
+    Ok(())
 }

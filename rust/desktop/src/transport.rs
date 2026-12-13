@@ -13,7 +13,7 @@ use std::{
 use tungstenite::Message;
 
 pub enum Event {
-    Online(u64),
+    Online(u64, String),
     Frame(Value),
     Offline,
     Failed(String),
@@ -98,7 +98,9 @@ impl Link {
                                 }
                                 authenticated = true;
                                 misses = 0;
-                                if !notify(Event::Online(epoch)) {
+                                let origin =
+                                    frame["submission_origin"].as_str().unwrap_or_default();
+                                if !notify(Event::Online(epoch, origin.to_owned())) {
                                     return;
                                 }
                             } else if !matches!(

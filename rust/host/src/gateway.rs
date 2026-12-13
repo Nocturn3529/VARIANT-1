@@ -23,6 +23,21 @@ use tokio::{sync::Semaphore, task::spawn_blocking};
 
 const SLOTS: usize = 20;
 
+pub(crate) fn bound_sessions(profile: &Path) -> Result<Vec<String>> {
+    let settings = config::load(&profile.join("config/messaging.json"))?;
+    settings["sessions"]
+        .as_object()
+        .context("invalid messaging session bindings")?
+        .values()
+        .map(|session| {
+            session
+                .as_str()
+                .map(str::to_owned)
+                .context("invalid messaging session")
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 pub struct Gateway {
     state: Arc<Mutex<State>>,
@@ -47,6 +62,7 @@ struct Binding {
     digest: [u8; 32],
     issuer: String,
     health: links::Health,
+    plugin: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -133,6 +149,10 @@ impl Gateway {
     }
 
     pub fn transport(&self, adapter: &str, key: &[u8]) -> Result<Transport> {
+        self.bind(adapter, key, None)
+    }
+
+    fn bind(&self, adapter: &str, key: &[u8], plugin: Option<Value>) -> Result<Transport> {
         ensure!(
             valid_adapter(adapter) && (32..=4096).contains(&key.len()),
             "invalid messaging transport"
@@ -157,6 +177,7 @@ impl Gateway {
             digest: Sha256::digest(key).into(),
             issuer: crate::sessions::id("binding")?,
             health: links::Health::default(),
+            plugin,
         });
         state.failed.remove(adapter);
         state
@@ -230,5 +251,68 @@ impl Transport {
         self.gateway
             .run(move |state| callback(state, &binding.adapter))
             .await
+    }
+}
+
+#[cfg(test)]
+mod bindings {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn disabled_and_legacy_bindings_are_guarded_without_creating_a_store() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("config");
+        assert!(bound_sessions(root.path())?.is_empty());
+        assert!(!config.exists());
+        fs::create_dir(&config)?;
+        let path = config.join("messaging.json");
+        let body = json!({
+            "enabled":false,
+            "sessions":{"telegram:-1:topic:7":"legacy","discord:123":"chat","plugin:space:room":"collection"}
+        }).to_string();
+        fs::write(&path, &body)?;
+        let mut ids = bound_sessions(root.path())?;
+        ids.sort();
+        assert_eq!(ids, ["chat", "collection", "legacy"]);
+        assert_eq!(fs::read_to_string(&path)?, body);
+        assert_eq!(fs::read_dir(config)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_binding_records_refuse_deletion_checks_without_repair() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("config");
+        fs::create_dir(&config)?;
+        let path = config.join("messaging.json");
+        for body in [
+            "{",
+            r#"{"sessions":[]}"#,
+            r#"{"sessions":{"telegram:1":null}}"#,
+            r#"{"sessions":{"telegram:1":23}}"#,
+            r#"{"sessions":{"telegram:1":" padded "}}"#,
+            r#"{"sessions":{"telegram:1":"user\nchat"}}"#,
+            r#"{"enabled":"yes","sessions":{"telegram:1":"kept"}}"#,
+        ] {
+            fs::write(&path, body)?;
+            assert!(bound_sessions(root.path()).is_err());
+            assert_eq!(fs::read_to_string(&path)?, body);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn redirected_gateway_settings_are_never_read_as_no_bindings() -> Result<()> {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir()?;
+        let config = root.path().join("config");
+        fs::create_dir(&config)?;
+        let other = root.path().join("foreign.json");
+        fs::write(&other, "{}")?;
+        symlink(other, config.join("messaging.json"))?;
+        assert!(bound_sessions(root.path()).is_err());
+        Ok(())
     }
 }

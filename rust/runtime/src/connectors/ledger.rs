@@ -12,6 +12,7 @@ impl Ledger {
     pub(super) fn open(root: &Path) -> Result<Self> {
         let (_, db) = crate::mcp_registry::open_connector_db(root, "mcp-requests.sqlite3")?;
         db.execute_batch("
+            CREATE TABLE IF NOT EXISTS retired_chat(chat_id TEXT PRIMARY KEY,retired_at REAL NOT NULL);
             CREATE TABLE IF NOT EXISTS sequence(id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
             INSERT OR IGNORE INTO sequence VALUES(1,0);
             CREATE TABLE IF NOT EXISTS calls(
@@ -21,6 +22,31 @@ impl Ledger {
             );
         ")?;
         Ok(Self(Arc::new(Mutex::new(db))))
+    }
+
+    pub(super) fn open_chat(&self, chat: &str) -> Result<()> {
+        let db = self
+            .0
+            .lock()
+            .map_err(|_| anyhow!("MCP storage unavailable"))?;
+        let retired: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM retired_chat WHERE chat_id=?)",
+            [chat],
+            |row| row.get(0),
+        )?;
+        ensure!(!retired, "MCP chat retired");
+        Ok(())
+    }
+
+    pub(super) async fn retire_chat(&self, chat: String) -> Result<()> {
+        self.with(move |db| {
+            db.execute(
+                "INSERT OR IGNORE INTO retired_chat(chat_id,retired_at) VALUES(?,unixepoch())",
+                [chat],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     async fn with<T: Send + 'static>(

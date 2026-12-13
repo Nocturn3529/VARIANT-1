@@ -3,6 +3,7 @@ mod headless;
 mod inventory;
 mod mutations;
 mod receipts;
+mod retirement;
 mod session;
 pub use headless::worker_runtime_id;
 
@@ -161,6 +162,7 @@ struct Host {
     mutations: Option<mutations::Engine>,
     registry: ToolRegistry,
     receipts: Receipts,
+    tracking: retirement::Tracking,
     fanout: usize,
     closing: AtomicBool,
     _owner: Owner,
@@ -296,6 +298,7 @@ impl ToolRuntime {
             mutations,
             registry,
             receipts,
+            tracking: retirement::Tracking::default(),
             fanout: manager.fanout(),
             closing: AtomicBool::new(false),
             _owner: owner,
@@ -327,6 +330,7 @@ impl ToolRuntime {
             !self.0.closing.load(Ordering::Acquire),
             "tool runtime closed"
         );
+        ensure!(!self.0.manager.is_tombstoned(chat_id)?, "tool chat retired");
         self.0.catalog.select(chat_id, category)
     }
 
@@ -534,6 +538,10 @@ impl Grant {
         if self.host.closing.load(Ordering::Acquire) || cancel.is_cancelled() {
             return Ok(failure("cancelled", "tool admission cancelled", false));
         }
+        let _pending = match self.host.track(&self.context.chat_id, &cancel) {
+            Ok(tracked) => tracked,
+            Err(error) => return Ok(failure("stale_execution_admission", error, false)),
+        };
         if request["execution_id"] != self.context.origin["cell_execution_id"]
             || request["outer_tool_call_id"] != self.context.origin["outer_tool_call_id"]
             || request["generation"] != self.context.generation

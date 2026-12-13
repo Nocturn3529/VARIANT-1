@@ -180,7 +180,7 @@ impl Ledger {
         Ok(store)
     }
 
-    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
+    pub(super) fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
         self.db
             .lock()
             .map_err(|_| anyhow::anyhow!("cell ledger unavailable"))
@@ -229,7 +229,7 @@ impl Ledger {
         Ok(())
     }
 
-    fn durable_generation(db: &Connection, chat: &str) -> Result<(u64, u64)> {
+    pub(super) fn durable_generation(db: &Connection, chat: &str) -> Result<(u64, u64)> {
         Ok(db.query_row(
             "SELECT MAX(previous),COALESCE((SELECT generation FROM kernel_generation_watermark WHERE chat_id=?1),0) FROM (
                 SELECT COALESCE(MAX(kernel_generation),0) AS previous FROM kernel_cell_ledger WHERE chat_id=?1
@@ -240,6 +240,7 @@ impl Ledger {
     }
 
     pub fn next_generation(&self, chat: &str) -> Result<u64> {
+        self.check_open(chat)?;
         let legacy = legacy::generation(&self.root, chat)?;
         let (durable, watermark) = Self::durable_generation(&*self.connection()?, chat)?;
         let imported = if watermark == 0 {
@@ -253,6 +254,7 @@ impl Ledger {
     }
 
     pub(super) fn check_legacy_generation(&self, chat: &str, generation: u64) -> Result<()> {
+        self.check_open(chat)?;
         ensure!(
             legacy::generation(&self.root, chat)? < generation,
             "stale legacy kernel generation"
@@ -264,6 +266,7 @@ impl Ledger {
         self.check_legacy_generation(chat, generation)?;
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::tombstone::require_open(&tx, chat)?;
         ensure!(
             Self::durable_generation(&tx, chat)?.0 < generation,
             "stale kernel generation"
@@ -337,6 +340,7 @@ impl Ledger {
         });
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        super::tombstone::require_open(&tx, &request.chat_id)?;
         let generation: u64 = tx.query_row(
             "SELECT generation FROM kernel_generation_watermark WHERE chat_id=?",
             [&request.chat_id],
@@ -413,6 +417,7 @@ fn sha(reference: &str) -> Result<&str> {
 
 impl Ledger {
     fn history_scope(&self, chat: &str) -> Result<()> {
+        self.check_open(chat)?;
         legacy::legacy_runtime(&self.root, chat)?;
         if chat.starts_with("childchat_") {
             crate::broker::worker_runtime_id("child", chat)?;

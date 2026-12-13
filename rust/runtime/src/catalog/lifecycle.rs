@@ -15,6 +15,14 @@ fn current(db: &Connection, chat: &str) -> Result<Option<(String, u64, u64)>> {
 }
 
 impl Catalog {
+    pub fn retire_chat(&self, chat: &str) -> Result<usize> {
+        let mut db = self.0.store.connection()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = Storage::retire_state(&tx, chat)?;
+        tx.commit()?;
+        Ok(removed)
+    }
+
     pub fn reset(&self, chat: &str, generation: u64) -> Result<Value> {
         let previous = self.mount(chat, "", generation)?;
         self.reset_checked(chat, generation, self.release_id(), previous.revision)
@@ -85,6 +93,7 @@ impl Catalog {
         let mut report = {
             let mut db = self.0.store.connection()?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            Storage::require_active(&tx, chat)?;
             ensure!(
                 source(&tx, release)? == self.0.layout.source,
                 "catalog release collision"

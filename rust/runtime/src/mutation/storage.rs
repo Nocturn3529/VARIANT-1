@@ -1,5 +1,6 @@
 mod drafts;
 mod history;
+mod retirement;
 mod slots;
 
 use crate::artifacts::{
@@ -167,7 +168,7 @@ impl Storage {
                 }
             }
         }
-        let db = Connection::open_with_flags(
+        let mut db = Connection::open_with_flags(
             root.join("kernel-mounts.sqlite3"),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
@@ -175,7 +176,10 @@ impl Storage {
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
-        db.execute_batch(include_str!("storage/schema.sql"))?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("storage/schema.sql"))?;
+        Self::initialize_retirement(&tx)?;
+        tx.commit()?;
         Ok(Self(Arc::new(Mutex::new(db))))
     }
 
@@ -207,6 +211,7 @@ impl Storage {
             "invalid kernel generation"
         );
         self.write(|db|{
+            Self::require_active(db,chat)?;
             let n=db.execute("INSERT INTO mutation_authority(chat_id,generation) VALUES(?,?)
                 ON CONFLICT(chat_id) DO UPDATE SET generation=excluded.generation WHERE generation<=excluded.generation",params![chat,generation])?;
             ensure!(n==1,"stale_kernel_generation");
@@ -235,6 +240,7 @@ impl Storage {
     ) -> Result<Value> {
         chat_id(chat)?;
         self.write(|db|{
+            Self::require_active(db,chat)?;
             let status=authority(db,chat)?;
             ensure!(status["authority_revision"]==expected_revision,"mutation_authority_changed");
             let same=status["write_enabled"]==enabled;

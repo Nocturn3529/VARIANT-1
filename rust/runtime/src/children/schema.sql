@@ -60,3 +60,8 @@ BEGIN
         completed_at=NEW.updated_at, updated_at=NEW.updated_at
     WHERE job_id=NEW.job_id AND status IN ('queued','running');
 END;
+CREATE TABLE IF NOT EXISTS runtime_child_tombstone(
+    parent_chat_id TEXT PRIMARY KEY,
+    started_at REAL NOT NULL,
+    completed_at REAL
+);

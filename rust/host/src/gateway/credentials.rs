@@ -109,6 +109,62 @@ impl MessagingCredentials {
         })
     }
 
+    pub(super) fn plugin_fields(
+        &self,
+        state: &State,
+        adapter: &str,
+        reveal: bool,
+    ) -> Result<(Value, [u8; 32])> {
+        use sha2::{Digest, Sha256};
+        ensure!(
+            state
+                .credentials
+                .as_ref()
+                .is_some_and(|c| c.path == self.path)
+                && !matches!(adapter, "telegram" | "discord"),
+            "invalid messaging credential authority"
+        );
+        let doc = self.read()?;
+        let row = &doc["values"][adapter];
+        let digest = Sha256::digest(serde_json::to_vec(row)?).into();
+        let mut values = json!({});
+        let mut token = Value::from("");
+        if let Some(keys) = self.definitions.get(adapter) {
+            let specs = state
+                .catalog
+                .iter()
+                .find(|item| item["id"] == adapter)
+                .and_then(|item| item["fields"].as_array())
+                .context("messaging adapter unavailable")?;
+            for (i, key) in keys.iter().enumerate() {
+                let Some(value) = row[key].as_str().filter(|v| !v.is_empty()) else {
+                    ensure!(
+                        !specs
+                            .iter()
+                            .any(|s| s["key"] == *key && s["required"] == true),
+                        "required messaging credential missing"
+                    );
+                    continue;
+                };
+                ensure!(protected(value), "unprotected messaging credential");
+                if reveal {
+                    let bytes = self.store.unseal(value)?;
+                    let secret = std::str::from_utf8(&bytes).ok().context(UNAVAILABLE)?;
+                    values[key] = secret.into();
+                    if i == 0 {
+                        token = secret.into();
+                    }
+                }
+            }
+        } else {
+            ensure!(
+                row.is_null(),
+                "custom credential fields require an explicit schema"
+            );
+        }
+        Ok((json!({"token": token, "credentials": values}), digest))
+    }
+
     fn primary(&self, adapter: &str) -> Result<&str> {
         self.definitions
             .get(adapter)
@@ -225,7 +281,7 @@ impl MessagingCredentials {
             .with_file_name(".native-messaging-credentials.lock");
         store::check(&guard_path, false)?;
         let lock = store::private_file(&guard_path, false)?;
-        lock.try_lock().context("messaging credential store busy")?;
+        let _lock = crate::FileLock::acquire(lock).context("messaging credential store busy")?;
         let mut doc = self.read()?;
         let before = doc.clone();
         change(&mut doc["values"])?;

@@ -58,6 +58,14 @@ pub(super) fn enqueue(db: &Connection, data: &Value) -> Result<Value> {
     };
     let owner = field(data, "owner_id", 512, false)?;
     let chat = scope["chat_id"].as_str().unwrap_or_default();
+    if !chat.is_empty() {
+        let removed: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM work_retired_chat WHERE chat_id=?)",
+            [chat],
+            |r| r.get(0),
+        )?;
+        ensure!(!removed, "chat retired");
+    }
     let owner = if !owner.is_empty() {
         owner
     } else if !chat.is_empty() {
@@ -179,6 +187,7 @@ pub(super) fn claim(
         let mut query = db.prepare_cached(
             "SELECT job_id,revision,kind FROM work_job
         WHERE status='queued' AND available_at<=? AND cancel_requested=0
+        AND NOT EXISTS (SELECT 1 FROM work_retired_chat WHERE chat_id=work_job.chat_id)
         AND (attempt<max_attempts OR continuation=1)
         AND kind IN (SELECT value FROM json_each(?))
         ORDER BY priority DESC, available_at, created_at, job_id",

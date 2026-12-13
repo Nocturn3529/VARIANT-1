@@ -5,6 +5,7 @@ mod automations;
 mod browser;
 mod context;
 mod deck;
+mod goals;
 mod host;
 mod library;
 mod models;

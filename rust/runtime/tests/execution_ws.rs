@@ -506,3 +506,67 @@ print(json.dumps(replies))
     }
     Ok(())
 }
+
+#[test]
+fn retired_execution_owner_rejects_reopen_replay_and_new_requests_after_recovery() -> Result<()> {
+    let host = Host::open()?;
+    let direct = launch("hold", false);
+    let terminal = launch("hold", true);
+    host.request("process:start", direct.clone())?;
+    host.request("terminal:open", terminal.clone())?;
+    let mut second = launch("hold", false);
+    second["chat_id"] = "B".into();
+    second["request_id"] = "other".into();
+    let other = dispatch(&host.service, &second, "B", &host.project, &|| false)?;
+    assert_eq!(other["type"], "process:accepted");
+    assert!(host.service.delete_chat(" A ").is_err());
+    assert_eq!(host.service.delete_chat("A")?, 2);
+    assert_eq!(host.service.delete_chat("A")?, 0);
+    let (terminals, processes) = host.service.store().live_ids_for_chat("A")?;
+    assert!(terminals.is_empty() && processes.is_empty());
+    assert_eq!(host.service.store().live_ids_for_chat("B")?.1.len(), 1);
+    let snapshot = json!({"type":"execution:get","chat_id":"A","request_id":"refresh"});
+    for req in [&direct, &terminal, &snapshot] {
+        assert_eq!(host.send(req)?["reason_code"], "execution_chat_unknown");
+    }
+    host.service.shutdown()?;
+    let Host {
+        project,
+        root,
+        service,
+    } = host;
+    drop(service);
+    let artifacts = Arc::new(ArtifactStore::open(root.path().join("artifacts"))?);
+    let store = Arc::new(ExecutionStore::open(
+        root.path().join("execution.sqlite3"),
+        artifacts,
+        8192,
+    )?);
+    let service = ExecutionService::new(store, "recovered")?;
+    assert_eq!(service.delete_chat("A")?, 0);
+    let owner = json!({"kind":"chat","id":"A","scope":{"chat_id":"A"}});
+    let request = json!({"argv":argv(),"cwd":project,"environment":{(MODE):"hold"}});
+    assert!(service
+        .open_terminal(&owner, &request, || false)
+        .unwrap_err()
+        .to_string()
+        .contains("retired"));
+    assert!(service
+        .start_process(&owner, &request, || false)
+        .unwrap_err()
+        .to_string()
+        .contains("retired"));
+    for req in [&direct, &terminal, &snapshot] {
+        assert_eq!(
+            dispatch(&service, req, "A", &project, &|| false)?["reason_code"],
+            "execution_chat_unknown"
+        );
+    }
+    second["request_id"] = "new-b".into();
+    assert_eq!(
+        dispatch(&service, &second, "B", &project, &|| false)?["type"],
+        "process:accepted"
+    );
+    service.shutdown()?;
+    Ok(())
+}

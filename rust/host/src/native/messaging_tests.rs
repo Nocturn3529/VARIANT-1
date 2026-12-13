@@ -4,11 +4,33 @@ use serde_json::Value;
 use std::fs;
 use tokio::net::TcpListener;
 
+#[test]
+fn plugins_require_a_bounded_list_of_grants() {
+    let grant = json!({"adapter":"demo","package_id":"local.demo","package_digest":"a".repeat(64),"contribution_id":"chat"});
+    let allowed = json!([grant]);
+    assert_eq!(
+        plugin_grants(OsStr::new(&allowed.to_string())).unwrap(),
+        allowed
+    );
+    for value in [
+        Value::Null,
+        grant.clone(),
+        json!([]),
+        json!(["demo"]),
+        json!([null]),
+        json!(vec![grant; 17]),
+        json!([{"untrusted":"x".repeat(65536)}]),
+    ] {
+        assert!(plugin_grants(OsStr::new(&value.to_string())).is_err());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs the local CPython layout"]
 async fn isolated_text_tickets_refuse_tools_and_recover_without_replay() -> Result<()> {
     for key in [
         "VARIANT1_RUST_MESSAGING",
+        "VARIANT1_RUST_MESSAGING_PLUGINS",
         "VARIANT1_RUST_MODEL_CREDENTIALS",
         "VARIANT1_RUST_SERVICE_CREDENTIALS",
         "VARIANT1_CONVERSATION_DB",

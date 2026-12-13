@@ -4,6 +4,12 @@ The native desktop is an opt-in Rust application. It uses egui, winit and wgpu f
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
+## Control a running chat
+
+With the native Rust service, type above the model picker during a turn. Press Enter or click **Steer** to prioritize an instruction at the next step. **Follow up** waits for the current response. **Pause** takes effect between steps, so a running request can finish first. **Resume** continues the same turn. Use **Stop** to end it. Open **Queue** to remove a waiting instruction or explicitly continue one held after Stop. Each chat has its own queue. When delivery is uncertain, the desktop checks the original ticket with the host without submitting the text again.
+
+Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
+
 ## Run the local fixture
 
 Start from the checkout root with the [development setup](SETUP.md), including the project Python environment, Node, a graphical desktop and a recent stable Rust toolchain with Rust 2024 support. The [validation guide](VALIDATION.md#rust-kernel-supervisor) describes how to use the repo-local toolchain. These examples assume Cargo's default target directories and a macOS shell.
@@ -25,6 +31,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
+| `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
 | `--desktop-status` | With the native Rust host, open Desktop control in Settings, check the disabled driver state, refresh, close and continue with both chats. The harness disables the driver and never requests system permissions. |
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
@@ -33,7 +40,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
-| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. The runtime scenario adds the input breakdown in conversation details. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
+| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. The turn scenario adds the queue and saved goal. The runtime scenario adds the input breakdown in conversation details. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
 | `VARIANT1_NATIVE_BINARY` | Use an absolute path to a smoke-enabled desktop binary when using a different Cargo target directory or release build. |
 
 To test the interactive paths with the native service, run each scenario separately. Add `--abrupt` to force an exit before the relaunch.
@@ -58,6 +65,10 @@ node scripts/test-rust-desktop.js --desktop-status --automations --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --runtime --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --turns --relaunch
 ```
 
 For comparison, exercise the Python host and the Rust host with its private Python adapter. Both commands run the same desktop. Start with both host selectors unset.

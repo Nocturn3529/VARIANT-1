@@ -277,6 +277,9 @@ impl KernelManager {
             let Some(session) = registry.sessions.get(chat_id) else {
                 return Ok(result);
             };
+            if session.tombstone.is_cancelled() {
+                return Ok(result);
+            }
             let state = match session.worker.try_lock() {
                 Ok(slot) if slot.as_ref().is_some_and(super::Worker::live) => "ready",
                 Ok(_) => return Ok(result),
@@ -338,6 +341,7 @@ impl KernelManager {
             .sessions
             .get(chat_id)
             .ok_or_else(|| anyhow::anyhow!("chat is no longer registered"))?;
+        anyhow::ensure!(!session.tombstone.is_cancelled(), "kernel chat tombstoned");
         Ok(KernelPin {
             _guard: QueueEntry::new(&session.pins),
         })
@@ -385,7 +389,8 @@ impl KernelManager {
                 let Some(stats) = session.monitor.as_ref() else {
                     continue;
                 };
-                if session.pins.load(Ordering::Acquire) > 0
+                if session.tombstone.is_cancelled()
+                    || session.pins.load(Ordering::Acquire) > 0
                     || session.waiters.load(Ordering::Acquire) > 0
                 {
                     continue;

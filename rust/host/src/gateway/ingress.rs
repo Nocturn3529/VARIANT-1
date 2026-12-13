@@ -153,7 +153,7 @@ pub(super) fn load(db: &Connection, id: &MessageId) -> Result<Option<Record>> {
     }))
 }
 
-fn payload(adapter: &str, raw: &Value, prefix: &str) -> Result<(MessageId, Value)> {
+pub(super) fn payload(adapter: &str, raw: &Value, prefix: &str) -> Result<(MessageId, Value)> {
     ensure!(
         raw.is_object() && raw.get("adapter").is_none_or(|v| v == adapter),
         "adapter mismatch"
@@ -223,7 +223,7 @@ pub(super) fn advance(db: &Connection, adapter: &str, cursor: Option<i64>) -> Re
     Ok(())
 }
 
-fn receive(
+pub(super) fn receive(
     state: &mut State,
     adapter: &str,
     raw: &Value,

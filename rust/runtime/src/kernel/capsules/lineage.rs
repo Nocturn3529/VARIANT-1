@@ -81,6 +81,7 @@ fn has_table(db: &Connection, name: &str) -> Result<bool> {
 }
 
 fn generation(db: &Connection, ctx: &CapsuleContext) -> Result<()> {
+    crate::kernel::tombstone::guard_capsule(db, &ctx.chat_id)?;
     if has_table(db, "kernel_generation_watermark")? {
         let current: Option<u64> = db
             .query_row(

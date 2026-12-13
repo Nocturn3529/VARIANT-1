@@ -616,3 +616,58 @@ fn native_prompts_only_project_registered_controls_and_current_peer_semantics() 
     assert!(!turn.contains("download history"));
     Ok(())
 }
+
+#[test]
+fn retirement_is_shared_across_catalog_profiles_and_precedes_optional_authoring_init() -> Result<()>
+{
+    let root = tempfile::tempdir()?;
+    let path = root.path();
+    let interactive = catalog(path)?;
+    let headless = Catalog::open(path, vec![])?;
+    let child = Catalog::open(
+        path,
+        vec![json!({"category_id":"base","alias":"session","methods":[{"name":"report_outcome"}]})],
+    )?;
+    let target = "childchat_one";
+    let neighbor = "worker:automation:childchat_one";
+    let saved = child.mount(target, "", 3)?;
+    let other = headless.mount(neighbor, "", 3)?;
+    let request = |descriptor: &Value| {
+        let mut call = descriptor.clone();
+        call["args"] = descriptor["fixed_arguments"].clone();
+        call
+    };
+    let grant = request(&saved.document["python_apis"]["session"]["methods"][1]);
+    let retained = request(&other.document["python_apis"]["session"]["methods"][0]);
+    assert_eq!(saved.resolve(&grant)?, "session");
+    for invalid in [
+        "",
+        "  ",
+        " childchat_one",
+        "childchat_one\n",
+        "childchat_one\0",
+    ] {
+        assert!(interactive.retire_chat(invalid).is_err());
+    }
+    assert_eq!(interactive.retire_chat(target)?, 1);
+    assert!(saved.resolve(&grant).is_err());
+    assert!(child.mount(target, "", 3).is_err());
+    assert!(child.peek(target).is_err());
+    assert!(headless.select(target, "build").is_err());
+    assert!(interactive
+        .runtime_prompt_projection(target, 4, "read_file", true)
+        .is_err());
+    assert_eq!(headless.retire_chat(target)?, 0);
+    assert_eq!(other.resolve(&retained)?, "session");
+    assert!(!path.join("astb.sqlite3").exists());
+    assert_eq!(interactive.retire_chat("not-mounted")?, 0);
+    let store = Storage::open(path)?;
+    for id in [target, "not-mounted"] {
+        assert!(store.observe_generation(id, 4).is_err());
+        assert!(store.set_authority(id, true, 0, "actor").is_err());
+        assert!(Catalog::open(path, vec![])?.mount(id, "", 5).is_err());
+    }
+    store.observe_generation(neighbor, 3)?;
+    assert_eq!(store.lease(neighbor, 3, false)?.generation, 3);
+    Ok(())
+}

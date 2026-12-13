@@ -142,6 +142,10 @@ pub fn apply(db: &Connection, req: &Value) -> Result<Value> {
             return completion(db, chat, req["run_id"].as_str().unwrap_or_default(), at)
         }
         "delete_chat" => {
+            db.execute(
+                "INSERT OR IGNORE INTO chat_goal_tombstone(chat_id,retired_at) VALUES(?,?)",
+                params![chat, at],
+            )?;
             db.execute("DELETE FROM chat_goal_turn WHERE chat_id=?1", [chat])?;
             db.execute("DELETE FROM chat_goal_usage WHERE chat_id=?1", [chat])?;
             db.execute("DELETE FROM chat_goal WHERE chat_id=?1", [chat])?;

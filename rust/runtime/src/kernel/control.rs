@@ -102,6 +102,7 @@ impl KernelManager {
                     "operation":op,"previous_generation":0,"next_generation":"lazy"}),
                 );
             };
+            ensure!(!slot.tombstone.is_cancelled(), "kernel chat tombstoned");
             (slot.worker.clone(), slot.generation)
         };
         let mut reply = json!({
@@ -179,6 +180,7 @@ impl KernelManager {
                 .sessions
                 .get(chat)
                 .context("missing kernel generation")?;
+            ensure!(!slot.tombstone.is_cancelled(), "kernel chat tombstoned");
             ensure!(slot.generation == generation, "stale kernel generation");
             ensure!(
                 slot.waiters.load(Ordering::Acquire) == 0 && slot.pins.load(Ordering::Acquire) == 0,
@@ -200,7 +202,11 @@ impl KernelManager {
         let _active = self.0.active.read().await;
         let owned = {
             let registry = self.registry()?;
-            registry.sessions.get(chat_id).map(|s| s.worker.clone())
+            registry
+                .sessions
+                .get(chat_id)
+                .filter(|s| !s.tombstone.is_cancelled())
+                .map(|s| s.worker.clone())
         };
         let Some(owned) = owned else {
             return Ok(json!({"state":"absent","names":[]}));

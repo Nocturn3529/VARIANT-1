@@ -134,9 +134,11 @@ impl WorkService {
                     ensure!(
                         job["kind"] == variant1_runtime::children::JOB_KIND
                             && job["owner"]["kind"] == "child"
-                            && job["owner"]["id"] == request["child_id"]
+                            && job["owner"]["id"] == req["child_id"]
                             && job["scope"]["chat_id"] == chat
-                            && job["input_manifest"]["generation"] == request["generation"],
+                            && job["job_id"] == id
+                            && job["input_manifest"]["child_id"] == req["child_id"]
+                            && job["input_manifest"]["generation"] == req["generation"],
                         "child job owner changed"
                     );
                     Ok(job)
@@ -147,6 +149,32 @@ impl WorkService {
 
     pub fn append_event(&self, event: &Value) -> Result<Value> {
         self.write(|db| events::append(db, event))
+    }
+
+    pub fn retire_chat_jobs(&self, chat: &str) -> Result<bool> {
+        let chat = store::clean(chat, 512, true)?;
+        self.write(|db| {
+            db.execute("INSERT OR IGNORE INTO work_retired_chat(chat_id,retired_at) VALUES(?,?)", rusqlite::params![chat, now()?])?;
+            let mut statement = db.prepare_cached(
+                "SELECT job_id FROM work_job WHERE chat_id=? AND status IN ('queued','leased','running','waiting','paused')"
+            )?;
+            let jobs = statement.query_map([chat], |row| row.get::<_,String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut pending = false;
+            for id in jobs {
+                let job = store::job(db, &id)?;
+                ensure!(job["scope"]["chat_id"] == chat, "job chat changed");
+                if job["kind"] == variant1_runtime::children::JOB_KIND {
+                    ensure!(job["cancel_requested"] == true, "unconfirmed child cancellation");
+                    pending = true;
+                    continue;
+                }
+                let cancelled = jobs::cancel(db, chat, &id, "chat_deleted", &job["revision"])?
+                    .context("missing chat job")?;
+                pending |= cancelled["status"] != "cancelled";
+            }
+            Ok(pending)
+        })
     }
 
     pub fn enqueue(&self, request: &Value) -> Result<Value> {

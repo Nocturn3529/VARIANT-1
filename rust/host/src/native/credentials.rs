@@ -165,6 +165,40 @@ impl Request {
     }
 }
 
+pub(super) fn endpoint_status(settings: &Value, provider: &str) -> Result<(String, usize)> {
+    let destination = provider::target(settings, provider)?;
+    let entries = pool::snapshot(settings, provider, "")?;
+    Ok((
+        destination,
+        entries["items"].as_array().context(INVALID)?.len(),
+    ))
+}
+
+pub(super) fn replace_endpoint_key(
+    settings: &mut Value,
+    provider: &str,
+    secret: Zeroizing<String>,
+    label: &str,
+    store: &CredentialStore,
+) -> Result<()> {
+    let request = Request {
+        provider: provider.to_owned(),
+        operation: "set",
+        request: String::new(),
+        expected: None,
+    };
+    let change = Change::Save {
+        secret,
+        label: String::new(),
+        priority: Some(0),
+        base: None,
+        replace: true,
+    };
+    pool::edit(settings, &request, &change, store)?;
+    settings["cloud"]["credential_pools"][provider][0]["label"] = label.into();
+    Ok(())
+}
+
 impl Native {
     fn edit_credentials(
         &self,

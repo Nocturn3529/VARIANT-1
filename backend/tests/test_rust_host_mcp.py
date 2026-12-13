@@ -71,6 +71,7 @@ def test_native_scoped_operator_and_receipts(tmp_path):
                     action="connect", **owner)
         assert not pidpath.exists()
         assert server("connect", **owner)["status"] == "connected"
+        assert command(ws, "status", "live", chat_id=sid)["mcp"][0]["status"] == "connected"
         assert server("ping")["ok"]
         assert str(source) not in json.dumps(server("list"))
         pid = int(pidpath.read_text())
@@ -95,13 +96,16 @@ def test_native_scoped_operator_and_receipts(tmp_path):
         ws.send('{"type":"chat:session:new","request_id":"new"}')
         other = frame(ws, "chat:session")["navigation"]["effective_id"]
         assert command(ws, "mcp.catalog", "look", chat_id=other) == []
+        assert command(ws, "status", "other", chat_id=other)["mcp"][0]["status"] == "disconnected"
         invoke(reject=True, **approval)
         invoke(reject=True, chat_id=other, **approval)
         ws.send(json.dumps({"type": "chat:session:switch", "id": sid, "request_id": "back"}))
         assert frame(ws, "chat:session")["session"]["id"] == sid
         assert server("disconnect")["status"] == "disconnected"
+        assert command(ws, "status", "gone", chat_id=sid)["mcp"] == server("list") == []
         assert server("preview")["spec_digest"] == digest
         assert server("reconnect", approved_spec_digest=digest)["status"] == "connected"
+        assert command(ws, "status", "reconnected", chat_id=sid)["mcp"][0]["status"] == "connected"
         invoke(reject=True, **approval)
         assert server("remove")["removed"]
         assert not server("list")

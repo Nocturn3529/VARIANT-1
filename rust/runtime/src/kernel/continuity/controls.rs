@@ -28,6 +28,7 @@ impl KernelTarget {
 impl KernelManager {
     pub fn continuity_status(&self, chat: &str) -> Result<Value> {
         let ledger = self.ledger()?;
+        ledger.check_open(chat)?;
         let store = ledger.capsules()?;
         let mut status = store.continuity_status(chat)?;
         if let Some(recovery) =
@@ -39,13 +40,17 @@ impl KernelManager {
     }
 
     pub fn configure_continuity(&self, chat: &str, options: &Value) -> Result<Value> {
-        self.ledger()?.capsules()?.configure(chat, options)
+        let ledger = self.ledger()?;
+        ledger.check_open(chat)?;
+        ledger.capsules()?.configure(chat, options)
     }
 
     pub fn inspect_capsule(&self, target: &KernelTarget, reference: &str) -> Result<Value> {
         target.0.control_binding()?;
         let ctx = target.0.capsule_context(&self.0.config)?;
-        self.ledger()?.capsules()?.inspect(&ctx, reference)
+        let ledger = self.ledger()?;
+        ledger.check_open(&ctx.chat_id)?;
+        ledger.capsules()?.inspect(&ctx, reference)
     }
 
     fn idle_control(&self, chat: &str, generation: u64) -> Result<OwnedMutexGuard<Option<Worker>>> {
@@ -56,6 +61,7 @@ impl KernelManager {
         self.ledger()?.check_legacy_generation(chat, generation)?;
         let registry = self.registry()?;
         let slot = registry.sessions.get(chat).context("kernel chat missing")?;
+        ensure!(!slot.tombstone.is_cancelled(), "kernel chat tombstoned");
         ensure!(slot.generation == generation, "stale kernel generation");
         slot.worker
             .clone()
@@ -172,6 +178,9 @@ impl KernelManager {
             let req = target.0;
             let binding = req.control_binding()?;
             let ledger = manager.ledger()?;
+            if let Restore::Fork(source, _) = &mode {
+                ledger.check_open(source)?;
+            }
             let mut slot = manager.idle_control(&req.chat_id, req.generation)?;
             let fresh = slot.is_none();
             if fresh {

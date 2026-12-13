@@ -165,6 +165,7 @@ impl McpRegistry {
 
     pub fn resolve(&self, chat: &str, installed: Vec<Value>) -> Result<Vec<Value>> {
         chat_scope(chat)?;
+        self.ensure_owner(chat)?;
         ensure!(
             installed.len() <= store::MAX_SERVERS,
             "too many installed MCP servers"
@@ -221,6 +222,7 @@ impl McpRegistry {
 
     pub fn materialize_pinned(&self, chat: &str, row: &Value) -> Result<(Value, String)> {
         chat_scope(chat)?;
+        self.ensure_owner(chat)?;
         let mut spec = self.selected(chat, row)?;
         let id = field(row, "id")?;
         let refs = spec
@@ -263,6 +265,7 @@ impl McpRegistry {
                     .ok()
                     .flatten()
                     .context("MCP credential unavailable")?;
+                self.ensure_owner(chat)?;
                 spec::secret(target, &value)?;
                 spec[target][name] = format!("{prefix}{value}").into();
                 injected = true;

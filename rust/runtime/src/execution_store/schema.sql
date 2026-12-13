@@ -95,3 +95,13 @@ CREATE TABLE IF NOT EXISTS execution_event (
 );
 CREATE INDEX IF NOT EXISTS execution_event_entity
   ON execution_event(entity_kind, entity_id, sequence);
+CREATE TABLE IF NOT EXISTS execution_chat_tombstone (
+    chat_id TEXT PRIMARY KEY,
+    retired_at REAL NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS execution_process_retired BEFORE INSERT ON execution_process
+WHEN EXISTS(SELECT 1 FROM execution_chat_tombstone WHERE chat_id=json_extract(NEW.scope_json,'$.chat_id'))
+BEGIN SELECT RAISE(ABORT,'execution chat retired'); END;
+CREATE TRIGGER IF NOT EXISTS execution_terminal_retired BEFORE INSERT ON execution_terminal
+WHEN EXISTS(SELECT 1 FROM execution_chat_tombstone WHERE chat_id=json_extract(NEW.scope_json,'$.chat_id'))
+BEGIN SELECT RAISE(ABORT,'execution chat retired'); END;

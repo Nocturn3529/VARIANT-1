@@ -6,6 +6,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "turns.rs"]
+pub mod turns;
+
 pub fn string(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
@@ -140,6 +143,8 @@ pub struct Chat {
     pub usage: crate::context::Usage,
     pub notice: String,
     pub mutation: crate::mutation::Mutation,
+    pub controls: turns::Controls,
+    pub goals: crate::goals::Goals,
     pub generation: Option<u64>,
     pub loaded: bool,
     completed: String,
@@ -168,6 +173,7 @@ impl Chat {
             return;
         }
         self.mutation.observe(owner, snapshot, key);
+        self.controls.observe(snapshot);
         if key.is_none() {
             self.generation = snapshot["kernel"]["generation"]
                 .as_u64()
@@ -243,7 +249,7 @@ impl Chat {
                 turn.text.clear();
             }
             let reconcile = !self.loaded || self.settled.contains(&turn.run);
-            if answered
+            if (answered && current != turn.run)
                 || (reconcile
                     && admitted
                     && (current.is_empty() || self.settled.contains(&turn.run)))
@@ -272,6 +278,7 @@ impl Chat {
         }
         self.lines = lines;
         self.loaded = true;
+        self.controls.bind(self.pending.as_ref());
         self.set_route(&s["model_route"]);
         self.runtime(&string(&s["id"]), &s["runtime"], None);
     }
@@ -289,6 +296,7 @@ pub struct Deck {
     pub notice: String,
     pub epoch: u64,
     client: String,
+    origin: String,
     catalog_id: String,
     pub switching: Option<(String, Instant)>,
     pub setting: Option<Change>,
@@ -321,9 +329,9 @@ impl Deck {
     pub fn can_toggle_mutation(&self) -> bool {
         self.ready()
             && !self.questions.pending(&self.active)
-            && self
-                .current()
-                .is_some_and(|c| c.pending.is_none() && c.mutation.can_toggle())
+            && self.current().is_some_and(|c| {
+                c.pending.is_none() && c.controls_idle() && c.mutation.can_toggle()
+            })
     }
     pub fn toggle_mutation(&mut self) -> Option<Value> {
         if !self.can_toggle_mutation() {
@@ -361,6 +369,7 @@ impl Deck {
         self.library.offline();
         self.questions.offline();
         self.epoch = 0;
+        self.origin.clear();
         self.switching = None;
         if self.setting.take().is_some() {
             self.notice =
@@ -370,6 +379,8 @@ impl Deck {
         for c in self.chats.values_mut() {
             c.loaded = false;
             c.usage.disconnect();
+            c.goals.disconnect();
+            c.controls.disconnect();
             if c.mutation.writing() {
                 c.notice =
                     "Mutation update interrupted. Check the saved setting after reconnecting."
@@ -408,8 +419,9 @@ impl Deck {
         if !self.ready() || self.questions.pending(&self.active) {
             return None;
         }
+        let ticket = self.ticket();
         let chat = self.chats.get_mut(&self.active)?;
-        if chat.pending.is_some() || chat.draft.trim().is_empty() {
+        if chat.pending.is_some() || !chat.controls_idle() || chat.draft.trim().is_empty() {
             return None;
         }
         if chat.draft.len() > 16 * 1024 * 1024 {
@@ -417,7 +429,6 @@ impl Deck {
             return None;
         }
         let text = std::mem::take(&mut chat.draft);
-        let ticket = nonce();
         let cmd = json!({"type":"chat","session_id":self.active,"client_id":self.client,"text":text,"ticket_id":ticket,"request_id":ticket});
         chat.pending = Some(PendingTurn {
             text,
@@ -425,6 +436,9 @@ impl Deck {
             ..Default::default()
         });
         chat.notice.clear();
+        if !self.origin.is_empty() {
+            chat.controls.watch();
+        }
         Some(cmd)
     }
     pub fn cancel(&mut self) -> Option<Value> {
@@ -441,7 +455,7 @@ impl Deck {
         )
     }
     pub fn select(&mut self, index: usize, pick: Pick) -> Option<Value> {
-        if !self.ready() || self.current()?.pending.is_some() {
+        if !self.ready() || self.current()?.pending.is_some() || !self.current()?.controls_idle() {
             return None;
         }
         let choice = self.catalog.get(index)?;
@@ -469,6 +483,13 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if let Some(c) = cmd["session_id"]
+            .as_str()
+            .and_then(|id| self.chats.get_mut(id))
+            && (c.controls.failed(cmd, &mut c.draft) || c.goals.failed(cmd))
+        {
+            return;
+        }
         if let Some(c) = cmd["id"].as_str().and_then(|id| self.chats.get_mut(id))
             && c.mutation.failed(cmd)
         {
@@ -515,6 +536,13 @@ impl Deck {
     pub fn expire(&mut self) -> Option<Value> {
         let now = Instant::now();
         for (owner, c) in &mut self.chats {
+            if let Some(cmd) = c
+                .controls
+                .tick(owner, c.pending.as_ref(), now)
+                .or_else(|| c.goals.expire(owner, now))
+            {
+                return Some(cmd);
+            }
             if let Some(cmd) = c.mutation.expire(owner, now) {
                 return Some(cmd);
             }
@@ -555,6 +583,9 @@ impl Deck {
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
+        if let Some(commands) = self.ingest_controls(&id, kind, &msg) {
+            return commands;
+        }
         match kind {
             "chat:runtime"
             | "chat:runtime:mutation:set:done"
@@ -670,7 +701,9 @@ impl Deck {
                 if self.active == session_id || self.chats.contains_key(&session_id) {
                     self.chats.entry(session_id.clone()).or_default().hydrate(s);
                     if self.active == session_id {
-                        return self.refresh();
+                        let mut requests = self.refresh();
+                        requests.extend(self.refresh_control_state());
+                        return requests;
                     }
                 }
             }
@@ -807,6 +840,10 @@ impl Deck {
                     "start" => {
                         turn.run = string(&msg["run_id"]);
                         turn.admission = string(&msg["admission_id"]);
+                        if !self.origin.is_empty() {
+                            chat.controls.bind(Some(turn));
+                            chat.controls.watch();
+                        }
                     }
                     "activity"
                         if !turn.run.is_empty()
@@ -847,6 +884,7 @@ impl Deck {
                             chat.mutation.after_turn(Instant::now());
                         }
                         chat.pending = None;
+                        chat.controls.bind(None);
                     }
                     "cancelling" if msg["accepted"] == false => {
                         turn.stopping = false;

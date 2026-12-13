@@ -297,6 +297,7 @@ impl Host {
             .env_remove("VARIANT1_NATIVE_AUTOMATIONS")
             .env_remove("VARIANT1_NATIVE_DESKTOP_STATUS")
             .env_remove("VARIANT1_NATIVE_RUNTIME")
+            .env_remove("VARIANT1_NATIVE_TURNS")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

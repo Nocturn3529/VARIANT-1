@@ -76,6 +76,15 @@ manager=KernelRuntimeManager(registry=registry,broker=broker,catalog_service=cat
 async def execute():
     try:
         registry.ensure_runtime("chat")
+        if mode=="tombstoned":
+            assert manager.cell_ledger.generation_floor("other")==0
+            try:
+                await manager.execute(chat_id="chat",run_id="after",outer_tool_call_id="no-reuse",
+                    code="open('should-never-run','w').close()",workspace_roots=(str(root),))
+            except RuntimeError as exc:
+                assert "kernel chat tombstoned" in str(exc),exc
+                return
+            raise AssertionError("a retired runtime was admitted")
         if mode=="pending":
             source=store.put_text("open('should-never-run','w').close()",kind="kernel_cell_source",scope="chat")
             admission=dict(execution_id="lost",chat_id="chat",run_id="run-lost",outer_tool_call_id="call-lost",
@@ -650,6 +659,70 @@ async fn session_runtime_exposes_only_valid_budgets_and_nonempty_state() -> Resu
         [],
     )?;
     assert!(manager.session_runtime("chat").is_err());
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn pending_and_complete_tombstones_prevent_python_downgrade_and_recover_after_restart(
+) -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    let manager = f.open()?;
+    let path = f.astb.join("kernel-cells.sqlite3");
+    let db = Connection::open(&path)?;
+    db.execute_batch(
+        "CREATE TRIGGER unavailable_completion BEFORE UPDATE ON kernel_chat_tombstone
+         BEGIN SELECT RAISE(ABORT,'completion unavailable'); END;",
+    )?;
+    assert!(!manager.is_tombstoned("chat")?);
+    assert!(manager.tombstone_chat("chat").await.is_err());
+    assert!(manager.is_tombstoned("chat")?);
+    assert!(manager.generation("chat").is_err());
+    assert!(manager
+        .configure_continuity("chat", &json!({"restore_on_boot":true}))
+        .is_err());
+    assert_eq!(manager.generation("other")?, 1);
+    let pending: bool = db.query_row(
+        "SELECT completed_at IS NULL FROM kernel_chat_tombstone WHERE chat_id='chat'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(pending);
+    db.execute_batch("DROP TRIGGER unavailable_completion")?;
+    drop(db);
+    manager.shutdown().await?;
+    f.run_python("tombstoned")?;
+    let manager = f.open()?;
+    assert!(manager.generation("chat").is_err());
+    let first = manager.tombstone_chat("chat").await?;
+    assert_eq!(first["status"], "tombstoned");
+    assert_eq!(first, manager.tombstone_chat("chat").await?);
+    assert!(manager.history_head("chat").is_err());
+    assert!(manager.session_runtime("chat").is_err());
+    assert!(!manager.is_tombstoned("Chat")?);
+    assert!(manager.tombstone_chat("chat ").await.is_err());
+    let db = Connection::open(&path)?;
+    let complete: bool = db.query_row(
+        "SELECT completed_at IS NOT NULL FROM kernel_chat_tombstone WHERE chat_id='chat'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(complete);
+    assert!(db
+        .execute("DELETE FROM kernel_chat_tombstone WHERE chat_id='chat'", [])
+        .is_err());
+    assert!(db
+        .execute("UPDATE kernel_chat_tombstone SET completed_at=NULL", [])
+        .is_err());
+    drop(db);
+    manager.shutdown().await?;
+    f.run_python("tombstoned")?;
+    assert!(!f.root.join("should-never-run").exists());
+    let manager = f.open()?;
+    assert_eq!(manager.tombstone_chat("chat").await?, first);
+    assert!(manager.generation("chat").is_err());
+    assert_eq!(manager.generation("other")?, 1);
     manager.shutdown().await
 }
 

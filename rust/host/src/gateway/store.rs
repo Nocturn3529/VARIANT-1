@@ -1,3 +1,4 @@
+use crate::FileLock;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use std::fs::{self, File, OpenOptions};
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 pub(super) struct Writer {
     pub db: Connection,
-    _lock: File,
+    _lock: FileLock,
 }
 
 pub(super) fn check(path: &Path, create: bool) -> Result<bool> {
@@ -62,7 +63,7 @@ impl Writer {
         let lock = path.with_file_name(".native-messaging.lock");
         check(&lock, false)?;
         let lock = private_file(&lock, false)?;
-        lock.try_lock().context("messaging store already owned")?;
+        let lock = FileLock::acquire(lock).context("messaging store already owned")?;
         for suffix in ["-wal", "-shm", "-journal"] {
             let mut filename = path.as_os_str().to_owned();
             filename.push(suffix);

@@ -763,3 +763,118 @@ else:
     tools.shutdown()?;
     trial
 }
+
+#[test]
+fn parent_retirement_fences_runs_and_resumes_after_owned_jobs_settle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("state.sqlite3");
+    let first = Work::open(&path)?;
+    let child = first.apply(&submission(PARENT, "running"))?;
+    let queued = first.apply(&submission(PARENT, "queued"))?;
+    let other = first.apply(&submission("independent", "queued"))?;
+    let job = first.claim(&child)?;
+    let assign = first.apply(&json!({"action":"begin","job":job}))?;
+    first.apply(&json!({"action":"bind_run","job":job,"run_id":"live"}))?;
+    let mut send = target(&child, "send");
+    send["text"] = "private body".into();
+    first.apply(&send)?;
+    let retire = json!({"action":"delete_chat","parent_chat_id":PARENT});
+    let pending = first.apply(&retire)?;
+    assert_eq!(pending["pending"], true);
+    assert_eq!(pending["children"].as_array().unwrap().len(), 2);
+    assert_eq!(first.apply(&retire)?, pending);
+    first.transaction(|db| {
+        assert_eq!(
+            self::job(db, queued["work_job_id"].as_str().unwrap())?["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            self::job(db, other["work_job_id"].as_str().unwrap())?["cancel_requested"],
+            false
+        );
+        assert_eq!(
+            self::job(db, child["work_job_id"].as_str().unwrap())?["cancel_requested"],
+            true
+        );
+        Ok(())
+    })?;
+    for invalid in [
+        send,
+        target(&child, "refresh"),
+        target(&queued, "restart"),
+        target(&child, "inspect"),
+        submission(PARENT, "denied"),
+        json!({"action":"tree","parent_chat_id":PARENT}),
+        json!({"action":"report_outcome","child_chat_id":child["child_chat_id"],"run_id":"live","scope":assign["work_scope"],
+        "kernel_generation":4,"status":"completed","summary":"too late"}),
+    ] {
+        assert!(first.apply(&invalid).is_err(), "{invalid}");
+    }
+    assert!(first
+        .complete(&job, &json!({"status":"completed","run_id":"live"}))
+        .is_err());
+    drop(first);
+    let resumed = Work::open(&path)?;
+    assert_eq!(resumed.apply(&retire)?, pending);
+    resumed.update_status(&job, "unknown_effect")?;
+    let done = resumed.apply(&retire)?;
+    assert_eq!(done["pending"], false);
+    assert_eq!(done["children"], pending["children"]);
+    assert_eq!(done, resumed.apply(&retire)?);
+    assert_eq!(
+        resumed.apply(&target(&other, "inspect"))?["status"],
+        "queued"
+    );
+    assert_eq!(resumed.apply(&json!({"action":"capacity"}))?["admitted"], 1);
+    resumed.transaction(|db| {
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM runtime_child WHERE parent_chat_id=? AND assignment<>'{}'",
+                [PARENT],
+                |r| r.get::<_, u32>(0)
+            )?,
+            0
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM runtime_child_message", [], |r| r
+                .get::<_, u32>(0))?,
+            0
+        );
+        assert_eq!(
+            self::job(db, child["work_job_id"].as_str().unwrap())?["status"],
+            "unknown_effect"
+        );
+        Ok(())
+    })?;
+    assert!(Work::open(&path)?
+        .apply(&submission(PARENT, "after-reopen"))
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn deletion_rolls_back_wrong_job_receipts_and_remembers_even_an_empty_parent() -> Result<()> {
+    let work = Work::memory()?;
+    let child = work.apply(&submission(PARENT, "sole"))?;
+    let retire = json!({"action":"delete_chat","parent_chat_id":PARENT});
+    let failure = work.transaction(|db| {
+        children::apply(db, &retire, &|_| bail!("unexpected enqueue"), &|request| {
+            assert_eq!(request["child_id"], child["child_id"]);
+            assert_eq!(request["generation"], 1);
+            let mut receipt = cancel(db, request)?;
+            receipt["owner"]["id"] = "another".into();
+            Ok(receipt)
+        })
+    });
+    assert!(failure.is_err());
+    assert_eq!(work.apply(&target(&child, "inspect"))?["status"], "queued");
+    let done = work.apply(&retire)?;
+    assert_eq!(done["pending"], false);
+    assert_eq!(done, work.apply(&retire)?);
+    assert_eq!(
+        work.apply(&json!({"action":"delete_chat","parent_chat_id":"unused"}))?,
+        json!({"children":[],"pending":false})
+    );
+    assert!(work.apply(&submission("unused", "post-delete")).is_err());
+    Ok(())
+}

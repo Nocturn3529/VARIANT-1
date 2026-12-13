@@ -596,6 +596,223 @@ async fn cancellation_settles_an_admitted_nested_call_before_chat_reuse() -> Res
 }
 
 #[tokio::test]
+async fn tombstone_waits_for_a_booting_interpreter_to_exit_before_acknowledging() -> Result<()> {
+    use variant1_runtime::identity::birth;
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let mut config = KernelConfig::source(Scratch::app(), scratch.0.path(), "retired-boot")?;
+    config.command.truncate(1);
+    config.command.extend(["-I","-B","-c",
+        "import os,pathlib,time;pathlib.Path('boot.pid').write_text(str(os.getpid()));time.sleep(60)"
+    ].map(str::to_owned));
+    let manager = KernelManager::open(config)?;
+    let request = scratch.cell(&manager, "boot", "never", "open('unreachable','w').close()")?;
+    let host = manager.clone();
+    let running = tokio::spawn(async move { run(&host, request).await });
+    let pid = timeout(WAIT, async {
+        loop {
+            if let Some(pid) = fs::read_to_string(scratch.workspace().join("boot.pid"))
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    let identity = birth(pid)?;
+    let result = timeout(Duration::from_secs(10), manager.tombstone_chat("boot")).await??;
+    assert_eq!(result["status"], "tombstoned");
+    assert!(!birth(pid).is_ok_and(|stamp| stamp == identity));
+    let error = running.await?.unwrap_err();
+    assert!(
+        error.to_string().contains("cancelled during boot"),
+        "{error:#}"
+    );
+    assert!(!scratch.workspace().join("unreachable").exists());
+    let count: u64 =
+        scratch
+            .ledger()?
+            .query_row("SELECT count(*) FROM kernel_cell_admission", [], |r| {
+                r.get(0)
+            })?;
+    assert_eq!(count, 0);
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn unsettled_foreign_receipt_keeps_tombstone_pending() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = KernelConfig::packaged(&std::env::current_exe()?, temp.path(), "pending")?;
+    let manager = KernelManager::open(config.clone())?;
+    let db = Connection::open(config.root.join("kernel-cells.sqlite3"))?;
+    db.execute(
+        "INSERT INTO kernel_cell_admission VALUES ('incomplete','foreign',?1,2.0)",
+        [
+            json!({"chat_id":"retired","execution_id":"incomplete","kernel_generation":8})
+                .to_string(),
+        ],
+    )?;
+    let error = manager.tombstone_chat("retired").await.unwrap_err();
+    assert!(
+        error.to_string().contains("unsettled admissions"),
+        "{error:#}"
+    );
+    assert!(manager.is_tombstoned("retired")?);
+    let pending: bool = db.query_row(
+        "SELECT completed_at IS NULL FROM kernel_chat_tombstone WHERE chat_id='retired'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(pending);
+    let other = manager.tombstone_chat("other").await?;
+    assert_eq!(other["status"], "tombstoned");
+    assert_eq!(manager.generation("live")?, 1);
+    manager.shutdown().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_tombstone_drains_nested_and_queued_cells_without_checkpointing_or_touching_the_project(
+) -> Result<()> {
+    use variant1_runtime::identity::birth;
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let manager = scratch.open("retirement")?;
+    manager.configure_continuity("chat", &json!({"restore_on_boot":true}))?;
+    let first = run(
+        &manager,
+        scratch.cell(
+            &manager,
+            "chat",
+            "first",
+            "x=41\nopen('project.txt','w').write('keep')",
+        )?,
+    )
+    .await?;
+    let identity = birth(first.pid)?;
+    let checkpoint = manager
+        .checkpoint("chat", first.generation, "operator_checkpoint")
+        .await?;
+    assert_eq!(checkpoint["status"], "captured", "{checkpoint}");
+    let sibling = run(
+        &manager,
+        scratch.cell(&manager, "peer", "other", "other=1")?,
+    )
+    .await?;
+    let pin = manager.pin_chat("chat")?;
+    let db = scratch.ledger()?;
+    let evidence = || {
+        db.query_row(
+            "SELECT count(*) FROM kernel_continuity_evidence WHERE chat_id='chat'",
+            [],
+            |r| r.get::<_, u64>(0),
+        )
+    };
+    let count = evidence()?;
+    let mut active = scratch.cell(
+        &manager,
+        "chat",
+        "nested",
+        "await tools.read_file.async_(path='fixture')",
+    )?;
+    mount_reader(&mut active);
+    let started = Arc::new(Notify::new());
+    let settled = Arc::new(std::sync::atomic::AtomicBool::default());
+    let begin = started.clone();
+    let end = settled.clone();
+    let handler = Arc::new(move |_: Value, cancel: Cancellation| {
+        let begin = begin.clone();
+        let end = end.clone();
+        async move {
+            begin.notify_one();
+            cancel.cancelled().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            end.store(true, std::sync::atomic::Ordering::Release);
+            Ok(json!({"ok":false,"error":{"code":"cancelled","message":"interrupted"}}))
+        }
+    });
+    let host = manager.clone();
+    let running = tokio::spawn(async move { execute(&host, active, handler).await });
+    timeout(WAIT, started.notified()).await?;
+    let queued = scratch.cell(
+        &manager,
+        "chat",
+        "queued",
+        "open('should-never-run','w').close()",
+    )?;
+    let host = manager.clone();
+    let waiting = tokio::spawn(async move { run(&host, queued).await });
+    timeout(WAIT, async {
+        while manager.status("chat")?["queued_cells"] != 1 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let astb = Connection::open(scratch.data().join("astb.sqlite3"))?;
+    astb.execute_batch(
+        "CREATE TABLE astb_chat_runtime(
+           chat_id TEXT PRIMARY KEY,lifecycle_state TEXT,action_surface TEXT,trust_profile TEXT,
+           continuation_state TEXT,kernel_generation INTEGER
+         );
+         INSERT INTO astb_chat_runtime VALUES ('chat','active','trusted-local.v1','trusted-local.v1','owner_tombstoned',1);"
+    )?;
+    let (a, b) = timeout(WAIT, async {
+        tokio::join!(
+            manager.tombstone_chat("chat"),
+            manager.tombstone_chat("chat")
+        )
+    })
+    .await?;
+    let result = a?;
+    assert_eq!(result, b?);
+    assert_eq!(result["status"], "tombstoned");
+    assert_eq!(result["generation"], 1);
+    assert!(settled.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!birth(first.pid).is_ok_and(|stamp| stamp == identity));
+    assert!(waiting.await?.is_err());
+    let (active, _) = running.await??;
+    assert_eq!(active.status, "cancelled", "{}", active.to_dict());
+    assert_eq!(manager.status("chat")?["state"], "absent");
+    assert!(manager.generation("chat").is_err());
+    assert!(manager.pin_chat("chat").is_err());
+    assert!(manager.checkpoint("chat", 1, "manual").await.is_err());
+    assert!(manager.session_runtime("chat").is_err());
+    assert_eq!(evidence()?, count);
+    let committed:u64=db.query_row(
+        "SELECT count(*) FROM kernel_cell_admission a JOIN kernel_cell_ledger l USING(execution_id) WHERE l.chat_id='chat'",[],|r|r.get(0)
+    )?;
+    assert_eq!(committed, 2);
+    assert_eq!(fs::read(scratch.workspace().join("project.txt"))?, b"keep");
+    assert!(!scratch.workspace().join("should-never-run").exists());
+    assert!(manager
+        .artifacts()?
+        .stat(
+            checkpoint["capsule_ref"].as_str().unwrap(),
+            Some("chat"),
+            true
+        )
+        .is_ok());
+    let other = run(
+        &manager,
+        scratch.cell(&manager, "peer", "still-live", "print(other)")?,
+    )
+    .await?;
+    assert_eq!(other.pid, sibling.pid);
+    assert_eq!(other.text.trim(), "1");
+    drop(pin);
+    manager.shutdown().await?;
+    assert_eq!(evidence()?, count);
+    let reopened = scratch.open("reopened")?;
+    assert!(reopened.is_tombstoned("chat")?);
+    assert_eq!(reopened.tombstone_chat("chat").await?, result);
+    reopened.shutdown().await
+}
+
+#[tokio::test]
 async fn terminal_intent_survives_an_interpreter_that_catches_interrupts() -> Result<()> {
     let Some(scratch) = Scratch::create()? else {
         return Ok(());

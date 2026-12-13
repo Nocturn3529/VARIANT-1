@@ -35,6 +35,8 @@ fn binding(settings: &Value) -> Result<[u8; 32]> {
         &[
             &cloud["xai_credential_policy"],
             &cloud["custom_endpoints"],
+            &cloud["retired_custom_endpoint_ids"],
+            &cloud["context_windows"],
             &settings["action_surface"]["support_matrix"],
             &settings["astb"]["support_matrix"],
         ],
@@ -135,6 +137,10 @@ impl Generation {
 }
 
 impl Catalog {
+    pub(in crate::native) fn model_generation(&self) -> std::sync::Weak<ModelCatalog> {
+        Arc::downgrade(&self.snapshot().state.models)
+    }
+
     pub(in crate::native) fn credential_path(&self) -> Option<&Path> {
         self.key.as_deref()
     }
@@ -163,11 +169,20 @@ impl Catalog {
         &self,
         edit: impl FnOnce(&mut Value) -> Result<T>,
     ) -> Result<T> {
+        self.update_cloud_checked(edit, |_, _| Ok(()))
+    }
+
+    pub(in crate::native) fn update_cloud_checked<T>(
+        &self,
+        edit: impl FnOnce(&mut Value) -> Result<T>,
+        check: impl FnOnce(&T, &ModelCatalog) -> Result<()>,
+    ) -> Result<T> {
         let _writer = self.writer.lock().ok().context("settings busy")?;
         let (value, next) = document::update(&self.dir, |settings| {
             self.verify_cloud(settings)?;
             let value = edit(settings)?;
             let next = Generation::load(settings, self.credential_path())?;
+            check(&value, &next.models)?;
             Ok((value, Arc::new(next)))
         })?;
         let mut live = self.live.write().unwrap();

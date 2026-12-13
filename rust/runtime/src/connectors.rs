@@ -244,6 +244,7 @@ impl Connectors {
             .lock()
             .map_err(|_| anyhow!("MCP admissions unavailable"))?;
         ensure!(!*self.inner.closed.borrow(), "connector service closed");
+        self.inner.ledger.open_chat(chat)?;
         admissions.retain(|_, entry| entry.strong_count() > 0);
         let entry = admissions.entry(chat.to_owned()).or_default();
         let token = entry.upgrade().unwrap_or_default();

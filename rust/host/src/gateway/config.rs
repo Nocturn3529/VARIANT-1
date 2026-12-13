@@ -233,6 +233,48 @@ pub(super) fn enabled(cfg: &Value, adapter: &str) -> bool {
     cfg["enabled"] == true && cfg["adapters"][adapter]["enabled"] == true
 }
 
+pub(super) fn plugin_config(state: &State, cfg: &Value, name: &str) -> Result<Value> {
+    ensure!(enabled(cfg, name), "messaging adapter disabled");
+    let row = &cfg["adapters"][name];
+    let mut public = json!({});
+    for &key in FIELDS {
+        if let Some(value) = row.get(key) {
+            public[key] = value.clone();
+        }
+    }
+    if let Some(fields) = state
+        .catalog
+        .iter()
+        .find(|v| v["id"] == name)
+        .and_then(|v| v["fields"].as_array())
+    {
+        for spec in fields.iter().filter(|f| f["secret"] == false) {
+            let column = text(spec, "config_key");
+            let key = text(spec, "key");
+            let (value, target) = if column.is_empty() {
+                (&row["fields"][key], key)
+            } else {
+                (&row[column], column)
+            };
+            if value.is_null() {
+                ensure!(spec["required"] != true, "required adapter setting missing");
+                continue;
+            }
+            let normalized = normalized(spec, value)?;
+            ensure!(
+                !normalized.is_null() || spec["required"] != true,
+                "required adapter setting empty"
+            );
+            if column.is_empty() {
+                public["fields"][target] = normalized;
+            } else {
+                public[target] = normalized;
+            }
+        }
+    }
+    Ok(public)
+}
+
 pub(super) fn allowed(cfg: &Value, payload: &Value) -> bool {
     let adapter = text(payload, "adapter");
     let user = text(payload, "user_id");
@@ -420,6 +462,17 @@ pub(super) fn public(state: &State) -> Value {
         secrets.sort();
         let registered =
             binding.is_some() || (native_links && matches!(name.as_str(), "telegram" | "discord"));
+        if let Some(plugin) = binding.as_ref().and_then(|binding| binding.plugin.as_ref()) {
+            row["extension"] = true.into();
+            for key in [
+                "package_id",
+                "package_digest",
+                "descriptor_digest",
+                "contribution_id",
+            ] {
+                row[key] = plugin[key].clone();
+            }
+        }
         row["display_name"] = row["name"].clone();
         row["name"] = name.into();
         row["runtime_available"] = registered.into();

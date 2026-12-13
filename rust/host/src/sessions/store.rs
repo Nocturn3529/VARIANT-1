@@ -1,3 +1,6 @@
+mod deletion;
+pub use deletion::DeletionPlan;
+
 use super::{append, gateway, has_fts, schema, state, trimmed, SessionReader, Snapshot};
 use crate::gateway::RouteKey;
 use anyhow::{anyhow, ensure, Context, Result};
@@ -5,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -28,6 +32,7 @@ struct Writer {
 #[derive(Clone)]
 pub struct SessionStore {
     writer: Arc<Mutex<Writer>>,
+    profile: PathBuf,
     conversations: PathBuf,
     peers: PathBuf,
     pub(super) snapshots: PathBuf,
@@ -71,6 +76,24 @@ fn create(
     default: &Value,
     channel: Option<&RouteKey>,
 ) -> Result<SessionHead> {
+    let tx = writer
+        .db
+        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let head = insert(&tx, title, request, default, channel)?;
+    tx.commit()?;
+    if channel.is_none() {
+        writer.active.clone_from(&head.session_id);
+    }
+    Ok(head)
+}
+
+fn insert(
+    tx: &rusqlite::Transaction<'_>,
+    title: &str,
+    request: &str,
+    default: &Value,
+    channel: Option<&RouteKey>,
+) -> Result<SessionHead> {
     let request = trimmed(request);
     ensure!(
         request.chars().count() <= 512,
@@ -85,9 +108,6 @@ fn create(
         let bid = fixed_id("branch", &format!("{cid}\0Main"));
         (cid, bid)
     };
-    let tx = writer
-        .db
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let prior = tx.query_row(
         "SELECT b.runtime_chat_id FROM conversation c
          LEFT JOIN conversation_branch b ON b.branch_id=c.default_branch_id AND b.conversation_id=c.conversation_id
@@ -131,7 +151,7 @@ fn create(
             ],
         )?;
         if let Some(route) = channel {
-            gateway::bind(&tx, route, stamp)?;
+            gateway::bind(tx, route, stamp)?;
         } else {
             tx.execute(
                 "INSERT INTO conversation_reflog(reflog_id,conversation_id,branch_id,operation,actor,created_at)
@@ -140,19 +160,27 @@ fn create(
         }
         sid
     };
-    let head = resolve(&tx, &sid)?;
+    let head = resolve(tx, &sid)?;
     if let Some(route) = channel {
-        gateway::verify(&tx, &head, route)?;
+        gateway::verify(tx, &head, route)?;
     }
     if fresh && !default.is_null() {
         let record = model_record(default)?;
-        state::set(&tx, &head, "model_route", &record)?;
-    }
-    tx.commit()?;
-    if channel.is_none() {
-        writer.active = sid;
+        state::set(tx, &head, "model_route", &record)?;
     }
     Ok(head)
+}
+
+fn fallback(db: &Connection, bound: &[String]) -> Result<Option<String>> {
+    Ok(db.query_row(
+        "SELECT b.runtime_chat_id FROM conversation_branch b JOIN conversation c ON c.conversation_id=b.conversation_id
+         WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL AND b.runtime_chat_id<>''
+         AND b.runtime_chat_id NOT IN (SELECT value FROM json_each(?))
+         AND b.conversation_id NOT IN (SELECT conversation_id FROM conversation_reflog
+             WHERE actor='gateway' AND operation='branch.created')
+         ORDER BY c.archived, c.pinned DESC, max(c.updated_at,b.updated_at) DESC, b.runtime_chat_id LIMIT 1",
+        [serde_json::to_string(bound)?], |row| row.get::<_, String>(0),
+    ).optional()?)
 }
 
 fn canonical_route(raw: &Value) -> Result<Value> {
@@ -212,6 +240,7 @@ impl SessionStore {
                 db,
                 active: String::new(),
             })),
+            profile: profile.canonicalize()?,
             conversations: paths.conversations,
             peers: paths.peers,
             snapshots: super::checkpoints::path(profile),
@@ -282,14 +311,7 @@ impl SessionStore {
         if !writer.active.is_empty() {
             return resolve(&writer.db, &writer.active);
         }
-        let sid = writer.db.query_row(
-            "SELECT b.runtime_chat_id FROM conversation_branch b JOIN conversation c ON c.conversation_id=b.conversation_id
-             WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL AND b.runtime_chat_id<>''
-             AND b.conversation_id NOT IN (SELECT conversation_id FROM conversation_reflog
-                 WHERE actor='gateway' AND operation='branch.created')
-             ORDER BY c.archived, c.pinned DESC, max(c.updated_at,b.updated_at) DESC, b.runtime_chat_id LIMIT 1",
-            [], |row| row.get::<_, String>(0),
-        ).optional()?;
+        let sid = fallback(&writer.db, &[])?;
         match sid {
             Some(sid) => {
                 let head = resolve(&writer.db, &sid)?;
@@ -366,6 +388,49 @@ impl SessionStore {
     pub fn set_model_route(&self, sid: &str, route: &Value) -> Result<()> {
         let record = model_record(route)?;
         self.mutate(sid, |tx, head| state::set(tx, head, "model_route", &record))
+    }
+
+    pub fn reserved_custom_providers(&self) -> Result<Vec<String>> {
+        self.read(|snapshot| {
+            let mut query = snapshot.db.prepare(
+                "SELECT b.branch_id IS NOT NULL AND json_valid(s.state_json) AND json_type(s.state_json)='object'
+                 AND COALESCE(json_type(s.state_json,'$.context_projection'),'object')='object'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM json_tree(s.state_json)
+                   WHERE key IN ('model_route','context_projection','provider')
+                   GROUP BY parent,key HAVING count(*)>1
+                 ), s.state_json -> '$.model_route', s.state_json -> '$.context_projection.model_route'
+                 FROM conversation_session_state s LEFT JOIN conversation_branch b
+                 ON b.branch_id=s.branch_id AND b.runtime_chat_id=s.runtime_chat_id",
+            )?;
+            let mut rows = query.query([])?;
+            let mut reserved = BTreeSet::new();
+            while let Some(row) = rows.next()? {
+                ensure!(row.get::<_, bool>(0)?, "invalid session metadata");
+                for index in [1, 2] {
+                    let Some(raw) = row.get::<_, Option<String>>(index)? else {
+                        continue;
+                    };
+                    let route: Value = serde_json::from_str(&raw)?;
+                    ensure!(
+                        route.is_object() && route.get("provider").is_none_or(Value::is_string),
+                        "invalid persisted provider"
+                    );
+                    if index == 1 {
+                        canonical_route(&route)?;
+                    }
+                    let provider = trimmed(route["provider"].as_str().unwrap_or_default()).to_lowercase();
+                    if provider.starts_with("custom-") {
+                        ensure!(
+                            provider.chars().count() <= 80 && !provider.chars().any(char::is_control),
+                            "invalid persisted custom provider"
+                        );
+                        reserved.insert(provider);
+                    }
+                }
+            }
+            Ok(reserved.into_iter().collect())
+        })
     }
 
     pub(super) fn mutate<T>(

@@ -340,10 +340,10 @@ impl ExecutionService {
     }
 
     pub fn delete_chat(&self, chat: &str) -> Result<usize> {
-        let chat = chat.trim();
-        if chat.is_empty() {
+        if chat.trim().is_empty() {
             return Ok(0);
         }
+        self.store.retire_chat(chat)?;
         let jobs = {
             let mut registry = lock(&self.registry);
             registry.retired_chats.insert(chat.to_owned());

@@ -666,3 +666,88 @@ async fn catalog_inspection_is_read_only_and_changes_require_a_retired_owner() -
     assert_eq!(services.catalog_status("beta")?["source"], "absent");
     f.close().await
 }
+
+#[tokio::test]
+async fn retirement_preserves_project_and_other_grants_but_fences_existing_handles() -> Result<()> {
+    use variant1_runtime::bridge::Cancellation;
+    let Some(f) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    let file = f.cwd.join("project.txt");
+    fs::write(&file, "preserve Δ")?;
+    let cas = f.manager.artifacts()?;
+    let reference = cas.put_bytes(b"shared", "text/plain", "fixture", "alpha")?;
+    assert_eq!(
+        cas.put_bytes(b"shared", "text/plain", "fixture", "beta")?,
+        reference
+    );
+    f.invoke(
+        "build",
+        "before",
+        "print(tools.read_file(path='project.txt'))",
+    )
+    .await?;
+    let mut cell = f.request("saved", "pass")?;
+    let old = f.tools.prepare(&mut cell, "build")?;
+    let sibling = f.tools.select("beta", "build")?;
+    assert!(f.tools.tombstone_chat("alpha").is_err());
+    f.manager.tombstone_chat("alpha").await?;
+    let result = f.tools.tombstone_chat("alpha")?;
+    assert_eq!(result["status"], "tombstoned", "{result}");
+    assert!(result["grants_revoked"].as_u64().unwrap() >= 1);
+    let denied = old
+        .invoke(
+            json!({"op":"invoke","execution_id":"saved","generation":cell.generation,
+        "outer_tool_call_id":"outer-saved","request_id":"late"}),
+            Cancellation::default(),
+        )
+        .await?;
+    assert_eq!(denied["error"]["code"], "stale_execution_admission");
+    assert!(f.tools.prepare(&mut cell, "build").is_err());
+    assert!(f.tools.catalog_status("alpha").is_err());
+    assert!(f.tools.select("alpha", "build").is_err());
+    assert_eq!(
+        f.tools.select("beta", "build")?["category_id"],
+        sibling["category_id"]
+    );
+    let repeated = f.tools.tombstone_chat("alpha")?;
+    assert_eq!(repeated["grants_revoked"], 0);
+    assert_eq!(repeated["catalog_rows"], 0);
+    assert!(cas.read_bytes_scoped(&reference, "alpha").is_err());
+    assert_eq!(cas.read_bytes_scoped(&reference, "beta")?, b"shared");
+    assert_eq!(fs::read_to_string(file)?, "preserve Δ");
+    f.close().await
+}
+
+#[tokio::test]
+async fn retirement_defers_revocation_until_unsettled_admissions_are_reconciled() -> Result<()> {
+    let Some(f) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    let cas = f.manager.artifacts()?;
+    let reference = cas.put_bytes(b"retained", "text/plain", "fixture", "alpha")?;
+    let db = Connection::open(f.temp.path().join("data/astb/kernel-tool-receipts.sqlite3"))?;
+    db.execute("INSERT INTO kernel_tool_admission VALUES ('pending','alpha','r1',1,'{}','run_command','digest',0)",[])?;
+    f.manager.tombstone_chat("alpha").await?;
+    let pending = f.tools.tombstone_chat("alpha")?;
+    assert_eq!(pending["pending"], true);
+    assert_eq!(pending["unsettled_receipts"], 1);
+    assert_eq!(cas.read_bytes_scoped(&reference, "alpha")?, b"retained");
+    f.tools.shutdown()?;
+    drop(f.tools);
+    let recovered = ToolRuntime::open(f.temp.path(), "broker", &f.manager)?;
+    assert_eq!(
+        db.query_row(
+            "SELECT status FROM kernel_tool_outcome WHERE id='pending'",
+            [],
+            |row| row.get::<_, String>(0)
+        )?,
+        "unknown_effect"
+    );
+    let done = recovered.tombstone_chat("alpha")?;
+    assert_eq!(done["status"], "tombstoned");
+    assert!(cas.read_bytes_scoped(&reference, "alpha").is_err());
+    f.manager.shutdown().await?;
+    recovered.shutdown()?;
+    Ok(())
+}

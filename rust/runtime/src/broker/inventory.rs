@@ -15,6 +15,7 @@ impl ToolRuntime {
             !self.0.closing.load(Ordering::Acquire),
             "tool runtime closed"
         );
+        ensure!(!self.0.manager.is_tombstoned(chat)?, "tool chat retired");
         Ok(&self.0.catalog)
     }
 

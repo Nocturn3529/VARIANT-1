@@ -84,6 +84,10 @@ impl Service {
         let mut db = self.connection()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
+            "INSERT OR IGNORE INTO context_tombstone(chat_id,retired_at) VALUES(?,?)",
+            params![chat, now()?],
+        )?;
+        tx.execute(
             "DELETE FROM context_view WHERE chat_id=?1 OR source_chat_id=?1",
             [chat],
         )?;
