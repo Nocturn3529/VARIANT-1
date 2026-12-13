@@ -503,12 +503,14 @@ def register(on):
                 provider=str(msg.get("provider") or "") or None,
                 model=str(msg.get("model") or "") or None,
             )
+            available = True
             if target["provider"] == "hermes" and target["mode"] == "cloud":
                 available = srv.router.nous_model_available(target["model"])
                 if available is False:
                     await websocket.send_json({"type": "error", "code": "model_unavailable",
                         "error": "This model is unavailable in the signed-in Nous catalog. Choose another model."})
                     return
+            if target["mode"] == "cloud":
                 if available is True and requested_effort and requested_effort not in target.get("reasoning_efforts", ()):
                     await websocket.send_json({"type": "error", "code": "unsupported_reasoning_effort",
                         "error": "This model does not support that reasoning effort."})

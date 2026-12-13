@@ -329,7 +329,7 @@ def register(on):
 
         try:
             sid = _sessions(srv).create_session(request_id=str(msg.get("request_id") or ""))
-            session_model_route(_sessions(srv), sid, srv.router, pin_default=True)
+            session_model_route(_sessions(srv), sid, srv.router, new_chat=True)
         except Exception as exc:
             await websocket.send_json({
                 "type": "chat:new:result", "request_id": str(msg.get("request_id") or "")[:512],

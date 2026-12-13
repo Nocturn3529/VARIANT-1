@@ -85,6 +85,34 @@ returns the current `mode`, `provider` and `cloud_model`. Applying a choice to
 the open chat is a separate `scope: "session"` request with its own
 `session:settings:ack`. Local model loading still goes through the local picker.
 
+The composer picker searches by model and provider. Use the arrow keys to
+move through results and Enter to select one. Favorites and Recent are stored
+on the device. Picking a model normally changes only the open chat. To change
+the default, choose **Change** beside **New chats** and then choose a model.
+The picker offers the configured local model here only when it is usable.
+
+`model:options` returns `current`, `default`, `default_source` and `local_model`.
+When Local is selected without a usable runtime and model, the first chat in
+an empty store and newly requested chats can use a connected cloud model.
+The resolver checks the preferred provider, configured fallback chain, linked
+accounts and remaining providers against the support matrix. OpenCode Go
+workspace choices must belong to that workspace. The picker marks this
+selection **Auto**. Resolving it neither writes preferences nor sends a prompt.
+Reopening or sending in an existing chat does not run this fallback.
+
+**Effort** lists levels available for the exact provider and model.
+**Reasoning** offers a switch where the provider exposes only on and off.
+Models that manage their own reasoning have no manual control. The Go
+workspace refresh saves only recognized reasoning metadata alongside the
+model IDs. A local table covers older connections and key-based providers.
+The [OpenCode Go catalog](https://models.dev/experimental/v2.0/providers/opencode-go.json)
+and [Zen catalog](https://models.dev/experimental/v2.0/providers/opencode.json)
+can differ for the same ID. The
+[OpenRouter catalog](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+distinguishes omitted effort choices from a null list, which allows all
+gateway levels. Mandatory reasoning removes the option to disable it.
+Only the local adapter determines which fields are sent.
+
 Provider configuration and live connection evidence are separate. Settings checks
 refresh native OAuth when needed and verify model listings; recent checks expire
 after five minutes. Ollama's local helper and cloud tags do not prove cloud account

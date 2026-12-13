@@ -344,6 +344,7 @@ class ChatSessionService:
         self.max_messages = max(1, int(max_messages))
         self.active_id: str | None = str(active_id or "").strip() or None
         self._runtime_ensure: Callable[..., Any] | None = None
+        self._initial_chat_route: Callable[[], dict | None] | None = None
         self._peer_display: Callable[..., Any] | None = None
         self._peer_sent_display: Callable[..., Any] | None = None
         self._lock = threading.RLock()
@@ -368,7 +369,9 @@ class ChatSessionService:
             finally:
                 conn.close()
 
-    def bind_runtime_lifecycle(self, ensure_runtime: Callable[..., Any]) -> None:
+    def bind_runtime_lifecycle(self, ensure_runtime: Callable[..., Any], *,
+                               initial_chat_route: Callable[[], dict | None] | None = None) -> None:
+        self._initial_chat_route = initial_chat_route
         self._runtime_ensure = ensure_runtime
 
     def bind_peer_display(self, resolver: Callable[..., Any], sent_resolver: Callable[..., Any]) -> None:
@@ -689,7 +692,13 @@ class ChatSessionService:
                 sid = self.active_id
                 self._ensure_runtime(sid, is_new=False)
                 return sid
-            return self.create_session()
+            # Only the empty store creates a first desktop chat. Reopening an
+            # existing chat (even one without a pinned route) never runs this.
+            route = self._initial_chat_route() if self._initial_chat_route else None
+            sid = self.create_session()
+            if route and not self.set_model_route(sid, route):
+                raise RuntimeError("Could not save the initial chat model")
+            return sid
 
     def get_active(self) -> str:
         return self.ensure_active()

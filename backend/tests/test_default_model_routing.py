@@ -101,7 +101,9 @@ async def test_exact_choice_saved_once_and_pinned_only_for_new_chats(host, tmp_p
     assert session.viewed_session_id == old_id
     await ws_dispatch.HANDLERS["chat:session:new"](host, socket, session, {"request_id": "create-1"})
     assert session.viewed_session_id != old_id
-    assert sessions.get_model_route(session.viewed_session_id) == normalize_model_route(host.router, CHOICE)
+    pinned = sessions.get_model_route(session.viewed_session_id)
+    assert pinned == CHOICE
+    assert normalize_model_route(host.router, pinned) == normalize_model_route(host.router, CHOICE)
     assert sessions.get_model_route(old_id) == original
 
 
@@ -231,3 +233,121 @@ def test_websocket_setup_confirms_the_default_separately_from_the_open_chat(serv
     with TestClient(server.app).websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
         ws.send_json({"type": "config:get"})
         assert receive_until(ws, "config")["cloud_model"] == CHOICE["model"]
+
+
+def _link_go(router, *models):
+    profile = "a" * 32
+    router.opencode_console.directory(profile).mkdir(parents=True, exist_ok=True)
+    router.set_opencode_connection(profile, [{"id": model} for model in models])
+
+
+def test_first_and_requested_chat_use_connected_workspace_without_changing_default(server, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    router = server.APP.router
+    sessions = server.APP.require_runtime().sessions
+    assert router.mode == "local" and not router.engine_ready
+    _link_go(router, "iceman-contributor-free", "kimi-k3.1-pro")
+    before = deepcopy(router.cfg)
+    stream = AsyncMock(side_effect=AssertionError("Creating a chat must not invoke the model"))
+    monkeypatch.setattr(router, "stream", stream)
+    expected = {"mode": "cloud", "provider": "opencode-go", "model": "kimi-k3.1-pro",
+                "reasoning_effort": "max"}
+    with TestClient(server.app).websocket_connect(f"/ws?token={server.AUTH_TOKEN}") as ws:
+        first = sessions.get_active()
+        assert sessions.get_model_route(first) == expected
+        create = {"type": "chat:session:new", "request_id": "new-go"}
+        ws.send_json(create)
+        sid = receive_until(ws, "chat:session")["navigation"]["effective_id"]
+        assert sid != first and sessions.get_model_route(sid) == expected
+        ws.send_json({"type": "mode:set", "scope": "session", "id": sid, **expected,
+                      "reasoning_effort": "medium", "request_id": "unsupported"})
+        assert receive_until(ws, "session:settings:ack")["status"] == "rejected"
+        assert sessions.get_model_route(sid) == expected
+        chosen = {**expected, "reasoning_effort": "low"}
+        assert sessions.set_model_route(sid, chosen)
+        ws.send_json(create)
+        assert receive_until(ws, "chat:session")["navigation"]["effective_id"] == sid
+        assert sessions.get_model_route(sid) == chosen
+    assert router.cfg == before
+    stream.assert_not_called()
+
+
+async def test_picker_distinguishes_fallback_existing_local_and_staged_gguf(host, tmp_path, monkeypatch):
+    from model_options import model_options
+    from model_runtime.context import session_model_route
+    from model_runtime.new_chat import new_chat_default
+
+    router = host.router
+    runtime = host.require_runtime()
+    sessions = runtime.sessions = open_sessions(tmp_path / "sessions")
+    sid = sessions.create_session()
+    router.cfg["cloud"]["provider"] = "opencode-go"
+    _link_go(router, "iceman-contributor-free", "kimi-k3.1-pro", "gpt-6-luna")
+    monkeypatch.setattr(router, "list_cloud_models", AsyncMock(return_value=["gpt-6-luna", "kimi-k3.1-pro"]))
+    gguf, binary = tmp_path / "local.gguf", tmp_path / "llama-server"
+    from session_catalog.profiles import ACTION_SURFACE
+    runtime.models.scan_models = lambda: [{"path": str(gguf)}]
+    runtime.session_runtimes = SimpleNamespace(ensure_runtime=lambda sid: SimpleNamespace(
+        identity=SimpleNamespace(action_surface=ACTION_SURFACE)))
+    router.engine.model, router.engine.binary = str(gguf), str(binary)
+    gguf.touch()
+    snapshot = await model_options(host, sid)
+    assert snapshot["current"]["mode"] == "local" and not sessions.get_model_route(sid)
+    assert snapshot["default_source"] == "fallback" and snapshot["local_model"] == ""
+    assert snapshot["default"]["model"] == "gpt-6-luna"
+    go = next(provider for provider in snapshot["providers"] if provider["id"] == "opencode-go")
+    kimi = next(row for row in go["models"] if row["id"] == "kimi-k3.1-pro")
+    assert kimi["reasoning_efforts"] == ["low", "high", "max"] and kimi["default_reasoning_effort"] == "max"
+    assert session_model_route(sessions, sid, router, pin_default=True)["mode"] == "local"
+    assert sessions.get_model_route(sid)["mode"] == "local"
+    binary.touch()
+    assert new_chat_default(router) == ({"mode": "local", "provider": "local", "model": str(gguf)}, "configured")
+    router.mode = "cloud"
+    snapshot = await model_options(host, sid)
+    assert snapshot["default_source"] == "configured" and snapshot["default"]["mode"] == "cloud"
+    assert snapshot["local_model"] == str(gguf)
+    assert snapshot["current"]["mode"] == "local"
+
+
+def test_go_fallback_honors_revocation_and_current_adapter_on_an_old_connection(host):
+    from model_runtime.new_chat import new_chat_default
+    from session_catalog.profiles import ACTION_SURFACE
+
+    router = host.router
+    router.cfg["cloud"]["provider"] = "opencode-go"
+    _link_go(router, "gpt-6-luna", "qwen4-max")
+    router.cfg["cloud"]["oauth"]["opencode-go"]["console_models"]["qwen4-max"] = "openai"
+    router.cfg["action_surface"] = {"support_matrix": [
+        {"profile": ACTION_SURFACE, "provider": "opencode-go", "model": "gpt-6-luna",
+         "adapter": "openai.*", "status": "revoked"},
+    ]}
+    router.refresh_support_matrix()
+    assert new_chat_default(router)[0]["model"] == "qwen4-max"
+    router.cfg["cloud"]["opencode-go_model"] = "not-in-this-workspace"
+    assert new_chat_default(router)[0]["model"] == "qwen4-max"
+
+
+def test_disconnected_or_disabled_accounts_and_keyless_endpoints_are_not_defaults(host, monkeypatch):
+    from model_runtime.new_chat import new_chat_default
+
+    router = host.router
+    for provider in router.provider_registry.list():
+        for name in provider.env_vars:
+            monkeypatch.delenv(name, raising=False)
+    cloud = router.cfg["cloud"]
+    cloud.update(provider="anthropic", keys={}, anthropic_model="claude-sonnet-4-6",
+                 credential_pools={"anthropic": [{"id": "key", "enabled": False, "secret": "fixture"}]},
+                 pool_strategies={"anthropic": "round_robin"})
+    _link_go(router, "kimi-k3.1-pro")
+    router.opencode_console.directory("a" * 32).rmdir()
+    router.refresh_support_matrix()
+    before = deepcopy(router.cfg)
+    assert new_chat_default(router) == (normalize_model_route(router, mode="local"), "configured")
+    assert router.cfg == before
+    cloud["credential_pools"]["anthropic"][0]["enabled"] = True
+    router.refresh_support_matrix()
+    before = deepcopy(router.cfg)
+    monkeypatch.setattr(router, "_credential_leases", lambda *args: pytest.fail("unexpected key rotation"))
+    assert new_chat_default(router) == (normalize_model_route(router, CHOICE), "fallback")
+    assert router.cfg == before

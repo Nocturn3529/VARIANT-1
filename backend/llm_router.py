@@ -113,6 +113,7 @@ class LLMRouter:
         self._recovery_credential_revisions: dict[str, int] = {}
         self._model_context_windows: dict[str, dict[str, int]] = {}
         self._nous_models: dict[str, dict] | None = None
+        self._openrouter_models: dict[str, dict] | None = None
         self._nous_catalog_at = 0.0
         self._nous_catalog_lock = asyncio.Lock()
         from model_runtime.opencode_console import OpenCodeConsole
@@ -287,7 +288,8 @@ class LLMRouter:
             profile = self.provider_registry.get(name)
             if profile and self._api_key_configured(profile, self.credential_pools.records(name)):
                 native_keys.append(name)
-        return SupportMatrix.from_config(self.cfg, native_api_keys=native_keys)
+        return SupportMatrix.from_config(self.cfg, native_api_keys=native_keys,
+                                         go_profile=self.provider_registry.get("opencode-go"))
 
     def _save_cloud_credentials(self):
         matrix = self._read_support_matrix()
@@ -1253,7 +1255,8 @@ class LLMRouter:
                          account_id: str = None,
                          project_id: str = None, account_tier: str = None,
                          managed_external: bool = None, console_profile: str = None,
-                         console_models: dict = None, replace: bool = False):
+                         console_models: dict = None, console_reasoning: dict = None,
+                         replace: bool = False):
         """Upsert the OAuth record for a provider. Only the fields passed are
         changed (mirrors credential-pool persistence), so a refresh that returns
         just a new access token keeps the existing refresh token."""
@@ -1290,6 +1293,8 @@ class LLMRouter:
             rec["console_profile"] = console_profile
         if console_models is not None:
             rec["console_models"] = console_models
+        if console_reasoning is not None:
+            rec["console_reasoning"] = console_reasoning
         oauth[name] = rec
         self._oauth_revisions[name] = previous_revision + 1
         try:
@@ -1309,13 +1314,18 @@ class LLMRouter:
 
     def set_opencode_connection(self, profile_id: str, rows: list[dict]) -> None:
         from model_runtime.context import catalog_context_windows
+        from model_runtime.reasoning_catalog import catalog_reasoning
         provider = self.provider_profile("opencode-go")
         models = {row["id"]: provider.for_model(row["id"]).api_style for row in rows}
+        reasoning = {row["id"]: safe for row in rows
+                     if (safe := catalog_reasoning(row.get("reasoning"))) is not None}
         previous = self._oauth_rec("opencode-go")
         changed_account = previous.get("console_profile") != profile_id
-        if changed_account or previous.get("console_models") != models:
+        if (changed_account or previous.get("console_models") != models
+                or previous.get("console_reasoning", {}) != reasoning):
             self.set_oauth_tokens("opencode-go", console_profile=profile_id, console_models=models,
-                                  auth_flow="console_cli", managed_external=True, replace=changed_account)
+                                  console_reasoning=reasoning, auth_flow="console_cli",
+                                  managed_external=True, replace=changed_account)
         self._model_context_windows["opencode-go"] = catalog_context_windows(rows)
 
     def oauth_account_id(self, provider: str) -> str:
@@ -1592,13 +1602,27 @@ class LLMRouter:
     def model_reasoning_rule(self, profile, model: str) -> dict:
         """Apply the first matching install rule, then the exact advertised model contract."""
         from model_runtime.request_policy import matching_reasoning_rule
+        from model_runtime.reasoning_catalog import reasoning_contract
         rule = matching_reasoning_rule(profile, model)
-        if getattr(profile, "name", "") != "hermes" or self._nous_models is None:
+        name = getattr(profile, "name", "")
+        options = ((self.cfg.get("cloud") or {}).get("provider_options") or {}).get(name) or {}
+        if not name or (rule and "reasoning_model_rules" in (options.get("profile") or {})):
             return dict(rule)
-        options = ((self.cfg.get("cloud") or {}).get("provider_options") or {}).get("hermes") or {}
-        if rule and "reasoning_model_rules" in (options.get("profile") or {}):
-            return dict(rule)
-        return self._nous_models.get(model, rule)
+        if name == "hermes":
+            return self._nous_models.get(model, rule) if self._nous_models is not None else dict(rule)
+        if name == "openrouter":
+            if self._openrouter_models is not None:
+                return self._openrouter_models.get(model, {"efforts": (), "effort_field": ""})
+            # Preserve explicit saved levels until discovery, without forcing
+            # an implicit medium effort on every model during a cold start.
+            return {**rule, "default_effort": "", "restore_only": True, "toggle": True,
+                    "efforts": ("off", "none", *profile.reasoning_efforts), "off_field": "reasoning.enabled"}
+        advertised = None
+        if name == "opencode-go":
+            stored = self._oauth_rec(name).get("console_reasoning")
+            if isinstance(stored, dict):
+                advertised = stored.get(model)
+        return {**rule, **reasoning_contract(profile, model, advertised)}
 
     def model_reasoning_options(self, provider: str, model: str) -> dict:
         from model_runtime.context import default_effort, ordered_efforts
@@ -1613,6 +1637,10 @@ class LLMRouter:
             efforts = [value for value in efforts if value != "max"]
         default = rule.get("default_effort", default_effort(name, efforts))
         options = {"reasoning_efforts": efforts}
+        if rule.get("restore_only"):
+            options["restore_only"] = True
+        if isinstance(rule.get("supported"), bool):
+            options["reasoning_supported"] = rule["supported"]
         if default in efforts:
             options["default_reasoning_effort"] = default
         for key, output in (("mandatory", "reasoning_mandatory"), ("default_enabled", "reasoning_default_enabled"),
@@ -1839,6 +1867,9 @@ class LLMRouter:
                     data = r.json()
                     from model_runtime.context import catalog_context_windows
                     self._model_context_windows[prov] = catalog_context_windows(data.get("data"))
+                    if prov == "openrouter":
+                        from model_runtime.reasoning_catalog import openrouter_rules
+                        self._openrouter_models = openrouter_rules(data.get("data"))
                     ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
                     return sorted(set(ids))
             elif profile.api_style == "anthropic":

@@ -111,8 +111,8 @@ async def test_console_no_go_workspace_preserves_active_connection(router, monke
 
 
 @pytest.mark.asyncio
-async def test_linked_go_chat_uses_workspace_route_after_restart(router, monkeypatch):
-    model = "deepseek-v4.1-flash"
+@pytest.mark.parametrize(("model", "effort"), [("deepseek-v4.1-flash", "low"), ("kimi-k3.1-pro", "high")])
+async def test_linked_go_chat_uses_workspace_route_after_restart(router, monkeypatch, model, effort):
     profile = "a" * 32
     directory = router.opencode_console.directory(profile) / "data"
     directory.mkdir(parents=True)
@@ -128,6 +128,7 @@ async def test_linked_go_chat_uses_workspace_route_after_restart(router, monkeyp
         assert request.headers["x-opencode-session"]
         payload = json.loads(request.content)
         assert payload["model"] == model and payload["tools"][0]["function"]["name"] == "ipython"
+        assert payload["reasoning_effort"] == effort
         requests.append(request.url)
         tool_call = {"index": 0, "id": "go-1", "function": {"name": "ipython", "arguments": '{"code":"print(7)"}'}}
         event = {"choices": [{"delta": {"tool_calls": [tool_call]}, "finish_reason": "tool_calls"}]}
@@ -135,7 +136,7 @@ async def test_linked_go_chat_uses_workspace_route_after_restart(router, monkeyp
                               text=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n")
     monkeypatch.setattr(console.httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(inference), **kw))
     sink = ToolCallAccumulator()
-    route = {"mode": "cloud", "provider": "opencode-go", "model": model}
+    route = {"mode": "cloud", "provider": "opencode-go", "model": model, "reasoning_effort": effort}
     with restarted.bind_model_route(route, allow_recovery=False):
         async for _ in restarted.stream([{"role": "user", "content": "Print 7."}], route="cloud",
                                          tools=[IPYTHON_PROVIDER_SPEC], tool_call_sink=sink, prompt_cache_key="go-test-chat"):
@@ -173,3 +174,28 @@ async def test_console_rejects_external_verification_url(router):
     with pytest.raises(console.ConsoleError, match="unexpected sign-in address"):
         async with helper.sign_in(lambda *_: pytest.fail("Opened an unexpected address")):
             pytest.fail("Unexpected provider signed in")
+
+
+@pytest.mark.asyncio
+async def test_workspace_controls_are_bounded_persisted_and_replaced(router, monkeypatch):
+    capabilities = {"reasoning": {
+        "supported": True, "effort": ["max", "high", "bad", "max", {"bad": True}],
+        "default": {"type": "effort", "value": "high"}, "effort_field": "arbitrary.path",
+    }}
+    catalog(monkeypatch, {"opencode-go": {"models": {
+        "future-model": {"capabilities": capabilities},
+        "kimi-k3.1-pro": {"capabilities": {"reasoning": {"supported": False}}},
+    }}})
+    rows = await console.workspace_models("fixture-oauth")
+    router.set_opencode_connection("a" * 32, rows)
+    saved = json.loads(Path(router.config_path).read_text())
+    assert "arbitrary.path" not in json.dumps(saved)
+    restarted = LLMRouter(saved, router.app_root, config_path=router.config_path)
+    assert restarted.model_reasoning_options("opencode-go", "future-model") == {
+        "reasoning_supported": True, "reasoning_efforts": ["high", "max"], "default_reasoning_effort": "high",
+    }
+    assert restarted.model_reasoning_options("opencode-go", "kimi-k3.1-pro") == {
+        "reasoning_supported": False, "reasoning_efforts": [],
+    }
+    restarted.set_opencode_connection("a" * 32, [{"id": "future-model"}])
+    assert not restarted.reasoning_efforts("opencode-go", "future-model")
