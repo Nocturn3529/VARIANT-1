@@ -404,6 +404,43 @@ async def test_outbox_retries_transient_send_without_replaying_inbound(tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_outbox_waiter_rechecks_backoff_after_the_initial_send_fails(tmp_path):
+    gateway, adapter = _gateway(tmp_path)
+    await adapter.start()
+    envelope = MessageEnvelope("fake", "overlap", "c", "u", "hello")
+    sending, waiting = asyncio.Event(), asyncio.Event()
+    deliver = gateway._deliver_outbound
+    attempts = []
+
+    async def observe_waiter(item, **kwargs):
+        if sending.is_set():
+            waiting.set()
+        return await deliver(item, **kwargs)
+
+    async def fail_once(item, text):
+        attempts.append(text)
+        if len(attempts) == 1:
+            sending.set()
+            await asyncio.wait_for(waiting.wait(), 2)
+            raise OSError("temporary disconnect")
+
+    gateway._deliver_outbound = observe_waiter
+    adapter.send_text = fail_once
+    direct = asyncio.create_task(gateway.receive(envelope))
+    try:
+        await asyncio.wait_for(sending.wait(), 2)
+        assert await asyncio.wait_for(gateway._pump_outbox_once(), 3) == 0
+        assert await direct
+        assert attempts == ["reply"]
+        assert gateway.ingress.outbound_pending(envelope) == "reply"
+        assert gateway.router.await_count == 1
+    finally:
+        direct.cancel()
+        await asyncio.gather(direct, return_exceptions=True)
+        await gateway.stop()
+
+
+@pytest.mark.asyncio
 async def test_outbox_drains_multiple_pages_with_bounded_delivery(tmp_path):
     gateway, adapter = _gateway(tmp_path)
     gateway._outbox_batch_size = 7

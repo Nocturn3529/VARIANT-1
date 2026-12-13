@@ -257,8 +257,6 @@ class MessagingIngressStore:
     def release_routing(
         self, envelope: MessageEnvelope, *, error: str = "", uncertain: bool = False,
     ) -> IngressRecord:
-        """Only a known pre-dispatch failure is safe to admit for another attempt."""
-
         identity = self._identity(envelope)
         with sqlite_unit_of_work(
             self._connect, self._write_lock, fault_name="messaging.release.before_commit"
@@ -352,8 +350,6 @@ class MessagingIngressStore:
         exclude: tuple[tuple[str, str, str], ...] = (),
         reclassify_before: float | None = None,
     ) -> list[MessageEnvelope]:
-        """Queue interrupted routes for ticket lookup only, never a fresh dispatch."""
-
         with sqlite_unit_of_work(
             self._connect, self._write_lock, fault_name="messaging.recover.before_commit"
         ) as conn:
@@ -383,7 +379,6 @@ class MessagingIngressStore:
 
     def pending_ingress(self, *, adapter: str = "", limit: int = 200,
                         exclude: tuple[tuple[str, str, str], ...] = ()) -> list[MessageEnvelope]:
-        """Page new work and bounded retries of unresolved ticket lookups."""
         clauses = ["(status IN ('admitted','reconciling') OR (status='unknown' AND updated_at<=?))"]
         params = [time.time() - 30.0]
         if adapter:
@@ -448,14 +443,18 @@ class MessagingIngressStore:
     def outbound_pending(self, envelope: MessageEnvelope) -> str:
         return self.outbound_delivery(envelope)[0]
 
-    def outbound_delivery(self, envelope: MessageEnvelope) -> tuple[str, int]:
+    def outbound_delivery(
+        self, envelope: MessageEnvelope, *, ready_only: bool = False,
+    ) -> tuple[str, int]:
         with sqlite_read_connection(self._connect) as conn:
             row = conn.execute(
-                "SELECT reply,confirmed_chars FROM messaging_outbox WHERE adapter=? "
+                "SELECT reply,confirmed_chars,available_at FROM messaging_outbox WHERE adapter=? "
                 "AND conversation_id=? AND message_id=? AND status='pending'",
                 self._identity(envelope),
             ).fetchone()
-        return (str(row["reply"]), int(row["confirmed_chars"])) if row is not None else ("", 0)
+        if row is None or (ready_only and row["available_at"] > time.time()):
+            return "", 0
+        return str(row["reply"]), int(row["confirmed_chars"])
 
     def confirm_outbound_chunk(self, envelope: MessageEnvelope, start: int, end: int) -> None:
         with sqlite_unit_of_work(

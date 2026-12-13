@@ -74,8 +74,6 @@ class MessagingGateway:
         try:
             self.reload_config()
         except DocumentLoadError as exc:
-            # Other host services can still start. The gateway stays disabled
-            # and no writer may persist this fallback over an unreadable file.
             print(f"[gateway] config unavailable: {exc}", flush=True)
         self.adapters: dict[str, GatewayAdapter] = {}
         self.plugin_errors: list[dict] = []
@@ -112,7 +110,6 @@ class MessagingGateway:
         self._register_builtins()
 
     def reload_config(self) -> None:
-        """Enable writes only after installing a successfully loaded document."""
         try:
             config = load_document(
                 self.config_path, _DEFAULT_CONFIG,
@@ -229,11 +226,6 @@ class MessagingGateway:
                 }]
 
     def set_router(self, callback) -> None:
-        """Register a router that honors reconciliation-only ticket lookups.
-
-        After dispatch starts, report an uncertain outcome with
-        MessagingIngressOutcomeUnknown. Other failures signal no dispatch.
-        """
         self.router = callback
 
     def set_state_sink(self, callback) -> None:
@@ -458,8 +450,6 @@ class MessagingGateway:
                 except Exception as exc:
                     adapter.last_error = str(exc)
             if not admission.needs_reconciliation:
-                # Claim immediately before dispatch. Another process may have won
-                # between admission and this point, even with a local route lock.
                 claim = await asyncio.to_thread(self.ingress.mark_routing, envelope)
                 if claim.duplicate:
                     return claim.terminal
@@ -491,7 +481,7 @@ class MessagingGateway:
                 envelope,
                 reply=str(reply or ""),
             )
-            await self._deliver_outbound(envelope)
+            await self._deliver_outbound(envelope, ready_only=True)
             return True
 
     async def _filter_incoming(self, envelope: MessageEnvelope) -> bool | None:
@@ -550,12 +540,16 @@ class MessagingGateway:
         self.submit(envelope, retry=True)
         return True
 
-    async def _deliver_outbound(self, envelope: MessageEnvelope) -> bool:
+    async def _deliver_outbound(
+        self, envelope: MessageEnvelope, *, ready_only: bool = False,
+    ) -> bool:
         lock = self._outbound_locks.setdefault(envelope.ticket_id, asyncio.Lock())
         async with lock:
-            reply, confirmed = await asyncio.to_thread(self.ingress.outbound_delivery, envelope)
+            reply, confirmed = await asyncio.to_thread(
+                self.ingress.outbound_delivery, envelope, ready_only=ready_only,
+            )
             if not reply:
-                return True
+                return False
             adapter = self.adapters.get(envelope.adapter)
             if adapter is None:
                 return False
@@ -604,8 +598,6 @@ class MessagingGateway:
             if await self.receive(envelope):
                 return True
             if await asyncio.to_thread(self.ingress.awaiting_reconciliation, envelope):
-                # Leave the lookup to the durable inbox. A missing transcript
-                # must not monopolize one of the limited dispatch slots.
                 return False
             await asyncio.sleep(delay)
             delay = min(30.0, delay * 2.0)
@@ -691,7 +683,9 @@ class MessagingGateway:
         async def deliver(envelope):
             async with slots:
                 try:
-                    return await asyncio.wait_for(self._deliver_outbound(envelope), 30.0)
+                    return await asyncio.wait_for(
+                        self._deliver_outbound(envelope, ready_only=True), 30.0,
+                    )
                 except asyncio.TimeoutError:
                     await asyncio.to_thread(
                         self.ingress.mark_outbound_error, envelope, "reply delivery timed out",
