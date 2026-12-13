@@ -753,3 +753,127 @@ fn unproven_or_mismatched_recovery_observations_never_authorize_termination() ->
     }
     Ok(())
 }
+
+#[test]
+fn denied_or_inconsistent_birth_probes_keep_only_their_own_worktree_fenced() -> Result<()> {
+    let tmp = Database::new()?;
+    let db = tmp.open()?;
+    process(&db, "p")?;
+    let denied = |pid: u32, _: f64| json!({"pid":pid,"exists":false,"identity_matches":false,"probe_error":"PermissionDenied"});
+    db.reconcile_stale_backends_with("b", denied, |_, _| panic!("unproven identity"))?;
+    drop(db);
+    let db = tmp.open()?;
+    let record = db.get("process", "p", None)?;
+    let recovery = &record["recovery"];
+    assert_eq!(recovery["status"], "ownership_unconfirmed");
+    assert_eq!(
+        recovery["process_observation"]["probe_error"],
+        "PermissionDenied"
+    );
+    assert_eq!(recovery["automatic_restart_suppressed"], true);
+    assert_eq!(recovery["controllable"], false);
+    assert_eq!(recovery["dispatch_activated"], true);
+    assert_eq!(record["state"], "unknown_effect");
+    assert!(db.has_live_worktree_owner_with("work", denied)?);
+    assert!(!db.has_live_worktree_owner_with("other", |_, _| panic!("out of scope"))?);
+    for seen in [
+        json!({"pid":222,"exists":true,"identity_matches":false,"observed_started_at":33.654321}),
+        json!({"pid":222,"exists":true,"identity_matches":true,"probe_error":"io"}),
+        json!({"pid":221,"exists":false,"identity_matches":false}),
+        json!({}),
+    ] {
+        assert!(db.has_live_worktree_owner_with("work", |_, _| seen.clone())?);
+    }
+    for seen in [
+        json!({"pid":222,"exists":true,"identity_matches":false,"observed_started_at":33.654327}),
+        json!({"pid":222,"exists":false,"identity_matches":false,"probe_error":"NotFound"}),
+    ] {
+        assert!(!db.has_live_worktree_owner_with("work", |_, _| seen.clone())?);
+    }
+    assert_eq!(db.get("process", "p", None)?, record);
+    Ok(())
+}
+
+#[test]
+fn unreaped_descendants_and_unconfirmed_restarts_outlive_the_launcher_identity() -> Result<()> {
+    for (state, health) in [
+        (
+            "running",
+            json!({"leader_alive":false,"owned_descendant_count":2}),
+        ),
+        (
+            "running",
+            json!({"leader_alive":false,"owned_descendant_count":null,"tree_liveness_error":"denied"}),
+        ),
+        ("restarting", json!({"status":"unchecked"})),
+    ] {
+        let tmp = Database::new()?;
+        let db = tmp.open()?;
+        process(&db, "p")?;
+        db.transition(
+            "process",
+            "p",
+            state,
+            Transition {
+                exit_code: Some(7),
+                health: Some(health.clone()),
+                ..Transition::default()
+            },
+        )?;
+        db.reconcile_stale_backends_with(
+            "b",
+            |pid, birth| json!({"pid":pid,"exists":true,"identity_matches":true,"observed_started_at":birth}),
+            |_, _| panic!("stale launcher identity"),
+        )?;
+        drop(db);
+        let db = tmp.open()?;
+        let p = db.get("process", "p", None)?;
+        assert_eq!(p["health"], health);
+        assert_eq!(p["exit_code"], 7);
+        assert_eq!(p["recovery"]["status"], "ownership_unconfirmed");
+        assert!(db.has_live_worktree_owner_with("work", |pid, _| {
+            json!({"pid":pid,"exists":false,"identity_matches":false,"probe_error":"NotFound"})
+        })?);
+        db.reconcile_stale_backends_with(
+            "c",
+            |_, _| panic!("already fenced"),
+            |_, _| panic!("replay"),
+        )?;
+        assert_eq!(db.get("process", "p", None)?, p);
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_birth_and_unconfirmed_terminal_cleanup_never_authorize_signals() -> Result<()> {
+    let tmp = Database::new()?;
+    let db = tmp.open()?;
+    db.reserve_terminal("t", &owner("c"), &launch(), "a")?;
+    db.activate_reserved_terminal("t", 111, 0.0, "test", &json!({}))?;
+    db.reconcile_stale_backends_with(
+        "b",
+        |pid, _| json!({"pid":pid,"exists":true,"identity_matches":true}),
+        |_, _| panic!("no birth"),
+    )?;
+    assert_eq!(
+        db.get("terminal", "t", None)?["recovery"]["status"],
+        "ownership_unconfirmed"
+    );
+    assert!(db.has_live_worktree_owner_with("work", |pid, _| {
+        json!({"pid":pid,"exists":true,"identity_matches":false,"observed_started_at":22.1})
+    })?);
+    let gone = |pid: u32, _: f64| json!({"pid":pid,"exists":false,"identity_matches":false,"probe_error":"NotFound"});
+    assert!(!db.has_live_worktree_owner_with("work", gone)?);
+    terminal(&db, "lost")?;
+    db.transition(
+        "terminal",
+        "lost",
+        "unknown_effect",
+        Transition {
+            recovery: Some(json!({"cleanup_error":"unable to verify exit"})),
+            ..Transition::default()
+        },
+    )?;
+    assert!(db.has_live_worktree_owner_with("work", gone)?);
+    Ok(())
+}

@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::Path,
@@ -333,6 +334,7 @@ fn installed_manifests_follow_chat_pins_and_drop_private_settings_before_resolut
     let registry = McpRegistry::open(root.path())?;
     let source = root.path().join("source");
     fs::create_dir(&source)?;
+    fs::write(source.join("SKILL.md"), "# Useful notes")?;
     let package = "demo.connector";
     let install = |version: &str| -> Result<()> {
         let spec = json!({"id":"fixture","transport":"stdio","command":["example",version],
@@ -342,10 +344,45 @@ fn installed_manifests_follow_chat_pins_and_drop_private_settings_before_resolut
             source.join("variant1.plugin.json"),
             serde_json::to_vec(&json!({
                 "schema_version":2,"id":package,"name":"Example","description":"local extension",
-                "version":version,"entrypoints":{"mcp_servers":[spec]}
+                "version":version,"entrypoints":{"mcp_servers":[spec]},
+                "contributes":{"skills":[{"id":"notes","path":"SKILL.md"}],
+                "capabilities":[{"id":"local","handler":"demo:apply"}]}
             }))?,
         )?;
-        extension.install(&source, true, &|| false)?;
+        let installed = extension.install(&source, true, &|| false)?;
+        extension.dev_mount(&source, "developer")?;
+        let public = json!([
+            installed,
+            extension.inspect(package, "", "")?,
+            extension.plugins("", 5)?,
+            extension.list_packages("", false, 5)?,
+            extension.search("fixture", "mcp_server", 5)?,
+            extension.list_contributions(package, "live")?,
+            extension.list_contributions(package, "developer")?,
+            extension.resolved_contributions("mcp_server", "live")?,
+            extension.resolved_contributions("capabilities", "live")?,
+            extension.resolved_plugins("live")?
+        ])
+        .to_string();
+        for private in [
+            "fixture-account",
+            "credential_refs",
+            "FIXTURE_TOKEN",
+            "SCENE",
+            "synthetic",
+        ] {
+            assert!(!public.contains(private));
+            assert!(extension.search(private, "mcp_server", 10)?.is_empty());
+        }
+        for chat in ["developer", "live"] {
+            assert!(extension
+                .read_resource(package, "notes", "variant1.plugin.json", chat)
+                .is_err());
+            assert_eq!(
+                extension.read_resource(package, "notes", "SKILL.md", chat)?["text"],
+                "# Useful notes"
+            );
+        }
         Ok(())
     };
     install("1.0.0")?;
@@ -397,6 +434,84 @@ fn installed_manifests_follow_chat_pins_and_drop_private_settings_before_resolut
         .resolve("pinned", extension.resolved_mcp_servers("pinned")?)?
         .is_empty());
     no_value_in_database(&registry, SYNTHETIC)
+}
+
+#[test]
+fn unsafe_plugin_servers_fail_before_install_and_legacy_stanzas_are_isolated() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let plugins = root.path().join("plugins");
+    let source = plugins.join("demo");
+    fs::create_dir_all(&source)?;
+    let ext = Extensions::open(root.path(), "0.1.0", vec![plugins])?;
+    let registry = McpRegistry::open(root.path())?;
+    let plugin = "legacy.plugin";
+    let bad = json!({"headers":{"Authorization":format!("Bearer {SYNTHETIC}")},
+        "id":"legacy", "transport":"streamable_http","url":"https://example.invalid/mcp"});
+    let good = json!({"id":"healthy", "transport":"stdio","command":["fixture"]});
+    let manifest = json!({"schema_version":2,"id":plugin,"name":"Legacy","version":"1.0.0",
+        "entrypoints":{"mcp_servers":[bad, good]}});
+    let file = source.join("variant1.plugin.json");
+    fs::write(&file, manifest.to_string())?;
+    assert!(ext.plugins("", 5)?.is_empty());
+    for error in [
+        ext.source_identity(&source).unwrap_err(),
+        ext.install(&source, true, &|| false).unwrap_err(),
+        ext.dev_mount(&source, "test").unwrap_err(),
+    ] {
+        assert!(!error.to_string().contains(SYNTHETIC));
+    }
+    let scan = ext.rescan()?;
+    assert_eq!(scan["installed"], 0);
+    assert_eq!(scan["errors"].as_array().unwrap().len(), 1);
+    assert!(!scan.to_string().contains(SYNTHETIC));
+    assert!(!root.path().join("extensions/packages").exists());
+    no_value_in_database(&registry, SYNTHETIC)?;
+    let mut valid = manifest.clone();
+    valid["entrypoints"]["mcp_servers"][0] =
+        json!({"id":"legacy","transport":"stdio","command":["other"]});
+    fs::write(&file, valid.to_string())?;
+    assert_eq!(ext.rescan()?["installed"], 1);
+    let before = registry.resolve("chat", ext.resolved_mcp_servers("chat")?)?;
+    let prior = before.iter().find(|row| row["id"] == "legacy").unwrap();
+    let db = Connection::open(registry.database())?;
+    let descriptor = bad.to_string();
+    let digest = format!("{:x}", Sha256::digest(descriptor.as_bytes()));
+    db.execute("UPDATE extension_contribution_v2 SET descriptor_json=?,descriptor_digest=? WHERE contribution_id='legacy'",
+        params![descriptor,digest])?;
+    let worker =
+        json!({"build":{"mode":"isolated_target","command":[SYNTHETIC],"stdout":SYNTHETIC}});
+    db.execute(
+        "UPDATE extension_package_v2 SET manifest_json=?,worker_json=? WHERE package_id=?",
+        params![manifest.to_string(), worker.to_string(), plugin],
+    )?;
+    let detail = ext.inspect(plugin, "", "")?;
+    assert_eq!(
+        detail["manifest"]["entrypoints"]["mcp_servers"][0]["configuration_required"],
+        true
+    );
+    assert!(!json!([
+        detail,
+        ext.plugins("", 10)?,
+        ext.list_contributions(plugin, "chat")?,
+        ext.resolved_contributions("mcp_server", "chat")?
+    ])
+    .to_string()
+    .contains(SYNTHETIC));
+    assert!(ext.search(SYNTHETIC, "mcp_server", 10)?.is_empty());
+    assert!(registry.materialize("chat", prior).is_err());
+    registry.connect("independent", &plain())?;
+    let resolve = || registry.resolve("chat", ext.resolved_mcp_servers("chat")?);
+    let active = resolve()?;
+    assert_eq!(active.len(), 2);
+    let healthy = active.iter().find(|row| row["id"] == "healthy").unwrap();
+    assert_eq!(
+        registry.materialize("chat", healthy)?["descriptor"]["command"][0],
+        "fixture"
+    );
+    assert!(!json!(active).to_string().contains(SYNTHETIC));
+    registry.connect("legacy", &plain())?;
+    assert!(resolve().is_err());
+    Ok(())
 }
 
 fn python(root: &Path, script: &str) -> Result<()> {
@@ -483,10 +598,23 @@ asyncio.run(demo())
     registry.update("direct", 2, 1, "connected")?;
     registry.subscribe("direct", 2, "demo://second", true)?;
     registry.connect("private", &auth_spec())?;
+    let native = root.path().join("rust-source");
+    fs::create_dir(&native)?;
+    fs::write(native.join("variant1.plugin.json"), json!({
+        "schema_version":2,"id":"local.rust-demo","name":"Native plugin","version":"1.0.0",
+        "contributes":{"capabilities":[{"id":"demo.echo","handler":"demo:echo","effect_class":"read"}]}
+    }).to_string())?;
+    extension.install(&native, true, &|| false)?;
     drop(registry);
     python(
         root.path(),
         r#"
+from extensions.packages_v2 import create_extension_package_service
+packages = create_extension_package_service(str(Path("data").resolve()))
+detail = packages.inspect("local.rust-demo")
+assert detail["active"] and detail["version"] == "1.0.0"
+assert packages.list_contributions("local.rust-demo")[0]["id"] == "demo.echo"
+assert packages.install(str(Path("rust-source").resolve()))["package_digest"] == detail["package_digest"]
 service=McpV2Service(database_path=database)
 rows={row["server_id"]:row for row in service.configured()}
 assert rows["direct"]["generation"]==2 and rows["direct"]["status"]=="connected"

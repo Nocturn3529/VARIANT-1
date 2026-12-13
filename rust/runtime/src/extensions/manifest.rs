@@ -11,6 +11,39 @@ use variant1_kernel_supervisor::bridge::parse_payload;
 
 pub(super) const MANIFEST: &str = "variant1.plugin.json";
 
+fn server_metadata(item: &Value) -> Value {
+    let id = item["id"].as_str().unwrap_or_default();
+    match crate::mcp_registry::installed_spec(item) {
+        Ok(spec) => json!({"id":id,"transport":spec["transport"]}),
+        Err(_) => json!({"id":id,"configuration_required":true}),
+    }
+}
+
+pub(super) fn public_manifest(mut manifest: Value) -> Value {
+    if let Some(servers) = manifest.pointer_mut("/entrypoints/mcp_servers") {
+        *servers = Value::Array(
+            servers
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(server_metadata)
+                .collect(),
+        );
+    }
+    manifest
+}
+
+pub(super) fn project(rows: &mut [Value]) {
+    for row in rows {
+        if let Some(manifest) = row.get_mut("manifest") {
+            *manifest = public_manifest(manifest.take());
+        }
+        if row["kind"] == "mcp_server" {
+            row["descriptor"] = server_metadata(&row["descriptor"]);
+        }
+    }
+}
+
 const HANDLERS: &[&str] = &[
     "capabilities",
     "artifact_renderers",

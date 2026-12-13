@@ -1,7 +1,8 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{mpsc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::{net::TcpStream, runtime::Runtime, sync::Semaphore};
 
 pub(super) fn duration(
     args: &Value,
@@ -115,9 +116,10 @@ impl ExecutionService {
             );
         }
         if stop {
-            return self.stop(key, flag(args, "force", true)?);
+            return self.stop_unless_cancelled(key, flag(args, "force", true)?, cancelled);
         }
         if terminal && action == "detach" && !live(&record) {
+            ensure!(!cancelled(), "execution action cancelled");
             return self.store.adjust_attachments_if(id, -1, Some(revision));
         }
         ensure!(
@@ -140,6 +142,7 @@ impl ExecutionService {
             matches!(current["state"].as_str(), Some("running" | "healthy")),
             "execution is not running"
         );
+        ensure!(!cancelled(), "execution action cancelled");
         match action {
             "attach" if terminal => self.store.adjust_terminal_attachments(id, 1),
             "detach" if terminal => self.store.adjust_terminal_attachments(id, -1),
@@ -160,9 +163,9 @@ impl ExecutionService {
                     );
                     raw.as_bytes().to_vec()
                 };
-                let mut receipt = state
-                    .input
-                    .enqueue(&job, data, new_execution_id("input")?)?;
+                let write_id = new_execution_id("input")?;
+                ensure!(!cancelled(), "execution action cancelled");
+                let mut receipt = state.input.enqueue(&job, data, write_id)?;
                 job.wake.notify_all();
                 receipt[format!("{kind}_id")] = id.clone().into();
                 receipt["bytes"] = 0.into();
@@ -268,6 +271,8 @@ impl ExecutionService {
         let timeout = duration(args, "timeout", 30.0, 0.0, 86400.0)?;
         let poll = duration(args, "poll_interval_s", 0.1, 0.02, 5.0)?;
         let started = Instant::now();
+        let deadline = (!timeout.is_zero()).then_some(started + timeout);
+        let expired = || deadline.is_some_and(|end| Instant::now() >= end);
         while live(&record) {
             ensure!(!cancelled(), "execution wait cancelled");
             if condition == "running"
@@ -280,13 +285,24 @@ impl ExecutionService {
                     break;
                 }
                 if record["state"] == "running" {
-                    let detail = check_health(&record["recipe"]["health_check"]);
-                    ensure!(!cancelled(), "execution wait cancelled");
+                    if expired() || record["backend_instance_id"] != self.backend {
+                        break;
+                    }
                     let Ok(job) = self.job(key) else {
                         return self.store.get(key.kind, &key.id, None);
                     };
+                    let detail =
+                        check_health(&record["recipe"]["health_check"], deadline, cancelled)?;
+                    ensure!(!cancelled(), "execution wait cancelled");
+                    if expired() {
+                        return job.record();
+                    }
                     let state = lock(&job.state);
                     let current = job.record()?;
+                    ensure!(!cancelled(), "execution wait cancelled");
+                    if expired() {
+                        return Ok(current);
+                    }
                     if state.stop.is_none()
                         && current["state"] == "running"
                         && current["revision"] == record["revision"]
@@ -338,54 +354,108 @@ impl ExecutionService {
     }
 }
 
-fn check_health(check: &Value) -> Value {
+fn check_health(
+    check: &Value,
+    deadline: Option<Instant>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Value> {
+    static RUNTIME: OnceLock<std::io::Result<Runtime>> = OnceLock::new();
+    static PROBES: Semaphore = Semaphore::const_new(16);
+
     let started = Instant::now();
     let kind = check["kind"]
         .as_str()
         .unwrap_or("process")
         .trim()
         .to_lowercase();
-    let probe = || -> Result<(bool, Value)> {
-        let time = duration(check, "request_timeout_s", 1.0, 0.1, 5.0)?;
-        match kind.as_str() {
-            "process" => Ok((true, json!({}))),
-            "tcp" => {
-                let host = check["host"].as_str().unwrap_or("127.0.0.1");
-                let port = u16::try_from(
-                    check["port"]
-                        .as_u64()
-                        .context("TCP health check requires a port")?,
-                )?;
-                ensure!(port > 0, "TCP health check requires a valid port");
-                let ok = (host, port).to_socket_addrs()?.any(|address| {
-                    let left = time.saturating_sub(started.elapsed());
-                    !left.is_zero() && TcpStream::connect_timeout(&address, left).is_ok()
-                });
-                Ok((ok, json!({"host":host,"port":port})))
-            }
-            "http" => {
-                let url = check["url"]
-                    .as_str()
-                    .context("HTTP health check requires url")?;
-                let client = reqwest::blocking::Client::builder()
-                    .timeout(time)
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()?;
-                let status = client.get(url).send()?.status().as_u16();
-                let ok = match check["statuses"]
-                    .as_array()
-                    .filter(|statuses| !statuses.is_empty())
-                {
-                    Some(statuses) => statuses.iter().any(|s| s == status),
-                    None => (200..400).contains(&status),
-                };
-                Ok((ok, json!({"url":url,"http_status":status})))
-            }
-            _ => bail!("unsupported health check: {kind}"),
-        }
+    let detail = |result| health_detail(&kind, started, result);
+    let request_end = match duration(check, "request_timeout_s", 1.0, 0.1, 5.0) {
+        Ok(time) => started + time,
+        Err(e) => return Ok(detail(Err(e))),
     };
-    let (ok, mut detail) = probe().unwrap_or_else(|e| {
+    match kind.as_str() {
+        "process" => return Ok(detail(Ok((true, json!({}))))),
+        "tcp" | "http" => {}
+        _ => return Ok(detail(Err(anyhow!("unsupported health check: {kind}")))),
+    }
+    let end = deadline.map_or(request_end, |time| time.min(request_end));
+    let permit = PROBES
+        .try_acquire()
+        .context("execution health probe capacity reached")?;
+    let runtime = RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .worker_threads(2)
+                .max_blocking_threads(8)
+                .thread_name("execution-health")
+                .build()
+        })
+        .as_ref()
+        .map_err(|e| anyhow!("cannot start execution health checks: {e}"))?;
+    let http = kind == "http";
+    let check = check.clone();
+    let (tx, rx) = mpsc::sync_channel(1);
+    ensure!(!cancelled(), "execution wait cancelled");
+    let probe = runtime.spawn(async move {
+        let _permit = permit;
+        if Instant::now() < end {
+            let outcome = tokio::time::timeout_at(end.into(), network_health(http, &check)).await;
+            if let Ok(result) = outcome {
+                let _ = tx.send(result);
+            }
+        }
+    });
+    loop {
+        if cancelled() {
+            probe.abort();
+            bail!("execution wait cancelled");
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            match rx.recv_timeout(left.min(Duration::from_millis(40))) {
+                Ok(result) if Instant::now() < end => return Ok(detail(result)),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                _ => {}
+            }
+        }
+        probe.abort();
+        return Ok(detail(Err(anyhow!("health check timed out"))));
+    }
+}
+
+async fn network_health(http: bool, check: &Value) -> Result<(bool, Value)> {
+    if !http {
+        let host = check["host"].as_str().unwrap_or("127.0.0.1");
+        let port = u16::try_from(
+            check["port"]
+                .as_u64()
+                .context("TCP health check requires a port")?,
+        )?;
+        ensure!(port > 0, "TCP health check requires a valid port");
+        let ok = TcpStream::connect((host, port)).await.is_ok();
+        return Ok((ok, json!({"host":host,"port":port})));
+    }
+    let url = check["url"]
+        .as_str()
+        .context("HTTP health check requires url")?;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let status = client.get(url).send().await?.status().as_u16();
+    let ok = match check["statuses"]
+        .as_array()
+        .filter(|statuses| !statuses.is_empty())
+    {
+        Some(statuses) => statuses.iter().any(|s| s == status),
+        None => (200..400).contains(&status),
+    };
+    Ok((ok, json!({"url":url,"http_status":status})))
+}
+
+fn health_detail(kind: &str, started: Instant, result: Result<(bool, Value)>) -> Value {
+    let (ok, mut detail) = result.unwrap_or_else(|e| {
         (
             false,
             json!({"error":e.to_string().chars().take(1000).collect::<String>()}),

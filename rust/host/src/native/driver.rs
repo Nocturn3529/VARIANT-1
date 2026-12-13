@@ -1,6 +1,6 @@
 use super::receipts::Totals;
 use super::turn::Admission;
-use super::{field, secret, send, Native};
+use super::{field, secret, send, usage, Native};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -30,6 +30,8 @@ enum Surface<'a> {
 struct ModelCall<'a> {
     native: &'a Native,
     sid: &'a str,
+    run_id: &'a str,
+    source: &'a str,
     cancel: &'a watch::Sender<bool>,
     chat: Option<&'a Admission>,
 }
@@ -40,6 +42,7 @@ impl ModelCall<'_> {
         client: &ChatClient,
         request: PreparedChatRequest,
         usage: &mut variant1_runtime::goals::GoalRequestUsage,
+        record: &mut usage::Recording,
     ) -> Result<AssistantTurn, ResponseError> {
         let (tx, mut rx) = mpsc::channel(32);
         let mut cancel = self.cancel.subscribe();
@@ -49,9 +52,11 @@ impl ModelCall<'_> {
         let report = async {
             while let Some(event) = rx.recv().await {
                 if let ModelEvent::Usage(sample) = &event {
+                    record.observe(sample);
                     usage.observe_partial(&json!({"uncached_input_tokens":sample.input_tokens.map(|n|n.saturating_sub(sample.cached_tokens.unwrap_or(0))),"output_tokens":sample.output_tokens}));
                 }
                 if let ModelEvent::Text(token) = event {
+                    record.first_token();
                     let Some(chat) = self.chat else { continue };
                     let mut msg = chat.event("token");
                     msg["token"] = token.into();
@@ -101,12 +106,42 @@ impl ModelCall<'_> {
             None => String::new(),
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
-        totals.attempts += 1;
+        let mut record = self
+            .native
+            .telemetry
+            .begin(usage::Request {
+                sid: self.sid,
+                run_id: self.run_id,
+                goal_id: &goal,
+                source: self.source,
+                route,
+                profile,
+                history,
+                prepared: &request,
+                admitted: &admitted,
+            })
+            .await;
+        self.native.notify(self.sid, record.manifest(), None);
         let tick = Instant::now();
         let mut usage = variant1_runtime::goals::GoalRequestUsage::default();
-        let result = self.request(&client, request, &mut usage).await;
+        let result = if *self.cancel.borrow() {
+            Err(ResponseError::Cancelled)
+        } else {
+            totals.attempts += 1;
+            self.request(&client, request, &mut usage, &mut record)
+                .await
+        };
         drop(lease);
         totals.inference_time += tick.elapsed().as_secs_f64();
+        let frame = self
+            .native
+            .telemetry
+            .finish(
+                record,
+                result.as_ref().map(|turn| &turn.usage).map_err(|e| *e),
+            )
+            .await;
+        self.native.notify(self.sid, frame, None);
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
             let final_usage=result.as_ref().ok().map(|turn|json!({"input_tokens":turn.usage.input_tokens,
                 "cached_input_tokens":turn.usage.cached_tokens,"output_tokens":turn.usage.output_tokens}));
@@ -123,6 +158,7 @@ impl Native {
     pub(super) async fn gateway_completion(
         &self,
         chat: &str,
+        run_id: &str,
         cancel: &watch::Sender<bool>,
         route: &Value,
         history: &[Value],
@@ -131,6 +167,8 @@ impl Native {
         let request = ModelCall {
             native: self,
             sid: chat,
+            run_id,
+            source: "gateway",
             cancel,
             chat: None,
         };
@@ -214,7 +252,7 @@ impl<'a> Driver<'a> {
         send(&chat.out, note).await
     }
 
-    async fn run_tool(&self, call: &ToolCall, execution: &str) -> Result<Value> {
+    async fn run_tool(&self, call: &ToolCall, execution: &str, route: &Value) -> Result<Value> {
         let category = call
             .args
             .get("category")
@@ -244,6 +282,7 @@ impl<'a> Driver<'a> {
             Surface::Chat(_) => self.native.workspace(self.sid).await?,
             Surface::Worker(spec) => (spec.cwd.clone(), spec.namespace.clone()),
         };
+        namespace["host_fanout"] = self.native.policy.fanout(route).into();
         let manager = self.native.kernels.clone();
         let chat_id = self.sid.to_owned();
         let run_id = self.run_id.to_owned();
@@ -304,7 +343,12 @@ impl<'a> Driver<'a> {
         Ok(result?.to_dict())
     }
 
-    async fn execute(&self, call: &ToolCall, steps: &mut Vec<Value>) -> Result<Value> {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        steps: &mut Vec<Value>,
+        route: &Value,
+    ) -> Result<Value> {
         let execution = secret()?;
         let images = self.chat().map(|chat| chat.images());
         if let Some(images) = images {
@@ -337,7 +381,7 @@ impl<'a> Driver<'a> {
             None
         };
         let started = Instant::now();
-        let result = self.run_tool(call, &execution).await;
+        let result = self.run_tool(call, &execution, route).await;
         let image = images.and_then(|slot| slot.take(&execution));
         let mut status = match &result {
             Ok(value) if value["schema"] == "variant1.astb.mount-selection.v1" => "ok",
@@ -427,6 +471,11 @@ impl<'a> Driver<'a> {
             let response = ModelCall {
                 native: self.native,
                 sid: self.sid,
+                run_id: self.run_id,
+                source: match self.surface {
+                    Surface::Chat(_) => "chat",
+                    Surface::Worker(worker) => worker.source,
+                },
                 cancel: self.cancel,
                 chat: self.chat(),
             }
@@ -486,7 +535,7 @@ impl<'a> Driver<'a> {
                     chat.boundary().await?;
                 }
                 ensure!(!*self.cancel.borrow(), "request cancelled");
-                history.push(self.execute(call, steps).await?);
+                history.push(self.execute(call, steps, route).await?);
             }
             incoming = self.child_messages(history).await?;
         }

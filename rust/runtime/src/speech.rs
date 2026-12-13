@@ -175,6 +175,17 @@ impl Speech {
             python,
             &self.shared.assets.app,
             self.shared.stopping.subscribe(),
+            None,
+        )?));
+        Ok(self)
+    }
+
+    pub fn with_worker(mut self, worker: &Path) -> Result<Self> {
+        self.engines = Some(Arc::new(engines::Engines::open(
+            worker,
+            &self.shared.assets.app,
+            self.shared.stopping.subscribe(),
+            Some(self.shared.assets.root.join("data/speech")),
         )?));
         Ok(self)
     }

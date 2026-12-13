@@ -32,7 +32,7 @@ async fn deferred_control(ctx: JobContext, kernels: KernelManager) -> JobOutcome
                 }
             }
             Ok(value) if matches!(field(&value, "status"), "complete" | "superseded") => {
-                return JobOutcome::Succeeded(value)
+                return JobOutcome::Confirmed(value)
             }
             _ => return JobOutcome::UnknownEffect(
                 "Kernel control did not confirm completion. Inspect the kernel before retrying."

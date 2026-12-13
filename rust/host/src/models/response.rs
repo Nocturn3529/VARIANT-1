@@ -1,3 +1,5 @@
+pub(super) mod receipt;
+
 use super::{ChatEvent, ChatStream, Disposition, StreamError, ToolCall};
 use serde::Serialize;
 use serde_json::Value;
@@ -143,6 +145,7 @@ struct Attempt {
     endpoint: Endpoint,
     sender: Sender<ModelEvent>,
     turn: AssistantTurn,
+    receipt: receipt::Receipt,
 }
 
 impl Attempt {
@@ -154,6 +157,7 @@ impl Attempt {
     }
 
     async fn receive(&mut self, event: ChatEvent) -> Result<(), ResponseError> {
+        receipt::observe(&self.receipt, &event.metadata);
         if let Some(usage) = event
             .metadata
             .get("usage")
@@ -212,10 +216,14 @@ impl Attempt {
         mut self,
         mut response: reqwest::Response,
     ) -> Result<AssistantTurn, ResponseError> {
+        receipt::status(&self.receipt, &response);
         if response.status() != reqwest::StatusCode::OK {
             return Err(ResponseError::Status(response.status().as_u16()));
         }
         let mut stream = ChatStream::for_endpoint(self.endpoint);
+        if let Some(provider) = &mut stream.provider {
+            provider.observe(&self.receipt);
+        }
         let mut events = Vec::new();
         while !stream.done() {
             let Some(chunk) = tokio::time::timeout(Duration::from_secs(180), response.chunk())
@@ -253,7 +261,19 @@ pub async fn read_chat_response(
     sender: Sender<ModelEvent>,
     cancelled: impl Future<Output = ()>,
 ) -> Result<AssistantTurn, ResponseError> {
+    let receipt = tokio::sync::watch::channel(Value::Null).0;
+    read_observed(response, endpoint, sender, cancelled, receipt).await
+}
+
+pub(super) async fn read_observed(
+    response: reqwest::Response,
+    endpoint: Endpoint,
+    sender: Sender<ModelEvent>,
+    cancelled: impl Future<Output = ()>,
+    receipt: receipt::Receipt,
+) -> Result<AssistantTurn, ResponseError> {
     let attempt = Attempt {
+        receipt,
         endpoint,
         sender: sender.clone(),
         turn: AssistantTurn {

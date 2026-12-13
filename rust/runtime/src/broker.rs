@@ -1,7 +1,9 @@
 mod descriptors;
+mod fanout;
 mod headless;
 mod inventory;
 mod mutations;
+mod patch;
 mod receipts;
 mod retirement;
 mod session;
@@ -83,6 +85,7 @@ pub struct ToolRegistry {
     session_methods: std::collections::BTreeMap<String, session::Method>,
     remote: HashMap<String, (Handler, Approval)>,
     approve: Option<Approval>,
+    review: Option<patch::Review>,
     artifact_work: Option<artifact_tools::ArtifactWork>,
     artifact_jobs: Option<artifact_tools::ArtifactWork>,
     limits: AdmissionLimits,
@@ -100,7 +103,7 @@ impl ToolRegistry {
             .context("capability alias missing")?;
         ensure!(
             !self.handlers.contains_key(name)
-                && !matches!(name, "remote_handle_dispatch" | "toolbelt"),
+                && !matches!(name, "remote_handle_dispatch" | "toolbelt" | "apply_patch"),
             "duplicate or reserved host capability"
         );
         self.handlers.insert(name.to_owned(), Arc::new(handler));
@@ -171,17 +174,16 @@ struct Host {
 impl Host {
     fn apply_patch(
         &self,
-        files: &Files,
         call: &ToolCall,
-        auth: &PatchAuthorization,
         cancelled: &dyn Fn() -> bool,
+        apply: impl FnOnce() -> Result<Value>,
     ) -> Result<Value> {
         let Some(coding) = self.coding.get().filter(|_| !cancelled()) else {
-            return files.apply_patch(&call.args, auth, cancelled);
+            return apply();
         };
         let observation =
             coding.begin_review_observation(&call.cwd, &call.owner["scope"], &call.cwd);
-        let mut patch = files.apply_patch(&call.args, auth, cancelled)?;
+        let mut patch = apply()?;
         let review = match observation {
             Ok(None) => return Ok(patch),
             Ok(Some(token)) if !cancelled() => coding
@@ -216,6 +218,10 @@ impl ToolRuntime {
         manager: &KernelManager,
         mut registry: ToolRegistry,
     ) -> Result<Self> {
+        ensure!(
+            registry.approve.is_none() || registry.review.is_none(),
+            "conflicting patch policies"
+        );
         let data = root.join("data");
         let astb = data.join("astb");
         ensure!(
@@ -379,6 +385,7 @@ impl ToolRuntime {
             self.0.manager.generation(&request.chat_id)? == request.generation,
             "stale kernel generation"
         );
+        let limit = fanout::Limit::for_cell(&request.namespace, self.0.fanout)?;
         let mut scope = normalize_scope(&request.namespace["work_scope"])?;
         ensure!(
             scope["chat_id"] == "" || scope["chat_id"] == request.chat_id,
@@ -453,7 +460,7 @@ impl ToolRuntime {
             project_environment,
             mount: Arc::new(Mutex::new(mount)),
             gate: RwLock::new(()),
-            slots: Arc::new(Semaphore::new(self.0.fanout)),
+            limit,
         });
         Ok(Arc::new(Invocation(grant)))
     }
@@ -470,7 +477,7 @@ struct Grant {
     project_environment: Arc<Value>,
     mount: Arc<Mutex<Mount>>,
     gate: RwLock<()>,
-    slots: Arc<Semaphore>,
+    limit: fanout::Limit,
 }
 
 struct Invocation(Arc<Grant>);
@@ -605,10 +612,10 @@ impl Grant {
                     Err(e) => return Ok(failure("stale_category_mount", e, false)),
                 }
             }
-            let requested = request["max_concurrency"]
-                .as_u64()
-                .unwrap_or(self.host.fanout as u64);
-            let width = (requested as usize).clamp(1, self.host.fanout);
+            let width = match self.limit.batch_width(&request["max_concurrency"]) {
+                Ok(width) => width,
+                Err(e) => return Ok(failure("invalid_concurrency", e, false)),
+            };
             let mut pending = JoinSet::new();
             let mut replies = vec![Value::Null; calls.len()];
             let slots = Arc::new(Semaphore::new(width));
@@ -697,7 +704,7 @@ impl Grant {
                 };
             }
             _slot = tokio::select! {
-                permit=self.slots.acquire()=>permit,
+                permit=self.limit.slots.acquire()=>permit,
                 _=cancel.cancelled()=>return failure("cancelled","call cancelled before admission",false),
             };
         }
@@ -849,6 +856,9 @@ impl Grant {
             })
             .await?;
         }
+        if call.alias == "apply_patch" {
+            return self.patch(call, cancel).await;
+        }
         let handler = if call.alias == "remote_handle_dispatch" {
             let service = call.args["handle"]["service"]
                 .as_str()
@@ -875,44 +885,13 @@ impl Grant {
             }
             let mut meta = json!({});
             let result = match call.alias.as_str() {
-                "read_file" | "glob" | "grep" | "apply_patch" => {
+                "read_file" | "glob" | "grep" => {
                     let files = Files::new(&call.cwd, host.artifacts.clone(), &call.chat_id)?
                         .with_journal_root(&host.journal)?;
                     let mut value = match call.alias.as_str() {
                         "read_file" => files.read_file_cancellable(&call.args, &cancelled)?,
                         "glob" => files.glob_cancellable(&call.args, &cancelled)?,
-                        "grep" => files.grep_cancellable(&call.args, &cancelled)?,
-                        _ => {
-                            if !host
-                                .registry
-                                .approve
-                                .as_ref()
-                                .is_some_and(|approve| approve(&call))
-                            {
-                                return Ok((
-                                    failure(
-                                        "approval_required",
-                                        "File patch requires host approval.",
-                                        false,
-                                    ),
-                                    meta,
-                                ));
-                            }
-                            let auth = PatchAuthorization::approved(
-                                &host.journal,
-                                &call.chat_id,
-                                &call.run_id,
-                                call.origin["outer_tool_call_id"]
-                                    .as_str()
-                                    .context("missing call identity")?,
-                                call.origin["nested_call_id"]
-                                    .as_str()
-                                    .context("missing nested identity")?,
-                                call.args["idempotency_key"].as_str().unwrap_or_default(),
-                                &call.args,
-                            )?;
-                            host.apply_patch(&files, &call, &auth, &cancelled)?
-                        }
+                        _ => files.grep_cancellable(&call.args, &cancelled)?,
                     };
                     meta = value["receipt_metadata"].take();
                     value["result"].take()

@@ -1,3 +1,6 @@
+#[path = "broker/review.rs"]
+mod review;
+
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::json;
@@ -750,4 +753,35 @@ async fn retirement_defers_revocation_until_unsettled_admissions_are_reconciled(
     f.manager.shutdown().await?;
     recovered.shutdown()?;
     Ok(())
+}
+
+#[tokio::test]
+async fn changing_route_fanout_reuses_the_kernel_and_never_accepts_worker_override() -> Result<()> {
+    let Some(f) = Fixture::with_fanout(ToolRegistry::default(), 4)? else {
+        return Ok(());
+    };
+    let mut invalid = f.request("invalid", "")?;
+    invalid.namespace = json!({"host_fanout":0});
+    assert!(f.tools.prepare(&mut invalid, "build").is_err());
+    assert_eq!(f.manager.status("alpha")?["state"], "absent");
+    fs::write(f.cwd.join("msg"), "ready")?;
+    let mut pid = None;
+    for (id, limit) in [("local", 1), ("cloud", 4), ("again", 1)] {
+        let mut req=f.request(id,r#"
+import asyncio
+persistent_read = globals().get('persistent_read', tools.read_file)
+assert await asyncio.gather(*[persistent_read.async_(path='msg') for _ in range(6)]) == ['ready'] * 6
+print('ok')
+"#)?;
+        req.namespace = json!({"host_fanout":limit});
+        let handler = f.tools.prepare(&mut req, "build")?;
+        assert!(req.namespace.get("host_fanout").is_none());
+        let (_keep, stop) = watch::channel(false);
+        let (progress, _rx) = mpsc::channel(32);
+        let cell = f.manager.execute(req, handler, stop, progress).await?;
+        assert_eq!(cell.status, "ok", "{}", cell.to_dict());
+        assert_eq!(cell.text.trim(), "ok");
+        assert_eq!(*pid.get_or_insert(cell.pid), cell.pid);
+    }
+    f.close().await
 }

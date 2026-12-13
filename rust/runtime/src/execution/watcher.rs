@@ -124,11 +124,12 @@ impl Job {
         Ok(record)
     }
 
-    pub(super) fn request_stop(&self, force: bool) -> Result<()> {
+    pub(super) fn request_stop(&self, force: bool, cancelled: &dyn Fn() -> bool) -> Result<()> {
         let mut state = lock(&self.state);
         if state.done {
             return Ok(());
         }
+        ensure!(!cancelled(), "execution action cancelled");
         let first = state.stop.is_none();
         state.stop = Some(force || state.stop == Some(true));
         self.wake.notify_all();

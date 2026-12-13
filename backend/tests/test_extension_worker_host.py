@@ -30,6 +30,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+def publish_marker(arguments, state):
+    marker = Path(arguments["marker"])
+    pending = marker.with_name(marker.name + ".pending")
+    pending.write_text(state)
+    pending.replace(marker)
+
 def echo(arguments, context):
     print("plugin diagnostic on stdout")
     return {"echo": arguments, "chat_id": context.get("chat_id", "")}
@@ -45,29 +51,27 @@ async def async_echo(arguments, context):
     return {"async": arguments.get("value"), "scope": context.get("work_scope", {})}
 
 async def wait_after_write(arguments, context):
-    Path(arguments["marker"]).write_text("started")
+    publish_marker(arguments, "started")
     await asyncio.sleep(60)
     return {"finished": True}
 
 async def wait_read(arguments, context):
-    Path(arguments["marker"]).write_text("started")
+    publish_marker(arguments, "started")
     await asyncio.sleep(60)
     return {"finished": True}
 
 async def cancellation_observed_read(arguments, context):
-    marker = Path(arguments["marker"])
-    marker.write_text("started")
+    publish_marker(arguments, "started")
     try:
         await asyncio.sleep(60)
     except asyncio.CancelledError:
-        marker.write_text("cancelled")
+        publish_marker(arguments, "cancelled")
         raise
 
 async def delayed_read(arguments, context):
-    marker = Path(arguments["marker"])
-    marker.write_text("started")
+    publish_marker(arguments, "started")
     await asyncio.sleep(float(arguments.get("delay", 0.2)))
-    marker.write_text("finished")
+    publish_marker(arguments, "finished")
     return {"finished": True}
 
 async def spawn_descendant(arguments, context):
@@ -76,7 +80,7 @@ async def spawn_descendant(arguments, context):
         f"Path({arguments['descendant']!r}).write_text('survived')"
     )
     subprocess.Popen([sys.executable, "-c", child])
-    Path(arguments["marker"]).write_text("started")
+    publish_marker(arguments, "started")
     await asyncio.sleep(60)
     return {"finished": True}
 

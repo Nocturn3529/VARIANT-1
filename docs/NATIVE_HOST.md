@@ -33,6 +33,8 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_speech.py tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
     tests/test_rust_host_onboarding.py tests/test_rust_host_credentials.py tests/test_rust_host_budget.py \
     tests/test_rust_host_input.py tests/test_rust_host_goals.py tests/test_rust_host_context.py \
+    tests/test_rust_host_patch.py tests/test_rust_host_catalog_controls.py tests/test_rust_host_web.py \
+    tests/test_rust_host_usage.py tests/test_rust_host_inference.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
@@ -109,11 +111,18 @@ The native host scans the profile’s `models/user` folder. Set `local.binary` i
 
 `model:options`, `capabilities:get` and the local inventory are passive. The native implementation does not download, install or upgrade engines. The tests cover simulated startup, failure, cancellation, stale handles, a child left behind after the leader exits, and restart. Real inference still needs validation.
 
+Use `inference:operations` in the main window to inspect saved runtime, install and benchmark records. A missing measurement stays unavailable. Reading these records does not launch an engine, run a benchmark or contact a provider.
+
+### Model usage
+
+The main window can request `model:usage` and `cloud:usage`. For a single request, use `model:request_manifests` with the exact `manifest_id` and owning `session_id`. Without a filter, the host returns the most recent 32 entries in memory. A detached chat sees only its own entries. The manifest records request metadata, timings and reported token counts. It excludes prompt text, images, tool values, endpoint URLs and headers. A failed usage write never causes a second provider call.
+
 ### Opt-in services
 
 Leave the following selections unset when running the offline suite.
 
-- `VARIANT1_RUST_SERVICE_CREDENTIALS` selects an absolute private key file for speech and messaging. Model access has its own selector. A new speech key is bound to its configured endpoint. A changed destination or stale key invalidates the request. An out-of-process credential change can require a restart to refresh the status display.
+- `VARIANT1_RUST_SERVICE_CREDENTIALS` selects an absolute private key file for speech, web search and messaging. Model access has its own selector. A new speech key is bound to its configured endpoint. A changed destination or stale key invalidates the request. An out-of-process credential change can require a restart to refresh the status display.
+- The main window can change the search provider with `web_search:set`. Use `web_search:credential:set` and `web_search:credential:clear` for dedicated search keys. Include a fresh `request_id` with each change. Changing the provider or clearing its key cancels searches using the old settings. A SearXNG endpoint must be managed separately.
 - Live messaging also requires `VARIANT1_RUST_MESSAGING=1` at startup and an enabled, authorized Telegram or Discord adapter in the profile. This can contact the provider and deliver replies. The native transport accepts text only and uses a separate conversation per route. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
 - An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
 - `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
@@ -133,6 +142,12 @@ A project change disconnects the chat’s servers. No direct server reconnects a
 
 The main window sends `chat:session:delete` with the exact chat `id` and a fresh `request_id`. The host blocks new turns, stops active work and records the deletion before retiring the chat’s kernels, scoped tools, connected servers and child jobs. Project files and worktrees stay in place. A `chat:session:deleted` reply with `cleanup_pending: true` means retirement continues in the background. The host resumes unfinished cleanup on its next start. The [deletion tests](../backend/tests/test_rust_host_deletion.py) exercise this in disposable profiles.
 
+### Reviewing file changes
+
+Only the connected main window that started the turn can review an `apply_patch` request. The window registers with `patch:review:register` on each new connection. A `patch:review:request` includes the complete proposed changes, absolute paths and a digest. The host rejects previews larger than 512 KiB or containing more than 50 paths. The window has two minutes to return a single decision for that request, turn and digest.
+
+Switching chats, disconnecting, stopping the turn or declining cancels the review. Before applying an approved edit, the host checks the project and kernel generation again and the runtime verifies the original file and parent directory. A `patch:review:ack` acknowledges a decision. Check the tool receipt to confirm whether the files changed. Review text stays out of the transcript and the provider request. This control applies to the patch tool. It does not sandbox the local Python interpreter or commands.
+
 ### Native services
 
 - Desktop attachments use bounded image decoding and file preparation. The provider sees the prepared input for the current turn. Saved chat history keeps the display text and attachment labels. A large document can leave a staged file in the profile. Browser references are checked against the current tab, owning chat, URL and title.
@@ -144,6 +159,12 @@ The main window sends `chat:session:delete` with the exact chat `id` and a fresh
 - The tool registry resolves installed skills, plugin contributions and MCP servers for the calling chat. Extension subprocesses run local code. Use only trusted packages in the test profile. Search reads `config/tools.json` in that profile and is disabled without a configured provider. The local fixture tests use a scripted SearXNG endpoint. Model endpoint restrictions do not restrict network access by tools, browser pages, extensions or Python code.
 
 ### Worker controls and background work
+
+At startup the host reads optional `action_surface.execution_limits.total` and `action_surface.execution_limits.per_chat` from the profile. Processes and terminals share these limits. Omitting a limit leaves it unrestricted. Zero blocks new starts in that scope. The model route controls tool concurrency per cell. The kernel settings `local_fanout` and `cloud_fanout` default to 1 and 8 respectively and the broker allows at most eight concurrent calls.
+
+Use `peers.list()` for peer handles and `peers.inbox()["messages"]` for message handles. Inspect a message with `message.inspect()`. Use a unique request ID for each send or reply. After a lost response, look up the original request with `peers.inspect_request(request_id=...)` before considering another delivery.
+
+If a chat still uses an older tool catalog, save any needed state and release its idle kernel before changing the catalog. Read `tools:get` again. For an incompatible release, the main window can explicitly confirm `chat:runtime:catalog:rebase` for the viewed chat. Use `chat:runtime:catalog:reset` only for a native catalog already on the current release. Both commands require the chat ID, a fresh request ID and the exact source release, target release, mount revision and control generation from that read. A stale request leaves the catalog unchanged.
 
 - Native mode reads `action_surface.kernel` in the profile configuration at startup. This includes concurrency, worker limits, timeouts, idle and absolute lifetimes, and checkpoint defaults. The host polls the existing session control record for operator changes to `stop_new_kernels` and `freeze_mutation`. A missing or unreadable previously observed record closes both gates.
 - Inspect continuity with `session.continuity()`. A chat can opt in with `session.configure_continuity(checkpoint_enabled=True, restore_on_boot=True)`. Save a checkpoint before restarting if you need Python state restored. `session.checkpoint()` and `session.restart()` enqueue work. Waiting in the requesting cell returns a deferred receipt so the cell can finish. Inspect the job after the cell exits. The scheduler rechecks the current lease and retries only a busy response before the operation starts. A lost result never triggers an automatic repeat.
@@ -158,4 +179,4 @@ The main window sends `chat:session:delete` with the exact chat `id` and a fresh
 - `session.context()` captures a scoped view of the transcript and kernel records. Use `view.search(query="fixture")` and `view.expand(source_id=...)` on that view. Refresh creates another view. The operator protocol `external-context:request` can export a selected view from the main window to a new file. It requires an explicit `user_initiated` action, the same absolute destination in `approved_path` and `path`, and a `view_id`. Choose `jsonl` or `markdown`. Existing files are preserved.
 - A model input that exceeds the configured budget stops before dispatch. The composer distinguishes the latest measured input from the estimate for a later request. The current workspace and tool information are rebuilt for each request and stay out of the saved transcript.
 
-This is a development milestone. Live account flows, automatic speech output, outstanding capabilities, desktop parity and release packaging still need qualification. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.
+This is a development milestone. Live account flows, automatic speech output, outstanding capabilities, desktop parity and release packaging still need qualification. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.

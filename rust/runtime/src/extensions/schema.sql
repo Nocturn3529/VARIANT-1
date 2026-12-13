@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS extension_dev_mount_v2(
     PRIMARY KEY(chat_id,package_id));
 CREATE TABLE IF NOT EXISTS extension_retired_chat_v2(
     chat_id TEXT PRIMARY KEY NOT NULL, retired_at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS extension_publication_v2(
+    package_digest TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS extension_event_v2(
     sequence INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT NOT NULL, package_id TEXT NOT NULL,
     package_digest TEXT NOT NULL, payload_json TEXT NOT NULL, created_at REAL NOT NULL);

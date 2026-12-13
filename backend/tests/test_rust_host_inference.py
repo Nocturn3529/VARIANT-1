@@ -1,0 +1,231 @@
+"""Passive native inventory and operations using disposable offline records."""
+
+from datetime import datetime, timezone
+import json
+from types import SimpleNamespace
+import time
+
+import pytest
+
+from model_runtime.benchmark import InferenceBenchmark
+from model_runtime import inference_observability as metrics
+from model_runtime.llama_runtime_pins import LLAMA_TAG
+from tests.test_rust_host import BINARY, frame, native_session, running
+from work_fabric.service import WorkService
+
+pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
+PRIVATE = "fixture-do-not-project"
+INSTALL = "inference.runtime.install.v1"
+
+
+def save(profile, name, items):
+    path = profile / "data/inference" / (name + ".json")
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text(json.dumps({"version": 1, "items": items}), encoding="utf-8")
+    return path
+
+
+def ask(ws, topic, expected=None, **payload):
+    ws.send(json.dumps({"type": topic, "request_id": topic, **payload}))
+    expected = expected or topic
+    result = frame(ws, expected, request_id="" if expected == "inference:telemetry" else topic)
+    assert PRIVATE not in json.dumps(result)
+    return result
+
+
+def test_fresh_inspection_no_probes_or_mutation(tmp_path):
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            session = native_session(ws)
+            page = ask(ws, "inference:platform:get", "inference:platform")
+            assert page["read_only"] and not page["gateway"]["enabled"]
+            assert page["install_jobs"] == [] and page["local_runtime"]["installed_builds"] == []
+            assert all(not target["manageable"] for target in page["targets"])
+            for key in ("recipes", "nodes", "benchmarks"):
+                assert page[key]["items"] == []
+            assert not ask(ws, "hardware:telemetry")["available"]
+            live = ask(ws, "inference:telemetry")
+            assert not live["available"] and not live["engine_ready"]
+            assert live["runtime_id"] == "llamacpp" and live["status"] == "idle"
+            assert ask(ws, "inference:logs", limit="10")["items"] == []
+            assert not ask(ws, "inference:install:jobs")["items"]
+            doctor = ask(ws, "inference:doctor", runtime_id="  MLX ")
+            assert doctor["runtime_id"] == "mlx" and doctor["summary"] == "warn"
+            assert doctor["targets"] == page["targets"]
+            assert ask(ws, "inference:doctor", "error", runtime_id=PRIVATE)["error"] == "handler_failed:inference:doctor"
+            assert ask(ws, "inference:logs", "error", limit=[])["error"] == "handler_failed:inference:logs"
+            for action in ("install", "install:cancel", "recipe:save", "recipe:start", "node:probe",
+                           "node:save", "runtime:stop", "benchmark:start", "benchmark:cancel"):
+                result = ask(ws, "inference:" + action, "error", endpoint=PRIVATE, id=PRIVATE)
+                assert result["error"] == "inference_operation_unavailable"
+            with host.ws(f"&view_role=detached_chat&view_chat_id={session}") as detached:
+                frame(detached, "hello")
+                for topic in ("inference:operations", "inference:nodes", "hardware:telemetry",
+                              "inference:telemetry", "inference:install:jobs", "inference:install"):
+                    assert ask(detached, topic, "error")["error"] == "main_deck_required"
+        host.shutdown()
+    assert not (tmp_path / "data/inference").exists()
+    assert not (tmp_path / "runtime/llamacpp").exists()
+
+
+def test_saved_inventory_and_measurement_rankings(tmp_path):
+    recipe = save(tmp_path, "recipes", [{
+        "id": "first", "name": "α", "runtime_id": "llamacpp", "model": "a",
+        "gpu_ids": [1], "endpoint": "http://127.0.0.1:1234/v1",
+        "environment": {"LOCAL_KEY": PRIVATE}, "arguments": ["--auth", PRIVATE],
+        "autostart": True, "launching_recipe_id": PRIVATE, "status": "running",
+    }])
+    node = save(tmp_path, "remote_nodes", [{
+        "id": "n", "name": "Local", "base_url": "http://127.0.0.1:45678/v1",
+        "management_url": f"https://user:{PRIVATE}@127.0.0.1", "api_key_env": "MY_KEY",
+        "ssh_target": f"user:{PRIVATE}@127.0.0.1", "probe": {"error": PRIVATE}, "api_key": PRIVATE,
+    }])
+    bench = save(tmp_path, "benchmarks", [
+        {"id": name, "created_at": n, "runtime_id": "llamacpp", "model": name,
+         "decode_tps_avg": speed, "ttft_ms_avg": ttft, "endpoint": f"http://localhost/v1?token={PRIVATE}",
+         "samples": [{"prompt": PRIVATE, "output_tokens": 15}], "hardware": {"gpu": "sim", "env": PRIVATE}}
+        for n, (name, speed, ttft) in enumerate((("a", 1000, 20), ("b", 30, 30), ("c", 30, 20), ("a", 10, 40)))
+    ])
+    def forbidden(*args):
+        pytest.fail("benchmark attempted to execute")
+    expected = InferenceBenchmark(str(tmp_path), forbidden, forbidden).snapshot()
+    folder = tmp_path / "runtime/llamacpp" / LLAMA_TAG / "cpu"
+    folder.mkdir(parents=True)
+    manifest = folder / "manifest.json"
+    manifest.write_text(json.dumps({"tag": LLAMA_TAG, "backend": "cpu", "verified_version": "fixture",
+                                    "binary": PRIVATE, "assets": [PRIVATE]}), encoding="utf-8")
+    executable = folder / "bin/llama-server"
+    executable.parent.mkdir()
+    executable.write_text("this file must never be executed", encoding="utf-8")
+    before = {p: p.read_bytes() for p in (recipe, node, bench, manifest, executable)}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            page = ask(ws, "inference:platform:get", "inference:platform")
+            for key in ("recipes", "nodes", "benchmarks"):
+                result = ask(ws, "inference:" + key)
+                assert page[key]["items"] == result["items"]
+            saved = page["recipes"]["items"][0]
+            assert saved["status"] == "stopped" and saved["name"] == "α" and saved["gpu_ids"] == [1]
+            assert not saved["arguments"] and not saved["environment"]
+            assert not page["recipes"]["process"]["ready"]
+            assert not page["nodes"]["items"][0]["probe"]
+            assert page["nodes"]["items"][0]["api_key_env"] == "MY_KEY"
+            assert page["benchmarks"]["recommendations"] == expected["recommendations"]
+            assert page["benchmarks"]["items"][0]["created_at"] == 3
+            assert page["benchmarks"]["items"][0]["samples"] == [{"output_tokens": 15}]
+            assert page["local_runtime"]["binary"] == str(executable.resolve())
+            assert page["targets"][0]["installed"] and not page["targets"][0]["active"]
+            assert ask(ws, "inference:doctor", runtime_id="LlamaCpp")["targets"] == page["targets"]
+            assert ask(ws, "inference:operations")["benchmark_recommendations"] == expected["recommendations"]
+        host.shutdown()
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+
+
+def test_operations_match_saved_python_request_history(tmp_path, monkeypatch):
+    now = time.time()
+    save(tmp_path, "request_history", [
+        {"request_id": str(i), "status": status, "runtime_id": "llamacpp" if i % 3 else "mlx",
+         "model": f"local-{i%4}", "ttft_ms": i + 2, "latency_ms": 10 + i, "decode_tps": 100 - i,
+         "finished_at": now-age, "cached_prompt_tokens": i, "processed_prompt_tokens": 3 * i,
+         "output_tokens": 12, "prompt_tokens": 25, "prompt": PRIVATE, "error": PRIVATE}
+        for i, (age, status) in enumerate([(87000, "complete"), (4200, "error"), (312, "cancelled")] +
+                                          [(70 + i, ("complete", "error", "complete", "cancelled")[i%4]) for i in range(48)])
+    ])
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            result = ask(ws, "inference:operations")
+            monkeypatch.setattr(metrics, "time", SimpleNamespace(time=lambda: result["generated_at"]))
+            expected = metrics.InferenceObservability(str(tmp_path)).snapshot()
+            for key in ("windows", "throughput_series", "model_mix", "runtime_mix", "resource_peaks"):
+                assert result[key] == expected[key], key
+            assert [r["request_id"] for r in result["recent_requests"]] == [str(i) for i in range(50, 10, -1)]
+            assert not result["hardware_available"] and not result["hardware_series"]
+        host.shutdown()
+
+
+def test_install_receipts_are_projected_without_claiming(tmp_path):
+    work = WorkService.open(path=str(tmp_path / "data/work/work.sqlite3"))
+    for status in ("succeeded", "unknown_effect", "queued"):
+        job = work.jobs.create(INSTALL, scope={"chat_id": "installer"}, job_id=status,
+                               input_manifest={"runtime_id": "llamacpp", "backend": "cpu", "token": PRIVATE})
+        if status != "queued":
+            lease = work.repository.lease_next_job("test", kinds=[INSTALL])
+            work.repository.finish_job(job.job_id, status=status, lease_owner="test", lease_epoch=lease.lease_epoch,
+                                       progress={"logs": [PRIVATE], "done_bytes": 1024, "tag": LLAMA_TAG},
+                                       error=PRIVATE if status == "unknown_effect" else "")
+    work.jobs.create("fixture.unrelated", job_id=PRIVATE)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            jobs = ask(ws, "inference:install:jobs")["items"]
+            assert ask(ws, "inference:operations")["install_jobs"] == jobs
+            assert ask(ws, "inference:platform:get", "inference:platform")["install_jobs"] == jobs
+            indexed = {item["id"]: item for item in jobs}
+            assert set(indexed) == {"succeeded", "unknown_effect", "queued"}
+            assert indexed["succeeded"]["status"] == "done" and indexed["succeeded"]["progress"] == 100
+            assert indexed["unknown_effect"]["status"] == "error" and indexed["unknown_effect"]["done_bytes"] == 1024
+            assert indexed["queued"]["status"] == "queued"
+            ask(ws, "inference:install:cancel", "error", job_id="queued")
+        host.shutdown()
+    assert work.jobs.require("queued").attempt == 0 and work.jobs.require("queued").status == "queued"
+
+
+def test_usage_views_share_existing_aggregate_and_refuse_stale_data(tmp_path):
+    path = tmp_path / "config/cloud_usage.json"
+    day = datetime.now(timezone.utc).date().isoformat()
+    stats = {"calls": 2, "prompt_tokens": 9, "completion_tokens": 3, "total_tokens": 12}
+    provider = {**stats, "models": {"fixture-model": stats}, "private": PRIVATE}
+    recorded = {"version": 3, "days": {day: {"providers": {"fixture": provider}}}, "limits": {}}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            empty = ask(ws, "inference:operations")
+            assert not empty["cloud_usage"]["available"] and not empty["model_usage"]["available"]
+            assert not path.exists()
+            saved = json.dumps(recorded).encode()
+            path.write_bytes(saved)
+            page = ask(ws, "inference:operations")
+            for kind, field in (("model:usage", "model_usage"), ("cloud:usage", "cloud_usage")):
+                ws.send(json.dumps({"type": kind, "days": 30}))
+                assert page[field] == frame(ws, kind)[field]
+            assert page["model_usage"]["days"] == 30
+            assert page["model_usage"]["totals"]["tokens"] == 12
+            assert page["cloud_usage"]["providers"]["fixture"]["calls"] == 2
+            assert path.read_bytes() == saved
+            path.unlink()
+            missing = ask(ws, "inference:operations")
+            assert not missing["cloud_usage"]["available"] and not missing["model_usage"]["available"]
+            assert not path.exists()
+            path.write_bytes(b'{"version": 200, "days": {}}')
+            stale = ask(ws, "inference:operations")
+            assert not stale["cloud_usage"]["available"] and not stale["model_usage"]["available"]
+            assert path.read_bytes() == b'{"version": 200, "days": {}}'
+        host.shutdown()
+
+
+def test_invalid_untrusted_documents_fail_closed(tmp_path):
+    marker = save(tmp_path, "recipes", [{"id": PRIVATE}])
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            for contents in (b'{"version":2,"items":[]}', b'{"version":1,"items":false}', b'{"items":[',
+                             b'{"version":1,"items":[],"items":[]}', b' ' * (8 * 1024 ** 2 + 1)):
+                marker.write_bytes(contents)
+                assert ask(ws, "inference:recipes", "error")["error"] == "handler_failed:inference:recipes"
+                assert marker.read_bytes() == contents
+            marker.unlink()
+            other = tmp_path / "other.json"
+            other.write_text(json.dumps({"version": 1, "items": [{"id": PRIVATE}]}), encoding="utf-8")
+            try:
+                marker.symlink_to(other)
+            except OSError:
+                pass
+            else:
+                ask(ws, "inference:platform:get", "error")
+                marker.unlink()
+            assert ask(ws, "inference:nodes")["items"] == []
+            save(tmp_path, "recipes", [{"id": "repaired"}])
+            assert ask(ws, "inference:recipes")["items"][0]["id"] == "repaired"
+        host.shutdown()

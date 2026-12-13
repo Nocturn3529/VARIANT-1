@@ -166,6 +166,20 @@ impl KernelManager {
         Ok(reply)
     }
 
+    pub(crate) fn catalog_generation(&self, chat: &str) -> Result<u64> {
+        let registry = self.registry()?;
+        ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
+        if let Some(slot) = registry.sessions.get(chat) {
+            ensure!(!slot.tombstone.is_cancelled(), "kernel chat tombstoned");
+            return Ok(slot.generation);
+        }
+        registry
+            .ledger
+            .as_ref()
+            .context("kernel storage closed")?
+            .next_generation(chat)
+    }
+
     pub(crate) fn edit_retired_catalog(
         &self,
         chat: &str,

@@ -108,7 +108,7 @@ impl Fixture {
         })]));
         let settings = servers.clone();
         let connectors=Connectors::open(&root.path().join("data"),Arc::new(move|_|Ok(settings.lock().unwrap().clone())))?
-            .with_plugins(Arc::new(|_|Ok(vec![json!({"package_id":"fixture.plugin","name":"Demo","version":"1.0.0","package_digest":"opaque-test-digest","contribution_count":1})])),
+            .with_plugins(Arc::new(|_|Ok(vec![json!({"package_id":"fixture.plugin","name":"Demo","version":"1.0.0","package_digest":"opaque-test-digest","contribution_count":1,"capability_search":"fixture.transcribe Audio transcript"})])),
                Arc::new(|call,request,_|Box::pin(async move{
                    ensure!(call.chat_id=="alpha"&&request["package_digest"]=="opaque-test-digest","plugin scope mismatch");
                    Ok(request)
@@ -212,6 +212,9 @@ assert not resource.invoke(operation="unsubscribe")["subscribed"]
 prompt,=connectors.search(kind="prompt")["mcp"]
 assert prompt.invoke(arguments={"who":"world"})["content"]==[{"role":"user","type":"text","text":"world"}]
 plugin,=connectors.search(query="demo")["plugins"]
+assert len(connectors.search(query="FIXTURE.TRANSCRIBE")["plugins"])==1
+assert len(connectors.search(query="Audio transcript")["plugins"])==1
+assert not connectors.search(query="missing.capability")["plugins"]
 assert plugin.inspect()["package_id"]=="fixture.plugin"
 assert plugin.read_resource(contribution_id="a",resource="notes")["resource"]=="notes"
 assert plugin.invoke(contribution_id="a",arguments={"n":3},conclude=True)["arguments"]["n"]==3

@@ -180,6 +180,46 @@ async fn publication_evidence_and_terminal_receipt_commit_together_or_roll_back(
 }
 
 #[tokio::test]
+async fn late_cancellation_preserves_only_already_confirmed_evidence() {
+    let (_root, work, _db) = fixture(1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    work.register_job_handler("control", 1, move |ctx| {
+        let tx = tx.clone();
+        async move {
+            tx.send(()).unwrap();
+            ctx.cancelled().await;
+            let data = json!({"result_ref":"checkpoint:42","progress":{"generation":3}});
+            if ctx.job()["job_id"] == "recorded" {
+                JobOutcome::Confirmed(data)
+            } else {
+                JobOutcome::Succeeded(data)
+            }
+        }
+    })
+    .unwrap();
+    work.start().await.unwrap();
+    for id in ["recorded", "ordinary"] {
+        queue(&work, "control", id);
+        receive(&mut rx).await;
+        let msg = json!({"type":"work:job:cancel","job_id":id,"request_id":id});
+        assert_eq!(
+            work.handle(&msg, "chat:a").await.unwrap()["type"],
+            "work:accepted"
+        );
+        let row = job(&work, id, "cancelled").await;
+        assert_eq!(row["attempt"], 1);
+        if id == "recorded" {
+            assert_eq!(row["result_ref"], "checkpoint:42");
+            assert_eq!(row["progress"]["generation"], 3);
+        } else {
+            assert_ne!(row["result_ref"], "checkpoint:42");
+            assert!(row["progress"]["generation"].is_null());
+        }
+    }
+    work.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn websocket_cancellation_interrupts_one_owner_and_fences_publication() {
     let (_root, work, _db) = fixture(1);
     let calls = Arc::new(AtomicUsize::new(0));

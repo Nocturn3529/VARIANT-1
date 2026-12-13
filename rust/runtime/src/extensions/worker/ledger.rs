@@ -1,4 +1,7 @@
-use super::{contract::Invocation, Extensions};
+use super::{
+    contract::{Grant, Invocation},
+    Extensions,
+};
 use crate::extensions::{
     catalog, digest,
     store::{now, stable},
@@ -267,15 +270,33 @@ pub(super) fn operations(ext: &Extensions, limit: usize) -> Result<Vec<Value>> {
     ids.iter().map(|id| operation(&db, id)).collect()
 }
 
+pub(super) fn expired() -> Value {
+    json!({"code":"grant_expired","message":"plugin package grant expired"})
+}
+
 pub(super) fn transition(
     ext: &Extensions,
     id: &str,
     expected: &str,
     status: &str,
-    generation: u64,
+    dispatch: Option<(u64, Grant)>,
     payload: Value,
 ) -> Result<Value> {
     ext.transaction(|db|{
+        let (status, generation, payload) = match dispatch {
+            Some((generation, grant)) => {
+                ensure!(status == "dispatched" && expected == "prepared", "invalid plugin dispatch");
+                if grant.current(db)? {
+                    (status, generation, payload)
+                } else {
+                    ("failed", 0, expired())
+                }
+            }
+            None => {
+                ensure!(status != "dispatched","missing plugin grant");
+                (status, 0, payload)
+            }
+        };
         let dispatched=status=="dispatched";
         let terminal=matches!(status,"succeeded"|"failed"|"unknown_effect");
         let result=if status=="succeeded"{stable(&payload)?}else{String::new()};

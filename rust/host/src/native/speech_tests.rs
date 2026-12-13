@@ -60,8 +60,8 @@ impl Fixture {
             self.dir.path(),
             self.dir.path(),
             self.writer.clone(),
-            &self.key,
-            true,
+            std::path::Path::new(""),
+            false,
             key,
         )
     }

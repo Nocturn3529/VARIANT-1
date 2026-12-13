@@ -1,0 +1,155 @@
+use super::{field, inventory, now};
+use anyhow::{ensure, Result};
+use serde_json::{json, Value};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const TAG: &str = "b10679";
+const BACKENDS: &[&str] = &["cpu", "cuda", "metal", "vulkan"];
+
+#[derive(serde::Deserialize)]
+struct Build {
+    tag: String,
+    backend: String,
+    verified_version: String,
+}
+
+fn discover(
+    folder: &Path,
+    depth: usize,
+    remaining: &mut usize,
+    matches: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for entry in fs::read_dir(folder)? {
+        ensure!(*remaining != 0, "runtime inventory limit");
+        *remaining -= 1;
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() && depth < 4 && inventory::directory(&entry.path())? {
+            discover(&entry.path(), depth + 1, remaining, matches)?;
+        } else if kind.is_file()
+            && matches!(
+                entry.file_name().to_str(),
+                Some("llama-server" | "llama-server.exe")
+            )
+        {
+            matches.push(entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn builds(root: &Path) -> Result<Vec<Value>> {
+    let mut records = Vec::new();
+    if !inventory::directory(root)? {
+        return Ok(Vec::new());
+    }
+    let mut remaining = 16_384;
+    for (position, entry) in fs::read_dir(root)?.enumerate() {
+        ensure!(position < 512, "runtime inventory limit");
+        let entry = entry?;
+        let tag = entry.file_name();
+        let Some(tag) = tag.to_str() else { continue };
+        let Some(number) = tag.strip_prefix('b').and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        if !entry.file_type()?.is_dir() || !inventory::directory(&entry.path())? {
+            continue;
+        }
+        for backend in BACKENDS {
+            let folder = entry.path().join(backend);
+            if !inventory::directory(&folder)? {
+                continue;
+            }
+            let Some(manifest) =
+                inventory::read::<Build>(&folder.join("manifest.json"), 128 * 1024)?
+            else {
+                continue;
+            };
+            let version = manifest.verified_version.trim();
+            if manifest.tag != tag
+                || manifest.backend != *backend
+                || version.is_empty()
+                || version.len() > 320
+            {
+                continue;
+            }
+            let mut matches = Vec::new();
+            discover(&folder, 0, &mut remaining, &mut matches)?;
+            let [binary] = matches.as_slice() else {
+                continue;
+            };
+            records.push((
+                number,
+                json!({"tag":tag,"backend":backend,"verified_version":version,
+                "folder":folder,"binary":binary,"source":"manifest"}),
+            ));
+        }
+    }
+    records.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    Ok(records.into_iter().map(|(_, row)| row).collect())
+}
+
+pub(super) fn status(profile: &Path, engine: &Value) -> Result<Value> {
+    let root = profile.join("runtime/llamacpp");
+    let records = builds(&root)?;
+    let selected = records.iter().find(|row| row["tag"] == TAG);
+    let build = selected.unwrap_or(&Value::Null);
+    let installed = selected.is_some();
+    let ready = engine["ready"] == true;
+    Ok(
+        json!({"supported":false,"tag":TAG,"recommended_backend":"","available_backends":[],
+        "installed":installed || ready,"managed_installed":installed,"bundled_active":false,"custom_active":false,
+        "install_source":if installed {"managed"} else if ready {"unknown"} else {"none"},
+        "backend":field(build,"backend"),"version":field(build,"verified_version"),
+        "binary":field(build,"binary"),"active_binary":"","configured_binary":"","running_binary":"",
+        "pending_restart":false,"managed_active":false,"update_available": !records.is_empty() && !installed,
+        "installed_builds":records,"runtime_root":root,"engine_ready":ready,"inventory_only":true}),
+    )
+}
+
+pub(super) fn targets(local: &Value) -> Value {
+    json!([{"id":"managed-binary:llamacpp","kind":"managed_binary","runtime_id":"llamacpp",
+        "label":"VARIANT-1-managed llama.cpp",
+        "detail":if local["managed_installed"] == true {&local["binary"]} else {&local["runtime_root"]},
+        "available":false,"installed":local["managed_installed"],"manageable":false,
+        "recommended":false,"executable":local["binary"],"python":"","installer":"",
+        "tag":local["tag"],"backend":local["backend"],"version":local["version"],
+        "active":local["managed_active"],"update_available":local["update_available"],
+        "reason":"The native host can inspect saved builds. Installation is unavailable."}])
+}
+
+pub(super) fn doctor(profile: &Path, runtime_id: &str, engine: &Value) -> Result<Value> {
+    let local = status(profile, engine)?;
+    let mut findings = vec![
+        json!({"level":"ok","check":"Platform",
+            "detail":format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),"fix":""}),
+        json!({"level":"info","check":"Passive inspection",
+            "detail":"Hardware, executables and remote endpoints were not probed.","fix":""}),
+    ];
+    let mut summary = "info";
+    if runtime_id.is_empty() || runtime_id == "llamacpp" {
+        let (level, detail) = if local["engine_ready"] == true {
+            ("ok", "The local engine is ready")
+        } else if local["managed_installed"] == true {
+            (
+                "info",
+                "The pinned build is recorded on disk. Its executable has not been tested.",
+            )
+        } else if local["update_available"] == true {
+            summary = "warn";
+            ("warn", "Only older or unpinned builds are recorded on disk")
+        } else {
+            ("info", "No managed build is recorded on disk")
+        };
+        findings.push(json!({"level":level,"check":"llamacpp target","detail":detail,"fix":""}));
+    } else {
+        summary = "warn";
+        findings.push(json!({"level":"warn","check":format!("{runtime_id} target"),
+            "detail":"Target discovery is unavailable for this runtime in the native host.","fix":""}));
+    }
+    Ok(
+        json!({"type":"inference:doctor","runtime_id":runtime_id,"summary":summary,
+        "findings":findings,"targets":targets(&local),"checked_at":now()?}),
+    )
+}

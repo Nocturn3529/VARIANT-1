@@ -221,6 +221,7 @@ fn packaged_fixture_unowned_process_cannot_start_any_worker_role() -> Result<()>
     for args in [
         &[][..],
         &["--mutation-worker"],
+        &["--speech-worker"],
         &["--extension-worker", "--config", "unreachable"],
         &[
             "--extension-install",
@@ -243,5 +244,36 @@ fn packaged_fixture_unowned_process_cannot_start_any_worker_role() -> Result<()>
             "{args:?} {message}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires a packaged VARIANT-1 worker"]
+async fn packaged_fixture_speech_worker_discovers_edge_offline_and_cleans_its_gate() -> Result<()> {
+    let profile = tempfile::tempdir()?;
+    let binary = worker()?;
+    let app = binary.parent().unwrap().parent().unwrap();
+    let service = variant1_runtime::speech::Speech::new(
+        app,
+        profile.path(),
+        json!({"tts_provider":"edge"}),
+        json!({}),
+    )?
+    .with_worker(&binary)?;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while service.state()["tts"]["available"] != true {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("Edge client not loaded by the packaged worker")?;
+    let state = service.state();
+    assert_eq!(state["tts"]["provider"], "edge");
+    assert_eq!(state["tts"]["local_available"], false);
+    service.shutdown().await?;
+    assert_eq!(
+        fs::read_dir(profile.path().join("data/speech/workers"))?.count(),
+        0
+    );
     Ok(())
 }

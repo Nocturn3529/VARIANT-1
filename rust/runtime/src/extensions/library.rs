@@ -1,6 +1,6 @@
 use super::{
     catalog,
-    manifest::{Manifest, MANIFEST},
+    manifest::{public_manifest, Manifest, MANIFEST},
     source::{check, Snapshot},
     Extensions,
 };
@@ -37,7 +37,8 @@ impl Extensions {
             AND (?2='' OR contribution_count>0)
             AND (lower(p.package_id) LIKE ?3 OR lower(p.name) LIKE ?3 OR
              (?4 AND EXISTS(SELECT 1 FROM extension_contribution_v2 c
-                 WHERE c.package_digest=p.package_digest AND (lower(c.contribution_id) LIKE ?3 OR lower(c.descriptor_json) LIKE ?3))))
+                 WHERE c.package_digest=p.package_digest AND (lower(c.contribution_id) LIKE ?3 OR
+                   (c.kind!='mcp_server' AND lower(c.descriptor_json) LIKE ?3)))))
             ORDER BY p.name,p.package_id LIMIT ?5")?;
         let mut rows = stmt.query(params![
             active,
@@ -53,7 +54,7 @@ impl Extensions {
             let current = text(4)?;
             let mut item = json!({"package_id":text(0)?,"name":text(1)?,"version":text(2)?,
                 "package_digest":hash,"active_digest":current,"active":hash==current,
-                "catalog_revision":text(5)?,"manifest":serde_json::from_str::<Value>(&text(6)?)?,
+                "catalog_revision":text(5)?,"manifest":public_manifest(serde_json::from_str(&text(6)?)?),
                 "installed_at":row.get::<_,f64>(7)?});
             if kind.is_some() {
                 item["contribution_count"] = row.get::<_, u64>(8)?.into();

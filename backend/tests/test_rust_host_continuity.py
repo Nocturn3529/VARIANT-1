@@ -2,6 +2,7 @@
 
 import json
 import secrets
+import time
 
 import pytest
 
@@ -16,7 +17,15 @@ def command(ws, chat, operation, *, rejects=None, **options):
     request = secrets.token_hex(8)
     ws.send(json.dumps({"type": "kernel:" + operation.replace(".", ":"), "request_id": request,
                         "chat_id": chat, **options}))
-    row = json.loads(ws.recv(timeout=15))
+    deadline = time.monotonic() + 15
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"missing kernel reply for {operation}"
+        row = json.loads(ws.recv(timeout=remaining))
+        if row["type"] != "model:request_manifest":
+            break
+        assert row["schema"] == "variant1.model-request-manifest.v1"
+        assert row["run"]["session_id"] and row["run"]["run_id"]
     assert row["type"] == ("kernel:rejected" if rejects else "kernel:accepted"), row
     assert row["schema"] == "variant1.kernel-command.v1"
     assert (row["operation"], row["request_id"], row["chat_id"]) == (operation, request, chat)

@@ -444,7 +444,11 @@ impl Connectors {
         let mut omitted = 0;
         if let Some((resolve, _)) = &self.plugins {
             for row in self.resolve(resolve, call, cancel).await? {
-                if !matches(&query, &row, &["package_id", "name", "description"]) {
+                if !matches(
+                    &query,
+                    &row,
+                    &["package_id", "name", "description", "capability_search"],
+                ) {
                     continue;
                 }
                 if plugins.len() >= limit {

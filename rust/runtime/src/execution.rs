@@ -290,7 +290,7 @@ impl ExecutionService {
             return Err(err.into());
         }
         if cancelled() {
-            job.request_stop(true)?;
+            job.request_stop(true, &|| false)?;
             job.wait_stopped()?;
             bail!("execution start was cancelled");
         }
@@ -311,13 +311,23 @@ impl ExecutionService {
     }
 
     fn stop(&self, key: &Key, force: bool) -> Result<Value> {
+        self.stop_unless_cancelled(key, force, &|| false)
+    }
+
+    fn stop_unless_cancelled(
+        &self,
+        key: &Key,
+        force: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
         let job = lock(&self.registry).jobs.get(key).cloned();
         if let Some(job) = job {
-            job.request_stop(force)?;
+            job.request_stop(force, cancelled)?;
             job.wait_stopped()?;
         } else {
             let current = self.store.get(key.kind, &key.id, None)?;
             if live(&current) {
+                ensure!(!cancelled(), "execution action cancelled");
                 ensure!(
                     current["backend_instance_id"] == self.backend,
                     "execution belongs to a different backend"
@@ -377,7 +387,7 @@ impl ExecutionService {
     fn stop_all(jobs: &[Arc<Job>]) -> Result<()> {
         let mut errors = Vec::new();
         for job in jobs {
-            if let Err(e) = job.request_stop(true) {
+            if let Err(e) = job.request_stop(true, &|| false) {
                 errors.push(e.to_string());
             }
         }

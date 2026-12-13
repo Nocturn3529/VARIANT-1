@@ -1,0 +1,348 @@
+mod config;
+mod credentials;
+mod storage;
+
+use super::{
+    catalog::{document, Catalog},
+    field, send, Native, Peer,
+};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use storage::Snapshot;
+use variant1_runtime::{
+    broker::ToolRegistry,
+    web_search::{WebSearch, WebSearchControl},
+};
+use zeroize::Zeroizing;
+
+const FAILED: &str = "Web search settings are unavailable or have changed.";
+const BAD_INPUT: &str = "Check the provider and web search settings.";
+const BAD_KEY: &str = "Check the provider, configured destination and credential store.";
+
+#[derive(Clone, Copy)]
+struct Stamp {
+    tools: [u8; 32],
+    credentials: [u8; 32],
+}
+
+#[derive(Clone)]
+struct Reader {
+    dir: PathBuf,
+    key: Option<PathBuf>,
+    writer: Arc<Mutex<()>>,
+}
+
+impl Reader {
+    fn inspect<T>(
+        &self,
+        stamp: Stamp,
+        read: impl FnOnce(&Value, &Value) -> Result<T>,
+    ) -> Result<T> {
+        let _serial = self.writer.lock().ok().context(FAILED)?;
+        let snapshot = Snapshot::load(&self.dir)?;
+        ensure!(stamp.tools == snapshot.digest, FAILED);
+        let value = document::inspect(&self.dir, |settings| {
+            ensure!(stamp.credentials == credentials::stamp(settings)?, FAILED);
+            read(settings, &snapshot.tools["web_search"])
+        })?;
+        snapshot.unchanged()?;
+        Ok(value)
+    }
+
+    fn prepare(&self, config: &Value, stamp: Stamp) -> Result<WebSearch> {
+        let reader = self.clone();
+        Ok(
+            WebSearch::new(config)?.with_credentials(Arc::new(move |provider| {
+                reader.inspect(stamp, |settings, config| {
+                    credentials::lookup(
+                        settings,
+                        config,
+                        reader.key.as_deref(),
+                        provider,
+                        str::to_owned,
+                    )
+                })
+            })),
+        )
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Web {
+    reader: Reader,
+    control: WebSearchControl,
+    stamp: Arc<Mutex<Stamp>>,
+}
+
+enum Update {
+    Settings(Value),
+    Credential(String, Option<Zeroizing<String>>),
+}
+
+impl Web {
+    pub(super) fn open(profile: &Path, catalog: &Catalog, key: Option<&Path>) -> Result<Self> {
+        let reader = Reader {
+            dir: profile.canonicalize()?.join("config"),
+            key: key.map(Path::to_owned),
+            writer: catalog.settings_writer(),
+        };
+        let snapshot = Snapshot::load(&reader.dir)?;
+        let stamp = Stamp {
+            tools: snapshot.digest,
+            credentials: document::inspect(&reader.dir, credentials::stamp)?,
+        };
+        let service = reader.prepare(&snapshot.tools["web_search"], stamp)?;
+        Ok(Self {
+            reader,
+            control: WebSearchControl::new(service),
+            stamp: Arc::new(Mutex::new(stamp)),
+        })
+    }
+
+    pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
+        self.control.register(registry)
+    }
+
+    pub(super) fn public_status(&self) -> Value {
+        let state = self.stamp.lock().unwrap_or_else(|e| e.into_inner());
+        let mut status = self.control.public_status();
+        let result = self.reader.inspect(*state, |settings, config| {
+            config::project(&mut status, config);
+            for row in status["providers"].as_array_mut().context(FAILED)? {
+                let provider = field(row, "id");
+                let token = if credentials::destination(provider).is_some() {
+                    credentials::lookup(
+                        settings,
+                        config,
+                        self.reader.key.as_deref(),
+                        provider,
+                        |_| (),
+                    )
+                } else {
+                    Ok(None)
+                };
+                let configured = matches!(token, Ok(Some(_)));
+                let available = configured || token.is_ok() && row["keyless"] == true;
+                row["configured"] = configured.into();
+                row["available"] = available.into();
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            if let Some(rows) = status["providers"].as_array_mut() {
+                for row in rows {
+                    row["configured"] = false.into();
+                    row["available"] = false.into();
+                }
+            }
+        }
+        for (block, id) in [("brave", "brave-free"), ("tavily", "tavily")] {
+            let configured = status["providers"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["id"] == id && row["configured"] == true)
+            });
+            status[block]["has_api_key"] = configured.into();
+        }
+        status
+    }
+
+    fn apply(&self, change: Update) -> Result<()> {
+        let mut state = self.stamp.lock().ok().context(FAILED)?;
+        let _serial = self.reader.writer.lock().ok().context(FAILED)?;
+        let mut snapshot = Snapshot::load(&self.reader.dir)?;
+        ensure!(snapshot.digest == state.tools, FAILED);
+        let key = self.reader.key.as_deref();
+        let dir = &self.reader.dir;
+        let disabled = WebSearch::new(&Value::Null)?;
+        let (service, stamp) = match change {
+            Update::Settings(msg) => {
+                config::update(&mut snapshot.tools, &msg)?;
+                let config = &snapshot.tools["web_search"];
+                let (data, digest) = snapshot.encode()?;
+                let next = Stamp {
+                    tools: digest,
+                    ..*state
+                };
+                let service = document::inspect(dir, |settings| {
+                    ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
+                    if msg.get("provider").is_some() {
+                        let provider = config::provider(&msg)?;
+                        if credentials::destination(&provider).is_some() {
+                            let configured =
+                                credentials::lookup(settings, config, key, &provider, |_| ())?
+                                    .is_some();
+                            ensure!(
+                                configured || !matches!(provider.as_str(), "brave-free" | "xai"),
+                                BAD_KEY
+                            );
+                        }
+                    }
+                    self.reader.prepare(config, next)
+                })?;
+                snapshot.save(&data)?;
+                (service, next)
+            }
+            Update::Credential(provider, value) => {
+                let config = &snapshot.tools["web_search"];
+                document::update(dir, |settings| {
+                    ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
+                    credentials::edit(
+                        settings,
+                        config,
+                        key.context(FAILED)?,
+                        &provider,
+                        value.as_ref().map(|v| v.as_str()),
+                    )?;
+                    let next = Stamp {
+                        credentials: credentials::stamp(settings)?,
+                        ..*state
+                    };
+                    let service = self.reader.prepare(config, next)?;
+                    snapshot.unchanged()?;
+                    Ok((service, next))
+                })?
+            }
+        };
+        *state = stamp;
+        if let Err(error) = self.control.replace(service) {
+            self.control.replace(disabled)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+struct Request {
+    id: String,
+    operation: &'static str,
+}
+
+impl Request {
+    fn new(msg: &Value) -> Self {
+        let mut id = field(msg, "request_id");
+        if id.len() > 256
+            || id.chars().any(char::is_control)
+            || [msg, &msg["options"], &msg["variant1"], &msg["searxng"]]
+                .iter()
+                .any(|block| {
+                    ["key", "api_key", "secret", "token"].iter().any(|k| {
+                        let key = field(block, k);
+                        !key.is_empty() && id.contains(key)
+                    })
+                })
+        {
+            id = "";
+        }
+        Self {
+            id: id.to_owned(),
+            operation: match field(msg, "type") {
+                "web_search:set" => "web_search.set",
+                "web_search:credential:set" => "web_search.credential.set",
+                "web_search:credential:clear" => "web_search.credential.clear",
+                _ => "",
+            },
+        }
+    }
+
+    fn parse(&self, msg: &Value) -> Result<Update> {
+        ensure!(!self.id.is_empty() && msg["request_id"] == self.id, FAILED);
+        let names = msg
+            .as_object()
+            .context(FAILED)?
+            .keys()
+            .filter(|s| !matches!(s.as_str(), "type" | "request_id"))
+            .collect::<Vec<_>>();
+        match self.operation {
+            "web_search.set" => {
+                ensure!(
+                    !names.is_empty()
+                        && names.iter().all(|s| matches!(
+                            s.as_str(),
+                            "provider"
+                                | "variant1"
+                                | "searxng"
+                                | "options"
+                                | "searxng_base_url"
+                                | "searxng_autostart"
+                                | "searxng_managed"
+                        )),
+                    FAILED
+                );
+                Ok(Update::Settings(msg.clone()))
+            }
+            "web_search.credential.set" | "web_search.credential.clear" => {
+                let name = config::provider(msg)?;
+                ensure!(credentials::destination(&name).is_some(), FAILED);
+                let value = if self.operation == "web_search.credential.set" {
+                    let key = msg["key"].as_str().context(FAILED)?;
+                    ensure!(
+                        names.len() == 2
+                            && !key.is_empty()
+                            && key.len() <= 8192
+                            && key.bytes().all(|b| b.is_ascii_graphic()),
+                        FAILED
+                    );
+                    Some(Zeroizing::new(key.to_owned()))
+                } else {
+                    ensure!(names.len() == 1, FAILED);
+                    None
+                };
+                Ok(Update::Credential(name, value))
+            }
+            _ => anyhow::bail!(FAILED),
+        }
+    }
+
+    fn reply(&self, error: Option<&str>) -> Value {
+        let mut value = json!({"type":if error.is_some(){"tools:rejected"}else{"tools:accepted"},
+            "operation":self.operation,"request_id":self.id});
+        if let Some(text) = error {
+            value["error"] = text.into();
+        }
+        value
+    }
+}
+
+impl Native {
+    pub(super) async fn web_search(&self, peer: &Peer, msg: &Value) -> Result<()> {
+        let request = Request::new(msg);
+        let reject = |error| send(&peer.out, request.reply(Some(error)));
+        if peer.pinned.is_some() {
+            return reject("Manage web search in the main window.").await;
+        }
+        let Ok(update) = request.parse(msg) else {
+            return reject(BAD_INPUT).await;
+        };
+        let error = if matches!(update, Update::Settings(_)) {
+            FAILED
+        } else {
+            BAD_KEY
+        };
+        let service = self.integrations.search.clone();
+        let result = tokio::task::spawn_blocking(move || service.apply(update)).await;
+        if !matches!(result, Ok(Ok(()))) {
+            return reject(error).await;
+        }
+        let sent = send(&peer.out, request.reply(None)).await;
+        let status = self
+            .integrations
+            .settings(
+                &self.tools,
+                &peer.viewed,
+                self.browser.connected(),
+                self.patches.enabled(peer),
+            )
+            .await?;
+        self.notify(
+            "",
+            json!({"type":"tools","web_search":status["web_search"]}),
+            Some(&peer.id),
+        );
+        sent?;
+        send(&peer.out, status).await
+    }
+}

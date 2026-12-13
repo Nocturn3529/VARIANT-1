@@ -1,3 +1,4 @@
+mod review;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
 use std::{
@@ -15,6 +16,7 @@ pub struct Smoke {
     second: String,
     target: Option<Pos2>,
     answer_step: usize,
+    review_project_for: String,
     history_refresh: Option<Instant>,
     deadline: Option<Instant>,
 }
@@ -655,6 +657,11 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("patch-review")
+            && self.patch_review(app, ctx)
+        {
             return;
         }
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();

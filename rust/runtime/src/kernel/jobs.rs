@@ -21,12 +21,23 @@ impl KernelManager {
             .as_str()
             .filter(|kind| KERNEL_JOBS.contains(kind))
             .context("unsupported kernel job")?;
+        let reason = manifest["reason"].as_str().context("missing boundary")?;
+        let generation_matches = match manifest.get("kernel_generation") {
+            Some(value) => value.as_u64() == Some(generation),
+            None => {
+                manifest.as_object().is_some_and(|fields| fields.len() == 3)
+                    && !reason.is_empty()
+                    && reason.chars().count() <= 512
+                    && job["max_attempts"] == 120
+                    && job["retry_policy"] == json!({"base_delay_s":0.25,"max_delay_s":2.0})
+            }
+        };
         ensure!(
             job["owner"]["kind"] == "chat"
                 && job["owner"]["id"] == chat
                 && manifest["runtime_chat_id"] == chat
                 && manifest["requires_idle_kernel"] == true
-                && manifest["kernel_generation"] == generation,
+                && generation_matches,
             "invalid kernel job scope"
         );
         {
@@ -36,14 +47,15 @@ impl KernelManager {
                     && job["attempt"] == 1
                     && job["cancel_requested"] == false
                     && lease["epoch"].as_u64().is_some_and(|v| v > 0)
-                    && lease["owner"].as_str().is_some_and(|s| !s.is_empty())
+                    && lease["owner"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
                     && lease["expires_at"]
                         .as_f64()
                         .is_some_and(|v| v > resources::now()),
                 "invalid kernel control lease"
             );
         }
-        let reason = manifest["reason"].as_str().context("missing boundary")?;
         let _active = self.0.active.read().await;
         ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
         let ledger = self.ledger()?;

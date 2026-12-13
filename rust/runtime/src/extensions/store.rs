@@ -1,6 +1,6 @@
 use super::{
     catalog, digest,
-    manifest::{permits, Manifest},
+    manifest::{permits, project, public_manifest, Manifest},
     sha,
     source::{check, Snapshot},
     Extensions,
@@ -50,7 +50,24 @@ fn contributions(db: &Connection, hash: &str) -> Result<Vec<Value>> {
         );
         result.push(json!({"kind":row.get::<_,String>(0)?,"id":row.get::<_,String>(1)?,"descriptor":descriptor,"descriptor_digest":stored}));
     }
+    project(&mut result);
     Ok(result)
+}
+
+fn public_worker(mut worker: Value) -> Value {
+    if let Some(build) = worker.get_mut("build") {
+        *build = match build["mode"].as_str() {
+            Some("isolated_target") => {
+                json!({"mode":"isolated_target","command":["python","-m","pip","install","--target","<isolated>"],"stdout":""})
+            }
+            Some("source_only") if build.get("command").is_some() => {
+                json!({"mode":"source_only","command":[],"stdout":""})
+            }
+            Some("source_only") => json!({"mode":"source_only"}),
+            _ => json!({}),
+        };
+    }
+    worker
 }
 
 fn revision(db: &Connection) -> Result<String> {
@@ -147,9 +164,9 @@ impl Extensions {
         Ok(
             json!({"schema":"variant1.extension-package.v2","package_id":text(0)?,"name":text(1)?,
             "version":text(2)?,"package_digest":hash,"status":text(4)?,"active":row.get::<_,bool>(5)?,
-            "catalog_revision":text(6)?,"manifest":serde_json::from_str::<Value>(&text(7)?)?,
+            "catalog_revision":text(6)?,"manifest":public_manifest(serde_json::from_str(&text(7)?)?),
             "source_path":text(8)?,"environment_path":text(9)?,
-            "worker":serde_json::from_str::<Value>(&text(10)?)?,"immutable":true,
+            "worker":public_worker(serde_json::from_str(&text(10)?)?),"immutable":true,
             "contributions":contributions(&db,&hash)?}),
         )
     }
@@ -254,6 +271,7 @@ impl Extensions {
             );
             let manifest = Manifest::read(&root, &snapshot)?;
             let mut rows = manifest.contributions;
+            project(&mut rows);
             for row in &mut rows {
                 row["package_digest"] = format!("dev:{hash}").into();
                 row["development"] = true.into();

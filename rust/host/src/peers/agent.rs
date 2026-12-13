@@ -7,6 +7,9 @@ use variant1_runtime::{
     broker::{unknown_effect, ToolCall},
 };
 
+mod handles;
+mod wait;
+
 static DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| {
     let required = json!({"type":"string","required":true});
     let after = json!({"type":"int","minimum":0});
@@ -92,7 +95,7 @@ pub(super) fn valid_origin(origin: &Value) -> bool {
     ORIGIN_KEYS.iter().all(|key| identifier(&origin[*key]))
 }
 
-fn invocation(call: &ToolCall) -> Result<Value> {
+fn invocation(call: &ToolCall, alias: &str) -> Result<Value> {
     let scope = &call.owner["scope"];
     let owner = match call.owner["kind"].as_str() {
         Some("chat") => &scope["chat_id"],
@@ -101,7 +104,7 @@ fn invocation(call: &ToolCall) -> Result<Value> {
         _ => anyhow::bail!("unknown peer caller"),
     };
     ensure!(
-        call.alias == "peers"
+        call.alias == alias
             && valid_origin(&call.origin)
             && call.origin["chat_id"] == call.chat_id
             && call.origin["run_id"] == call.run_id
@@ -188,7 +191,7 @@ impl PeerService {
         cancel: &Cancellation,
     ) -> Result<Value> {
         ensure!(!cancel.is_cancelled(), "peer operation cancelled");
-        let origin = invocation(call)?;
+        let origin = invocation(call, "peers")?;
         let args = &call.args;
         let operation = text(args, "operation")?;
         if !matches!(operation, "send" | "reply") {
@@ -240,13 +243,23 @@ impl PeerService {
         args: &Value,
         busy_chats: &[String],
     ) -> Result<Value> {
+        self.read(chat_id, args, busy_chats, summary)
+    }
+
+    fn read(
+        &self,
+        chat_id: &str,
+        args: &Value,
+        busy_chats: &[String],
+        peer: impl Fn(&Value, &str) -> Value,
+    ) -> Result<Value> {
         let operation = validate(args, &DESCRIPTOR)?;
         self.require_caller(chat_id)?;
         let db = self.read_db()?;
         let view = Snapshot::new(db.as_ref(), &self.sessions, busy_chats)?;
         let source = format!("chat:{chat_id}");
         match operation {
-            "self" => Ok(summary(&view.get(&source)?, &source)),
+            "self" => Ok(peer(&view.get(&source)?, &source)),
             "list" => {
                 let page = view.list(args, 500)?;
                 Ok(Value::Array(
@@ -254,11 +267,11 @@ impl PeerService {
                         .as_array()
                         .context("peer list unavailable")?
                         .iter()
-                        .map(|item| summary(item, &source))
+                        .map(|item| peer(item, &source))
                         .collect(),
                 ))
             }
-            "get" => Ok(summary(&view.get(text(args, "peer_id")?)?, &source)),
+            "get" => Ok(peer(&view.get(text(args, "peer_id")?)?, &source)),
             "inbox" => view.messages(&source, args, None),
             "history" => {
                 let other = text(args, "other_peer_id")?;

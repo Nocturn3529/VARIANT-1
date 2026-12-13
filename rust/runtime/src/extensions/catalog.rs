@@ -161,6 +161,14 @@ pub(super) fn read_resource(source: &Path, row: &Value, resource: &str) -> Resul
         item["sha256"] == sha(&bytes) && item["bytes"] == bytes.len(),
         "immutable skill resource digest changed"
     );
+    if file.parent() == Some(source) && key.eq_ignore_ascii_case(super::manifest::MANIFEST) {
+        ensure!(
+            serde_json::from_slice::<Value>(&bytes)?
+                .pointer("/entrypoints/mcp_servers")
+                .is_none(),
+            "extension server settings are not a skill resource"
+        );
+    }
     let text = std::str::from_utf8(&bytes).ok();
     Ok(
         json!({"package_id":row["package_id"],"package_digest":row["package_digest"],

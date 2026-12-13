@@ -2,7 +2,7 @@ mod contract;
 mod ledger;
 mod process;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 use super::{catalog, Extensions};
@@ -10,7 +10,7 @@ use crate::artifacts::files::{regular_or_missing, Directory};
 use crate::bridge::Cancellation;
 use crate::broker::ToolCall;
 use anyhow::{bail, ensure, Context, Result};
-use contract::{required, Invocation};
+use contract::{required, Grant, Invocation};
 use process::Worker;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -276,7 +276,7 @@ impl PluginWorkers {
         id: &str,
         old: &'static str,
         status: &'static str,
-        generation: u64,
+        dispatch: Option<(u64, Grant)>,
         value: Value,
     ) -> Result<Value> {
         let ext = self.0.extensions.clone();
@@ -284,7 +284,7 @@ impl PluginWorkers {
         let activity = self.activity()?;
         spawn_blocking(move || {
             let _activity = activity;
-            ledger::transition(&ext, &id, old, status, generation, value)
+            ledger::transition(&ext, &id, old, status, dispatch, value)
         })
         .await?
     }
@@ -305,7 +305,7 @@ impl PluginWorkers {
             "failed"
         };
         let previous = if dispatched { "dispatched" } else { "prepared" };
-        let row = self.change(id, previous, target, 0, error).await?;
+        let row = self.change(id, previous, target, None, error).await?;
         ledger::receipt(&row, false)
     }
 
@@ -336,6 +336,17 @@ impl PluginWorkers {
             if *cancel.borrow() {
                 return self.finish(&request, id, false, cancelled()).await;
             }
+            let grant = request.grant();
+            let ext = self.0.extensions.clone();
+            let stop = cancel.clone();
+            let valid =
+                spawn_blocking(move || grant.check_source(&ext, &|| *stop.borrow())).await?;
+            if *cancel.borrow() {
+                return self.finish(&request, id, false, cancelled()).await;
+            }
+            if !matches!(valid, Ok(true)) {
+                return self.finish(&request, id, false, ledger::expired()).await;
+            }
             let correlation = ledger::random_id("invoke-")?;
             let frame = match process::frame(&request, &correlation) {
                 Ok(frame) => frame,
@@ -365,7 +376,13 @@ impl PluginWorkers {
                 }
             };
             let admitted = self
-                .change(id, "prepared", "dispatched", worker.generation, Value::Null)
+                .change(
+                    id,
+                    "prepared",
+                    "dispatched",
+                    Some((worker.generation, request.grant())),
+                    Value::Null,
+                )
                 .await?;
             if ledger::terminal(&admitted) {
                 return ledger::receipt(&admitted, false);
@@ -390,13 +407,15 @@ impl PluginWorkers {
                     } else {
                         ("failed", reply["error"].take())
                     };
-                    let row = self.change(id, "dispatched", status, 0, payload).await?;
+                    let row = self.change(id, "dispatched", status, None, payload).await?;
                     return ledger::receipt(&row, false);
                 }
                 Err(e) => {
                     let error = json!({"code":"PluginWorkerLost","message":e.to_string()});
                     if request.safe() && retries == 0 {
-                        let retried = self.change(id, "dispatched", "prepared", 0, error).await?;
+                        let retried = self
+                            .change(id, "dispatched", "prepared", None, error)
+                            .await?;
                         if ledger::terminal(&retried) {
                             return ledger::receipt(&retried, false);
                         }

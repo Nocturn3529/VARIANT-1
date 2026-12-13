@@ -18,18 +18,57 @@ fn probe_pid(pid: u32, started_at: f64) -> Value {
     }
 }
 
-fn matches_identity(pid: u32, birth: f64, observation: &Value) -> bool {
-    pid > 1
-        && pid != std::process::id()
-        && birth.is_finite()
-        && birth > 0.0
-        && observation["pid"] == pid
-        && observation["exists"] == true
-        && observation["identity_matches"] == true
-        && observation.get("observed_started_at").is_none_or(|time| {
-            time.as_f64()
-                .is_some_and(|seen| (seen - birth).abs() < 0.000_001)
-        })
+#[derive(PartialEq)]
+enum Identity {
+    Matched,
+    Gone,
+    Unverified,
+}
+
+fn identity(pid: u32, birth: f64, observation: &Value) -> Identity {
+    if pid <= 1 || observation.get("pid").is_some_and(|seen| seen != pid) {
+        return Identity::Unverified;
+    }
+    if observation["exists"] == false
+        && observation["identity_matches"] == false
+        && observation["observed_started_at"].is_null()
+        && (observation["probe_error"].is_null() || observation["probe_error"] == "NotFound")
+    {
+        return Identity::Gone;
+    }
+    if !birth.is_finite()
+        || birth <= 0.0
+        || observation["exists"] != true
+        || !observation["probe_error"].is_null()
+    {
+        return Identity::Unverified;
+    }
+    let Some(matched) = observation["identity_matches"].as_bool() else {
+        return Identity::Unverified;
+    };
+    if let Some(time) = observation.get("observed_started_at") {
+        let Some(seen) = time.as_f64().filter(|t| t.is_finite() && *t > 0.0) else {
+            return Identity::Unverified;
+        };
+        if ((seen - birth).abs() < 0.000_001) != matched {
+            return Identity::Unverified;
+        }
+    }
+    if !matched {
+        Identity::Gone
+    } else if observation["pid"] == pid && pid != std::process::id() {
+        Identity::Matched
+    } else {
+        Identity::Unverified
+    }
+}
+
+fn unresolved_tree(recovery: &Value, health: &Value) -> bool {
+    !recovery["cleanup_error"].is_null()
+        || recovery["dispatch_unconfirmed"] == true
+        || !health["tree_liveness_error"].is_null()
+        || ((health["leader_alive"] == false || health.get("owned_descendant_count").is_some())
+            && health["owned_descendant_count"] != 0)
 }
 
 impl ExecutionStore {
@@ -48,10 +87,15 @@ impl ExecutionStore {
         }
         self.read(|db| {
             for kind in [Kind::Terminal, Kind::Process] {
+                let health = if kind == Kind::Process {
+                    "health_json"
+                } else {
+                    "'{}'"
+                };
                 let mut stmt = db.prepare(&format!(
-                    "SELECT state,pid,pid_started_at FROM {} WHERE json_extract(scope_json,'$.worktree_id')=?
-                     AND (state IN {} OR (state='unknown_effect' AND
-                          json_extract(recovery_json,'$.status')='pid_alive_unattached'))",
+                    "SELECT state,pid,pid_started_at,recovery_json,{health} AS health_json FROM {}
+                     WHERE json_extract(scope_json,'$.worktree_id')=?
+                     AND (state IN {} OR state='unknown_effect')",
                     kind.table(),
                     kind.live_states()
                 ))?;
@@ -60,8 +104,22 @@ impl ExecutionStore {
                     if row.get::<_, String>(0)? != "unknown_effect" {
                         return Ok(true);
                     }
-                    let seen = probe(row.get(1)?, row.get(2)?);
-                    if seen["exists"] == true && seen["identity_matches"] == true {
+                    let recovery = object(row, "recovery_json")?;
+                    let health = object(row, "health_json")?;
+                    if unresolved_tree(&recovery, &health) {
+                        return Ok(true);
+                    }
+                    if recovery["status"] == "pid_terminated_on_reconcile"
+                        && recovery["terminated"] == true
+                    {
+                        continue;
+                    }
+                    let pid: u32 = row.get(1)?;
+                    let birth: f64 = row.get(2)?;
+                    if identity(pid, birth, &recovery["process_observation"]) == Identity::Gone {
+                        continue;
+                    }
+                    if pid <= 1 || identity(pid, birth, &probe(pid, birth)) != Identity::Gone {
                         return Ok(true);
                     }
                 }
@@ -99,19 +157,29 @@ impl ExecutionStore {
                     let pid = u32::try_from(prior["pid"].as_u64().unwrap_or(0))?;
                     let started = prior["pid_started_at"].as_f64().unwrap_or(0.0);
                     let observation = probe(pid, started);
-                    let matched = matches_identity(pid, started, &observation);
-                    let terminated = matched && terminate(pid, started);
+                    let mut recovery = prior["recovery"].clone();
+                    if matches!(prior["state"].as_str(), Some("starting" | "restarting")) {
+                        recovery["dispatch_unconfirmed"] = true.into();
+                    }
+                    let unresolved = unresolved_tree(&recovery, &prior["health"]);
+                    let seen = identity(pid, started, &observation);
+                    let uncertain = unresolved || seen == Identity::Unverified;
+                    let terminated = !unresolved && prior["health"]["leader_alive"] != false
+                        && seen == Identity::Matched && terminate(pid, started);
                     let status = if terminated {
                         "pid_terminated_on_reconcile"
-                    } else if matched {
+                    } else if uncertain {
+                        "ownership_unconfirmed"
+                    } else if seen == Identity::Matched {
                         "pid_alive_unattached"
                     } else {
                         "pid_not_observed"
                     };
-                    let mut recovery = json!({
-                        "status":status,"process_observation":observation,"terminated":terminated,
-                        "survives_backend_restart":false,"controllable":false
-                    });
+                    recovery["status"] = status.into();
+                    recovery["process_observation"] = observation;
+                    recovery["terminated"] = terminated.into();
+                    recovery["survives_backend_restart"] = false.into();
+                    recovery["controllable"] = false.into();
                     if kind == Kind::Process {
                         recovery["automatic_restart_suppressed"] = true.into();
                         recovery["reason"] = "The prior backend owned the process pipes. The previous effect may still be alive.".into();
@@ -125,6 +193,7 @@ impl ExecutionStore {
                         &prior,
                         "unknown_effect",
                         Transition {
+                            exit_code: prior["exit_code"].as_i64(),
                             recovery: Some(recovery),
                             event_type: format!("{}.recovery_unavailable", kind.name()),
                             ..Transition::default()

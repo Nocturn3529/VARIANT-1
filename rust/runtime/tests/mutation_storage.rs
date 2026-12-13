@@ -431,3 +431,69 @@ fn retirement_clears_only_the_exact_chat_and_rolls_back_all_state_on_fault() -> 
     );
     Ok(())
 }
+
+#[test]
+fn catalog_rebase_discards_old_drafts_atomically_and_preserves_existing_user_choice() -> Result<()>
+{
+    let app = Setup::new()?;
+    let lease = app.enable()?;
+    app.install(&lease, 7, "create", "echo")?;
+    let lease = app.lease()?;
+    let pending = app.propose(&lease, 8, "create", "proposed")?;
+    let authority = app.store.authority(CHAT)?;
+    let next = Catalog::open(
+        app.root.path(),
+        vec![json!({"category_id":"build","alias":"read_file","schema_revision":"next"})],
+    )?;
+    let old = app.catalog.release_id();
+    let db = Connection::open(app.root.path().join("kernel-mounts.sqlite3"))?;
+    db.execute_batch("CREATE TRIGGER block_rebase BEFORE INSERT ON mounts
+        WHEN NEW.reason='explicit_structural_rebase' BEGIN SELECT RAISE(ABORT,'test interrupted'); END;")?;
+    assert!(next
+        .structural_rebase(CHAT, old, lease.mount_revision)
+        .is_err());
+    assert_eq!(app.store.draft(CHAT, &pending)?["status"], "draft");
+    app.store.check(&lease, true)?;
+    db.execute_batch("DROP TRIGGER block_rebase;")?;
+    let changed = next.structural_rebase(CHAT, old, lease.mount_revision)?;
+    assert_eq!(changed["changed"], true);
+    assert!(changed["discarded_rows"].as_u64().unwrap() > 1);
+    assert_eq!(app.store.authority(CHAT)?, authority);
+    assert!(app.store.draft(CHAT, &pending).is_err());
+    assert!(app.store.check(&lease, true).is_err());
+    assert!(next
+        .structural_rebase(CHAT, old, lease.mount_revision)
+        .is_err());
+    let revision = changed["mount_revision"].as_u64().unwrap();
+    assert_eq!(
+        next.structural_rebase(CHAT, next.release_id(), revision)?["changed"],
+        false
+    );
+    assert_eq!(app.store.authority(CHAT)?, authority);
+    Ok(())
+}
+
+#[test]
+fn legacy_overlay_rebase_does_not_copy_permissions_or_write_old_profile() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("astb.sqlite3");
+    let legacy = Connection::open(&path)?;
+    legacy.execute_batch("CREATE TABLE astb_chat_runtime(chat_id TEXT PRIMARY KEY,lifecycle_state TEXT,
+        action_surface TEXT,trust_profile TEXT,selected_category_id TEXT,mount_revision INTEGER,kernel_generation INTEGER,
+        catalog_release_id TEXT,mutation_write_enabled INTEGER,mutation_authority_revision INTEGER,overlay_revision INTEGER);
+        INSERT INTO astb_chat_runtime VALUES('test','active','trusted-local.v1','trusted-local.v1','build',7,3,'',1,4,2);")?;
+    drop(legacy);
+    let bytes = std::fs::read(&path)?;
+    let store = Storage::open(root.path())?;
+    let catalog = Catalog::open(root.path(), vec![])?;
+    let status = catalog.peek(CHAT)?;
+    assert_eq!(status["rebase_required"], true);
+    assert_eq!(status["rebase_hint"]["expected_release_id"], "");
+    assert!(catalog.select(CHAT, "operate").is_err());
+    let fresh = catalog.structural_rebase(CHAT, "", 7)?;
+    assert_eq!(fresh["mount_revision"], 8);
+    assert_eq!(catalog.peek(CHAT)?["rebase_required"], false);
+    assert_eq!(store.authority(CHAT)?["write_enabled"], false);
+    assert_eq!(std::fs::read(&path)?, bytes);
+    Ok(())
+}

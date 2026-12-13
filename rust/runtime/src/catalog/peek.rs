@@ -60,10 +60,11 @@ impl Catalog {
         drop(tx);
         drop(db);
         let row = legacy_runtime(&self.0.store.root, chat)?.unwrap_or_default();
+        let rebase = !row.is_null() && self.0.store.previous_selection(chat).is_err();
         let release = row["catalog_release_id"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .unwrap_or(self.release_id())
+            .unwrap_or(if rebase { "" } else { self.release_id() })
             .to_owned();
         let selected = row["selected_category_id"]
             .as_str()
@@ -108,7 +109,7 @@ impl Catalog {
                 release,
                 generation: row["kernel_generation"].as_u64().unwrap_or_default(),
                 overlay: row["overlay_revision"].as_u64().unwrap_or_default(),
-                rebase: !row.is_null() && self.0.store.previous_selection(chat).is_err(),
+                rebase,
                 legacy: row,
             },
             selection,

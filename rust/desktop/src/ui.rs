@@ -1,12 +1,13 @@
 mod automations;
 mod picker;
+mod review;
 mod settings;
 mod sidebar;
 mod turns;
 use crate::{
     art::*,
     deck::{Deck, Outcome, Step, turns::Pause},
-    host::Config,
+    host::{Config, Runtime},
     transport::{Event as Wire, Link},
     widgets::*,
 };
@@ -81,6 +82,8 @@ pub struct Desktop {
     pub(super) models: picker::Picker,
     pub(super) manager: sidebar::Manager,
     pub(super) tasks: crate::automations::Automations,
+    pub(super) reviews: crate::review::Reviews,
+    review_view: review::View,
     animate: bool,
     focus_search: bool,
     pub composer: Rect,
@@ -90,24 +93,28 @@ pub struct Desktop {
     smoke: Option<crate::smoke::Smoke>,
 }
 
+fn desktop_style(ctx: &Context) {
+    let mut visuals = Visuals::dark();
+    visuals.panel_fill = INK;
+    visuals.window_fill = Color32::from_gray(23);
+    visuals.extreme_bg_color = INK;
+    visuals.selection.bg_fill = Color32::from_rgb(48, 73, 30);
+    visuals.selection.stroke = Stroke::new(1., PAPER);
+    visuals.widgets.noninteractive.fg_stroke.color = PAPER;
+    ctx.set_visuals(visuals);
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = vec2(7., 6.);
+        s.spacing.button_padding = vec2(9., 5.);
+        s.text_styles
+            .insert(TextStyle::Body, FontId::proportional(14.));
+        s.text_styles
+            .insert(TextStyle::Button, FontId::proportional(13.));
+    });
+}
+
 impl Desktop {
     pub fn new(ctx: &Context, config: Config) -> Self {
-        let mut visuals = Visuals::dark();
-        visuals.panel_fill = INK;
-        visuals.window_fill = Color32::from_gray(23);
-        visuals.extreme_bg_color = INK;
-        visuals.selection.bg_fill = Color32::from_rgb(48, 73, 30);
-        visuals.selection.stroke = Stroke::new(1., PAPER);
-        visuals.widgets.noninteractive.fg_stroke.color = PAPER;
-        ctx.set_visuals(visuals);
-        ctx.global_style_mut(|s| {
-            s.spacing.item_spacing = vec2(7., 6.);
-            s.spacing.button_padding = vec2(9., 5.);
-            s.text_styles
-                .insert(TextStyle::Body, FontId::proportional(14.));
-            s.text_styles
-                .insert(TextStyle::Button, FontId::proportional(13.));
-        });
+        desktop_style(ctx);
         Self {
             deck: Deck::default(),
             link: Some(Link::launch(config.clone(), ctx.clone())),
@@ -124,6 +131,8 @@ impl Desktop {
             settings: settings::Settings::default(),
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
+            reviews: Default::default(),
+            review_view: Default::default(),
             animate: true,
             focus_search: false,
             logo: logo(ctx),
@@ -143,6 +152,7 @@ impl Desktop {
                 .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
+            && !self.reviews.failed(&mut self.deck, &value)
         {
             self.deck.failed_send(&value)
         }
@@ -182,6 +192,10 @@ impl Desktop {
                     self.deck.bind_origin(&origin);
                     let cmd = self.deck.online(epoch);
                     self.post(Some(cmd));
+                    if self.config.runtime == Runtime::Native {
+                        let register = self.reviews.register(&mut self.deck);
+                        self.post(Some(register));
+                    }
                     #[cfg(target_os = "macos")]
                     {
                         let register = self.browser.register();
@@ -189,6 +203,16 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(value) => {
+                    if value["type"]
+                        .as_str()
+                        .is_some_and(|t| t.starts_with("patch:review:"))
+                    {
+                        let cmd =
+                            self.reviews
+                                .receive(&mut self.deck, value, std::time::Instant::now());
+                        self.post(cmd);
+                        continue;
+                    }
                     if self.settings.receive(&value) {
                         continue;
                     }
@@ -230,6 +254,7 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    self.reviews.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -238,6 +263,7 @@ impl Desktop {
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    self.reviews.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -247,6 +273,11 @@ impl Desktop {
                     self.menu = false
                 }
             }
+        }
+        if self.reviews.waiting() {
+            let cmd = self.reviews.tick(&mut self.deck, std::time::Instant::now());
+            self.post(cmd);
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
         let cmd = self.tasks.tick(self.deck.epoch > 0);
         self.post(cmd);
@@ -278,7 +309,7 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
-        if self.deck.library.edit.is_some() || self.tasks.open {
+        if self.reviews.pending.is_some() || self.deck.library.edit.is_some() || self.tasks.open {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
@@ -794,6 +825,7 @@ impl Desktop {
                 .current()
                 .is_some_and(|c| c.controls_idle() && !c.draft.trim().is_empty());
         let enter = engaged
+            && self.reviews.pending.is_none()
             && !self.tasks.open
             && self.deck.library.edit.is_none()
             && !self.menu
@@ -1085,6 +1117,11 @@ impl eframe::App for Desktop {
             self.list_only = false;
         }
         self.keyboard(&ctx, r.width());
+        let reviewing = self.reviews.pending.is_some();
+        if reviewing {
+            self.menu = false;
+            ui.disable();
+        }
         let web = self.web_open();
         if !Columns::compact(r.width(), web || self.inspector) {
             self.list_only = false;
@@ -1130,7 +1167,8 @@ impl eframe::App for Desktop {
                     bounds,
                     &self.deck.active,
                     self.deck.title(),
-                    self.settings.open
+                    reviewing
+                        || self.settings.open
                         || self.tasks.open
                         || self.menu
                         || self.deck.switching.is_some()
@@ -1143,9 +1181,12 @@ impl eframe::App for Desktop {
                 self.post(Some(reply));
             }
         }
-        self.manage_chat(&ctx);
-        self.automations(&ctx);
-        self.preferences(&ctx);
+        if !reviewing {
+            self.manage_chat(&ctx);
+            self.automations(&ctx);
+            self.preferences(&ctx);
+        }
+        self.review_patch(&ctx);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);

@@ -1,6 +1,6 @@
 # Package the CPython worker for the Rust host
 
-The native host uses a separate Python 3.13 process for each active chat. The same executable can run an isolated tool candidate, an extension handler or the extension installer. The Rust host owns admission, process lifetime and the tool broker. Agent cells retain the Python interface described in [the host guide](NATIVE_HOST.md).
+The native host uses a separate Python 3.13 process for each active chat. The same executable can run an isolated tool candidate, an extension handler, the extension installer or the Edge speech client. The Rust host owns admission, process lifetime and the tool broker. Agent cells retain the Python interface described in [the host guide](NATIVE_HOST.md).
 
 ## Build in a private directory
 
@@ -32,12 +32,14 @@ VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
     cargo test --locked -p variant1-runtime --test packaged_worker -- --ignored --nocapture
 ```
 
-The tests start real processes with temporary profiles. They check the parent gate, persistent Python state, data imports, a nested tool call, checkpoint restoration, offline wheel installation and duplicate extension requests. Running a worker role directly without its parent gate should fail. The version query runs without a gate.
+The tests start real processes with temporary profiles. They check the parent gate, persistent Python state, data imports, a nested tool call, checkpoint restoration, offline wheel installation, duplicate extension requests and offline Edge discovery. The speech test imports the client without requesting audio. Running a worker role directly without its parent gate should fail. The version query runs without a gate.
 
-On macOS the first Matplotlib import can take tens of seconds while macOS scans installed fonts and loads native libraries. The Rust host can reuse a validated font index after orderly shutdown for up to 24 hours. It keys the copy by chat, workspace binding, worker command and system font policy. Each generation gets a fresh settings directory. A missing or invalid index triggers normal font discovery.
+On macOS the first data import can take tens of seconds to load native libraries and discover installed fonts. During packaging, [the freeze helper](../backend/worker_freeze.py) limits Matplotlib’s optional `system_profiler` font query to two seconds. If that query times out, Matplotlib continues with its normal font directories. Fonts registered only through the profiler may be unavailable on that first scan. The helper checks the exact pinned module digest and stops the build if the source has changed. Review the lookup and fallback before changing the pin. The source environment is untouched.
+
+The Rust host can reuse a validated font index after orderly shutdown for up to 24 hours. It keys the copy by chat, workspace binding, worker command and system font policy. Each generation gets a fresh settings directory. A missing or invalid index triggers normal font discovery.
 
 ## Scope
 
-The package contains the core and data profiles, the Python tool authoring worker and the extension worker. Extension dependencies installed from compatible wheels have local test coverage. Builds that require an external compiler or a Python build backend need separate qualification. Optional speech engines use their own explicitly configured runtimes. The worker runs with the local user's privileges and the launch gate establishes process ownership. Only install trusted extensions.
+The package contains the core and data profiles, the Python tool authoring worker and the extension worker. Extension dependencies installed from compatible wheels have local test coverage. Builds that require an external compiler or a Python build backend need separate qualification. The packaged host runs Edge synthesis in a gated worker when the user requests it. That provider sends the supplied text to an external service. Discovery stays offline. Optional local speech engines use their own explicitly configured runtimes. The worker runs with the local user's privileges and the launch gate establishes process ownership. Only install trusted extensions.
 
 Local staging leaves the existing application launch and release processes unchanged. Apple Silicon is the runtime test platform so far. Verify the native worker, extension dependencies, cancellation and process cleanup on Windows and Linux before a release.

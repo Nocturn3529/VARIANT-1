@@ -98,7 +98,9 @@ impl Catalog {
                 source(&tx, release)? == self.0.layout.source,
                 "catalog release collision"
             );
-            let (prior, revision, _) = match current(&tx, chat)? {
+            let active = current(&tx, chat)?;
+            let legacy = active.is_none();
+            let (prior, revision, _) = match active {
                 Some(row) => row,
                 None => {
                     let row = legacy_runtime(&self.0.store.root, chat)?
@@ -117,15 +119,19 @@ impl Catalog {
                 prior == expected_release_id && revision == expected_mount_revision,
                 "stale category mount"
             );
-            let changed = prior != release;
+            let changed = legacy || prior != release;
             let revision = revision + u64::from(changed);
             let mut result = json!({"schema":"variant1.astb.structural-rebase.v1","chat_id":chat,
                 "catalog_release_id":release,"mount_revision":revision,"rebased_from":prior,"changed":changed});
             if changed {
+                result["discarded_rows"] = Storage::discard_overlays(&tx, chat)?.into();
                 if tx.table_exists(None, "mutation_authority")? {
                     tx.execute(
-                        "UPDATE mutation_authority SET overlay_revision=0 WHERE chat_id=?1",
-                        [chat],
+                        "UPDATE mutation_authority SET overlay_revision=0,
+                         write_enabled=CASE WHEN ?2 THEN 0 ELSE write_enabled END,
+                         authority_revision=authority_revision + CASE WHEN ?2 AND write_enabled=1 THEN 1 ELSE 0 END
+                         WHERE chat_id=?1",
+                        params![chat,legacy],
                     )?;
                 }
                 tx.execute("INSERT INTO mounts(chat_id,mount_revision,epoch,catalog_release_id,category_id,reason,created_at)

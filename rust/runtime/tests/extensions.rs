@@ -42,7 +42,12 @@ fn active_and_pinned_resolution_rollback_and_deactivation() -> Result<()> {
     assert_eq!(service.install(&source, true, &|| false)?, first);
     assert!(service.update(&source, &|| false).is_err());
     service.pin("pinned", ID, "")?;
-    package(&source, "2.0.0")?;
+    let mut manifest = package(&source, "2.0.0")?;
+    let capability = &mut manifest["contributes"]["capabilities"][0];
+    capability["id"] = "demo.echo2".into();
+    capability["name"] = "Reverb".into();
+    capability["description"] = "Acoustic reflection".into();
+    fs::write(source.join(MANIFEST), manifest.to_string())?;
     let second = service.update(&source, &|| false)?;
     assert_ne!(first["catalog_revision"], second["catalog_revision"]);
     for (chat, expected) in [("pinned", &first), ("other", &second)] {
@@ -52,6 +57,11 @@ fn active_and_pinned_resolution_rollback_and_deactivation() -> Result<()> {
         let plugins = service.resolved_plugins(chat)?;
         assert_eq!(plugins[0]["package_digest"], expected["package_digest"]);
         assert_eq!(plugins[0]["contribution_count"], 1);
+        let searchable = plugins[0]["capability_search"].as_str().unwrap();
+        assert!(searchable.contains("demo.echo"));
+        for text in ["demo.echo2", "Reverb", "Acoustic reflection"] {
+            assert_eq!(searchable.contains(text), chat == "other");
+        }
         let skill = service.read_resource(ID, "demo", "SKILL.md", chat)?;
         assert!(skill["text"]
             .as_str()
@@ -164,6 +174,102 @@ fn cancellation_after_publish_retracts_source_and_database_changes() -> Result<(
     assert!(service.list_packages("", false, 1)?.is_empty());
     assert!(!cancel());
     assert_eq!(service.install(&source, true, &|| false)?["active"], true);
+    Ok(())
+}
+
+#[test]
+fn interrupted_publication_is_rebuilt_from_verified_source() -> Result<()> {
+    const CHILD: &str = "VARIANT1_TEST_INTERRUPTED_PUBLICATION";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = std::env::current_dir()?;
+        let source = dir.join("demo");
+        let service = Extensions::open(&dir, "0.1.0", vec![])?;
+        let identity = service.source_identity(&source)?;
+        let published = dir
+            .join("extensions/packages")
+            .join(identity["package_digest"].as_str().unwrap())
+            .join("source");
+        service.install(&source, true, &|| {
+            if published.is_dir() {
+                std::process::exit(93);
+            }
+            false
+        })?;
+        panic!("publication interruption was not reached");
+    }
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    package(&source, "1.0.0")?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .env_clear()
+        .current_dir(tmp.path())
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "interrupted_publication_is_rebuilt_from_verified_source",
+        ]);
+    #[cfg(windows)]
+    child.env("SystemRoot", std::env::var_os("SystemRoot").unwrap());
+    assert_eq!(child.status()?.code(), Some(93));
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    assert!(service.list_packages("", false, 1)?.is_empty());
+    let identity = service.source_identity(&source)?;
+    let hash = identity["package_digest"].as_str().unwrap();
+    let extensions = tmp.path().join("extensions");
+    let published = extensions.join("packages").join(hash);
+    let env = published.join("environment");
+    fs::create_dir(&env)?;
+    fs::write(env.join("stale"), "prior build")?;
+    let marker = published.join(".variant1-publication");
+    let saved = fs::read(&marker)?;
+    fs::write(&marker, "0".repeat(64))?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    assert!(env.join("stale").is_file());
+    fs::write(&marker, saved)?;
+    let extra = published.join("source/changed");
+    fs::write(&extra, "unexpected source")?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    assert!(extra.is_file());
+    fs::remove_file(extra)?;
+    let installed = service.install(&source, true, &|| false)?;
+    assert_eq!(installed["package_digest"], hash);
+    assert!(!env.join("stale").exists());
+    let recovery = fs::read_dir(extensions.join("recovery"))?
+        .next()
+        .unwrap()?
+        .path();
+    assert_eq!(
+        fs::read_to_string(recovery.join(hash).join("environment/stale"))?,
+        "prior build"
+    );
+    let db = rusqlite::Connection::open(extensions.join("extensions.sqlite3"))?;
+    assert!(!db
+        .prepare("SELECT 1 FROM extension_publication_v2")?
+        .exists([])?);
+    let reopened = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    assert_eq!(reopened.inspect(ID, "", hash)?, installed);
+    Ok(())
+}
+
+#[test]
+fn unknown_publication_is_never_replaced_or_adopted() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("demo");
+    package(&source, "1.0.0")?;
+    let service = Extensions::open(tmp.path(), "0.1.0", vec![])?;
+    let identity = service.source_identity(&source)?;
+    let root = tmp
+        .path()
+        .join("extensions/packages")
+        .join(identity["package_digest"].as_str().unwrap());
+    package(&root.join("source"), "1.0.0")?;
+    fs::write(root.join(".variant1-publication"), "a".repeat(64))?;
+    fs::write(root.join("sentinel"), "unknown")?;
+    assert!(service.install(&source, true, &|| false).is_err());
+    assert_eq!(fs::read_to_string(root.join("sentinel"))?, "unknown");
+    assert!(service.list_packages("", false, 1)?.is_empty());
+    assert!(!tmp.path().join("extensions/recovery").exists());
     Ok(())
 }
 

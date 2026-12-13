@@ -41,6 +41,15 @@ impl Storage {
             "INSERT OR IGNORE INTO catalog_retired_chat(chat_id,retired_at) VALUES(?,?)",
             params![chat, now()],
         )?;
+        let mut removed = Self::discard_overlays(db, chat)?;
+        if db.table_exists(None, "mutation_authority")? {
+            removed += db.execute("DELETE FROM mutation_authority WHERE chat_id=?", [chat])?;
+        }
+        removed += db.execute("DELETE FROM mounts WHERE chat_id=?", [chat])?;
+        Ok(removed)
+    }
+
+    pub(crate) fn discard_overlays(db: &Connection, chat: &str) -> Result<usize> {
         let mut removed = 0;
         let mut kind =
             db.prepare("SELECT type FROM pragma_table_list WHERE schema='main' AND name=?")?;
@@ -52,8 +61,6 @@ impl Storage {
             "mutation_version",
             "mutation_receipt",
             "mutation_draft",
-            "mutation_authority",
-            "mounts",
         ] {
             let Some(ty) = kind
                 .query_row([name], |r| r.get::<_, String>(0))

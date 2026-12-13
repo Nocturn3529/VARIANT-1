@@ -675,6 +675,29 @@ def test_native_execution_chat_ownership_wait_and_shutdown(tmp_path):
         assert all(not p.is_running() for p in children)
 
 
+def test_explicit_execution_limits_cover_all_chats_and_both_process_types(tmp_path, provider):
+    config = tmp_path / "config" / "llm_config.json"
+    settings = json.loads(config.read_bytes())
+    settings["action_surface"]["execution_limits"] = {"total": 2, "per_chat": 1}
+    config.write_text(json.dumps(settings))
+    wait = [sys.executable, "-c", "import time;time.sleep(120)"]
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        chats = [native_session(ws)]
+        for request in ["two", "three"]:
+            ws.send(json.dumps({"type": "chat:session:new", "request_id": request}))
+            chats.append(frame(ws, "chat:session")["navigation"]["effective_id"])
+        first, second, third = chats
+        process = execution(ws, first, "process:start", command=wait)
+        execution(ws, first, "terminal:open", argv=wait, outcome="rejected", force_pipe_fallback=True)
+        execution(ws, second, "terminal:open", argv=wait, force_pipe_fallback=True)
+        execution(ws, third, "process:start", command=wait, outcome="rejected")
+        assert not execution(ws, third, "execution:get", outcome="snapshot")["processes"]
+        assert not execution(ws, first, "execution:get", outcome="snapshot")["terminals"]
+        execution(ws, first, "process:stop", process_id=process["id"])
+        assert execution(ws, third, "process:start", command=wait)["pid"] > 0
+        host.shutdown()
+
+
 def test_native_peer_discovery_is_bound_to_the_worker_chat(tmp_path, provider):
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
@@ -684,8 +707,9 @@ def test_native_peer_discovery_is_bound_to_the_worker_chat(tmp_path, provider):
             provider.tool = {"category": "operate", "code": """
 mine = peers.self()
 rows = await peers.list.async_()
-assert [row['peer_id'] for row in rows if row['is_self']] == [mine['peer_id']]
-print(mine['peer_id'])
+assert [row.id for row in rows if row.metadata['is_self']] == [mine.id]
+assert mine.inspect()['peer_id'] == mine.id
+print(mine.id)
 """}
             for sid in (first, second):
                 submit(ws, sid, sid, "identify")
@@ -827,6 +851,10 @@ print("pages", len(browser.tabs()["items"]), second.owner_chat_id)
                     envelope = json.loads(browser.recv(timeout=5))
                 except TimeoutError:
                     pytest.fail(f"missing browser command after {effects}, tool report {provider.calls[-1]['messages'][-1]}")
+                if envelope["type"] == "model:request_manifest":
+                    assert envelope["run"]["session_id"] == sid
+                    assert envelope["run"]["run_id"] == turn["run_id"]
+                    continue
                 assert envelope["type"] == "browser:host:command"
                 assert envelope["id"] not in ids
                 ids.add(envelope["id"])
@@ -1186,7 +1214,8 @@ def test_native_peers_send_reply_and_read_back_without_waking_recipient(tmp_path
             provider.tool = {"category": "operate", "code": f"""
 for _ in range(2):
     sent = peers.send(target_peer_id="chat:{second}", text="Example", message_kind="notice", request_id="note-001")
-print(sent["message_id"])
+assert sent.kind == "message"
+print(sent.id)
 """}
             submit(ws, first, "send", "notify")
             finish(ws, first, "send")
@@ -1195,9 +1224,10 @@ print(sent["message_id"])
             assert len(provider.calls) == 2
             provider.tool = {"category": "operate", "code": """
 rows = peers.inbox(direction="incoming", limit=50)["messages"]
-assert len(rows) == 1 and rows[0]["content"] == "Example"
-reply = peers.reply(message_id=rows[0]["message_id"], text="Received", request_id="reply-001")
-print(rows[0]["message_id"])
+assert len(rows) == 1 and rows[0].inspect()["content"] == "Example"
+reply = rows[0].reply(text="Received", request_id="reply-001")
+assert reply.metadata["exchange_id"] == rows[0].id
+print(rows[0].id)
 """}
             submit(ws, second, "receive", "read and reply")
             finish(ws, second, "receive")
@@ -1208,8 +1238,9 @@ print(rows[0]["message_id"])
             provider.tool = {"code": """
 receipt = peers.inspect_request(request_id="note-001")
 answers = peers.inbox(direction="incoming")["messages"]
-assert len(answers) == 1
-print(answers[0]["content"])
+assert receipt.id == sent.id and receipt.metadata["state"] == "replied"
+assert len(answers) == 1 and sent.wait(timeout_s=0)["reply"]["content"] == "Received"
+print(answers[0].inspect()["content"])
 """}
             submit(ws, first, "confirm", "check reply")
             finish(ws, first, "confirm")

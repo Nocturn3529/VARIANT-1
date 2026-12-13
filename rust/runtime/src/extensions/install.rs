@@ -2,16 +2,16 @@ use super::launch::Action;
 use super::{
     catalog,
     manifest::Manifest,
+    publication,
     source::{check, Snapshot},
     store::{activate, event, now, stable},
     Extensions,
 };
 use crate::artifacts::files::Directory;
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use semver::Version;
 use serde_json::{json, Value};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use variant1_execution_hosts::bounded::{run_gated, Limits};
@@ -56,19 +56,22 @@ impl Extensions {
             !result.output_limit_exceeded(),
             "extension environment output exceeded 8 MiB"
         );
-        if result.returncode != 0 {
-            let stderr = String::from_utf8_lossy(&result.stderr);
-            bail!(
-                "extension environment command failed: {}",
-                stderr.chars().take(4000).collect::<String>()
-            );
-        }
+        ensure!(
+            result.returncode == 0,
+            "extension environment command failed"
+        );
         Ok(String::from_utf8_lossy(&result.stdout).into_owned())
     }
 
     fn prepare(&self, path: &Path, cancelled: &dyn Fn() -> bool) -> Result<(Snapshot, Manifest)> {
         let snapshot = Snapshot::read(path, cancelled)?;
         let manifest = Manifest::read(path, &snapshot)?;
+        for row in &manifest.contributions {
+            if row["kind"] == "mcp_server" {
+                crate::mcp_registry::installed_spec(&row["descriptor"])
+                    .map_err(|_| anyhow::anyhow!("invalid MCP server configuration"))?;
+            }
+        }
         manifest.check(&self.version, || {
             let text = self.python_command(path, Action::Version, cancelled)?;
             Ok(Version::parse(text.trim())?)
@@ -108,13 +111,9 @@ impl Extensions {
         } else {
             return Ok(json!({"mode":"source_only","command":[],"stdout":""}));
         }
-        let log = self.python_command(source, Action::Install(args), cancelled)?;
-        let log = log
-            .chars()
-            .skip(log.chars().count().saturating_sub(2000))
-            .collect::<String>();
+        self.python_command(source, Action::Install(args), cancelled)?;
         Ok(
-            json!({"mode":"isolated_target","command":["python","-m","pip","install","--target","<isolated>"],"stdout":log}),
+            json!({"mode":"isolated_target","command":["python","-m","pip","install","--target","<isolated>"],"stdout":""}),
         )
     }
 
@@ -239,6 +238,8 @@ impl Extensions {
             "extension source changed during staging"
         );
         let build = self.build(&copy, &staged.join("environment"), &manifest, cancelled)?;
+        check(cancelled)?;
+        let token = publication::reserve(self, hash, &root, &staged)?;
         let environment = root.join("environment");
         let published = root.join("source");
         let worker = json!({"schema":"variant1.extension-worker.v2","python":self.python,
@@ -297,11 +298,8 @@ impl Extensions {
                 "extension source changed during build"
             );
             check(cancelled)?;
-            ensure!(
-                !root.try_exists()?,
-                "extension destination already exists without a catalog entry"
-            );
-            fs::rename(&staged, &root)?;
+            publication::claim(db, hash, token.as_deref(), &root, cancelled)?;
+            publication::rename(&staged, &root, cancelled)?;
             let verify = || -> Result<()> {
                 #[cfg(unix)]
                 packages.fd.sync_all()?;
@@ -312,7 +310,8 @@ impl Extensions {
                 check(cancelled)
             };
             if let Err(error) = verify() {
-                fs::rename(&root, &staged).context("failed to undo extension publication")?;
+                publication::rename(&root, &staged, &|| false)
+                    .context("failed to undo extension publication")?;
                 return Err(error);
             }
             Ok(())

@@ -20,7 +20,9 @@ impl ToolRuntime {
     }
 
     pub fn catalog_status(&self, chat: &str) -> Result<Value> {
-        self.interactive_catalog(chat)?.peek(chat)
+        let mut status = self.interactive_catalog(chat)?.peek(chat)?;
+        status["control_generation"] = self.0.manager.catalog_generation(chat)?.into();
+        Ok(status)
     }
 
     pub fn catalog_prompt(&self, chat: &str, query: &str, allow_auto_mount: bool) -> Result<Value> {
@@ -93,7 +95,7 @@ impl ToolRuntime {
                 .context("invalid disabled tool reason")?;
             reasons.insert(name.as_str(), reason);
         }
-        if self.0.registry.approve.is_none() {
+        if self.0.registry.approve.is_none() && self.0.registry.review.is_none() {
             reasons
                 .entry("apply_patch")
                 .or_insert("approval_unavailable");

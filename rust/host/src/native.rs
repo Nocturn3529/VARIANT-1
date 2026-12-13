@@ -13,6 +13,7 @@ mod desktop;
 mod driver;
 mod execution;
 mod extensions;
+mod inference;
 mod integrations;
 mod jobs;
 mod local;
@@ -21,12 +22,16 @@ mod messaging;
 mod model_endpoints;
 mod mutation;
 mod onboarding;
+mod patch;
 mod policy;
 mod prompt;
 mod receipts;
 mod settings;
 mod speech;
+mod tool_catalog;
 mod turn;
+mod usage;
+mod web;
 mod workers;
 
 use super::{secret, Host};
@@ -77,29 +82,14 @@ fn registry(
     integrations.register(&mut tools)?;
     questions.register(&mut tools)?;
     browser.register(&mut tools)?;
-    tools.register(variant1_host::peers::descriptor(), move |call, cancel| {
-        let service = peers.clone();
-        let busy = busy_chats(&active);
-        Box::pin(async move {
-            let write = matches!(field(&call.args, "operation"), "send" | "reply");
-            tokio::task::spawn_blocking(move || service.invoke(&call, &busy, &cancel))
-                .await
-                .map_err(|_| {
-                    if write {
-                        variant1_runtime::broker::unknown_effect(
-                            "Peer delivery interrupted. Inspect the original request_id.",
-                        )
-                    } else {
-                        anyhow::anyhow!("peer read interrupted")
-                    }
-                })?
-        })
-    })?;
+    peers.register(&mut tools, move || busy_chats(&active))?;
     Ok(tools)
 }
 
 pub struct Native {
     desktop: Arc<variant1_desktop_control::DesktopControl>,
+    inference: inference::Inference,
+    telemetry: usage::Telemetry,
     speech: speech::SpeechRuntime,
     messaging: messaging::Messaging,
     coding: variant1_runtime::coding::CodingRuntime,
@@ -112,6 +102,7 @@ pub struct Native {
     workers: workers::Assignments,
     peers: PeerService,
     questions: Questions,
+    patches: patch::Reviews,
     browser: Browser,
     integrations: Integrations,
     kernels: KernelManager,
@@ -178,6 +169,9 @@ impl Native {
         let owner = instance.to_owned();
         let active = ActiveRuns::default();
         let runs = active.clone();
+        let patches = patch::Reviews::default();
+        let reviewer = patches.clone();
+        let review_home = home.clone();
         let (
             store,
             ledger,
@@ -194,6 +188,7 @@ impl Native {
             messaging,
             coding,
             speech,
+            telemetry,
         ) = tokio::task::spawn_blocking(move || {
             let credentials = onboarding::prepare(&profile)?;
             let catalog = Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
@@ -221,8 +216,14 @@ impl Native {
             ledger.startup()?;
             let work = WorkService::open(&profile, &owner, 4)?;
             work.goal(&json!({"action":"migrate"}))?;
-            let integrations =
-                Integrations::open(&profile, &version, &interpreter, installed_worker.is_some())?;
+            let integrations = Integrations::open(
+                &profile,
+                &version,
+                &interpreter,
+                installed_worker.is_some(),
+                &catalog,
+                credentials.services.as_deref(),
+            )?;
             let kernels = KernelManager::open(kernel)?;
             let context = variant1_runtime::context::SessionContext::open(
                 &profile.join("data"),
@@ -236,13 +237,21 @@ impl Native {
             let questions = Questions::new(work.clone(), runs.clone())?;
             let mut registry = registry(
                 peers.clone(),
-                runs,
+                runs.clone(),
                 work.clone(),
                 &questions,
                 &browser,
                 &integrations,
             )?;
             context.register(&mut registry)?;
+            registry.execution_limits(policy.execution);
+            reviewer.register(
+                &mut registry,
+                runs,
+                store.clone(),
+                kernels.clone(),
+                review_home,
+            )?;
             use variant1_runtime::mutation_worker::MutationWorkerClient;
             let mutation = profile.join("data/astb/mutation-workers");
             registry.mutation_worker(match &installed_worker {
@@ -276,12 +285,15 @@ impl Native {
                 messaging,
                 coding,
                 speech,
+                usage::Telemetry::open(&profile),
             ))
         })
         .await??;
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
             desktop,
+            inference: inference::Inference::new(data),
+            telemetry,
             policy,
             automations,
             workers: workers::Assignments::default(),
@@ -294,6 +306,7 @@ impl Native {
             coding,
             speech,
             questions,
+            patches,
             browser,
             integrations,
             kernels,
@@ -485,6 +498,7 @@ impl Native {
             _=stop.wait_for(|v|*v)=>{},
         }
         self.listeners.lock().unwrap().remove(&peer.id);
+        self.patches.disconnect(&peer.id);
         peer.speech.close();
         self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
@@ -515,6 +529,7 @@ impl Native {
         current["session_controls"] = self.policy.snapshot();
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
+            self.patches.navigate(&peer.id, sid);
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
         peer.viewed = sid.to_owned();
@@ -532,6 +547,24 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if kind.starts_with("inference:") || kind == "hardware:telemetry" {
+            return self.inference_request(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "chat:runtime:catalog:rebase" | "chat:runtime:catalog:reset"
+        ) {
+            return self.tool_catalog(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "web_search:set" | "web_search:credential:set" | "web_search:credential:clear"
+        ) {
+            return self.web_search(peer, msg).await;
+        }
+        if kind.starts_with("patch:review:") {
+            return self.patches.handle(peer, msg).await;
+        }
         if kind == "cloud:custom-endpoints:list" || kind.starts_with("cloud:custom-endpoint:") {
             return self.model_endpoints(peer, msg).await;
         }
@@ -591,6 +624,28 @@ impl Native {
                 "session_id":peer.viewed,"request_id":request}),
             )
             .await;
+        }
+        if matches!(
+            kind,
+            "model:request_manifests" | "model:usage" | "cloud:usage"
+        ) {
+            if kind == "model:request_manifests" {
+                if let Some(target) = pinned.or_else(|| {
+                    msg.get("session_id")
+                        .or_else(|| msg.get("chat_id"))
+                        .map(|id| id.as_str().unwrap_or_default())
+                }) {
+                    if target.is_empty()
+                        || target.len() > 512
+                        || target.trim() != target
+                        || !self.has_session(target).await
+                    {
+                        return send(out, json!({"type":"error","error":"invalid_session_id"}))
+                            .await;
+                    }
+                }
+            }
+            return send(out, self.telemetry.query(msg, pinned).await?).await;
         }
         if kind.starts_with("cloud:credential:") {
             return self.credentials(peer, msg).await;
@@ -662,7 +717,12 @@ impl Native {
             "tools:get" => {
                 let mut reply = self
                     .integrations
-                    .settings(&self.tools, &peer.viewed, self.browser.connected())
+                    .settings(
+                        &self.tools,
+                        &peer.viewed,
+                        self.browser.connected(),
+                        self.patches.enabled(peer),
+                    )
                     .await?;
                 reply["request_id"] = request.into();
                 send(out, reply).await

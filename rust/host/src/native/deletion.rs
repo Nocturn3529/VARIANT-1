@@ -25,6 +25,7 @@ struct Deleted {
 
 impl Native {
     async fn cleanup_runtime(&self, chat: &str) -> Result<bool> {
+        self.telemetry.forget(chat).await;
         self.speech.cancel(chat).await;
         self.integrations.connectors.tombstone_chat(chat).await?;
         let id = chat.to_string();

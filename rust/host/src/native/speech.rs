@@ -480,7 +480,9 @@ impl SpeechRuntime {
         });
         let mut runtime =
             Speech::new(app_root, profile, voice.clone(), voice.clone())?.with_host(host.clone());
-        if !packaged && interpreter.is_absolute() && interpreter.is_file() {
+        if packaged {
+            runtime = runtime.with_worker(interpreter)?;
+        } else if interpreter.is_absolute() && interpreter.is_file() {
             runtime = runtime.with_python(interpreter)?;
         }
         Ok(Self { runtime, host })

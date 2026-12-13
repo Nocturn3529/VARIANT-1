@@ -16,6 +16,7 @@ mod journal;
 mod patch;
 mod pattern;
 mod read;
+mod review_diff;
 mod search;
 pub use patch::PatchAuthorization;
 

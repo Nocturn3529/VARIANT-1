@@ -24,3 +24,4 @@ pub mod output;
 pub mod skills;
 pub mod speech;
 pub mod web_search;
+mod worker_gate;

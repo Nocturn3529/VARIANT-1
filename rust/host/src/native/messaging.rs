@@ -169,7 +169,14 @@ impl Native {
             .await?;
         let mut totals = Totals::default();
         let answer = self
-            .gateway_completion(&sid, &admission.run.cancel, &route, &history, &mut totals)
+            .gateway_completion(
+                &sid,
+                &admission.run.id,
+                &admission.run.cancel,
+                &route,
+                &history,
+                &mut totals,
+            )
             .await;
         let status = {
             let mut active = self.active.lock().unwrap();

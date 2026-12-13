@@ -2,7 +2,9 @@ mod anthropic;
 mod gemini;
 mod responses;
 
-use super::{ChatEvent, Delta, Disposition, Endpoint, StreamError, ToolCall, ToolCalls};
+use super::{
+    response::receipt, ChatEvent, Delta, Disposition, Endpoint, StreamError, ToolCall, ToolCalls,
+};
 use serde_json::{json, Map, Value};
 
 enum State {
@@ -11,15 +13,22 @@ enum State {
     Responses(responses::Responses),
 }
 
-pub(super) struct Provider(State);
+pub(super) struct Provider(State, Option<receipt::Receipt>);
 
 impl Provider {
     pub(super) fn new(endpoint: Endpoint) -> Option<Self> {
-        match endpoint {
-            Endpoint::Anthropic => Some(Self(State::Anthropic(Default::default()))),
-            Endpoint::Gemini => Some(Self(State::Gemini(Default::default()))),
-            Endpoint::Responses => Some(Self(State::Responses(Default::default()))),
-            _ => None,
+        let state = match endpoint {
+            Endpoint::Anthropic => State::Anthropic(Default::default()),
+            Endpoint::Gemini => State::Gemini(Default::default()),
+            Endpoint::Responses => State::Responses(Default::default()),
+            _ => return None,
+        };
+        Some(Self(state, None))
+    }
+
+    pub(super) fn observe(&mut self, receipt: &receipt::Receipt) {
+        if receipt.receiver_count() > 0 {
+            self.1 = Some(receipt.clone());
         }
     }
 
@@ -30,6 +39,14 @@ impl Provider {
         tools: &mut ToolCalls,
         emit: &mut impl FnMut(ChatEvent),
     ) -> Result<(), StreamError> {
+        if let Some(observed) = &self.1 {
+            let source = match &self.0 {
+                State::Anthropic(_) => &payload["message"],
+                State::Responses(_) => &payload["response"],
+                State::Gemini(_) => &payload,
+            };
+            receipt::observe(observed, source);
+        }
         match &mut self.0 {
             State::Anthropic(state) => state.receive(payload, wire_bytes, tools, emit),
             State::Responses(state) => state.receive(payload, wire_bytes, tools, emit),

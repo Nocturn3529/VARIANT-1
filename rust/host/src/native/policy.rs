@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
+use variant1_runtime::execution::AdmissionLimits;
 use variant1_runtime::kernel::KernelConfig;
 
 fn seconds(settings: &Value, key: &str, default: Duration) -> Result<Duration> {
@@ -47,7 +48,6 @@ fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result
     cfg.max_bridge_bytes = option(settings, "bridge_max_frame_bytes", cfg.max_bridge_bytes)?;
     cfg.max_live_kernels = option(settings, "max_live_kernels", cfg.max_live_kernels)?;
     cfg.max_boot_concurrency = option(settings, "max_boot_concurrency", cfg.max_boot_concurrency)?;
-    cfg.fanout = option(settings, "cloud_fanout", cfg.fanout)?;
     cfg.worker_stream_chunk_bytes = option(
         settings,
         "worker_stream_chunk_bytes",
@@ -150,7 +150,57 @@ impl Controls {
     }
 }
 
+struct Fanout {
+    local: usize,
+    cloud: usize,
+}
+
+impl Fanout {
+    fn read(settings: &Value) -> Result<Self> {
+        let limit = |key: &str, default: usize| -> Result<usize> {
+            let value = option(settings, key, default)?;
+            ensure!((1..=64).contains(&value), "invalid kernel {key}");
+            Ok(value.min(8))
+        };
+        Ok(Self {
+            local: limit("local_fanout", 1)?,
+            cloud: limit("cloud_fanout", 8)?,
+        })
+    }
+
+    fn for_route(&self, route: &Value) -> usize {
+        match route["mode"].as_str() {
+            Some("local") => self.local,
+            Some("cloud") => self.cloud,
+            _ => 1,
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn concurrency_follows_the_current_route_and_never_exceeds_the_broker() {
+    let defaults = Fanout::read(&Value::Null).unwrap();
+    let local = json!({"mode":"local"});
+    let cloud = json!({"mode":"cloud"});
+    assert_eq!(defaults.for_route(&local), 1);
+    assert_eq!(defaults.for_route(&cloud), 8);
+    let chosen = Fanout::read(&json!({"local_fanout":12,"cloud_fanout":2})).unwrap();
+    assert_eq!(chosen.for_route(&local), 8);
+    assert_eq!(chosen.for_route(&cloud), 2);
+    assert_eq!(chosen.for_route(&json!({})), 1);
+    for settings in [
+        json!({"local_fanout":0}),
+        json!({"cloud_fanout":65}),
+        json!({"cloud_fanout":true}),
+    ] {
+        assert!(Fanout::read(&settings).is_err());
+    }
+}
+
 pub(super) struct Policy {
+    fanout: Fanout,
+    pub(super) execution: AdmissionLimits,
     path: PathBuf,
     defaults: Controls,
     current: RwLock<Controls>,
@@ -160,6 +210,13 @@ pub(super) struct Policy {
 
 impl Policy {
     pub(super) fn load(cfg: &mut KernelConfig, surface: &Value, packaged: bool) -> Result<Self> {
+        #[derive(Default, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Limits {
+            total: Option<usize>,
+            per_chat: Option<usize>,
+        }
+        let limits = option(surface, "execution_limits", Limits::default())?;
         let defaults = if surface.is_null() {
             Controls::default()
         } else {
@@ -168,14 +225,25 @@ impl Policy {
         let path = cfg.root.join("astb.sqlite3");
         let controls = Controls::read(&path, defaults)?;
         configure(cfg, &surface["kernel"], packaged)?;
+        let fanout = Fanout::read(&surface["kernel"])?;
+        cfg.fanout = fanout.local.max(fanout.cloud);
         cfg.stop_new_kernels = controls.stop_new_kernels;
         Ok(Self {
+            fanout,
+            execution: AdmissionLimits {
+                total: limits.total,
+                per_chat: limits.per_chat,
+            },
             path,
             defaults,
             current: RwLock::new(controls),
             timer: Mutex::new(None),
             reap: !cfg.idle_lifetime.is_zero() || !cfg.absolute_lifetime.is_zero(),
         })
+    }
+
+    pub(super) fn fanout(&self, route: &Value) -> usize {
+        self.fanout.for_route(route)
     }
 
     pub(super) fn mutation_allowed(&self) -> bool {

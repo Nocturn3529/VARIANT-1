@@ -581,6 +581,26 @@ fn native_prompts_only_project_registered_controls_and_current_peer_semantics() 
         json!({"category_id":"explore","alias":"computer","methods":[{"name":"observe"}]}),
         json!({"category_id":"explore","alias":"browser","methods":[{"name":"navigate"},{"name":"read"},{"name":"screenshot"},{"name":"tabs"}]}),
     ];
+    let mut typed = registry.clone();
+    typed[0]["schema_revision"] = json!("variant1.peers.handles.v1");
+    let older = Catalog::open(dir.path(), typed.clone())?;
+    let partial = older.runtime_prompt_projection("transition", 1, query, false)?;
+    let old_turn = partial["turn"].as_str().unwrap();
+    assert!(!old_turn.contains("message.reply(") && old_turn.contains("dictionaries"));
+    typed[0]["handler_revision"] = json!("variant1.peers.handles-handler.v1");
+    let current = Catalog::open(dir.path(), typed)?;
+    let upgraded = current.runtime_prompt_projection("new-handles", 1, query, false)?;
+    let new_turn = upgraded["turn"].as_str().unwrap();
+    for expected in [
+        "message.inspect()",
+        "message.reply(",
+        "peer.send(",
+        "['is_self']",
+        "unique request ID",
+    ] {
+        assert!(new_turn.contains(expected), "{new_turn}");
+    }
+    assert!(!new_turn.contains("dictionaries"));
     let delivery = Catalog::open(dir.path(), registry)?;
     assert!(delivery
         .runtime_prompt_projection("scoped", 1, query, false)

@@ -27,6 +27,7 @@ pub type JobCommit = Box<
 
 pub enum JobOutcome {
     Succeeded(Value),
+    Confirmed(Value),
     Failed(String),
     Cancelled,
     UnknownEffect(String),
@@ -303,8 +304,9 @@ impl WorkService {
             let (status, data) = match outcome {
                 JobOutcome::UnknownEffect(error) => ("unknown_effect", json!({"error":error})),
                 JobOutcome::Cancelled => ("cancelled", Value::Null),
+                JobOutcome::Confirmed(data) if cancelled => ("cancelled", data),
                 _ if cancelled => ("cancelled", Value::Null),
-                JobOutcome::Succeeded(data) => ("succeeded", data),
+                JobOutcome::Confirmed(data) | JobOutcome::Succeeded(data) => ("succeeded", data),
                 JobOutcome::Failed(error) => ("failed", json!({"error":error})),
                 JobOutcome::Commit(_) if self.0.dispatch.stopping() => ("cancelled", Value::Null),
                 JobOutcome::Commit(commit) => {

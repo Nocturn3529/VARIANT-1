@@ -440,6 +440,7 @@ impl Journal {
     ) -> Result<()> {
         for (op, target) in wal.operations.iter_mut().zip(targets) {
             check_cancelled(cancelled)?;
+            target.check_review_parent()?;
             if let Some(content) = target.content.as_deref() {
                 stage(
                     &op.candidate,
@@ -501,15 +502,23 @@ impl Journal {
         self.write(&wal)?;
         self.receipt(&wal)?;
         if let Err(cause) = self.publish_all(&mut wal, &targets, cancelled) {
-            self.recover_one(&path)
-                .context("apply_patch failed and durable rollback is pending")?;
+            self.recover_one(&path).map_err(|_| {
+                error(
+                    "unknown_effect",
+                    "apply_patch failed and durable rollback is pending",
+                )
+            })?;
             if let Ok(Some(reply)) = self.previous(operation, cwd) {
                 return Ok(reply);
             }
             return Err(cause);
         }
-        self.settle(&mut wal, &path)
-            .context("patch committed but durable cleanup remains pending")?;
+        self.settle(&mut wal, &path).map_err(|_| {
+            error(
+                "unknown_effect",
+                "patch committed but durable cleanup remains pending",
+            )
+        })?;
         Ok(wal.reply)
     }
 }

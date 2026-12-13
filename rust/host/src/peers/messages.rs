@@ -158,7 +158,7 @@ impl Snapshot<'_> {
         Ok(page)
     }
 
-    fn project(&self, row: &mut Value, completion: bool) -> Result<Value> {
+    pub(super) fn project(&self, row: &mut Value, completion: bool) -> Result<Value> {
         let ticket = field(&row["delivery_ticket_id"]);
         let recipient = field(&row["target_peer_id"]);
         let Some(chat) = recipient.strip_prefix("chat:").filter(|s| !s.is_empty()) else {

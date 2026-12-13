@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -20,6 +20,10 @@ use std::{
 
 pub(crate) use spec::resource as validate_resource;
 pub use spec::{spec_digest, validate_spec};
+
+pub(crate) fn installed_spec(descriptor: &Value) -> Result<Value> {
+    spec::normalize(field(descriptor, "id")?, descriptor, true)
+}
 
 pub type CredentialLookup = Arc<dyn Fn(&CredentialRequest) -> Result<Option<String>> + Send + Sync>;
 
@@ -125,7 +129,7 @@ impl McpRegistry {
         self
     }
 
-    fn installed(&self, row: &Value) -> Result<(Value, Value)> {
+    fn installed(&self, row: &Value) -> Result<Option<(Value, Value)>> {
         let id = field(row, "id")?;
         let descriptor = &row["descriptor"];
         let package = field(row, "package_digest")?;
@@ -138,7 +142,6 @@ impl McpRegistry {
                 && descriptor["id"] == id,
             "invalid MCP server contribution"
         );
-        let spec = spec::normalize(id, descriptor, true)?;
         let hash = digest(descriptor)?;
         ensure!(
             row["descriptor_digest"] == hash,
@@ -157,10 +160,13 @@ impl McpRegistry {
                 "invalid MCP package root"
             );
         }
+        let Ok(spec) = installed_spec(descriptor) else {
+            return Ok(None);
+        };
         let public = json!({"id":id,"package_id":package_id,"package_digest":package,
             "kind":"mcp_server","descriptor_digest":hash,
             "descriptor":{"id":id,"transport":spec["transport"]}});
-        Ok((public, spec))
+        Ok(Some((public, spec)))
     }
 
     pub fn resolve(&self, chat: &str, installed: Vec<Value>) -> Result<Vec<Value>> {
@@ -171,17 +177,20 @@ impl McpRegistry {
             "too many installed MCP servers"
         );
         let mut result = BTreeMap::new();
+        let mut reserved = BTreeSet::new();
         for server in installed {
-            let (row, _) = self.installed(&server)?;
-            let id = field(&row, "id")?.to_owned();
+            let id = field(&server, "id")?.to_owned();
             ensure!(
-                result.insert(id, row).is_none(),
+                reserved.insert(id.clone()),
                 "duplicate MCP server identifier"
             );
+            if let Some((row, _)) = self.installed(&server)? {
+                result.insert(id, row);
+            }
         }
         for server in self.enabled()? {
             ensure!(
-                !result.contains_key(&server.id),
+                !reserved.contains(&server.id),
                 "duplicate MCP server identifier"
             );
             if server.spec.is_some() {
@@ -203,7 +212,9 @@ impl McpRegistry {
             let current = matches
                 .next()
                 .context("MCP extension registration unavailable")?;
-            let (safe, spec) = self.installed(&current)?;
+            let (safe, spec) = self
+                .installed(&current)?
+                .context("MCP extension configuration unavailable")?;
             ensure!(
                 matches.next().is_none() && safe == *row,
                 "MCP extension registration changed"

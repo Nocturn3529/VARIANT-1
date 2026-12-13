@@ -546,3 +546,110 @@ fn terminal_detach_remains_available_after_exit_but_stale_revision_cannot_detach
     assert!(rt.call("terminal", "attach", json!({})).is_err());
     Ok(())
 }
+
+#[test]
+fn health_wait_deadline_and_cancellation_discard_unfinished_http_probes() -> Result<()> {
+    for cancel in [false, true] {
+        let rt = Runtime::open()?;
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?;
+        let mut args = rt.args("sleep");
+        args["health_check"] = json!({
+            "kind":"http", "url":format!("http://{address}/stall"), "request_timeout_s":5
+        });
+        let before = rt.service.start_process(&owner(), &args, || false)?;
+        let accepted = std::cell::RefCell::new(None);
+        let start = Instant::now();
+        let outcome = rt.service.action(
+            "process",
+            "p",
+            &owner()["scope"],
+            "wait",
+            &json!({"condition":"healthy","timeout":if cancel {0.0} else {0.25}}),
+            || {
+                if accepted.borrow().is_none() {
+                    if let Ok((stream, _)) = listener.accept() {
+                        *accepted.borrow_mut() = Some(stream);
+                    }
+                }
+                cancel && accepted.borrow().is_some()
+            },
+        );
+        assert!(start.elapsed() < Duration::from_secs(2));
+        if cancel {
+            assert_eq!(outcome.unwrap_err().to_string(), "execution wait cancelled");
+        } else {
+            assert_eq!(outcome?["state"], "running");
+        }
+        let mut stream = accepted
+            .into_inner()
+            .context("health probe never started")?;
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        drop(stream);
+        let after = rt.call("process", "refresh", json!({}))?;
+        assert_eq!(after["state"], "running");
+        assert_eq!(after["health"], before["health"]);
+        assert_eq!(after["revision"], before["revision"]);
+        rt.service.shutdown()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn one_shot_tcp_health_probe_uses_the_current_owned_process() -> Result<()> {
+    let rt = Runtime::open()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let mut args = rt.args("sleep");
+    args["health_check"] =
+        json!({"kind":"tcp","host":"127.0.0.1","port":listener.local_addr()?.port()});
+    rt.service.start_process(&owner(), &args, || false)?;
+    let checked = rt.call(
+        "process",
+        "wait",
+        json!({"condition":"healthy","timeout":0}),
+    )?;
+    assert_eq!(checked["state"], "healthy");
+    assert_eq!(checked["health"]["kind"], "tcp");
+    assert_eq!(checked["health"]["port"], listener.local_addr()?.port());
+    rt.service.shutdown()?;
+    Ok(())
+}
+
+#[test]
+fn cancelled_controls_cannot_change_owned_children_after_admission() -> Result<()> {
+    let rt = Runtime::open()?;
+    let process = rt
+        .service
+        .start_process(&owner(), &rt.args("sleep"), || false)?;
+    let mut args = rt.args("sleep");
+    args["force_pipe_fallback"] = true.into();
+    let terminal = rt.service.open_terminal(&owner(), &args, || false)?;
+    for (kind, id, action, args) in [
+        ("process", "p", "write", json!({"data":"must not arrive"})),
+        ("process", "p", "signal", json!({"name":"kill"})),
+        ("process", "p", "stop", json!({})),
+        ("terminal", "t", "resize", json!({"cols":170,"rows":46})),
+        ("terminal", "t", "detach", json!({})),
+        ("terminal", "t", "close", json!({})),
+    ] {
+        let checks = AtomicUsize::new(0);
+        let error = rt
+            .service
+            .action(kind, id, &owner()["scope"], action, &args, || {
+                checks.fetch_add(1, Ordering::SeqCst) > 0
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "execution action cancelled");
+    }
+    for (kind, before) in [("process", process), ("terminal", terminal)] {
+        let after = rt.call(kind, "inspect", json!({}))?;
+        assert_eq!(after["state"], "running");
+        assert_eq!(after["input_writes"], json!([]));
+        assert_eq!(after["revision"], before["revision"]);
+        assert_eq!(after["attachments"], before["attachments"]);
+        assert_eq!(after["dimensions"], before["dimensions"]);
+    }
+    rt.service.shutdown()?;
+    Ok(())
+}

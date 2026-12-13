@@ -1,12 +1,16 @@
+from pathlib import Path
+from runpy import run_path
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 packages = ("psutil", "duckdb", "matplotlib", "numpy", "pandas", "plotly", "pyarrow", "safetensors", "pip")
-metadata = [row for package in packages for row in copy_metadata(package)]
+metadata = [row for package in (*packages, "edge-tts") for row in copy_metadata(package)]
 analysis = Analysis(
     ["kernel_runtime/native_worker.py"],
     pathex=[".", "extensions"],
     datas=metadata + collect_data_files("pip"),
     hiddenimports=[
+        "kernel_runtime.speech_worker", "edge_tts",
         "worker_entry", "source_manifest", "kernel_runtime.repl_protocol",
         "kernel_runtime.repl_writer", "kernel_runtime.repl_worker", "kernel_runtime.worker_context",
         "kernel_runtime.bridge_protocol", "kernel_runtime.worker_bridge", "kernel_runtime.capsule_worker",
@@ -26,8 +30,9 @@ analysis = Analysis(
         "pyarrow.tests", "psutil.tests", "matplotlib.tests", "plotly.tests",
     ],
 )
+worker_modules = run_path(str(Path(SPECPATH) / "worker_freeze.py"))["worker_modules"]
 worker = EXE(
-    PYZ(analysis.pure), analysis.scripts, [],
+    PYZ(worker_modules(analysis.pure, workpath)), analysis.scripts, [],
     exclude_binaries=True,
     name="variant1-worker",
     console=True,

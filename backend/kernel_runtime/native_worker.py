@@ -21,6 +21,10 @@ def main() -> int:
     worker_main._force_utf8_standard_streams()
     for key in ("VARIANT1_KERNEL_GATE_FILE", "VARIANT1_KERNEL_GATE_TOKEN", "VARIANT1_KERNEL_GATE_TIMEOUT_S"):
         os.environ.pop(key, None)
+    if args == ["--speech-worker"]:
+        from kernel_runtime.speech_worker import main as speech
+
+        return speech()
     if len(args) == 3 and args[0:2] == ["--extension-worker", "--config"]:
         import worker_entry
 

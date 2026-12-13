@@ -2,6 +2,7 @@ use super::{Extensions, MAX_MESSAGE};
 use crate::artifacts::files::Directory;
 use crate::extensions::{catalog, manifest::Manifest, sha, source::Snapshot, store::stable};
 use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::time::Duration;
 use variant1_kernel_supervisor::bridge::parse_payload;
@@ -106,11 +107,49 @@ fn validate(value: &Value, schema: &Value, path: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct Grant {
+    chat: String,
+    package: String,
+    digest: String,
+    kind: String,
+    contribution: String,
+    descriptor: String,
+}
+
+impl Grant {
+    pub fn current(&self, db: &Connection) -> Result<bool> {
+        let descriptor: Option<String> = db.query_row(
+            "SELECT c.descriptor_json FROM extension_package_v2 p
+             JOIN extension_contribution_v2 c USING(package_digest)
+             WHERE p.package_id=?1 AND p.package_digest=?2 AND p.status='ready'
+               AND c.kind=?3 AND c.contribution_id=?4 AND c.descriptor_digest=?5
+               AND NOT EXISTS(SELECT 1 FROM extension_retired_chat_v2 WHERE chat_id=?6)
+               AND NOT EXISTS(SELECT 1 FROM extension_dev_mount_v2 WHERE chat_id=?6 AND package_id=?1)
+               AND p.package_digest=COALESCE(
+                   (SELECT package_digest FROM extension_pin_v2 WHERE ?6<>'' AND chat_id=?6 AND package_id=?1),
+                   (SELECT package_digest FROM extension_activation_v2 WHERE package_id=?1))",
+            params![self.package,self.digest,self.kind,self.contribution,self.descriptor,self.chat],
+            |row| row.get(0)
+        ).optional()?;
+        let Some(raw) = descriptor else {
+            return Ok(false);
+        };
+        Ok(crate::extensions::digest(&serde_json::from_str(&raw)?)? == self.descriptor)
+    }
+
+    pub fn check_source(&self, ext: &Extensions, cancelled: &dyn Fn() -> bool) -> Result<bool> {
+        let root = catalog::source(&ext.root, &self.digest)?;
+        Ok(Snapshot::read(&root, cancelled)?.digest == self.digest
+            && self.current(&catalog::connect(&ext.root, false)?)?)
+    }
+}
+
 pub(super) struct Invocation {
     pub id: String,
     pub digest: String,
     pub contribution: String,
     pub kind: String,
+    descriptor: String,
     pub handler: String,
     pub effect: String,
     pub arguments: Value,
@@ -122,6 +161,20 @@ pub(super) struct Invocation {
 }
 
 impl Invocation {
+    pub fn grant(&self) -> Grant {
+        Grant {
+            chat: self.context["chat_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            package: self.id.clone(),
+            digest: self.digest.clone(),
+            kind: self.kind.clone(),
+            contribution: self.contribution.clone(),
+            descriptor: self.descriptor.clone(),
+        }
+    }
+
     pub(super) fn resolve(
         ext: &Extensions,
         chat: &str,
@@ -234,6 +287,7 @@ impl Invocation {
             digest: digest.to_owned(),
             contribution: contribution.to_owned(),
             kind: kind.to_owned(),
+            descriptor: required(&row, "descriptor_digest")?.to_owned(),
             handler: handler.to_owned(),
             effect: effect.to_owned(),
             arguments,

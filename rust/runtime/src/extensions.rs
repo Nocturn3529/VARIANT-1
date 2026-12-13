@@ -3,6 +3,7 @@ mod install;
 mod launch;
 mod library;
 mod manifest;
+mod publication;
 mod source;
 mod store;
 mod worker;
@@ -63,13 +64,16 @@ impl Extensions {
     }
 
     pub fn resolved_contributions(&self, kind: &str, chat_id: &str) -> Result<Vec<Value>> {
-        catalog::resolved(&self.root, kind, chat_id)
+        let mut rows = catalog::resolved(&self.root, kind, chat_id)?;
+        manifest::project(&mut rows);
+        Ok(rows)
     }
 
     pub fn resolved_mcp_servers(&self, chat_id: &str) -> Result<Vec<Value>> {
-        let mut rows = self.resolved_contributions("mcp_server", chat_id)?;
+        let mut rows = catalog::resolved(&self.root, "mcp_server", chat_id)?;
         let mut verified = BTreeMap::new();
         for row in &mut rows {
+            row.as_object_mut().unwrap().remove("manifest");
             let digest = row["package_digest"].as_str().unwrap();
             if !verified.contains_key(digest) {
                 let root = catalog::source(&self.root, digest)?;
@@ -92,15 +96,31 @@ impl Extensions {
                 item["package_name"].as_str().unwrap().to_owned(),
                 item["package_id"].as_str().unwrap().to_owned(),
             );
-            let row = rows.entry(key).or_insert_with(|| {
-                json!({
+            let (row, search) = rows.entry(key).or_insert_with(|| {
+                (json!({
                     "package_id":item["package_id"], "package_digest":item["package_digest"],
                     "name":item["package_name"], "version":item["version"],"contribution_count":0,
                     "description":item["manifest"]["description"].as_str().unwrap_or_default(),
-                })
+                }), String::new())
             });
+            for value in [
+                &item["id"],
+                &item["descriptor"]["name"],
+                &item["descriptor"]["description"],
+            ] {
+                if let Some(text) = value.as_str().filter(|s| !s.is_empty()) {
+                    search.push(' ');
+                    search.push_str(text);
+                }
+            }
             row["contribution_count"] = json!(row["contribution_count"].as_u64().unwrap() + 1);
         }
-        Ok(rows.into_values().collect())
+        Ok(rows
+            .into_values()
+            .map(|(mut row, text)| {
+                row["capability_search"] = text.into();
+                row
+            })
+            .collect())
     }
 }

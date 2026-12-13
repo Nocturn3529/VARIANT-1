@@ -1,3 +1,5 @@
+mod review;
+
 use super::disk::inspect;
 use super::journal::Journal;
 use super::{error, hash, integer, open, response, Files, Signature};
@@ -90,10 +92,18 @@ pub(super) struct Target {
     pub digest: String,
     pub content: Option<String>,
     pub exists: bool,
+    guard: Option<review::Guard>,
 }
 
 impl Target {
+    pub fn check_review_parent(&self) -> Result<()> {
+        if let Some(guard) = &self.guard {
+            guard.check(&self.path)?;
+        }
+        Ok(())
+    }
     pub fn check(&self, phase: &str) -> Result<()> {
+        self.check_review_parent()?;
         let (current, digest) = inspect(&self.path)?;
         if self.original != current || self.digest != digest {
             return Err(error(
@@ -164,6 +174,10 @@ impl Target {
             .checked_mul(used)
             .and_then(|n| n.checked_add(old.len() - used * find.len()))
             .context("patch too large")?;
+        ensure!(
+            self.guard.is_none() || len <= review::MAX_TEXT,
+            "patch review result too large"
+        );
         let mut text = String::new();
         text.try_reserve_exact(len)?;
         let mut from = 0;
@@ -217,7 +231,9 @@ impl Files {
         auth: &PatchAuthorization,
         journal: &Journal,
         cancelled: &dyn Fn() -> bool,
+        review: bool,
     ) -> Result<(Vec<Target>, Value)> {
+        let mut remaining = review::MAX_TEXT;
         let rows = changes(args)?;
         let mut targets: Vec<Target> = Vec::new();
         let mut lines = vec![format!(
@@ -278,7 +294,18 @@ impl Files {
             let pos = match targets.iter().position(|t| t.path == path) {
                 Some(i) => i,
                 None => {
-                    let (original, digest) = inspect(&path)?;
+                    let (guard, original, digest) = if review {
+                        let (guard, base, digest) = review::Guard::capture(
+                            self,
+                            &path,
+                            &journal.root.path,
+                            &mut remaining,
+                        )?;
+                        (Some(guard), base, digest)
+                    } else {
+                        let (base, digest) = inspect(&path)?;
+                        (None, base, digest)
+                    };
                     if let Some(expected) = predicates.remove(&path) {
                         if expected != &digest {
                             return Err(error(
@@ -297,13 +324,25 @@ impl Files {
                         path,
                         original,
                         digest,
-                        content: None,
+                        content: guard.as_ref().and_then(review::Guard::original),
+                        guard,
                         exists: original.0,
                     });
                     targets.len() - 1
                 }
             };
             let target = &mut targets[pos];
+            if let Some(guard) = &mut target.guard {
+                let op = if action == "write" && !target.exists {
+                    "create"
+                } else {
+                    action
+                };
+                if !guard.operations.is_empty() {
+                    remaining += target.content.as_ref().map_or(0, String::len);
+                }
+                guard.operations.push(op);
+            }
             let mut line = format!("- {action} {}", target.path.display());
             match action {
                 "write" => {
@@ -328,6 +367,11 @@ impl Files {
                     target.content = None;
                     target.exists = false;
                 }
+            }
+            if review {
+                remaining = remaining
+                    .checked_sub(target.content.as_ref().map_or(0, String::len))
+                    .context("patch review result too large")?;
             }
             lines.push(line);
         }
@@ -366,7 +410,7 @@ impl Files {
             return Ok(reply);
         }
         check_cancelled(cancelled)?;
-        let (targets, reply) = self.prepare(args, auth, &journal, cancelled)?;
+        let (targets, reply) = self.prepare(args, auth, &journal, cancelled, false)?;
         journal.commit(&self.cwd, &auth.operation, targets, reply, cancelled)
     }
 

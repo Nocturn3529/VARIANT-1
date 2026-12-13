@@ -1,0 +1,208 @@
+use super::{field, send, usage::Telemetry, Native, Peer};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use variant1_host::workspace::WorkReader;
+
+mod inventory;
+mod operations;
+mod runtime;
+
+pub(super) struct Inference {
+    profile: PathBuf,
+    work: WorkReader,
+    slots: Arc<Semaphore>,
+}
+
+impl Inference {
+    pub(super) fn new(profile: &Path) -> Self {
+        Self {
+            profile: profile.to_owned(),
+            work: WorkReader::from_profile(profile),
+            slots: Arc::new(Semaphore::new(2)),
+        }
+    }
+
+    async fn install_jobs(&self) -> Result<Value> {
+        let result = self
+            .work
+            .handle(
+                &json!({"type":"work:jobs","kind":"inference.runtime.install.v1","limit":30}),
+                "",
+                None,
+            )
+            .await
+            .context("missing work reader")?;
+        let jobs = result["jobs"].as_array().context("invalid work snapshot")?;
+        Ok(Value::Array(jobs.iter().map(install_job).collect()))
+    }
+
+    async fn inspect(&self, msg: &Value, engine: Value, telemetry: &Telemetry) -> Result<Value> {
+        let kind = field(msg, "type");
+        let runtime_id = if kind == "inference:doctor" {
+            ensure!(
+                msg["runtime_id"].is_null() || msg["runtime_id"].is_string(),
+                "invalid runtime"
+            );
+            let runtime = field(msg, "runtime_id").to_ascii_lowercase();
+            ensure!(
+                matches!(
+                    runtime.as_str(),
+                    "" | "llamacpp" | "vllm" | "sglang" | "mlx"
+                ),
+                "invalid runtime"
+            );
+            runtime
+        } else {
+            String::new()
+        };
+        if kind == "inference:logs" {
+            let limit = &msg["limit"];
+            ensure!(
+                limit.is_null() || limit.is_i64() || field(msg, "limit").parse::<i64>().is_ok(),
+                "invalid log limit"
+            );
+            return Ok(json!({"type":kind,"items":[],"available":false}));
+        }
+        let permit = self.slots.clone().try_acquire_owned()?;
+        let jobs = if matches!(
+            kind,
+            "inference:install:jobs" | "inference:platform:get" | "inference:operations"
+        ) {
+            self.install_jobs().await?
+        } else {
+            Value::Null
+        };
+        let profile = self.profile.clone();
+        let kind = kind.to_owned();
+        let (mut page, _permit) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let profile = profile.canonicalize()?;
+            let mut page = match kind.as_str() {
+                "inference:install:jobs" => json!({"type":kind,"items":jobs}),
+                "inference:recipes" => inventory::recipes(&profile)?,
+                "inference:nodes" => inventory::nodes(&profile)?,
+                "inference:benchmarks" => inventory::benchmarks(&profile)?,
+                "inference:doctor" => runtime::doctor(&profile, &runtime_id, &engine)?,
+                "inference:platform:get" => {
+                    let local = runtime::status(&profile, &engine)?;
+                    json!({"type":"inference:platform","targets":runtime::targets(&local),
+                        "install_jobs":jobs,"local_runtime":local,
+                        "recipes":inventory::recipes(&profile)?,"nodes":inventory::nodes(&profile)?,
+                        "benchmarks":inventory::benchmarks(&profile)?,
+                        "gateway":{"enabled":false,"base_path":"/v1","models_path":"/v1/models",
+                        "chat_path":"/v1/chat/completions","follows_active_runtime":false}})
+                }
+                "inference:operations" => {
+                    let mut page = operations::snapshot(&profile, &engine)?;
+                    page["runtime"] = inventory::process();
+                    page["install_jobs"] = jobs;
+                    page["benchmark_job"] = Value::Null;
+                    page["benchmark_recommendations"] =
+                        inventory::benchmarks(&profile)?["recommendations"].take();
+                    page
+                }
+                _ => anyhow::bail!("unsupported inspection"),
+            };
+            page["read_only"] = true.into();
+            Ok((page, permit))
+        })
+        .await??;
+        if page["type"] == "inference:operations" {
+            if let Some((cloud, models)) = telemetry.operations().await {
+                page["cloud_usage"] = cloud;
+                page["model_usage"] = models;
+            }
+        }
+        Ok(page)
+    }
+}
+
+fn now() -> Result<f64> {
+    Ok(std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs_f64())
+}
+
+fn install_job(job: &Value) -> Value {
+    let plan = &job["input_manifest"];
+    let progress = &job["progress"];
+    let status = match field(job, "status") {
+        "succeeded" => "done",
+        "failed" | "unknown_effect" => "error",
+        other => other,
+    };
+    let step = field(progress, "step");
+    let operation = field(plan, "operation");
+    let mut title = status.to_owned();
+    if let Some(first) = title.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    let property = |key: &str| {
+        progress[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| field(plan, key))
+    };
+    let number = |key: &str| progress[key].as_u64().unwrap_or_default();
+    let error = !field(job, "error").is_empty() || !field(progress, "error").is_empty();
+    json!({"id":field(job,"job_id"),"runtime_id":field(plan,"runtime_id"),
+        "operation":if operation.is_empty() {"install"} else {operation},
+        "target_id":field(plan,"target_id"),"target_label":field(plan,"target_label"),
+        "status":status,"progress":if status=="done" && number("progress")==0 {100} else {number("progress").min(100)},
+        "step":if step.is_empty() {&title} else {step},"logs":[],
+        "error":if error {"Installation failed. See local logs."} else {""},
+        "backend":property("backend"),"tag":property("tag"),"done_bytes":number("done_bytes"),
+        "total_bytes":number("total_bytes"),"created_at":job["created_at"],
+        "started_at":job["started_at"].as_f64().unwrap_or_default(),
+        "finished_at":job["completed_at"].as_f64().unwrap_or_default()})
+}
+
+impl Native {
+    pub(super) async fn inference_request(&self, peer: &Peer, msg: &Value) -> Result<()> {
+        let kind = field(msg, "type");
+        let mut reply = if peer.pinned.is_some() {
+            json!({"type":"error","error":"main_deck_required"})
+        } else {
+            match kind {
+                "hardware:telemetry" => json!({"type":kind,"available":false}),
+                "inference:telemetry" => operations::telemetry(&self.catalog.local.status())?,
+                "inference:platform:get"
+                | "inference:doctor"
+                | "inference:operations"
+                | "inference:install:jobs"
+                | "inference:logs"
+                | "inference:recipes"
+                | "inference:nodes"
+                | "inference:benchmarks" => {
+                    let engine = if matches!(
+                        kind,
+                        "inference:operations" | "inference:platform:get" | "inference:doctor"
+                    ) {
+                        self.catalog.local.status()
+                    } else {
+                        Value::Null
+                    };
+                    self.inference
+                        .inspect(msg, engine, &self.telemetry)
+                        .await
+                        .unwrap_or_else(|_| {
+                            json!({
+                                "type":"error","error":format!("handler_failed:{kind}")
+                            })
+                        })
+                }
+                _ => json!({"type":"error","error":"inference_operation_unavailable"}),
+            }
+        };
+        if reply["type"] != "inference:telemetry" && msg["request_id"].is_string() {
+            reply["request_id"] = field(msg, "request_id")
+                .chars()
+                .take(512)
+                .collect::<String>()
+                .into();
+        }
+        send(&peer.out, reply).await
+    }
+}

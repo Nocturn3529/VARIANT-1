@@ -152,6 +152,15 @@ pub struct Chat {
 }
 
 impl Chat {
+    pub fn active_turn(&self, run: &str, admission: &str) -> bool {
+        self.pending.as_ref().is_some_and(|t| {
+            !t.stopping
+                && t.run == run
+                && t.admission == admission
+                && !self.settled.contains(&t.run)
+        })
+    }
+
     fn set_route(&mut self, route: &Value) -> bool {
         let changed = ["provider", "mode", "model"].iter().any(|key| {
             let before = self.route[*key].as_str();

@@ -11,6 +11,7 @@ mod library;
 mod models;
 mod mutation;
 mod questions;
+mod review;
 #[cfg(feature = "smoke")]
 mod smoke;
 mod transport;

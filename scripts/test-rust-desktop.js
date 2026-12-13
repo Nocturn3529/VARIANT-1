@@ -29,11 +29,13 @@ const {values} = parseArgs({
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
+    'patch-review': {type: 'boolean'},
     runtime: {type: 'boolean'},
     catalog: {type: 'boolean'},
     captures: {type: 'string'},
   },
 });
+const review = !!values['patch-review'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots;
 const nativeService =
   values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
@@ -218,6 +220,43 @@ assert all(rgb[channel] > c + 50 for i,c in enumerate(rgb) if i != channel), rgb
     timeout: 5000,
     stdio: ['pipe', 'ignore', 'pipe'],
   });
+}
+
+async function patchChecks(out) {
+  const root = path.join(out, 'Review project');
+  const marker = randomUUID();
+  await fs.mkdir(root, {mode: 0o700});
+  const note = path.join(root, 'notes.txt');
+  const tail = '\r\n' + marker + '\n<plain text> **literal**\n';
+  await fs.writeFile(note, 'before' + tail, {flag: 'wx', mode: 0o600});
+  await fs.writeFile(path.join(root, 'empty.txt'), '', {flag: 'wx', mode: 0o600});
+  const denied = (path) => [
+    'try:',
+    '    tools.apply_patch(changes=[dict(path="' + path + '", content="declined")])',
+    'except Exception:',
+    '    pass',
+    'else:',
+    '    raise AssertionError("unexpected approval")',
+  ];
+  return {
+    cells: [[
+      'patch = await tools.apply_patch.async_(changes=[',
+      '    dict(path="notes.txt", action="replace", find="before", replace="after", expected_matches=1),',
+      '    dict(path="東京.txt", action="create", content="Hello from the fixture\\n"),',
+      '    dict(path="empty.txt", action="delete"),',
+      '])',
+    ], denied('dismissed.txt'), denied('declined.txt')],
+    private(body) {
+      const wire = JSON.stringify(body);
+      assert.ok(!wire.includes(marker) && !wire.includes('variant1.patch-review.v1'),
+        'A private file preview reached the model endpoint');
+    },
+    async check() {
+      assert.ok((await fs.readFile(note, 'utf8')) === 'after' + tail, 'The approved file changed unexpectedly');
+      assert.equal(await fs.readFile(path.join(root, '東京.txt'), 'utf8'), 'Hello from the fixture\n');
+      assert.deepEqual((await fs.readdir(root)).sort(), ['notes.txt', '東京.txt']);
+    },
+  };
 }
 
 function notebookProbe(cells) {
@@ -435,22 +474,23 @@ async function main() {
   );
   if (values.capabilities) assert.ok(await exists('/usr/bin/printf'), 'Command probe requires /usr/bin/printf');
   assert.ok(
-    [values.capabilities, values.questions, agentBrowser].filter(Boolean).length <= 1,
+    [values.capabilities, values.questions, agentBrowser, review].filter(Boolean).length <= 1,
     'Use one tool scenario at a time'
   );
   assert.ok(!(values.browser && agentBrowser), 'Use one browser scenario at a time');
+  if (review) assert.ok(!values.tools && !values.catalog, 'Run --patch-review separately from catalog and basic tools');
   if (values.manage || values.automations)
     assert.ok(
-      !values.tools && !values.capabilities && !values.questions && !agentBrowser,
+      !review && !values.tools && !values.capabilities && !values.questions && !agentBrowser,
       'Run chat or automation management without tools'
     );
   assert.ok(!(values.automations && values.manage), 'Use one management scenario at a time');
-  if (values.tools || values.capabilities || values.screenshots)
+  if (values.tools || values.capabilities || values.screenshots || review)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   if (values['desktop-status']) assert.ok(nativeService, 'Desktop status requires the native Rust service');
   if (values.turns) assert.ok(nativeService && !values.runtime, 'Use the native host and run --turns separately');
   if (values.runtime || values.turns) {
-    assert.ok(!values.tools && !values.capabilities && !values.questions && !agentBrowser &&
+    assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
   const profile = createSmokeProfile({});
@@ -534,22 +574,27 @@ async function main() {
       await fs.mkdir(folder);
       env.VARIANT1_NATIVE_MANAGE = await fs.realpath(folder);
     }
-    const cells = values.capabilities
-      ? await capabilityChecks(out)
-      : values.questions
-        ? questionChecks()
-        : agentBrowser
-          ? browserChecks(probe.address().port, nonce)
-          : null;
+    const patches = review ? await patchChecks(out) : null;
+    const cells = patches
+      ? patches.cells
+      : values.capabilities
+        ? await capabilityChecks(out)
+        : values.questions
+          ? questionChecks()
+          : agentBrowser
+            ? browserChecks(probe.address().port, nonce)
+            : null;
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools)
-      env.VARIANT1_NATIVE_TOOL_PROBE = values.questions
-        ? 'questions'
-        : agentBrowser
-          ? 'agent-browser'
-          : cells
-            ? 'capabilities'
-            : '1';
+      env.VARIANT1_NATIVE_TOOL_PROBE = review
+        ? 'patch-review'
+        : values.questions
+          ? 'questions'
+          : agentBrowser
+            ? 'agent-browser'
+            : cells
+              ? 'capabilities'
+              : '1';
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
       usageFor: values.runtime ? () => {
@@ -557,6 +602,7 @@ async function main() {
         return {prompt_tokens: prompt, completion_tokens: 12, total_tokens: prompt + 12};
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
+        patches?.private(body);
         if (turns) return turns.reply(body);
         if (tools) return tools.completionFor(body);
         const message = body.messages.findLast((row) => row.role === 'user');
@@ -652,6 +698,7 @@ async function main() {
       if (env.VARIANT1_RUST_HOST) {
         assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
       }
+      await patches?.check();
       if (turns) turns.verify();
       else if (!tools)
         assert.deepEqual(
@@ -683,6 +730,7 @@ async function main() {
           'models.png',
           'conversation.png',
           ...(values.questions ? ['questions.png'] : []),
+          ...(review ? ['review.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
@@ -739,11 +787,12 @@ async function main() {
         desktopStatus: !!values['desktop-status'],
         runtime: !!values.runtime,
         controls: !!turns,
+        patchReview: review,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + (turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

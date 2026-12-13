@@ -1,5 +1,5 @@
 use super::access::Grant;
-use super::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError};
+use super::{response, AssistantTurn, Endpoint, ModelEvent, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::Value;
@@ -14,6 +14,7 @@ pub struct PreparedChatRequest {
     pub url: String,
     pub headers: HeaderMap,
     pub payload: Value,
+    receipt: response::receipt::Receipt,
     destination: Destination,
 }
 
@@ -82,6 +83,10 @@ fn request_url(value: &str, endpoint: Endpoint) -> Result<Url, ResponseError> {
 }
 
 impl PreparedChatRequest {
+    pub fn response_receipt(&self) -> tokio::sync::watch::Receiver<Value> {
+        self.receipt.subscribe()
+    }
+
     fn validated_url(&self, identity: Option<&Weak<()>>) -> Result<Url, ResponseError> {
         if self.url != self.destination.url
             || self.endpoint != self.destination.endpoint
@@ -387,6 +392,7 @@ impl ChatProfile {
         }
         let payload = super::profiles::prepare(self, options, messages)?;
         Ok(PreparedChatRequest {
+            receipt: tokio::sync::watch::channel(Value::Object(Default::default())).0,
             endpoint: self.endpoint,
             url: self.url.clone(),
             headers: self.headers.clone(),
@@ -443,12 +449,19 @@ impl ChatClient {
         let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
-        let send = self
+        let outbound = self
             .client
             .post(url)
             .headers(request.headers)
             .json(&request.payload)
-            .send();
+            .build()
+            .map_err(|_| ResponseError::Transport)?;
+        if let Some(bytes) = outbound.body().and_then(reqwest::Body::as_bytes) {
+            request.receipt.send_modify(|data| {
+                data["wire_body_bytes"] = bytes.len().into();
+            });
+        }
+        let send = self.client.execute(outbound);
         tokio::pin!(cancelled);
         let response = tokio::select! {
             biased;
@@ -456,7 +469,14 @@ impl ChatClient {
             _ = events.closed() => return Err(ResponseError::Cancelled),
             result = send => result.map_err(|_| ResponseError::Transport)?,
         };
-        let mut result = read_chat_response(response, request.endpoint, events, cancelled).await?;
+        let mut result = response::read_observed(
+            response,
+            request.endpoint,
+            events,
+            cancelled,
+            request.receipt,
+        )
+        .await?;
         if !tools && !result.tool_calls.is_empty() {
             return Err(ResponseError::UnsolicitedTools);
         }
