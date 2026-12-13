@@ -256,7 +256,9 @@ def _distinct_provider_steps(steps: list[dict]) -> list[dict]:
     result = []
     for item in steps:
         segment, detail = item.get("segment"), item.get("detail")
-        if segment and detail and item["status"] == "done":
+        # Matching clipped previews do not establish that the full texts match.
+        if (segment and detail and item["status"] == "done"
+                and not detail.endswith((" characters total]", "[Thought truncated]", "[Summary truncated]"))):
             key = (segment, detail)
             source = item["source"]
             previous, count = unmatched.get(key, (source, 0))

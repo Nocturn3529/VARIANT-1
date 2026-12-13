@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from reasoning_summaries import ReasoningBuffer, ResponsesSummary
+from reasoning_summaries import ReasoningBuffer, ResponsesSummary, SUMMARY_TEXT_LIMIT
 from tests.support.conversation_sessions import open_sessions
 
 
@@ -115,3 +115,16 @@ def test_history_pairs_only_complete_opposite_channels_once_per_segment(tmp_path
     projected = sessions.project_messages_for_display(rows)[0]
     assert [s["id"] for s in projected["steps"]] == list("abdefghijk")
     assert rows == before
+
+
+def test_different_tails_hidden_by_the_same_preview_do_not_prove_an_echo(tmp_path):
+    sessions = open_sessions(tmp_path)
+    prefix = "x" * SUMMARY_TEXT_LIMIT
+    thoughts = [
+        thought("a", REASONING, 1, 10, text=prefix + "first"),
+        thought("b", SUMMARY, 1, 11, text=prefix + "other"),
+    ]
+    display = sessions.project_messages_for_display([{"role": "assistant", "provider_summaries": thoughts}])
+    left, right = display[0]["steps"]
+    assert left["detail"] == right["detail"] and left["detail"].endswith(" characters total]")
+    assert (left["id"], right["id"]) == ("a", "b")
