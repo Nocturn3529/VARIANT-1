@@ -61,11 +61,13 @@ desktop driver uses to discover and control other apps, open **Settings →
 Desktop control**. For development tests, see the
 [validation guide](VALIDATION.md).
 
-### Optional Rust kernel supervisor
+### Optional Rust components
 
-The default source launch needs no Rust installation. To try the worker
-supervisor, follow the [build and comparison instructions](VALIDATION.md#rust-kernel-supervisor).
-The experiment keeps the same persistent CPython interpreter and tool API.
+The default source launch needs no Rust installation. Developers can opt
+into the [worker supervisor](VALIDATION.md#rust-kernel-supervisor), the
+[host bridge and file reader](VALIDATION.md#rust-host-services), or both.
+Each option keeps the persistent CPython interpreter and tool API. Only
+load a library you trust, since it runs inside the backend process.
 
 ## Choose inference
 

@@ -167,6 +167,24 @@ receipt confirms delivery to the interpreter's input pipe. Only the worker's
 terminal event establishes the cell outcome. A lost receipt after dispatch
 must never trigger automatic replay.
 
+The independent [Rust host services option](VALIDATION.md#rust-host-services)
+loads one shared library into the Python backend. The host still owns socket
+I/O, request admission, generation and caller checks, cancellation, tool
+dispatch and receipts. Rust authenticates incoming bridge frames and signs
+outgoing responses, including progress, errors and streamed parts. The
+CPython client and the model-facing tool API are unchanged. Closing a bridge
+signals active calls and drains connection handlers, including clients that
+have sent only part of a frame.
+
+For `read_file`, the host resolves the path and opens the file once. The
+native reader duplicates that open descriptor or Windows handle, scans in
+chunks, and preserves UTF-8 replacement, line endings and whole-line limits.
+It hashes the source and decoded text in one pass. The host compares device,
+inode, size and modification time on the open handle before and after the
+scan. A detected change rejects the result. Both paths share the display,
+typed window, complete text and scoped artifact projections. A failed native
+operation does not retry through Python.
+
 ## State lifetimes
 
 **Live state is not the same as saved history or restart recovery.** Variables,

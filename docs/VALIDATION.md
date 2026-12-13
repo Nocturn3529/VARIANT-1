@@ -62,7 +62,7 @@ Build the local supervisor and run both sets of protocol checks.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo build --locked --release -p variant1-kernel-supervisor
+cargo build --locked --release --workspace
 node scripts/test-python.js tests/test_kernel_protocol_fixtures.py tests/test_kernel_launch_selection.py -q
 ```
 
@@ -127,6 +127,71 @@ This uses a disposable profile and a local scripted provider. Use `--chats`
 with a count from 1 to 8 to check retained chats, or add `--abrupt` to
 exercise loss of the test desktop. Run native checks in a dedicated desktop
 session.
+
+## Rust host services
+
+Use the same toolchain and `cargo build --locked --release --workspace` as
+above. On Apple Silicon, the SHA-256 implementation uses the platform
+assembler supplied with the Xcode Command Line Tools. This experiment
+selects the bridge codec and `read_file` scanner together. The worker
+supervisor is a separate option. With both settings unset the host and
+worker use the default Python paths.
+
+Set `VARIANT1_RUST_HOST_SERVICES` to the absolute path of the trusted
+shared library. At startup the backend checks ABI version 1 and all
+required exports before constructing the application services. An empty
+path, a relative path, a missing library or a mismatched build stops startup.
+The selected library runs inside the backend and stays fixed for that
+process. The persistent CPython worker receives neither Rust selector. Quit the app
+and unset the variable before restarting to return to the Python services.
+
+The Rust codec rejects JSON objects whose first key is
+`$serde_json::private::Number`. The JSON parser reserves that name for
+arbitrary-precision numbers. Rejecting an ambiguous object preserves the
+distinction between numbers and user data.
+
+Compare each host in a fresh process. On macOS or Linux, run these commands
+from the checkout root in a subshell.
+
+```sh
+(
+  set -e
+  unset VARIANT1_RUST_KERNEL_SUPERVISOR VARIANT1_RUST_HOST_SERVICES
+  node scripts/test-python.js tests/test_builtin_file_spine.py tests/test_rust_host_services.py -q
+  node scripts/test-python.js tests/benchmark_read_file.py -q -s
+  case "$(uname -s)" in
+    Darwin) export VARIANT1_RUST_HOST_SERVICES="$PWD/target/release/libvariant1_host_services.dylib" ;;
+    Linux)  export VARIANT1_RUST_HOST_SERVICES="$PWD/target/release/libvariant1_host_services.so" ;;
+    *) exit 1 ;;
+  esac
+  node scripts/test-python.js tests/test_rust_host_services.py tests/test_rust_kernel_bridge.py tests/test_native_bridge_codec.py tests/test_builtin_file_spine.py -q
+  node scripts/test-python.js tests/benchmark_read_file.py -q -s
+  export VARIANT1_RUST_KERNEL_SUPERVISOR="$PWD/target/release/variant1-kernel-supervisor"
+  node scripts/test-python.js tests/test_rust_kernel_supervisor.py tests/test_rust_host_services.py tests/test_rust_kernel_bridge.py tests/test_native_bridge_codec.py -q
+)
+```
+
+On Windows, use a fresh PowerShell session. Run the same Node commands
+with the variables unset first, then select the host library with
+`$env:VARIANT1_RUST_HOST_SERVICES = (Resolve-Path -LiteralPath .\target\release\variant1_host_services.dll).Path`.
+Add the supervisor setting from the previous section for the combined
+check. Remove both variables or close that shell afterward.
+
+`benchmark_read_file.py` uses a disposable project, a persistent interpreter
+and real broker calls. It measures a small file, a multipart inline result,
+a scoped artifact and a late window in a file above the complete-read cap.
+After warmup each `READ_SAMPLE` includes the caller's cell duration and
+the time spent in its file handler, both in milliseconds. Set
+`VARIANT1_BENCHMARK_ROUNDS` to change the six measured rounds per case.
+Compare like-for-like builds with the same supervisor setting. These
+timings exclude model inference and the desktop.
+
+After `npm run build:deck`, run
+`node scripts/test-desktop-host-native.js --chats 2 --read-file` with each
+selector alone, both together and both unset. Add `--abrupt` to check
+cleanup after desktop loss. The scenario checks independent chats,
+Unicode file windows and hashes across reload, a multipart response and
+the library mapped by the backend when selected.
 
 ## Native desktop tests
 
