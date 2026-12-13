@@ -76,35 +76,7 @@ fn user_metadata(raw: &Value) -> Result<Value> {
             data[key] = text.into();
         }
     }
-    if let Some(values) = raw["attachments"].as_array() {
-        let mut files = Vec::new();
-        let mut refs = Vec::new();
-        for item in values.iter().take(24) {
-            let kind = item["kind"].as_str().unwrap_or("text");
-            if kind == "browser_tab" {
-                let tab = bounded(&item["tab_id"], 200);
-                if !tab.is_empty() && refs.len() < 8 {
-                    refs.push(json!({"tab_id":tab,"title":bounded(&item["title"],300),
-                        "url":bounded(&item["url"],2000)}));
-                }
-            } else {
-                let name = bounded(&item["name"], 200);
-                if !name.is_empty() {
-                    let kind = match kind {
-                        "image" | "path" | "folder" => kind,
-                        _ => "text",
-                    };
-                    files.push(json!({"name":name,"kind":kind}));
-                }
-            }
-        }
-        if !files.is_empty() {
-            data["attachments"] = Value::Array(files);
-        }
-        if !refs.is_empty() {
-            data["references"] = Value::Array(refs);
-        }
-    }
+    super::attachments::metadata(raw, &mut data, false);
     let origin = &raw["origin"];
     if !origin.is_null() {
         match origin["kind"].as_str() {

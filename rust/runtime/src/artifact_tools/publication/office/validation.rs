@@ -11,7 +11,7 @@ use zip::ZipArchive;
 type Parts = BTreeMap<String, Vec<u8>>;
 type Links = HashMap<String, (String, String)>;
 
-pub(super) fn validate(payload: &[u8], format: &str) -> Result<Vec<Value>> {
+pub(super) fn validate(payload: &[u8], format: &str, metrics: &mut Value) -> Result<Vec<Value>> {
     let (main, kind) = match format {
         "docx" => ("word/document.xml", "wordprocessingml.document.main+xml"),
         "pptx" => (
@@ -30,9 +30,9 @@ pub(super) fn validate(payload: &[u8], format: &str) -> Result<Vec<Value>> {
         ));
     }
     let parsed = read_package(payload, main, kind).and_then(|parts| match format {
-        "docx" => word(&parts, main),
-        "pptx" => presentation(&parts, main),
-        _ => workbook(&parts, main),
+        "docx" => word(&parts, main, metrics),
+        "pptx" => presentation(&parts, main, metrics),
+        _ => workbook(&parts, main, metrics),
     });
     match parsed {
         Ok(report) => findings.extend(report),
@@ -221,7 +221,7 @@ fn pictures(doc: &Document<'_>, links: &Links) -> Result<()> {
     Ok(())
 }
 
-fn word(parts: &Parts, main: &str) -> Result<Vec<Value>> {
+fn word(parts: &Parts, main: &str, metrics: &mut Value) -> Result<Vec<Value>> {
     let doc = part(parts, main, W, "document")?;
     pictures(&doc, &links_for(parts, main)?)?;
     let body = doc
@@ -230,10 +230,19 @@ fn word(parts: &Parts, main: &str) -> Result<Vec<Value>> {
         .find(|n| n.has_tag_name((W, "body")))
         .context("missing DOCX body")?;
     let mut findings = Vec::new();
-    if !body
+    let paragraphs = body.children().filter(|n| n.has_tag_name((W, "p"))).count();
+    let tables = body
         .children()
-        .any(|n| n.has_tag_name((W, "p")) || n.has_tag_name((W, "tbl")))
-    {
+        .filter(|n| n.has_tag_name((W, "tbl")))
+        .count();
+    metrics["paragraphs"] = paragraphs.into();
+    metrics["tables"] = tables.into();
+    metrics["sections"] = body
+        .descendants()
+        .filter(|n| n.has_tag_name((W, "sectPr")))
+        .count()
+        .into();
+    if paragraphs == 0 && tables == 0 {
         findings.push(error(
             "docx_no_content",
             "DOCX has no paragraphs or tables.",
@@ -268,7 +277,7 @@ fn coordinate(node: Node<'_, '_>, attribute: &str) -> Result<i64> {
         .parse()?)
 }
 
-fn presentation(parts: &Parts, main: &str) -> Result<Vec<Value>> {
+fn presentation(parts: &Parts, main: &str, metrics: &mut Value) -> Result<Vec<Value>> {
     let doc = part(parts, main, P, "presentation")?;
     let links = links_for(parts, main)?;
     let size = doc
@@ -350,6 +359,7 @@ fn presentation(parts: &Parts, main: &str) -> Result<Vec<Value>> {
             ));
         }
     }
+    metrics["slides"] = seen.len().into();
     if seen.is_empty() {
         report.push(error(
             "pptx_no_slides",
@@ -360,11 +370,12 @@ fn presentation(parts: &Parts, main: &str) -> Result<Vec<Value>> {
     Ok(report)
 }
 
-fn workbook(parts: &Parts, main: &str) -> Result<Vec<Value>> {
+fn workbook(parts: &Parts, main: &str, metrics: &mut Value) -> Result<Vec<Value>> {
     let book = part(parts, main, S, "workbook")?;
     let links = links_for(parts, main)?;
     let mut report = Vec::new();
     let mut seen = HashSet::new();
+    let mut formulas = 0_usize;
     for sheet in book.descendants().filter(|n| n.has_tag_name((S, "sheet"))) {
         let name = sheet
             .attribute("name")
@@ -385,6 +396,7 @@ fn workbook(parts: &Parts, main: &str) -> Result<Vec<Value>> {
                 .filter(|s| s.len() <= 32)
                 .context("invalid cell address")?;
             let formula = cell.children().find(|n| n.has_tag_name((S, "f")));
+            formulas += usize::from(formula.is_some());
             if loc != "A1"
                 || formula.is_some()
                 || cell.descendants().any(|n| {
@@ -414,6 +426,8 @@ fn workbook(parts: &Parts, main: &str) -> Result<Vec<Value>> {
             ));
         }
     }
+    metrics["sheets"] = seen.len().into();
+    metrics["formulas"] = formulas.into();
     if seen.is_empty() {
         report.push(error(
             "xlsx_no_sheets",

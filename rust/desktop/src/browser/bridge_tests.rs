@@ -192,6 +192,36 @@ fn serialize_within_a_chat_without_blocking_another_owner() {
 }
 
 #[test]
+fn capture_requires_an_explicit_open_target_from_the_right_chat() {
+    let mut h = Harness::new();
+    h.call("a", json!({"action":"new_page","tab_id":"one"}));
+    h.call("a", json!({"action":"new_page","tab_id":"two"}));
+    h.browser.open = false;
+    for (owner, command, expected) in [
+        ("b", json!({"tab_id":"one"}), "TAB_NOT_FOUND"),
+        ("a", json!({}), "TAB_NOT_FOUND"),
+        ("a", json!({"tab_id":"missing"}), "TAB_NOT_FOUND"),
+        (
+            "a",
+            json!({"tab_id":"one","target_id":"two"}),
+            "TAB_NOT_FOUND",
+        ),
+        ("a", json!({"tab_id":"one"}), "GUEST_NOT_READY"),
+    ] {
+        let mut message = command;
+        message["action"] = "screenshot".into();
+        let receipt = h.call(owner, message);
+        assert_eq!(receipt["code"], expected);
+        assert!(receipt.get("image").is_none());
+    }
+    let group = &h.browser.groups["a"];
+    assert!(!h.browser.open);
+    assert_eq!(group.bound, "two");
+    assert_eq!(group.tabs[group.current].meta.id, "two");
+    assert!(group.tabs.iter().all(|tab| tab.view.is_none()));
+}
+
+#[test]
 fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
     let mut h = Harness::new();
     h.call("a", json!({"action":"new_page","tab_id":"one"}));
@@ -209,6 +239,7 @@ fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
                 received: Instant::now(),
             },
             tab: "one".into(),
+            capture: None,
             read: Some(Read {
                 document,
                 result,

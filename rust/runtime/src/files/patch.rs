@@ -72,6 +72,12 @@ impl PatchAuthorization {
                     .all(|c| matches!(c,b'0'..=b'9'|b'a'..=b'f')),
             "invalid source_sha256 precondition"
         );
+        ensure!(
+            self.hashes
+                .get(path.as_ref())
+                .is_none_or(|v| v == source_sha256),
+            "conflicting source_sha256 preconditions"
+        );
         self.hashes
             .insert(path.as_ref().to_owned(), source_sha256.to_owned());
         Ok(self)
@@ -218,16 +224,17 @@ impl Files {
             "Applied {} file operation(s) as one recoverable batch:",
             rows.len()
         )];
-        let mut predicates = auth
-            .hashes
-            .iter()
-            .map(|(path, expected)| {
-                Ok((
-                    self.resolve(path.to_str().context("invalid patch precondition path")?)?,
-                    expected,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut predicates = BTreeMap::new();
+        for (path, expected) in &auth.hashes {
+            let resolved =
+                self.resolve(path.to_str().context("invalid patch precondition path")?)?;
+            ensure!(
+                predicates
+                    .insert(resolved, expected)
+                    .is_none_or(|prior| prior == expected),
+                "conflicting source_sha256 preconditions"
+            );
+        }
         for (offset, change) in rows.into_iter().enumerate() {
             check_cancelled(cancelled)?;
             let index = offset + 1;
@@ -237,6 +244,10 @@ impl Files {
             ensure!(
                 row.keys().all(|key| FIELDS.contains(&key.as_str())),
                 "unknown apply_patch field"
+            );
+            ensure!(
+                change["action"].is_null() || change["action"].is_string(),
+                "apply_patch change {index} action must be create/write, replace, or delete"
             );
             let action = change["action"]
                 .as_str()

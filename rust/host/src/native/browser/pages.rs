@@ -16,6 +16,7 @@ pub(super) fn descriptor() -> Value {
         {"alias":"new_page","description":"Open one new tab in this chat and return a page handle.","params":{"url":{"type":"string"}}},
         {"alias":"read","effect_class":"read","signature":"read(tab_id=None, max_chars=200000)","description":"Observe the specified or active page. Returns .text, .page and .session.",
             "params":{"tab_id":id,"max_chars":{"type":"integer","minimum":1,"maximum":200000}}},
+        {"alias":"screenshot","effect_class":"read","signature":"screenshot(tab_id=None)","description":"Capture this chat's tab. The last capture in a cell is sent to the model with the tool result.","params":{"tab_id":id}},
         {"alias":"tabs","effect_class":"read","description":"List this chat’s page handles with items, active and current. A retained tab can be hidden.","params":{}}
     ]})
 }
@@ -24,6 +25,7 @@ static PAGE: LazyLock<Value> = LazyLock::new(|| {
     json!([
         {"name":"navigate","description":"Navigate this page once.","params":[{"name":"url","type":"str","required":true}],"returns":"object"},
         {"name":"observe","description":"Read this page's current text.","params":[{"name":"max_chars","type":"int","required":false,"default":200000}],"returns":"object"},
+        {"name":"screenshot","description":"Capture this page for the next model request.","params":[],"returns":"object"},
         {"name":"mark","description":"Retain an agent tab as deliverable or handoff. Check applied.","params":[{"name":"kind","type":"str","required":true}],"returns":"object"},
         {"name":"show","description":"Request display of this tab. Check shown.","params":[],"returns":"object"},
         {"name":"close","description":"Close this page only.","params":[],"returns":"object"}
@@ -175,6 +177,7 @@ impl Request<'_> {
                 "navigate" => &["operation", "tab_id", "url"],
                 "new_page" => &["operation", "url"],
                 "read" => &["operation", "tab_id", "max_chars"],
+                "screenshot" => &["operation", "tab_id"],
                 "tabs" => &["operation"],
                 _ => bail!("unknown browser operation"),
             };
@@ -205,7 +208,7 @@ impl Request<'_> {
             ("page", "observe") => ("read", id, &["max_chars"]),
             ("page", "navigate") => (method, id, &["url"]),
             ("page", "mark") => (method, id, &["kind"]),
-            ("page", "close" | "show") => (method, id, &[]),
+            ("page", "close" | "show" | "screenshot") => (method, id, &[]),
             _ => bail!("browser method unavailable in this chat"),
         };
         exact_keys(params, keys)?;
@@ -251,6 +254,7 @@ impl Request<'_> {
                     .context("invalid browser read limit")?;
                 json!({"action":"read","max_chars":n})
             }
+            "screenshot" => json!({"action":"screenshot"}),
             "show" => json!({"action":"activate_page","visible":true}),
             "mark" => {
                 let kind = field(args, "kind");
@@ -264,7 +268,7 @@ impl Request<'_> {
             _ => bail!("unknown browser operation"),
         };
         command["tab_id"] = json!(id);
-        let result = self.command(command).await?;
+        let mut result = self.command(command).await?;
         if name == "close" {
             let remaining = self.rows(&result)?;
             ensure!(
@@ -297,6 +301,13 @@ impl Request<'_> {
             "owner_chat_id":self.call.chat_id,"tab_id":id,"session":session,"page":page,
             "title":row["title"],"url":row["url"],"shown":row["shown"],"target":row});
         match name {
+            "screenshot" => {
+                let prior = rows
+                    .iter()
+                    .find(|r| tab_id(r) == id)
+                    .context("missing browser tab")?;
+                self.capture(&mut result, prior, &row, &mut view).await?;
+            }
             "read" => {
                 let max_chars = args["max_chars"].as_u64().unwrap_or(200000) as usize;
                 let text = result["text"]

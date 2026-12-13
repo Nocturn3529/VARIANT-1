@@ -1,5 +1,6 @@
 pub(crate) mod catalog;
 mod install;
+mod launch;
 mod library;
 mod manifest;
 mod source;
@@ -31,6 +32,7 @@ pub struct Extensions {
     root: PathBuf,
     version: semver::Version,
     python: Option<PathBuf>,
+    packaged: bool,
     plugin_sources: Vec<PathBuf>,
     scan_errors: Arc<Mutex<BTreeMap<PathBuf, String>>>,
 }
@@ -50,6 +52,7 @@ impl Extensions {
             root,
             version,
             python: None,
+            packaged: false,
             plugin_sources,
             scan_errors: Arc::default(),
         })

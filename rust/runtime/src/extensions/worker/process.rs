@@ -1,5 +1,6 @@
 use super::{contract::Invocation, Extensions, MAX_MESSAGE};
 use crate::artifacts::files::Directory;
+use crate::extensions::launch::Action;
 use crate::extensions::store::stable;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -8,14 +9,10 @@ use std::io::{ErrorKind, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
-use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
+use variant1_execution_hosts::{Process, Stream};
 use variant1_kernel_supervisor::bridge::parse_payload;
 
 const SCHEMA: &str = "variant1.extension-worker.protocol.v1";
-const SOURCE: &str = include_str!("../../../../../backend/extensions/source_manifest.py");
-const ENTRY: &str = include_str!("../../../../../backend/extensions/worker_entry.py");
-const BOOT:&str="import sys, types\nmanifest = sys.modules['source_manifest'] = types.ModuleType('source_manifest')\nexec(compile(sys.argv.pop(1), 'source_manifest.py', 'exec'), manifest.__dict__)\nexec(compile(sys.argv.pop(1), 'worker_entry.py', 'exec'))";
-
 pub(super) fn frame(request: &Invocation, correlation: &str) -> Result<Vec<u8>> {
     line(
         &json!({"schema":SCHEMA,"operation":"invoke","id":correlation,
@@ -140,44 +137,16 @@ fn run(
     rx: Receiver<Control>,
     state: &watch::Sender<State>,
 ) -> Result<()> {
-    let python = ext
-        .python
-        .context("plugin execution requires a configured Python interpreter")?;
     let dir = Directory::open(&ext.root.join("workers"), true)?;
     let mut launch = tempfile::NamedTempFile::new_in(&dir.path)?;
     launch.write_all(stable(&config)?.as_bytes())?;
     launch.flush()?;
-    let spec = SpawnSpec {
-        argv: vec![
-            python.display().to_string(),
-            "-I".into(),
-            "-B".into(),
-            "-u".into(),
-            "-c".into(),
-            BOOT.into(),
-            SOURCE.into(),
-            ENTRY.into(),
-            "--config".into(),
-            launch.path().display().to_string(),
-        ],
-        cwd: config["source"]
-            .as_str()
-            .context("worker source missing")?
-            .to_owned(),
-        env: variant1_execution_hosts::inherited_environment()
-            .filter(|(name, _)| {
-                let upper = name.to_ascii_uppercase();
-                !["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"]
-                    .iter()
-                    .any(|marker| upper.contains(marker))
-            })
-            .collect(),
-        shell: false,
-        transport: Transport::Pipe,
-        cols: 80,
-        rows: 24,
-    };
+    let source = std::path::Path::new(config["source"].as_str().context("worker source missing")?);
+    let (spec, gate) = ext.launch(source, Action::Plugin(launch.path()))?;
     let proc = Process::spawn(spec)?;
+    if let Some(gate) = &gate {
+        gate.release()?;
+    }
     let mut session = Session::default();
     let result = pump(&mut session, &proc, &config["package_digest"], &rx, state);
     state.send_replace(State::Retiring);

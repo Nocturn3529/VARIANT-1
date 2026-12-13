@@ -290,7 +290,7 @@ impl<'a> Book<'a> {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<(Vec<u8>, Vec<Value>)> {
+    fn finish(mut self, metrics: &mut Value) -> Result<(Vec<u8>, Vec<Value>)> {
         if self.pages.is_empty() || self.page_fonts.contains(&true) || !self.images.is_empty() {
             self.advance()?;
         }
@@ -305,11 +305,22 @@ impl<'a> Book<'a> {
         }
         let payload = self.pdf.finish();
         ensure!(payload.len() <= MAX_BYTES, "PDF exceeds size limit");
+        metrics["pages"] = self.pages.len().into();
+        metrics["blank_pages"] = self
+            .findings
+            .iter()
+            .filter(|v| v["code"] == "pdf_blank_page")
+            .count()
+            .into();
         Ok((payload, self.findings))
     }
 }
 
-pub(super) fn build(spec: &Value, cancelled: &dyn Fn() -> bool) -> Result<(Vec<u8>, Vec<Value>)> {
+pub(super) fn build(
+    spec: &Value,
+    cancelled: &dyn Fn() -> bool,
+    metrics: &mut Value,
+) -> Result<(Vec<u8>, Vec<Value>)> {
     let title = text(&spec["title"])?;
     let mut book = Book::new(&title, cancelled);
     if !title.trim().is_empty() {
@@ -319,5 +330,5 @@ pub(super) fn build(spec: &Value, cancelled: &dyn Fn() -> bool) -> Result<(Vec<u
     for block in blocks(spec)? {
         book.block(block)?;
     }
-    book.finish()
+    book.finish(metrics)
 }

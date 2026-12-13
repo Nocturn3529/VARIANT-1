@@ -37,11 +37,25 @@ pub(super) fn decode(encoded: &str) -> Result<String> {
     if let Value::String(s) = value {
         return Ok(s);
     }
-    Ok(value["text"]
-        .as_str()
-        .or_else(|| value["content"].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| encoded.to_owned()))
+    if let Some(text) = value["text"].as_str().or_else(|| value["content"].as_str()) {
+        return Ok(text.to_owned());
+    }
+    if let Some(parts) = value.as_array().or_else(|| value["content"].as_array()) {
+        if parts.iter().any(super::attachments::transient) {
+            return Ok(parts
+                .iter()
+                .filter_map(|part| match part["type"].as_str() {
+                    Some("text" | "input_text" | "output_text") => part["text"].as_str(),
+                    _ => part.as_str(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n"));
+        }
+    }
+    if super::attachments::transient(&value) || super::attachments::transient(&value["content"]) {
+        return Ok(String::new());
+    }
+    Ok(encoded.to_owned())
 }
 
 impl Snapshot<'_> {
@@ -164,15 +178,11 @@ impl Snapshot<'_> {
             copy_keys(
                 &metadata,
                 &mut message,
-                &[
-                    "ticket_id",
-                    "attachments",
-                    "references",
-                    "mood",
-                    "goal_event",
-                    "run_id",
-                ],
+                &["ticket_id", "mood", "goal_event", "run_id"],
             );
+            if role == "user" {
+                super::attachments::metadata(&metadata, &mut message, true);
+            }
             if let Some(valid) = origin {
                 message["origin"] = valid;
                 if let Some(value) = display {

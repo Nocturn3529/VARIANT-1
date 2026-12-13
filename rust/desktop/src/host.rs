@@ -1,3 +1,6 @@
+#[path = "bundle.rs"]
+mod bundle;
+
 use serde::Deserialize;
 use std::{
     env, fs, io,
@@ -57,16 +60,6 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Result<Self, String> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-            .map_err(|_| "Could not locate the source checkout")?;
-        #[cfg(feature = "smoke")]
-        let root = if env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
-            env::current_dir().map_err(|_| "Cannot access isolated checkout")?
-        } else {
-            root
-        };
         let data = if let Some(dir) = env::var_os("VARIANT1_NATIVE_DATA_DIR") {
             PathBuf::from(dir)
         } else {
@@ -86,19 +79,44 @@ impl Config {
                 home.join(".local/share/variant1-native")
             }
         };
+        if !data.is_absolute() {
+            return Err("Use an absolute directory for the native profile".into());
+        }
+        if cfg!(feature = "bundled") {
+            let desktop = env::current_exe().map_err(|_| "Could not locate the native desktop")?;
+            let (root, host) = bundle::resolve(
+                &desktop,
+                &data,
+                cfg!(target_os = "macos"),
+                env::consts::EXE_SUFFIX,
+            )?;
+            return Ok(Self {
+                root,
+                data,
+                runtime: Runtime::Native,
+                executable: Some(host),
+            });
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .map_err(|_| "Could not locate the source checkout")?;
+        #[cfg(feature = "smoke")]
+        let root = if env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
+            env::current_dir().map_err(|_| "Cannot access isolated checkout")?
+        } else {
+            root
+        };
         let executable = env::var_os("VARIANT1_RUST_HOST").map(PathBuf::from);
         let runtime = Runtime::select(
             executable.is_some(),
             &env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default(),
         )?;
-        if !data.is_absolute()
-            || executable
-                .as_ref()
-                .is_some_and(|p| !p.is_absolute() || !p.is_file())
+        if executable
+            .as_ref()
+            .is_some_and(|p| !p.is_absolute() || !p.is_file())
         {
-            return Err(
-                "Use an absolute data directory and an absolute path to the Rust host".into(),
-            );
+            return Err("Use an absolute path to the Rust host".into());
         }
         Ok(Self {
             root,
@@ -222,6 +240,8 @@ impl Host {
             let mut host = Command::new(executable);
             host.arg("--app-root").arg(&config.root);
             host
+        } else if cfg!(feature = "bundled") {
+            return Err("Missing bundled Rust host".into());
         } else {
             let interpreter = if cfg!(windows) {
                 "backend/.venv/Scripts/python.exe"
@@ -232,13 +252,18 @@ impl Host {
             python.arg(config.root.join("backend/server.py"));
             python
         };
-        let node = config.root.join(if cfg!(windows) {
-            "runtimes/node/node.exe"
+        if cfg!(feature = "bundled") {
+            bundle::configure(&mut command, env::vars_os().map(|(name, _)| name));
         } else {
-            "runtimes/node/bin/node"
-        });
-        if node.is_file() {
-            command.env("VARIANT1_NODE_EXECUTABLE", node);
+            command.env_remove("VARIANT1_RUST_PACKAGED");
+            let node = config.root.join(if cfg!(windows) {
+                "runtimes/node/node.exe"
+            } else {
+                "runtimes/node/bin/node"
+            });
+            if node.is_file() {
+                command.env("VARIANT1_NODE_EXECUTABLE", node);
+            }
         }
         #[cfg(unix)]
         {

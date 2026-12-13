@@ -1,4 +1,4 @@
-use super::{compact, digest, records, SPEC_MEDIA};
+use super::{compact, random_id, records, scope_key, SPEC_MEDIA};
 use crate::execution_store::normalize_scope;
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -142,7 +142,7 @@ impl Operation<'_> {
         records::revision(self.db, self.id, revision)?;
         let alias = text(args, "alias", 240)?;
         let scope = &artifact["scope"];
-        let scope_key = format!("work-scope:{}", digest(scope)?);
+        let scope_key = scope_key(scope)?;
         let prior = self.db.query_row("SELECT artifact_id,version FROM work_artifact_alias WHERE scope_key=?1 AND alias=?2",
             params![scope_key,alias], |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?))).optional()?;
         if creation.is_some() && prior.as_ref().is_some_and(|(owner, _)| owner == self.id) {
@@ -181,6 +181,64 @@ impl Operation<'_> {
         )
     }
 
+    fn link(
+        &self,
+        artifact: &Value,
+        args: &Value,
+        revision: i64,
+        version: i64,
+        current: i64,
+    ) -> Result<Value> {
+        let kind = text(args, "owner_kind", 120)?;
+        let owner = text(args, "owner_id", 512)?;
+        let role = text(args, "role", 120)?;
+        records::revision(self.db, self.id, revision)?;
+        let id = random_id("artifact_link")?;
+        let next = self.bump(version, current)?;
+        self.db.execute(
+            "INSERT INTO work_artifact_link(link_id,artifact_id,artifact_revision,owner_kind,owner_id,role,created_at)
+             VALUES (?,?,?,?,?,?,?)", params![id,self.id,revision,kind,owner,role,self.now]
+        )?;
+        let mut link = json!({"link_id":id,"revision":revision,"owner_kind":kind,"owner_id":owner,"role":role});
+        let cursor = self.event(
+            "artifact.linked",
+            &artifact["scope"],
+            next,
+            link.clone(),
+            "",
+        )?;
+        link["artifact_id"] = self.id.into();
+        link["created_at"] = self.now.into();
+        link["event_cursor"] = cursor;
+        Ok(link)
+    }
+
+    fn tombstone(&self, mut artifact: Value, version: i64, current: i64) -> Result<Value> {
+        if !artifact["tombstoned_at"].is_null() {
+            artifact["event_cursor"] = 0.into();
+            return Ok(artifact);
+        }
+        let next = version
+            .checked_add(1)
+            .context("artifact version overflow")?;
+        let changed = self.db.execute(
+            "UPDATE work_artifact_object SET version=?1,updated_at=?2,tombstoned_at=?2
+             WHERE artifact_id=?3 AND version=?4 AND tombstoned_at IS NULL",
+            params![next, self.now, self.id, version],
+        )?;
+        ensure!(changed == 1, "artifact version changed");
+        let cursor = self.event(
+            "artifact.tombstoned",
+            &artifact["scope"],
+            next,
+            json!({"revision":current}),
+            "",
+        )?;
+        let mut record = self.required()?;
+        record["event_cursor"] = cursor;
+        Ok(record)
+    }
+
     fn execute(&self, action: &str, args: &Value) -> Result<Value> {
         let key = args["idempotency_key"].as_str().unwrap_or_default();
         if action == "create" {
@@ -190,6 +248,21 @@ impl Operation<'_> {
         if matches!(action, "get" | "refresh") {
             return Ok(artifact);
         }
+        let current = artifact["current_revision"]
+            .as_i64()
+            .context("missing current revision")?;
+        let selected = match &args["revision"] {
+            Value::Null => current,
+            revision => revision
+                .as_i64()
+                .filter(|v| *v > 0)
+                .context("invalid artifact revision")?,
+        };
+        if action == "source" {
+            return Ok(
+                json!({"scope":artifact["scope"],"revision":records::revision(self.db, self.id, selected)?}),
+            );
+        }
         let version = artifact["version"]
             .as_i64()
             .context("missing artifact version")?;
@@ -197,10 +270,15 @@ impl Operation<'_> {
             self.request["expected_version"].as_i64() == Some(version),
             "stale artifacts.artifact handle, call refresh()"
         );
-        let current = artifact["current_revision"]
-            .as_i64()
-            .context("missing current revision")?;
-        let selected = args["revision"].as_i64().unwrap_or(current);
+        if action == "tombstone" {
+            return self.tombstone(artifact, version, current);
+        }
+        if !matches!(action, "inspect" | "history") {
+            ensure!(
+                artifact["tombstoned_at"].is_null(),
+                "artifact is tombstoned"
+            );
+        }
         match action {
             "inspect" => records::snapshot(self.db, &artifact, self.id, selected),
             "history" => Ok(Value::Array(records::revisions(
@@ -225,13 +303,8 @@ impl Operation<'_> {
                 self.required()
             }
             "set_alias" => self.alias(&artifact, args, selected, None),
-            "live" => {
-                ensure!(
-                    artifact["tombstoned_at"].is_null(),
-                    "artifact is tombstoned"
-                );
-                Ok(artifact)
-            }
+            "link" => self.link(&artifact, args, selected, version, current),
+            "live" => Ok(artifact),
             _ => bail!("unsupported artifact action"),
         }
     }
@@ -261,6 +334,24 @@ pub fn apply(
             "ALTER TABLE work_artifact_validation ADD COLUMN render_id TEXT NOT NULL DEFAULT ''",
             [],
         )?;
+    }
+    if action == "resolve_alias" {
+        let alias = text(args, "alias", 240)?;
+        let (id, revision): (String, i64) = db
+            .query_row(
+                "SELECT a.artifact_id,a.artifact_revision FROM work_artifact_alias a
+             JOIN work_artifact_object o USING(artifact_id)
+             WHERE a.scope_key=?1 AND a.alias=?2 AND o.tombstoned_at IS NULL",
+                params![scope_key(&scope)?, alias],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .context("unknown artifact alias")?;
+        let record = records::objects(db, &scope, &id, "", false, 1)?
+            .pop()
+            .filter(|v| v["scope"] == compact(&scope))
+            .context("unknown artifact alias")?;
+        return records::snapshot(db, &record, &id, revision);
     }
     if action == "list" {
         let rows = records::objects(
@@ -300,7 +391,7 @@ pub(in crate::artifact_tools) fn store_publication(
         .context("missing publication revision")?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
     let request = json!({"correlation_id":job["job_id"]});
-    let op = Operation {
+    let mut op = Operation {
         db,
         append,
         request: &request,
@@ -331,17 +422,18 @@ pub(in crate::artifact_tools) fn store_publication(
     let mut validations = Vec::new();
     let key = text(job, "job_id", 512)?;
     for item in staged {
+        op.now = op.now.next_up();
         let mut render = item.clone();
         let fields = render.as_object_mut().context("invalid render evidence")?;
         let check = fields.remove("validation");
-        render["created_at"] = json!(now);
+        render["created_at"] = json!(op.now);
         let format = text(&render, "format", 80)?;
         let render_id = text(&render, "render_id", 200)?;
         db.execute("INSERT INTO work_artifact_render(render_id,artifact_id,artifact_revision,format,renderer,
             renderer_version,output_ref,preview_refs_json,diagnostics_ref,normalized_sha256,status,created_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",params![render_id,id,revision,format,text(&render,"renderer",200)?,
                 text(&render,"renderer_version",120)?,text(&render,"output_ref",512)?,render["preview_refs"].to_string(),
-                render["diagnostics_ref"].as_str().unwrap_or(""),text(&render,"normalized_sha256",64)?,"succeeded",now])?;
+                render["diagnostics_ref"].as_str().unwrap_or(""),text(&render,"normalized_sha256",64)?,"succeeded",op.now])?;
         version = op.bump(version, head)?;
         op.event(
             "artifact.rendered",
@@ -351,15 +443,15 @@ pub(in crate::artifact_tools) fn store_publication(
             &format!("{key}:render:{format}"),
         )?;
         if let Some(mut check) = check {
-            check["created_at"] = json!(now);
+            check["created_at"] = json!(op.now);
             let validation_id = text(&check, "validation_id", 200)?;
             let findings = check["findings"]
                 .as_array()
                 .context("missing validation findings")?;
             db.execute("INSERT INTO work_artifact_validation(validation_id,artifact_id,artifact_revision,validator,
                     validator_version,status,findings_json,report_ref,created_at,render_id)
-                VALUES (?,?,?,?,?,?,?,?,?,?)",params![validation_id,id,revision,format,text(&check,"validator_version",120)?,
-                    text(&check,"status",64)?,check["findings"].to_string(),text(&check,"report_ref",512)?,now,render_id])?;
+                VALUES (?,?,?,?,?,?,?,?,?,?)",params![validation_id,id,revision,text(&check,"validator",120)?,text(&check,"validator_version",120)?,
+                    text(&check,"status",64)?,check["findings"].to_string(),text(&check,"report_ref",512)?,op.now,render_id])?;
             version = op.bump(version, head)?;
             op.event(
                 "artifact.validated",
@@ -377,7 +469,7 @@ pub(in crate::artifact_tools) fn store_publication(
     if promote && manifest["alias"].as_str().is_some_and(|v| !v.is_empty()) {
         let current = op.required()?;
         let name = text(manifest, "alias", 240)?;
-        let scope_key = format!("work-scope:{}", digest(&current["scope"])?);
+        let scope_key = scope_key(&current["scope"])?;
         alias = if let Some(existing) = db.query_row(
             "SELECT version,updated_at FROM work_artifact_alias WHERE scope_key=? AND alias=? AND artifact_id=? AND artifact_revision=?",
             params![scope_key,name,id,revision],

@@ -9,6 +9,7 @@ use crate::artifact_tools::{self, ArtifactTools};
 use crate::artifacts::ArtifactStore;
 use crate::bridge::{Cancellation, InvokeFuture, InvokeHandler};
 use crate::catalog::{Catalog, Mount};
+use crate::coding::CodingRuntime;
 use crate::commands::{self, Commands};
 use crate::execution::{AdmissionLimits, ExecutionService};
 use crate::execution_store::{normalize_scope, ExecutionStore, DEFAULT_LIVE_SPOOL_BYTES};
@@ -149,6 +150,7 @@ struct Host {
     manager: KernelManager,
     artifacts: Arc<ArtifactStore>,
     execution: Arc<ExecutionService>,
+    coding: OnceLock<CodingRuntime>,
     journal: PathBuf,
     catalog: Catalog,
     headless: Catalog,
@@ -158,6 +160,40 @@ struct Host {
     fanout: usize,
     closing: AtomicBool,
     _owner: Owner,
+}
+
+impl Host {
+    fn apply_patch(
+        &self,
+        files: &Files,
+        call: &ToolCall,
+        auth: &PatchAuthorization,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        let Some(coding) = self.coding.get().filter(|_| !cancelled()) else {
+            return files.apply_patch(&call.args, auth, cancelled);
+        };
+        let observation =
+            coding.begin_review_observation(&call.cwd, &call.owner["scope"], &call.cwd);
+        let mut patch = files.apply_patch(&call.args, auth, cancelled)?;
+        let review = match observation {
+            Ok(None) => return Ok(patch),
+            Ok(Some(token)) if !cancelled() => coding
+                .finish_review_observation(&token, "apply_patch", &call.args)
+                .map(|result| result["review"]["review_id"].clone())
+                .ok(),
+            _ => None,
+        };
+        let meta = &mut patch["receipt_metadata"];
+        if let Some(id) = review {
+            if id.is_string() {
+                meta["coding_review_id"] = id;
+            }
+        } else {
+            meta["coding_review_status"] = json!("unavailable");
+        }
+        Ok(patch)
+    }
 }
 
 #[derive(Clone)]
@@ -243,6 +279,7 @@ impl ToolRuntime {
             manager: manager.clone(),
             artifacts,
             execution,
+            coding: OnceLock::new(),
             journal,
             catalog,
             headless,
@@ -257,6 +294,17 @@ impl ToolRuntime {
 
     pub fn execution(&self) -> Arc<ExecutionService> {
         self.0.execution.clone()
+    }
+
+    pub fn set_coding(&self, coding: CodingRuntime) -> Result<()> {
+        ensure!(
+            coding.owns(&self.0.artifacts, &self.0.execution),
+            "coding service belongs to another tool runtime"
+        );
+        self.0
+            .coding
+            .set(coding)
+            .map_err(|_| anyhow::anyhow!("coding service already assigned"))
     }
 
     pub fn descriptors(&self) -> &[Value] {
@@ -817,7 +865,7 @@ impl Grant {
                                 call.args["idempotency_key"].as_str().unwrap_or_default(),
                                 &call.args,
                             )?;
-                            files.apply_patch(&call.args, &auth, &cancelled)?
+                            host.apply_patch(&files, &call, &auth, &cancelled)?
                         }
                     };
                     meta = value["receipt_metadata"].take();

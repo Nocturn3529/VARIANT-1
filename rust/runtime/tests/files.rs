@@ -58,6 +58,198 @@ fn wal(root: &Path) -> Option<PathBuf> {
         .find(|p| p.extension().is_some_and(|x| x == "json"))
 }
 
+fn search_fixture(project: &Project) -> Result<()> {
+    let cwd = &project.cwd;
+    for name in [
+        "a/x/mid/y/report.txt",
+        "a/x/mid/report.txt",
+        "a/mid/report.txt",
+        "generated/src/visible.txt",
+        "nested/generated/tmp.txt",
+        "nested/keep.log",
+        "nested/other.log",
+        "nested/hidden/private.txt",
+    ] {
+        let path = cwd.join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, b"needle\r\n")?;
+    }
+    fs::write(
+        cwd.join(".gitignore"),
+        "generated/**\n!generated/src/\n!generated/src/visible.txt\n*.log\n",
+    )?;
+    fs::write(cwd.join("nested/.variant1ignore"), "!keep.log\nhidden/**\n")?;
+    Ok(())
+}
+
+#[test]
+fn trailing_double_star_and_multi_segment_globs_match_project_search_rules() -> Result<()> {
+    let project = Project::new()?;
+    search_fixture(&project)?;
+    let files = &project.files;
+    let list = files.glob(&json!({}))?;
+    assert!(!list["result"].as_str().unwrap().contains("generated"));
+    let results = files.grep(&json!({"pattern":"needle"}))?;
+    let text = results["result"].as_str().unwrap();
+    assert!(text.starts_with("5 match(es)"), "{text}");
+    for name in ["visible.txt", "other.log", "private.txt"] {
+        assert!(!text.contains(name));
+    }
+    for name in ["keep.log", "tmp.txt"] {
+        assert!(text.contains(name));
+    }
+    let nested = files.grep(&json!({"path":"generated/src","pattern":"needle"}))?;
+    assert!(nested["result"]
+        .as_str()
+        .unwrap()
+        .starts_with("No content matches"));
+    let selected = files.glob(&json!({"pattern":"a/**/mid/**/report.txt"}))?;
+    let text = selected["result"].as_str().unwrap();
+    assert!(text.starts_with("2 match(es)"), "{text}");
+    assert!(!text.contains(&project.cwd.join("a/x/mid/report.txt").display().to_string()));
+    Ok(())
+}
+
+#[test]
+fn malformed_actions_and_ambiguous_source_hashes_cannot_trigger_writes() -> Result<()> {
+    let project = Project::new()?;
+    fs::write(project.cwd.join("x"), "before")?;
+    for action in [json!(12), json!(true), json!({"type":"write"})] {
+        let args = json!({"changes":[{"path":"other","content":"first"},{"path":"x","content":"after","action":action}]});
+        assert!(project.patch("invalid", args).is_err());
+    }
+    let args = json!({"path":"x","content":"after"});
+    let auth = project
+        .auth("conflict", &args)?
+        .expect_hash("x", &sha(b"before"))?
+        .expect_hash("nonexistent/../x", &sha(b"old"))?;
+    assert!(project.files.apply_patch(&args, &auth, &|| false).is_err());
+    assert_eq!(fs::read_to_string(project.cwd.join("x"))?, "before");
+    assert!(!project.cwd.join("other").exists());
+    assert!(wal(&project.journal).is_none());
+    Ok(())
+}
+
+fn python_files(project: &Project, script: &str, input: &Value) -> Result<Value> {
+    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../backend")
+        .canonicalize()?;
+    let python = backend.join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    });
+    let output = std::process::Command::new(python)
+        .args(["-I", "-B", "-c"])
+        .arg(format!(
+            r#"
+import sys,json,asyncio,os
+sys.path.insert(0,sys.argv[1])
+import builtin_tools as tools
+requests=json.loads(sys.argv[2])
+{script}"#
+        ))
+        .arg(backend)
+        .arg(input.to_string())
+        .current_dir(&project.cwd)
+        .env("VARIANT1_DATA_DIR", project._temp.path())
+        .env("VARIANT1_PATCH_JOURNAL_DIR", &project.journal)
+        .env_remove("VARIANT1_RUST_HOST_SERVICES")
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(serde_json::from_str(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .last()
+            .unwrap(),
+    )?)
+}
+
+#[test]
+#[ignore = "requires backend Python virtual environment"]
+fn python_and_rust_compare_discovery_search_and_window_projections() -> Result<()> {
+    let project = Project::new()?;
+    search_fixture(&project)?;
+    let mut bytes = b"needle\r\ninvalid \xf0\x9f\x8c\r".to_vec();
+    bytes.extend("छ".repeat(3000).as_bytes());
+    bytes.extend(b"\nlast");
+    fs::write(project.cwd.join("sample"), bytes)?;
+    let requests = json!([
+        ["glob",{}], ["glob",{"pattern":"**/*"}], ["glob",{"pattern":"a/**/mid/**/report.txt"}],
+        ["glob",{"pattern":"**/mid/**/report.txt"}],["glob",{"pattern":"nested/*/*.txt"}],
+        ["grep",{"pattern":"needle"}],["grep",{"pattern":"needle","glob":"**/*.txt","limit":2}],
+        ["grep",{"pattern":"^invalid .$","path":"sample","pattern_mode":"regex"}],
+        ["grep",{"pattern":"needle","path":"sample","max_file_bytes":32}],
+        ["read",{"path":"./sample"}],["read",{"path":"a/../sample","limit":2}],
+        ["read",{"path":"sample","offset":3}],["read",{"path":"sample","offset":4}],
+    ]);
+    let expected = python_files(
+        &project,
+        r#"
+async def run():
+    results=[]
+    for kind,args in requests:
+        value=await {'glob':tools.glob_files,'grep':tools.grep_files,'read':tools.read_file}[kind](args)
+        if kind=='read':
+            value=dict(result=value.programmatic_value,receipt_metadata=value.receipt_metadata,display=str(value),artifacts=[])
+        else:
+            value=dict(result=value,display=value,receipt_metadata={},artifacts=[])
+        results.append(value)
+    print(json.dumps(results))
+asyncio.run(run())
+"#,
+        &requests,
+    )?;
+    for (index, request) in requests.as_array().unwrap().iter().enumerate() {
+        let args = &request[1];
+        let actual = match request[0].as_str().unwrap() {
+            "glob" => project.files.glob(args)?,
+            "grep" => project.files.grep(args)?,
+            _ => project.files.read_file(args)?,
+        };
+        assert_eq!(actual, expected[index], "{request}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires backend Python virtual environment"]
+fn rust_recovers_a_python_patch_interrupted_between_publications() -> Result<()> {
+    let project = Project::new()?;
+    let first = project.cwd.join("first");
+    fs::write(&first, b"before\r\n")?;
+    let changes = json!({"changes":[{"path":"first","content":"after"},{"path":"nested/next","content":"pending"}]});
+    let status = python_files(
+        &project,
+        r#"
+from pathlib import Path
+prepared=tools._prepare_patch(requests)
+original=os.replace
+def interrupt(source,destination):
+    original(source,destination)
+    if destination==str(Path('first').resolve()):
+        raise SystemExit('stop')
+os.replace=interrupt
+try:
+    tools._apply_direct_patch(prepared)
+except SystemExit:
+    print(json.dumps('interrupted'))
+"#,
+        &changes,
+    )?;
+    assert_eq!(status, "interrupted");
+    assert_eq!(fs::read(&first)?, b"after");
+    assert_eq!(Files::recover_patches(&project.journal)?, 1);
+    assert_eq!(fs::read(first)?, b"before\r\n");
+    assert!(!project.cwd.join("nested").exists());
+    assert!(wal(&project.journal).is_none());
+    Ok(())
+}
+
 #[test]
 fn glob_and_grep_share_ignore_precedence_and_exclude_the_internal_journal() -> Result<()> {
     let project = Project::new()?;

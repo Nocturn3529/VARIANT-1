@@ -1,5 +1,5 @@
 use super::grep::Pattern;
-use super::pattern::{expression, glob, relative};
+use super::pattern::{glob, ignore_pattern, relative};
 use super::{
     ensure_active, error_code, integer, open, response, signature, CheckedReader, Directory, Files,
 };
@@ -47,7 +47,7 @@ fn arg<'a>(args: &'a Value, key: &str, fallback: &'a str) -> &'a str {
 
 struct Rules {
     matcher: RegexSet,
-    flags: Vec<(bool, bool)>,
+    ignored: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -55,8 +55,9 @@ struct Ignore(HashMap<PathBuf, Option<Rules>>);
 
 impl Ignore {
     fn rules(base: &Path) -> Result<Option<Rules>> {
-        let mut patterns = Vec::new();
-        let mut flags = Vec::new();
+        let mut directories = Vec::new();
+        let mut direct = Vec::new();
+        let mut count = 0;
         for filename in [".gitignore", ".variant1ignore"] {
             let Ok(file) = open(&base.join(filename)) else {
                 continue;
@@ -70,7 +71,10 @@ impl Ignore {
                 "ignore file is too large: {}",
                 base.join(filename).display()
             );
-            for line in body.split(['\r', '\n']) {
+            for line in body.split([
+                '\r', '\n', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}',
+                '\u{2029}',
+            ]) {
                 let line = if line.ends_with("\\ ") {
                     line
                 } else {
@@ -81,53 +85,48 @@ impl Ignore {
                 }
                 let ignored = !line.starts_with('!');
                 let pattern = line.strip_prefix('!').unwrap_or(line);
-                if let Ok(regex) = expression(pattern, true) {
-                    ensure!(patterns.len() < 16_384, "too many ignore patterns");
-                    patterns.push(regex);
-                    flags.push((pattern.ends_with('/'), ignored));
+                if let Ok(regex) = ignore_pattern(pattern) {
+                    count += 1;
+                    ensure!(count <= 16_384, "too many ignore patterns");
+                    if let Some(directory) = regex.directory {
+                        directories.push((directory, ignored));
+                    }
+                    if let Some(file) = regex.direct {
+                        direct.push((file, ignored));
+                    }
                 }
             }
         }
-        if patterns.is_empty() {
+        if count == 0 {
             return Ok(None);
         }
+        let (patterns, ignored): (Vec<_>, Vec<_>) = directories.into_iter().chain(direct).unzip();
         let matcher = RegexSetBuilder::new(patterns).size_limit(8 << 20).build()?;
-        Ok(Some(Rules { matcher, flags }))
+        Ok(Some(Rules { matcher, ignored }))
     }
 
     fn ignored(&mut self, project: &Path, path: &Path, directory: bool) -> Result<bool> {
         use std::collections::hash_map::Entry;
-        let Ok(subpath) = path.strip_prefix(project) else {
-            return Ok(false);
-        };
-        let mut current = project.to_owned();
-        for component in subpath.iter() {
-            if EXCLUDED.contains(&component.to_string_lossy().to_lowercase().as_str()) {
-                return Ok(true);
-            }
-            current.push(component);
-            let is_dir = current != path || directory;
-            let mut base = project.to_owned();
-            let mut excluded = false;
-            while base != current {
-                let local = current.strip_prefix(&base).unwrap();
-                let rules = match self.0.entry(base.clone()) {
-                    Entry::Occupied(item) => item.into_mut(),
-                    Entry::Vacant(item) => item.insert(Self::rules(&base)?),
-                };
-                if let Some(rules) = rules {
-                    let text = relative(local, true);
-                    for index in rules.matcher.matches(&text) {
-                        let (directory_only, ignored) = rules.flags[index];
-                        if !directory_only || is_dir {
-                            excluded = ignored;
-                        }
-                    }
+        if EXCLUDED.contains(&relative(Path::new(super::name(path)?), true).as_ref()) {
+            return Ok(true);
+        }
+        for base in path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| p.starts_with(project))
+        {
+            let rules = match self.0.entry(base.to_owned()) {
+                Entry::Occupied(item) => item.into_mut(),
+                Entry::Vacant(item) => item.insert(Self::rules(base)?),
+            };
+            if let Some(rules) = rules {
+                let mut text = relative(path.strip_prefix(base)?, true);
+                if directory {
+                    text.to_mut().push('/');
                 }
-                base.push(local.iter().next().unwrap());
-            }
-            if excluded {
-                return Ok(true);
+                if let Some(index) = rules.matcher.matches(&text).into_iter().next_back() {
+                    return Ok(rules.ignored[index]);
+                }
             }
         }
         Ok(false)
@@ -313,6 +312,13 @@ impl Files {
             &root
         };
         let mut ignore = Ignore::default();
+        let mut ancestor = project.to_owned();
+        for component in root.strip_prefix(project)? {
+            ancestor.push(component);
+            if ignore.ignored(project, &ancestor, true)? {
+                return Ok(false);
+            }
+        }
         let mut stack = vec![root.clone()];
         while let Some(folder) = stack.pop() {
             ensure_active(cancelled)?;

@@ -30,6 +30,7 @@ pub struct SessionStore {
     conversations: PathBuf,
     peers: PathBuf,
     pub(super) snapshots: PathBuf,
+    pub(super) attachment_root: PathBuf,
     pub(super) fts: bool,
 }
 
@@ -193,6 +194,7 @@ impl SessionStore {
             conversations: paths.conversations,
             peers: paths.peers,
             snapshots: super::checkpoints::path(profile),
+            attachment_root: profile.join("attachments/chat"),
             fts,
         })
     }

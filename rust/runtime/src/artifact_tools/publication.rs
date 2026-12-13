@@ -102,6 +102,10 @@ pub(super) fn submit(
         artifact["tombstoned_at"].is_null(),
         "artifact is tombstoned"
     );
+    ensure!(
+        artifact["scope"]["chat_id"] == tools.scope,
+        "publication requires matching chat scope"
+    );
     let validate = args["validate"] != false;
     let require = args["require_valid"] != false;
     ensure!(!require || validate, "require_valid needs validate=true");
@@ -127,8 +131,11 @@ pub(super) fn submit(
     let job = enqueue(&request)?;
     ensure!(
         job["kind"] == JOB_KIND
+            && job["owner"]["kind"] == "artifact"
             && job["owner"]["id"] == id
-            && job["scope"]["chat_id"] == tools.scope,
+            && normalize_scope(&job["scope"])? == normalize_scope(&artifact["scope"])?
+            && job["artifact_refs"] == request["artifact_refs"]
+            && job["input_manifest"] == request["input_manifest"],
         "publication job identity mismatch"
     );
     job_handle(&job, &tools.dispatch)
@@ -148,7 +155,7 @@ use std::sync::LazyLock;
 use variant1_kernel_supervisor::bridge::parse_payload;
 
 const VERSION: &str = "variant1-rust-artifact-builders.1";
-const VALIDATOR: &str = "variant1-rust-artifact-structural.1";
+const VALIDATOR: &str = "variant1-rust-artifact-structural.2";
 const SPEC: &str = "application/vnd.variant1.artifact-spec+json";
 
 fn media(format: &str) -> Result<&'static str> {
@@ -229,6 +236,16 @@ fn binding(job: &Value) -> Result<String> {
     )
 }
 
+fn validation_status(findings: &[Value]) -> &'static str {
+    if findings.iter().any(|v| v["severity"] == "error") {
+        "failed"
+    } else if findings.is_empty() {
+        "passed"
+    } else {
+        "warning"
+    }
+}
+
 pub fn render(
     store: &ArtifactStore,
     job: &Value,
@@ -258,10 +275,11 @@ pub fn render(
             "slides require PPTX"
         );
         let office = matches!(format.as_str(), "docx" | "pptx" | "xlsx");
+        let mut metrics = json!({"format":format,"specification_present":true});
         let (payload, extra) = if office {
             (office::build(&spec, format, cancelled)?, Vec::new())
         } else if format == "pdf" {
-            pdf::build(&spec, cancelled)?
+            pdf::build(&spec, cancelled, &mut metrics)?
         } else {
             (text::build(&spec, format, cancelled)?, Vec::new())
         };
@@ -300,36 +318,60 @@ pub fn render(
         if validate {
             let mut errors = issues.clone();
             errors.extend(extra);
+            metrics["bytes"] = payload.len().into();
             if office {
-                errors.extend(office::validate(&payload, format)?);
+                errors.extend(office::analyze(&payload, format, &mut metrics)?);
             }
             if payload.is_empty() {
                 errors.push(json!({"severity":"error","code":"empty_payload","message":"The artifact is empty.","location":{}}));
             }
-            if format == "json" {
-                ensure!(
-                    parse_payload(&payload)? == spec,
-                    "JSON export changed its source"
-                );
+            match format.as_str() {
+                "json" => {
+                    ensure!(
+                        parse_payload(&payload)? == spec,
+                        "JSON export changed its source"
+                    );
+                    metrics["root_type"] = "dict".into();
+                }
+                "csv" | "tsv" => {
+                    let rows = text::list(&spec["rows"])?;
+                    metrics["rows"] = rows.len().into();
+                    metrics["columns"] = rows
+                        .iter()
+                        .map(|v| v.as_array().map_or(1, Vec::len))
+                        .max()
+                        .unwrap_or(0)
+                        .into();
+                    if rows.is_empty() {
+                        errors.push(json!({"severity":"warning","code":"tabular_no_rows","message":"No rows to export.","location":{}}));
+                    }
+                }
+                "md" | "latex" => {
+                    let body = std::str::from_utf8(&payload)?;
+                    metrics["characters"] = body.chars().count().into();
+                    if body.trim().is_empty() {
+                        errors.push(json!({"severity":"warning","code":"text_no_content","message":"The document is blank.","location":{}}));
+                    }
+                }
+                "html" => {
+                    metrics["elements"] = payload
+                        .windows(2)
+                        .filter(|v| v[0] == b'<' && v[1].is_ascii_alphabetic())
+                        .count()
+                        .into();
+                }
+                _ => {}
             }
-            if matches!(format.as_str(), "csv" | "tsv") && text::list(&spec["rows"])?.is_empty() {
-                errors.push(json!({"severity":"warning","code":"tabular_no_rows","message":"No rows to export.","location":{}}));
-            }
-            if format == "md" && payload.iter().all(u8::is_ascii_whitespace) {
-                errors.push(json!({"severity":"warning","code":"text_no_content","message":"The document is blank.","location":{}}));
-            }
-            let status = if errors.iter().any(|v| v["severity"] == "error") {
-                "failed"
-            } else if errors.is_empty() {
-                "passed"
-            } else {
-                "warning"
-            };
-            let mut validation = json!({"schema":"variant1.artifact-validation.v1","validation_id":format!("validation_{}",&id[..32]),
-                "artifact_id":request["artifact_id"],"revision":request["revision"],"render_id":render_id,"validator":format,
-                "validator_version":VALIDATOR,"findings":errors,"status":status,
-                "metrics":{"format":format,"bytes":payload.len(),"specification_present":true}});
+            let status = validation_status(&errors);
+            let mut validation = json!({"schema":"variant1.artifact-validation-report.v1",
+                "artifact_id":request["artifact_id"],"revision":request["revision"],"render_id":render_id,
+                "format":format,"validator":format!("structural:{format}"),"validator_version":VALIDATOR,
+                "findings":errors,"status":status,"metrics":metrics});
             let report = store.put_json(&validation, "artifact_validation_report", chat)?;
+            validation.as_object_mut().unwrap().remove("metrics");
+            validation.as_object_mut().unwrap().remove("format");
+            validation["schema"] = "variant1.artifact-validation.v1".into();
+            validation["validation_id"] = format!("validation_{}", &id[..32]).into();
             validation["report_ref"] = report.into();
             render["validation"] = validation;
         }
@@ -353,6 +395,7 @@ pub fn complete(
         "publication requires a work transaction"
     );
     let (chat, job_id, source) = identity(job)?;
+    store.stat_semantic(source, chat, SPEC, "artifact_specification")?;
     let reference = evidence["evidence_ref"]
         .as_str()
         .context("missing staged publication evidence")?;
@@ -377,13 +420,16 @@ pub fn complete(
     let validate = request["validate"] != false;
     let mut valid = true;
     for (item, format) in renders.iter().zip(&formats) {
+        let digest = hash(&json!([job_id, format, VERSION]))?;
         ensure!(
-            item["format"] == format.as_str()
+            item["schema"] == "variant1.artifact-render.v1"
+                && item["format"] == format.as_str()
                 && item["artifact_id"] == request["artifact_id"]
                 && item["revision"] == request["revision"]
                 && item["status"] == "succeeded"
+                && item["renderer"] == format!("variant1-rust-{format}")
                 && item["renderer_version"] == VERSION
-                && item["render_id"].is_string(),
+                && item["render_id"] == format!("render_{}", &digest[..32]),
             "invalid render identity"
         );
         let output = item["output_ref"]
@@ -397,6 +443,8 @@ pub fn complete(
         )?;
         ensure!(
             staged["digests"][format] == verified.sha256
+                && (matches!(format.as_str(), "docx" | "pptx" | "xlsx")
+                    || item["normalized_sha256"] == verified.sha256)
                 && item["normalized_sha256"]
                     .as_str()
                     .is_some_and(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit())),
@@ -425,7 +473,13 @@ pub fn complete(
         );
         if validate {
             ensure!(
-                check["render_id"] == item["render_id"] && check["validator_version"] == VALIDATOR,
+                check["schema"] == "variant1.artifact-validation.v1"
+                    && check["validation_id"] == format!("validation_{}", &digest[..32])
+                    && check["artifact_id"] == item["artifact_id"]
+                    && check["revision"] == item["revision"]
+                    && check["render_id"] == item["render_id"]
+                    && check["validator"] == format!("structural:{format}")
+                    && check["validator_version"] == VALIDATOR,
                 "validation does not match the selected render"
             );
             let report = check["report_ref"]
@@ -437,11 +491,30 @@ pub fn complete(
                 "application/json",
                 "artifact_validation_report",
             )?;
-            let mut prior = check.clone();
-            prior.as_object_mut().unwrap().remove("report_ref");
+            let report =
+                parse_payload(&store.read_bytes_bounded(report, chat, 32 * 1024 * 1024)?)?;
+            let findings = check["findings"]
+                .as_array()
+                .context("missing validation findings")?;
             ensure!(
-                hash(&prior)? == report.trim_start_matches("artifact://sha256/"),
-                "invalid validation report digest"
+                report["schema"] == "variant1.artifact-validation-report.v1"
+                    && report["format"] == format.as_str()
+                    && report["metrics"]["format"] == format.as_str()
+                    && report["metrics"]["bytes"] == verified.bytes
+                    && report["metrics"]["specification_present"] == true
+                    && check["status"] == validation_status(findings)
+                    && [
+                        "artifact_id",
+                        "revision",
+                        "render_id",
+                        "validator",
+                        "validator_version",
+                        "status",
+                        "findings"
+                    ]
+                    .iter()
+                    .all(|key| report[*key] == check[*key]),
+                "validation report does not match the selected render"
             );
             valid &= matches!(check["status"].as_str(), Some("passed" | "warning"));
         }

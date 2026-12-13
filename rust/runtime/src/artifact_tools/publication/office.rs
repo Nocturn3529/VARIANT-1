@@ -68,8 +68,13 @@ pub(super) fn build(spec: &Value, format: &str, cancelled: &dyn Fn() -> bool) ->
     package.finish(part, &text(&spec["title"])?)
 }
 
-pub(super) fn validate(payload: &[u8], format: &str) -> Result<Vec<Value>> {
-    validation::validate(payload, format)
+pub(super) fn analyze(payload: &[u8], format: &str, metrics: &mut Value) -> Result<Vec<Value>> {
+    validation::validate(payload, format, metrics)
+}
+
+#[cfg(test)]
+fn validate(payload: &[u8], format: &str) -> Result<Vec<Value>> {
+    analyze(payload, format, &mut serde_json::json!({}))
 }
 
 pub(super) fn normalized_sha256(payload: &[u8]) -> Result<String> {

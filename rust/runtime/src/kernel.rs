@@ -1,6 +1,8 @@
 pub mod capsules;
 mod continuity;
 pub use continuity::KernelTarget;
+#[cfg(target_os = "macos")]
+mod fonts;
 mod jobs;
 pub use jobs::KERNEL_JOBS;
 mod ledger;

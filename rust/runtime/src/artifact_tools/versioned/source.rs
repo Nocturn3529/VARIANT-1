@@ -7,9 +7,69 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use variant1_kernel_supervisor::bridge::parse_payload;
 
 const SPEC_LIMIT: usize = 16 * 1024 * 1024;
 const IMAGE_LIMIT: usize = 12 * 1024 * 1024;
+
+pub(super) fn read(
+    tools: &ArtifactTools,
+    id: &str,
+    expected: Option<i64>,
+    record: &Value,
+) -> Result<Value> {
+    let revision = &record["revision"];
+    ensure!(
+        revision["artifact_id"] == id
+            && revision["media_type"] == SPEC_MEDIA
+            && revision["revision"]
+                .as_i64()
+                .is_some_and(|v| v > 0 && expected.is_none_or(|n| n == v)),
+        "invalid artifact source identity"
+    );
+    let reference = revision["source_ref"]
+        .as_str()
+        .or_else(|| revision["content_ref"].as_str())
+        .context("missing artifact source")?;
+    let scope = &record["scope"];
+    let work = tools.work.as_ref().context("artifact work unavailable")?;
+    ensure!(
+        scope.as_object().is_some_and(|fields| fields
+            .iter()
+            .all(|(key, value)| work.scope.get(key) == Some(value))),
+        "artifact source scope mismatch"
+    );
+    let grant = super::scope_id(scope, id);
+    let store = &tools.store;
+    let item = store.stat_semantic(reference, &grant, SPEC_MEDIA, "artifact_specification")?;
+    ensure!(
+        item.bytes <= SPEC_LIMIT as u64,
+        "artifact specification exceeds 16 MiB"
+    );
+    if let Some(manifest_ref) = revision["manifest_ref"].as_str() {
+        store.stat_semantic(
+            manifest_ref,
+            &grant,
+            "application/json",
+            "artifact_source_manifest",
+        )?;
+        let manifest =
+            parse_payload(&store.read_bytes_bounded(manifest_ref, &grant, SPEC_LIMIT as u64)?)?;
+        ensure!(
+            manifest["schema"] == "variant1.artifact-source-manifest.v1"
+                && manifest["artifact_id"] == id
+                && manifest["source_ref"] == reference
+                && manifest["source_sha256"] == item.sha256
+                && manifest["source_bytes"] == item.bytes
+                && manifest["scope"] == *scope
+                && manifest["producer"] == revision["producer"],
+            "artifact source manifest mismatch"
+        );
+    }
+    let spec = parse_payload(&store.read_bytes_bounded(reference, &grant, SPEC_LIMIT as u64)?)?;
+    ensure!(spec.is_object(), "invalid artifact specification");
+    Ok(spec)
+}
 
 fn embedded_image(cwd: &Path, block: &mut Value, remaining: &mut usize) -> Result<()> {
     let path = block

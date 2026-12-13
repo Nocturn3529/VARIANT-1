@@ -238,3 +238,47 @@ fn symlinks_cannot_redirect_database_shards_objects_sources_or_exports() -> Resu
     assert_eq!(fs::read(&file)?, b"secret");
     Ok(())
 }
+
+#[test]
+fn native_file_handles_reject_traversal_and_do_not_replace_existing_targets() -> Result<()> {
+    use std::io::{Read, Write};
+    use variant1_runtime::artifacts::files::{Directory, Stage};
+    let root = tempdir()?;
+    let scope = Directory::open(&root.path().join("scope"), true)?;
+    fs::write(root.path().join("private.txt"), "private")?;
+    let private = root.path().join("private.txt");
+    for invalid in [
+        "",
+        "..",
+        ".",
+        "../private.txt",
+        "a/b",
+        "a/",
+        "./a",
+        "a\0",
+        private.to_str().unwrap(),
+    ] {
+        assert!(scope.read(invalid).is_err(), "{invalid}");
+        assert!(scope.child(invalid, true).is_err(), "{invalid}");
+        let mut stage = Stage::new(&scope)?;
+        stage.writer().write_all(b"bad")?;
+        assert!(
+            stage.publish(&scope, invalid.as_ref(), true).is_err(),
+            "{invalid}"
+        );
+    }
+    let mut stage = Stage::new(&scope)?;
+    stage.writer().write_all(b"good")?;
+    stage.publish(&scope, "safe.txt".as_ref(), false)?;
+    let mut collision = Stage::new(&scope)?;
+    collision.writer().write_all(b"stale")?;
+    assert!(collision
+        .publish(&scope, "safe.txt".as_ref(), false)
+        .is_err());
+    let mut saved = String::new();
+    scope.read("safe.txt")?.read_to_string(&mut saved)?;
+    assert_eq!(saved, "good");
+    assert_eq!(fs::read_to_string(private)?, "private");
+    assert_eq!(fs::read_dir(&scope.path)?.count(), 1);
+    Ok(())
+}

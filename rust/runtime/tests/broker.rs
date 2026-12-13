@@ -492,3 +492,71 @@ print(session.status()["chat_id"])
     }
     app.close().await
 }
+
+#[tokio::test]
+async fn approved_patch_links_review_to_receipt_and_enforces_chat_scope() -> Result<()> {
+    use variant1_runtime::coding::CodingRuntime;
+    let mut registry = ToolRegistry::default();
+    registry.approve_patch(|call| call.args["path"] == "approved.txt");
+    let Some(f) = Fixture::new(registry)? else {
+        return Ok(());
+    };
+    let git = |args: &[&str]| -> Result<()> {
+        let status = std::process::Command::new("git")
+            .current_dir(&f.cwd)
+            .args([
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env("GIT_CONFIG_GLOBAL", f.temp.path().join("no-config"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()?;
+        ensure!(status.success(), "failed to initialize fixture");
+        Ok(())
+    };
+    git(&["init", "--quiet"])?;
+    fs::write(f.cwd.join("approved.txt"), "before")?;
+    git(&["add", "--", "approved.txt"])?;
+    git(&["commit", "--quiet", "-m", "initial"])?;
+    let data = f.temp.path().join("data");
+    let coding = CodingRuntime::open(&data, f.manager.artifacts()?, f.tools.execution())?;
+    f.tools.set_coding(coding.clone())?;
+    assert!(f.tools.set_coding(coding.clone()).is_err());
+    f.invoke(
+        "build",
+        "review-first",
+        r#"
+tools.apply_patch(path='approved.txt',content='after')
+assert tools.read_file('approved.txt') == 'after'
+"#,
+    )
+    .await?;
+    let db = Connection::open_with_flags(
+        data.join("astb/kernel-tool-receipts.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let review_id:String=db.query_row("SELECT json_extract(metadata,'$.coding_review_id') FROM kernel_tool_outcome WHERE json_extract(metadata,'$.coding_review_id') IS NOT NULL",[],|r|r.get(0))?;
+    let scope = f.tools.select("alpha", "build")?;
+    let owner = json!({"chat_id":"alpha","kernel_generation":1,"catalog_release_id":scope["catalog_release_id"]});
+    let review = coding.review(&review_id, &owner)?;
+    assert_eq!(review["summary"]["origin"], "apply_patch");
+    assert_eq!(
+        coding.review_files(&review_id, &owner)?[0]["path"],
+        "approved.txt"
+    );
+    assert!(coding
+        .review(&review_id, &json!({"chat_id":"other"}))
+        .is_err());
+    assert_eq!(fs::read_to_string(f.cwd.join("approved.txt"))?, "after");
+    f.close().await
+}

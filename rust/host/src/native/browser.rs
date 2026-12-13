@@ -1,4 +1,6 @@
+mod capture;
 mod pages;
+pub(super) use capture::Images;
 
 use super::{field, secret, send, ActiveRuns, Peer};
 use anyhow::{ensure, Context, Result};
@@ -13,6 +15,7 @@ use variant1_runtime::broker::{ToolCall, ToolRegistry};
 #[derive(Clone)]
 pub(super) struct Browser {
     runs: ActiveRuns,
+    artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
     inside: Arc<Mutex<Host>>,
 }
 
@@ -44,9 +47,13 @@ struct Request<'a> {
 }
 
 impl Browser {
-    pub(super) fn new(runs: ActiveRuns) -> Self {
+    pub(super) fn new(
+        runs: ActiveRuns,
+        artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
+    ) -> Self {
         Self {
             runs,
+            artifacts,
             inside: Arc::default(),
         }
     }
@@ -154,40 +161,79 @@ impl Browser {
     }
 }
 
-impl Request<'_> {
-    async fn command(&self, mut command: Value) -> Result<Value> {
+impl Browser {
+    fn post(
+        &self,
+        chat: &str,
+        run: &str,
+        epoch: u64,
+        mut command: Value,
+        touch: bool,
+    ) -> Result<(Pending, oneshot::Receiver<Value>)> {
         let id = secret()?;
-        let modifying = !matches!(field(&command, "action"), "tabs" | "read" | "state");
-        let chat = &self.call.chat_id;
-        let run = &self.call.run_id;
         command["owner_chat_id"] = json!(chat);
         command["run_id"] = json!(run);
         let (tx, rx) = oneshot::channel();
         {
-            let active = self.browser.runs.lock().unwrap();
+            let active = self.runs.lock().unwrap();
             let turn = active
                 .get(chat)
-                .filter(|r| r.id == *run && !r.finalizing && !r.ticket.is_empty())
+                .filter(|r| r.id == run && !r.finalizing && !r.ticket.is_empty())
                 .context("browser request requires an active chat turn")?;
-            let mut host = self.browser.inside.lock().unwrap();
-            ensure!(host.epoch == self.epoch, "browser connection changed");
-            ensure!(
-                !self.cancel.is_cancelled() && !*turn.cancel.borrow(),
-                "browser request cancelled"
-            );
+            let mut host = self.inside.lock().unwrap();
+            ensure!(host.epoch == epoch, "browser connection changed");
+            ensure!(!*turn.cancel.borrow(), "browser request cancelled");
             ensure!(host.pending.len() < 64, "browser host is busy");
             host.out
                 .as_ref()
                 .context("browser host unavailable")?
                 .try_send(json!({"type":"browser:host:command","id":id,"command":command}))
                 .map_err(|_| anyhow::anyhow!("browser command could not be sent"))?;
-            host.touched.insert(run.clone(), chat.clone());
+            if touch {
+                host.touched.insert(run.to_owned(), chat.to_owned());
+            }
             host.pending.insert(id.clone(), tx);
         }
-        let _pending = Pending {
-            browser: self.browser.clone(),
-            id,
+        Ok((
+            Pending {
+                browser: self.clone(),
+                id,
+            },
+            rx,
+        ))
+    }
+
+    pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
+        let epoch = self.inside.lock().unwrap().epoch;
+        let Ok((_pending, rx)) = self.post(chat, run, epoch, json!({"action":"tabs"}), false)
+        else {
+            return Value::Null;
         };
+        match tokio::time::timeout(Duration::from_secs(4), rx).await {
+            Ok(Ok(result))
+                if result["ok"] == true && self.inside.lock().unwrap().epoch == epoch =>
+            {
+                result
+            }
+            _ => Value::Null,
+        }
+    }
+}
+
+impl Request<'_> {
+    async fn command(&self, command: Value) -> Result<Value> {
+        let modifying = !matches!(
+            field(&command, "action"),
+            "tabs" | "read" | "state" | "screenshot"
+        );
+        ensure!(!self.cancel.is_cancelled(), "browser request cancelled");
+        let (_pending, rx) = self.browser.post(
+            &self.call.chat_id,
+            &self.call.run_id,
+            self.epoch,
+            command,
+            true,
+        )?;
         let result = tokio::select! {
             value=rx=>value.ok(),
             _=self.cancel.cancelled()=>None,

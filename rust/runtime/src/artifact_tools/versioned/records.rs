@@ -73,14 +73,14 @@ pub(super) fn snapshot(db: &Connection, artifact: &Value, id: &str, number: i64)
             'output_ref',nullif(output_ref,''),'preview_refs',json(preview_refs_json),
             'diagnostics_ref',nullif(diagnostics_ref,''),'normalized_sha256',nullif(normalized_sha256,''),
             'status',status,'created_at',created_at)
-         FROM work_artifact_render WHERE artifact_id=?1 AND artifact_revision=?2 ORDER BY created_at,render_id",
+         FROM work_artifact_render WHERE artifact_id=?1 AND artifact_revision=?2 ORDER BY created_at,rowid",
         params![id,number])?;
     let validations = rows(db,
         "SELECT json_object('schema','variant1.artifact-validation.v1','validation_id',validation_id,
             'render_id',nullif(render_id,''),'artifact_id',artifact_id,'revision',artifact_revision,
             'validator',validator,'validator_version',validator_version,'status',status,
             'findings',json(findings_json),'report_ref',nullif(report_ref,''),'created_at',created_at)
-         FROM work_artifact_validation WHERE artifact_id=?1 AND artifact_revision=?2 ORDER BY created_at,validation_id",
+         FROM work_artifact_validation WHERE artifact_id=?1 AND artifact_revision=?2 ORDER BY created_at,rowid",
         params![id,number])?;
     let aliases = rows(db,
         "SELECT json_object('schema','variant1.artifact-alias.v1','scope_key',scope_key,'alias',alias,

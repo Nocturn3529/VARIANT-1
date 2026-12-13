@@ -9,6 +9,7 @@ publish = false
 license = "MIT"
 
 [features]
+bundled = []
 smoke = []
 
 [dependencies]
@@ -24,10 +25,12 @@ ureq = { version = "3", default-features = false }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+base64 = "0.22"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSWindow", "block2"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["WKWebsiteDataStore", "WKWebViewConfiguration"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSGraphicsContext", "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "block2", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSDictionary", "NSError", "NSValue"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2"] }
 sha2 = "0.11"
 url = "2"
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }

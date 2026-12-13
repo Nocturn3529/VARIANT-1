@@ -31,10 +31,19 @@ fn search_config(profile: &Path) -> Result<Value> {
 }
 
 impl Integrations {
-    pub(super) fn open(profile: &Path, version: &str, python: &str) -> Result<Self> {
+    pub(super) fn open(
+        profile: &Path,
+        version: &str,
+        executable: &str,
+        packaged: bool,
+    ) -> Result<Self> {
         let root = profile.join("data");
-        let extensions = Extensions::open(&root, version, vec![profile.join("config/plugins")])?
-            .with_python(python)?;
+        let extensions = Extensions::open(&root, version, vec![profile.join("config/plugins")])?;
+        let extensions = if packaged {
+            extensions.with_worker(executable)?
+        } else {
+            extensions.with_python(executable)?
+        };
         let plugins = PluginWorkers::open(extensions.clone())?;
         let servers = extensions.clone();
         let capabilities = extensions.clone();

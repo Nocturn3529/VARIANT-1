@@ -207,6 +207,8 @@ pub(super) struct Worker {
     document_hash: String,
     pub profile: Value,
     pub permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    #[cfg(target_os = "macos")]
+    fonts: Option<super::fonts::FontCache>,
     _directory: TempDir,
 }
 
@@ -304,6 +306,14 @@ impl Worker {
         ] {
             env.insert(key.to_owned(), value);
         }
+        #[cfg(target_os = "macos")]
+        let fonts = super::fonts::FontCache::attach(
+            config,
+            &req.chat_id,
+            &binding,
+            directory.path(),
+            &mut env,
+        );
         let spec = SpawnSpec {
             argv: config.command.clone(),
             cwd: req.cwd.to_str().context("invalid workspace path")?.into(),
@@ -345,6 +355,8 @@ impl Worker {
             profile,
             document_hash: digest(&document)?,
             permit: None,
+            #[cfg(target_os = "macos")]
+            fonts,
             _directory: directory,
         };
         let ready = worker.receive().await?;
@@ -464,7 +476,17 @@ impl Worker {
         self.reader.abort();
         let _ = (&mut self.reader).await;
         let owner = self.child.clone();
-        tokio::task::spawn_blocking(move || owner.terminate(true)).await??;
+        #[cfg(target_os = "macos")]
+        let fonts = self.fonts.take().filter(|_| orderly);
+        tokio::task::spawn_blocking(move || {
+            owner.terminate(true)?;
+            #[cfg(target_os = "macos")]
+            if let Some(fonts) = fonts {
+                let _ = fonts.save();
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
         bridge
     }
 }

@@ -207,12 +207,17 @@ impl<'a> Driver<'a> {
         Ok(result?.to_dict())
     }
 
-    async fn execute(&self, call: &ToolCall, steps: &mut Vec<Value>) -> Result<String> {
+    async fn execute(&self, call: &ToolCall, steps: &mut Vec<Value>) -> Result<Value> {
         let execution = secret()?;
+        let images = self.chat().map(|chat| chat.images());
+        if let Some(images) = images {
+            images.begin(&execution, &call.id);
+        }
         self.activity("tool:start", call, &execution, "running")
             .await?;
         let started = Instant::now();
         let result = self.run_tool(call, &execution).await;
+        let image = images.and_then(|slot| slot.take(&execution));
         let mut status = match &result {
             Ok(value) if value["schema"] == "variant1.astb.mount-selection.v1" => "ok",
             Ok(value) => field(value, "status"),
@@ -233,7 +238,7 @@ impl<'a> Driver<'a> {
             .await?;
         if let Err(error) = &result {
             if error.to_string() == "select build, explore or operate" {
-                return Ok(json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string());
+                return Ok(call.result_message(&json!({"status":"error","error":{"code":"unknown_category","message":"Select build, explore or operate."}}).to_string()));
             }
         }
         let value = result?;
@@ -241,7 +246,8 @@ impl<'a> Driver<'a> {
             value["status"] != "unknown_effect" && value["hard_restarted"] != true,
             "worker did not complete"
         );
-        Ok(serde_json::to_string(&value)?)
+        call.result_with_attachments(&serde_json::to_string(&value)?, image.as_slice())
+            .context("invalid tool observation")
     }
 
     async fn child_messages(&self, history: &mut Vec<Value>) -> Result<Vec<Value>> {
@@ -334,8 +340,7 @@ impl<'a> Driver<'a> {
             history.push(response.assistant_message());
             for call in response.executable_calls() {
                 ensure!(!*self.cancel.borrow(), "request cancelled");
-                let output = self.execute(call, steps).await?;
-                history.push(call.result_message(&output));
+                history.push(self.execute(call, steps).await?);
             }
             incoming = self.child_messages(history).await?;
         }

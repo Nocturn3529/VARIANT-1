@@ -137,7 +137,9 @@ pub(super) fn prepare(
             let has_images = history
                 .iter()
                 .any(|row| row["content"][0]["type"] == "input_image");
-            let mut payload = json!({"model":model,"input":history,"stream":true,"max_output_tokens":options.max_tokens});
+            let mut payload =
+                json!({"model":model,"stream":true,"max_output_tokens":options.max_tokens});
+            payload["input"] = Value::Array(history);
             if has_images {
                 payload["store"] = json!(false);
             }
@@ -152,7 +154,8 @@ pub(super) fn prepare(
             payload
         }
         Endpoint::Anthropic => {
-            let mut payload = json!({"model":model,"messages":history,"stream":true,"max_tokens":options.max_tokens});
+            let mut payload = json!({"model":model,"stream":true,"max_tokens":options.max_tokens});
+            payload["messages"] = Value::Array(history);
             if !system.is_empty() {
                 payload["system"] = json!(system);
             }
@@ -175,7 +178,8 @@ pub(super) fn prepare(
             if profile.policy() == "gemini" {
                 gemini_policy(&mut config, model, options, effort);
             }
-            let mut payload = json!({"contents":history,"generationConfig":config});
+            let mut payload = json!({"generationConfig":config});
+            payload["contents"] = Value::Array(history);
             if !system.is_empty() {
                 payload["systemInstruction"] = json!({"parts":[{"text":system}]});
             }
@@ -183,9 +187,10 @@ pub(super) fn prepare(
         }
         Endpoint::Cloud | Endpoint::Local => {
             let mut payload = json!({
-                "messages":history,"stream":true,"stream_options":{"include_usage":true},
+                "stream":true,"stream_options":{"include_usage":true},
                 "max_tokens":options.max_tokens,"temperature":options.temperature,"top_p":options.top_p,
             });
+            payload["messages"] = Value::Array(history);
             if !model.is_empty() {
                 payload["model"] = json!(model);
             }

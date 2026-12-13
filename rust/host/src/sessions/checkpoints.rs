@@ -252,6 +252,7 @@ fn load_cursor(
 
 fn strip_context(mut row: Value) -> Result<Option<Value>> {
     let fields = row.as_object_mut().context("invalid projected message")?;
+    fields.remove("attachments");
     let mut extent = |key| -> Result<usize> {
         let Some(value) = fields.remove(key) else {
             return Ok(0);
@@ -261,12 +262,10 @@ fn strip_context(mut row: Value) -> Result<Option<Value>> {
     let prefix = extent("variant1_host_context_prefix_chars")?;
     let suffix = extent("variant1_host_context_suffix_chars")?;
     if let Some(parts) = row["content"].as_array_mut() {
-        parts.retain(|p| {
-            !matches!(
-                p["type"].as_str(),
-                Some("image" | "image_url" | "input_image")
-            )
-        });
+        parts.retain(|p| !super::attachments::transient(p));
+        if row["role"] == "user" {
+            row["content"] = portable(&row)?["content"].take();
+        }
     }
     if prefix > 0 || suffix > 0 {
         let content = row["content"].as_str().context("missing projected text")?;

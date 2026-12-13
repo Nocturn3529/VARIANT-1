@@ -149,7 +149,9 @@ impl Proof {
         let offset = count.saturating_sub(stored.len());
         for item in rows {
             ensure!(
-                item["variant1_compaction"] != true && item["content"].is_string(),
+                item["variant1_compaction"] != true
+                    && item["content"].is_string()
+                    && item.get("attachments").is_none(),
                 "invalid turn content"
             );
             if item["role"] == "assistant" {

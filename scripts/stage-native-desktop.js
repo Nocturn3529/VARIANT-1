@@ -1,0 +1,111 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const {parseArgs} = require('node:util');
+
+const source = path.resolve(__dirname, '..');
+const defaults = [
+  'config/TOOLS.md',
+  'config/llm_config.default.json',
+  'config/messaging.default.json',
+  'config/prompts/subagent.txt',
+  'config/searxng/settings.yml',
+  'config/tools.default.json',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
+];
+
+function inside(directory, target) {
+  const relative = path.relative(directory, target);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function copyFile(input, output, executable = false) {
+  if (!fs.lstatSync(input).isFile()) throw new Error('Expected regular file ' + input);
+  if (executable) fs.accessSync(input, fs.constants.X_OK);
+  fs.mkdirSync(path.dirname(output), {recursive: true});
+  fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
+}
+
+function copyRuntime(runtime, output) {
+  if (!fs.lstatSync(runtime).isDirectory()) throw new Error('Expected a real _internal directory');
+  const base = fs.realpathSync(runtime);
+  if (inside(base, fs.realpathSync(path.dirname(output)))) throw new Error('Cannot stage inside the runtime');
+  fs.cpSync(base, output, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    verbatimSymlinks: true,
+    filter(file) {
+      const entry = fs.lstatSync(file);
+      if (entry.isDirectory() || entry.isFile()) return true;
+      if (entry.isSymbolicLink()) {
+        const target = fs.readlinkSync(file);
+        if (!path.isAbsolute(target) && inside(base, path.resolve(path.dirname(file), target))
+            && inside(base, fs.realpathSync(file))) return true;
+      }
+      throw new Error('Unsafe worker runtime entry ' + file);
+    },
+  });
+}
+
+function plist(version) {
+  const numeric = /^\d+\.\d+\.\d+/.exec(version)?.[0];
+  if (!numeric) throw new Error('Invalid application version');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>app.variant1.desktop.native</string>
+  <key>CFBundleExecutable</key><string>variant1-desktop</string>
+  <key>CFBundleIconFile</key><string>icon.icns</string>
+  <key>CFBundleName</key><string>VARIANT-1 Native</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>${numeric}</string>
+  <key>CFBundleShortVersionString</key><string>${numeric}</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+`;
+}
+
+function stage({desktop, host, worker, out}, platform = process.platform) {
+  if (![desktop, host, worker, out].every((p) => p && path.isAbsolute(p)))
+    throw new Error('Specify absolute paths for --desktop, --host, --worker and --out');
+  const mac = platform === 'darwin';
+  if (mac && path.extname(out) !== '.app') throw new Error('Use a new .app path on macOS');
+  const suffix = platform === 'win32' ? '.exe' : '';
+  const root = mac ? path.join(out, 'Contents', 'Resources') : out;
+  const ui = path.join(mac ? path.join(out, 'Contents', 'MacOS') : root, 'variant1-desktop' + suffix);
+  const bin = path.join(root, 'bin');
+  const {version} = JSON.parse(fs.readFileSync(path.join(source, 'package.json'), 'utf8'));
+  fs.mkdirSync(out, {mode: 0o700});
+  try {
+    copyFile(desktop, ui, true);
+    copyFile(host, path.join(bin, 'variant1-host' + suffix), true);
+    copyFile(worker, path.join(bin, 'variant1-worker' + suffix), true);
+    copyRuntime(path.join(path.dirname(worker), '_internal'), path.join(bin, '_internal'));
+    for (const name of defaults) copyFile(path.join(source, name), path.join(root, name));
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({version}) + '\n', {flag: 'wx'});
+    if (mac) {
+      copyFile(path.join(source, 'assets/branding/icon.icns'), path.join(root, 'icon.icns'));
+      fs.writeFileSync(path.join(out, 'Contents/Info.plist'), plist(version), {flag: 'wx'});
+    }
+    return {desktop: ui, root, version};
+  } catch (error) {
+    fs.rmSync(out, {recursive: true, maxRetries: 3});
+    throw error;
+  }
+}
+
+if (require.main === module) {
+  const {values} = parseArgs({
+    options: {
+      desktop: {type: 'string'},
+      host: {type: 'string'},
+      worker: {type: 'string'},
+      out: {type: 'string'},
+    },
+  });
+  console.log(JSON.stringify(stage(values)));
+}
+
+module.exports = {stage};

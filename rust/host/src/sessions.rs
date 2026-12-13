@@ -1,5 +1,6 @@
 mod annotations;
 mod append;
+mod attachments;
 mod checkpoints;
 mod context;
 mod display;
@@ -15,6 +16,7 @@ mod state;
 mod store;
 mod transcript;
 
+pub use attachments::ChatInput;
 pub(crate) use store::{id, now};
 pub use store::{SessionHead, SessionStore};
 

@@ -27,6 +27,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
+| `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
 | `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
@@ -80,12 +81,42 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - When an agent needs an answer, the chat shows a question above its composer. Choose an option, type a custom answer, or skip. A question mark identifies other chats waiting for input. The desktop checks outstanding questions on reconnect and never resends an answer automatically.
 - In the macOS browser, **+** opens another tab for this chat. Each chat has an in-memory WebKit data store for the lifetime of the app. Hiding the panel leaves pages alive. The profile remembers tab order, selection and eligible HTTP(S) addresses. URL fragments are removed and credentials and common authentication queries are excluded. Other paths and query strings can contain private information. Reopening the panel restores addresses without loading pages. Press **Go** to revisit one. Logins end on Quit.
 - An agent opening a new page in the displayed chat reveals the browser. Reading an existing hidden tab leaves the panel hidden. Tabs shown to the user and pages marked for handoff or delivery survive run cleanup. Unshown temporary tabs are eligible for cleanup. Agents can list, open, navigate, select, read text from and close tabs in their own chat.
+- On macOS, an explicit agent screenshot request captures the specified WebKit tab, including when hidden. The image can go to the selected model provider. The desktop checks tab ownership and rejects a page change or resize during capture. It limits PNG output to 3840 × 2160 pixels and 6 MB. The capture excludes the rest of the app and the desktop.
+
+## Stage a private native build
+
+The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker's adjacent `_internal` directory. Keep the output private. Signing, installers and updates still use the existing release process.
+
+For the macOS smoke test, set `WORKER` to the absolute path of a matching frozen `variant1-worker`. Use a host built with packaged support. From the checkout root, with Cargo's default target directories, run
+
+```sh
+cargo build --release --locked -p variant1-host --bin variant1-host
+cargo build --release --locked --manifest-path rust/desktop/Cargo.toml --features bundled,smoke
+trial="$(mktemp -d)"
+app="$trial/VARIANT-1 Native.app"
+node scripts/stage-native-desktop.js \
+  --desktop "$PWD/rust/desktop/target/release/variant1-desktop" \
+  --host "$PWD/target/release/variant1-host" --worker "$WORKER" --out "$app"
+VARIANT1_NATIVE_BINARY="$app/Contents/MacOS/variant1-desktop" \
+  node scripts/test-rust-desktop.js --bundled --capabilities --browser --relaunch
+```
+
+This check starts outside the installation with deliberately invalid development overrides. It compares the live host and worker executables against the staged files, checks that the worker is frozen and verifies that the host selectors and secret store key stay out of Python cells. Build with `--features bundled` alone to omit the test driver.
+
+| Location | macOS | Linux and Windows |
+| --- | --- | --- |
+| Desktop | `Contents/MacOS/variant1-desktop` | `variant1-desktop` at the installation root |
+| App root | `Contents/Resources` | Installation root |
+| Host and worker | `bin/variant1-host` and `bin/variant1-worker` under the app root | Same paths with `.exe` on Windows |
+
+The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native` for the host. Its profile must live outside the installation. An incomplete installation stops at launch. Keep the desktop, host and worker from the same build.
 
 ## Scope and checks
 
-This is a source build tested on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, appearance and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, browser element interactions, web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, appearance and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, browser element interactions, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
 
 ```sh
+node --test scripts/test-native-desktop-package.js
 cargo fmt --manifest-path rust/desktop/Cargo.toml -- --check
 cargo clippy --locked --manifest-path rust/desktop/Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --locked --manifest-path rust/desktop/Cargo.toml --all-features

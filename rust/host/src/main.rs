@@ -1,4 +1,5 @@
 mod adapter;
+mod bundle;
 mod native;
 mod routes;
 
@@ -23,6 +24,7 @@ const RUNTIME_HEADER: &str = "x-variant1-runtime";
 
 struct Config {
     root: PathBuf,
+    packaged: bool,
     port_file: PathBuf,
     port: u16,
 }
@@ -52,13 +54,26 @@ impl Config {
                 _ => bail!("unsupported or repeated host option"),
             }
         }
+        let packaged = match env::var_os("VARIANT1_RUST_PACKAGED") {
+            None => false,
+            Some(value) if value == "0" => false,
+            Some(value) if value == "1" => true,
+            _ => bail!("invalid packaged host selector"),
+        };
+        if packaged {
+            ensure!(
+                root.is_some() && env::var("VARIANT1_RUST_HOST_MODE").as_deref() == Ok("native"),
+                "packaged host requires explicit native mode and --app-root"
+            );
+        }
         let root = root.unwrap_or(env::current_dir()?).canonicalize()?;
         ensure!(
-            root.join("backend/server.py").is_file(),
+            packaged || root.join("backend/server.py").is_file(),
             "provide the checkout with --app-root"
         );
         Ok(Self {
             root,
+            packaged,
             port_file: port_file.context("missing --port-file")?,
             port: port.unwrap_or(0),
         })
@@ -149,6 +164,20 @@ async fn run(config: Config) -> Result<()> {
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| config.root.clone());
+    let worker = if config.packaged {
+        ensure!(
+            owner.ui_pid.is_some(),
+            "packaged host requires a desktop owner"
+        );
+        Some(bundle::worker(
+            &config.root,
+            &data,
+            &config.port_file,
+            &version,
+        )?)
+    } else {
+        None
+    };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let port = listener.local_addr()?.port();
     let record = owner.publish(&config.port_file, port, &token, &version, &instance)?;
@@ -173,7 +202,7 @@ async fn run(config: Config) -> Result<()> {
                     data.is_absolute() && data.canonicalize()? != config.root,
                     "native mode requires its own absolute VARIANT1_DATA_DIR"
                 );
-                let native = Native::open(&config.root, &data, &instance, &version).await?;
+                let native = Native::open(&config.root, &data, &instance, &version, worker).await?;
                 Ok((Runtime::Native(native), None))
             }
             _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),

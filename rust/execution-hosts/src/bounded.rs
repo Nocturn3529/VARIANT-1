@@ -116,6 +116,16 @@ pub fn run_bounded(
     limits: &Limits,
     cancelled: impl Fn() -> bool,
 ) -> io::Result<BoundedResult> {
+    run_gated(spec, input, limits, cancelled, || Ok(()))
+}
+
+pub fn run_gated(
+    spec: SpawnSpec,
+    input: &[u8],
+    limits: &Limits,
+    cancelled: impl Fn() -> bool,
+    release: impl FnOnce() -> io::Result<()>,
+) -> io::Result<BoundedResult> {
     if cancelled() {
         return Ok(BoundedResult {
             returncode: -1,
@@ -129,6 +139,7 @@ pub fn run_bounded(
         ));
     }
     let process = Process::spawn(spec)?;
+    release()?;
     let start = Instant::now();
     let timeout = limits.timeout.max(Duration::from_millis(100));
     let mut pending = Some(input);

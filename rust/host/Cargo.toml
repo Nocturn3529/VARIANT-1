@@ -17,6 +17,7 @@ croner = "3"
 flate2 = "1"
 futures-util = "0.3"
 getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "tiff"] }
 glob = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 rusqlite = { version = "0.37", features = ["bundled"] }

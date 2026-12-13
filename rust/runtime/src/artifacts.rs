@@ -11,7 +11,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use variant1_kernel_supervisor::bridge::canonicalize;
 
-pub(crate) mod files;
+pub mod files;
 use files::{regular_or_missing, Directory, Stage};
 
 const PREFIX: &str = "artifact://sha256/";

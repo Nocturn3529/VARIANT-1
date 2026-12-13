@@ -3,7 +3,7 @@
 // Build rust/desktop with --features smoke. This exercises a real native window and
 // local custom endpoint. All launcher state and provider credentials are disposable.
 const assert = require('node:assert/strict');
-const {execFile, spawn} = require('node:child_process');
+const {execFile, execFileSync, spawn} = require('node:child_process');
 const {createHash, randomUUID} = require('node:crypto');
 const {once} = require('node:events');
 const fs = require('node:fs/promises');
@@ -16,10 +16,12 @@ const {createSmokeProfile} = require('./deck-smoke-launch');
 const root = path.resolve(__dirname, '..');
 const {values} = parseArgs({
   options: {
+    bundled: {type: 'boolean'},
     abrupt: {type: 'boolean'},
     relaunch: {type: 'boolean'},
     browser: {type: 'boolean'},
     'agent-browser': {type: 'boolean'},
+    screenshots: {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
     questions: {type: 'boolean'},
@@ -28,8 +30,9 @@ const {values} = parseArgs({
     captures: {type: 'string'},
   },
 });
-const agentBrowser = !!values['agent-browser'];
-const nativeService = !!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native';
+const agentBrowser = !!values['agent-browser'] || !!values.screenshots;
+const nativeService =
+  values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
 const binary =
   process.env.VARIANT1_NATIVE_BINARY ||
   path.join(
@@ -40,6 +43,16 @@ const binary =
     'debug',
     process.platform === 'win32' ? 'variant1-desktop.exe' : 'variant1-desktop'
   );
+const bundleBin = values.bundled
+  ? path.resolve(path.dirname(binary), process.platform === 'darwin' ? '../Resources/bin' : 'bin')
+  : null;
+const suffix = process.platform === 'win32' ? '.exe' : '';
+const interpreter = path.join(
+  root,
+  'backend',
+  '.venv',
+  process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
+);
 
 async function exists(file) {
   try {
@@ -129,6 +142,12 @@ function browserChecks(port, nonce) {
     'assert first_tab.owner_chat_id == session.status()["chat_id"]',
     'assert first_tab.tab_id and first_tab.storage_scope == "chat_until_quit"',
     'assert first_tab.shown and first_tab.opened_by == "agent"',
+    ...(values.screenshots
+      ? [
+          'shot = browser.screenshot(tab_id=first_tab.tab_id)',
+          'assert shot.image_width > 100 and shot.image_height > 100',
+        ]
+      : []),
   ];
   return [
     start('one'),
@@ -149,6 +168,13 @@ function browserChecks(port, nonce) {
       'assert len(res.session.pages()["items"]) == 3',
       nativeService ? 'assert temp.close()["closed"]' : 'temp.close()',
       'assert page.show()["shown"]',
+      ...(values.screenshots
+        ? [
+            'first_tab.screenshot()',
+            'assert not res.session.pages()["items"][0].shown',
+            'assert res.session.pages()["active"].tab_id == page.tab_id',
+          ]
+        : []),
       'assert len(res.session.pages()["items"]) == 2',
       ...(nativeService
         ? [
@@ -159,6 +185,35 @@ function browserChecks(port, nonce) {
         : []),
     ],
   ];
+}
+
+function checkTabImage(messages, turn) {
+  const images = messages.flatMap(({content}) =>
+    Array.isArray(content) ? content.filter((part) => part.type === 'image_url') : []
+  );
+  assert.equal(images.length, values.screenshots && turn.requests === 2 ? 1 : 0,
+    'Unexpected image count in this request');
+  if (!images.length) return;
+  const url = images[0].image_url.url;
+  const prefix = 'data:image/png;base64,';
+  assert.ok(url.startsWith(prefix), 'Expected a PNG capture');
+  const png = Buffer.from(url.slice(prefix.length), 'base64');
+  const check = `
+from io import BytesIO
+from PIL import Image
+import sys
+im = Image.open(BytesIO(sys.stdin.buffer.read()), formats=["PNG"])
+assert 100 < im.width <= 3840 and 100 < im.height <= 2160
+rgb = im.convert("RGB").getpixel((im.width//2, im.height//2))
+channel = int(sys.argv[1])
+assert all(rgb[channel] > c + 50 for i,c in enumerate(rgb) if i != channel), rgb
+`;
+  execFileSync(interpreter, ['-I', '-B', '-c', check, turn.index === 1 ? '1' : '0'], {
+    input: png,
+    env: {PATH: process.env.PATH},
+    timeout: 5000,
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
 }
 
 function notebookProbe(cells) {
@@ -177,20 +232,36 @@ function notebookProbe(cells) {
     result: null,
   }));
   let failure;
+  const userText = ({content}) => Array.isArray(content)
+    ? content.map((part) => part.text || '').join(' ')
+    : content || '';
   const completionFor = (body) => {
-    const user = body.messages.findLastIndex((row) => row.role === 'user');
-    const prompt = JSON.stringify(body.messages[user]?.content || '');
+    const user = body.messages.findLastIndex(
+      (row) => row.role === 'user' && turns.some((t) => userText(row).includes(t.message))
+    );
+    if (user < 0) return;
+    const prompt = userText(body.messages[user]);
     const turn = turns.find((item) => prompt.includes(item.message));
     if (!turn) return;
     try {
       assert.equal(body.model, turn.model);
       const results = body.messages.slice(user + 1).filter((row) => row.role === 'tool');
       turn.requests++;
+      if (agentBrowser && nativeService) checkTabImage(body.messages, turn);
       if (turn.requests === 1) {
         assert.equal(results.length, 0);
         assert.ok(body.tools.some((tool) => tool.function?.name === 'ipython'));
         const code = [
           'import os',
+          ...(values.bundled
+            ? [
+                'import sys',
+                'from pathlib import Path',
+                'assert sys.frozen and Path(sys.executable).stem == "variant1-worker"',
+                'assert not any(".venv" in p or Path(p).name == "backend" for p in sys.path)',
+                'assert not any(k.upper().startswith("VARIANT1_RUST_") or k.upper() == "VARIANT1_SECRETSTORE_KEY" for k in os.environ)',
+              ]
+            : []),
           'if "native_notebook" not in globals(): native_notebook = []',
           'native_notebook.append(' + turn.index + ')',
           ...(cells?.[turn.index] || []),
@@ -275,12 +346,6 @@ function notebookProbe(cells) {
 
 async function checkHost(record, env, workers) {
   assert.equal(record.host_runtime === 'rust', !!env.VARIANT1_RUST_HOST);
-  const interpreter = path.join(
-    root,
-    'backend',
-    '.venv',
-    process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'
-  );
   const {stdout} = await promisify(execFile)(
     interpreter,
     [
@@ -299,14 +364,19 @@ server=os.path.realpath("backend/server.py")
 services=[p for p in host.children() if (args:=p.cmdline())[-1:]==["--host-adapter"] and len(args)>=2 and os.path.realpath(args[-2])==server]
 assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
 descendants={p.pid:p for p in host.children(recursive=True)}
-for pid in sys.argv[4:]:
+frozen=sys.argv[4]
+for pid in sys.argv[5:]:
     worker=descendants[int(pid)]
-    assert any(arg.endswith("worker_main.py") for arg in worker.cmdline())
+    if frozen:
+        assert os.path.samefile(worker.exe(),frozen)
+    else:
+        assert any(arg.endswith("worker_main.py") for arg in worker.cmdline())
 print(json.dumps([[p.pid,p.create_time()] for p in services]))
 `,
       String(record.pid),
       String(record.ui_pid),
       String(record.process_started_at),
+      bundleBin ? path.join(bundleBin, 'variant1-worker' + suffix) : '',
       ...workers.map(String),
     ],
     {env, cwd: root, timeout: 5000, windowsHide: true}
@@ -315,6 +385,7 @@ print(json.dumps([[p.pid,p.create_time()] for p in services]))
 }
 
 async function main() {
+  if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
     path.isAbsolute(binary) && (await exists(binary)),
     'Build the native desktop with --features smoke first'
@@ -330,7 +401,7 @@ async function main() {
       !values.tools && !values.capabilities && !values.questions && !agentBrowser,
       'Run chat management without tools'
     );
-  if (values.tools || values.capabilities)
+  if (values.tools || values.capabilities || values.screenshots)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
@@ -370,7 +441,11 @@ async function main() {
   ]) {
     if (process.env[key]) env[key] = process.env[key];
   }
-  if (env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE) {
+  if (bundleBin) {
+    env.VARIANT1_RUST_HOST = path.join(bundleBin, 'variant1-host' + suffix);
+    env.VARIANT1_RUST_HOST_MODE = 'native';
+    env.VARIANT1_SECRETSTORE_KEY = path.join(home, 'secretstore.key');
+  } else if (env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE) {
     env.VARIANT1_RUST_HOST_MODE = process.env.VARIANT1_RUST_HOST_MODE;
   }
   let provider, child, exit;
@@ -385,9 +460,9 @@ async function main() {
     const title = first ? 'first' : cookie ? 'shared' : 'isolated';
     if (first) response.setHeader('Set-Cookie', 'fixture=first; Path=/; SameSite=Lax');
     response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
-    response.end(
-      '<!doctype html><title>' + title + '</title><p>東京 ' + request.url.slice(1) + ' ' + nonce + '</p>'
-    );
+    const color = first ? '#ee3333' : request.url === '/other' ? '#22cc33' : '#3355ee';
+    const style = values.screenshots ? '<style>html {background:' + color + '}</style>' : '';
+    response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>`);
   });
   try {
     if (values.browser || agentBrowser) {
@@ -446,7 +521,18 @@ async function main() {
         await fs.rm(path.join(out, 'close'), {force: true});
         env.VARIANT1_NATIVE_RESTORE = '1';
       }
-      child = spawn(binary, [], {cwd: root, env, stdio: ['ignore', 'ignore', 'pipe']});
+      child = spawn(binary, [], {
+        cwd: bundleBin ? home : root,
+        env: bundleBin
+          ? {
+              ...env,
+              VARIANT1_RUST_HOST: path.join(home, 'missing-host'),
+              VARIANT1_RUST_HOST_MODE: 'adapter',
+              VARIANT1_RUST_PACKAGED: '0',
+            }
+          : env,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
       let step = '';
       child.stderr.on('data', (chunk) => {
         const latest = chunk
@@ -553,6 +639,7 @@ async function main() {
     console.log(
       JSON.stringify({
         host: health.host_runtime || 'python',
+        bundled: !!values.bundled,
         service: health.service_runtime,
         adapters: adapters.length,
         chats: 2,
@@ -562,6 +649,7 @@ async function main() {
         capabilities: !!values.capabilities,
         questions: !!values.questions,
         agentBrowser,
+        screenshots: !!values.screenshots,
         manage: !!values.manage,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,

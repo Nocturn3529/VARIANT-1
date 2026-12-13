@@ -1,5 +1,5 @@
+use super::attachments::{Budget, ToolParts};
 use super::{parse_json, AssistantTurn, Endpoint, ResponseError, ToolCall};
-use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -51,82 +51,6 @@ fn wire_id(
     }
 }
 
-fn image_url(block: &Value) -> Result<String, ResponseError> {
-    let raw = if block["type"] == "image" {
-        block["source"]["data"]
-            .as_str()
-            .or_else(|| block["source"]["url"].as_str())
-    } else {
-        block["image_url"]["url"]
-            .as_str()
-            .or_else(|| block["image_url"].as_str())
-            .or_else(|| block["url"].as_str())
-    }
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
-    .ok_or(ResponseError::InvalidMessages)?;
-    if raw.starts_with("https://") || raw.starts_with("http://") {
-        return Ok(raw.to_owned());
-    }
-    let mut declared = block["media_type"]
-        .as_str()
-        .or_else(|| block["source"]["media_type"].as_str())
-        .unwrap_or("image/png");
-    let data = if let Some(url) = raw.strip_prefix("data:") {
-        let (mime, data) = url
-            .split_once(";base64,")
-            .ok_or(ResponseError::InvalidMessages)?;
-        declared = mime;
-        data
-    } else {
-        raw
-    };
-    let prefix = STANDARD
-        .decode(&data.as_bytes()[..data.len().min(128)])
-        .unwrap_or_default();
-    let mime = if prefix.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if prefix.starts_with(b"\xff\xd8\xff") {
-        "image/jpeg"
-    } else if prefix.starts_with(b"GIF87a") || prefix.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if prefix.starts_with(b"RIFF") && prefix.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else {
-        declared
-    };
-    if !mime.starts_with("image/") || data.is_empty() {
-        return Err(ResponseError::InvalidMessages);
-    }
-    Ok(format!("data:{mime};base64,{data}"))
-}
-
-fn image(part: &Value, endpoint: Endpoint) -> Result<Value, ResponseError> {
-    let url = image_url(part)?;
-    Ok(match endpoint {
-        Endpoint::Cloud | Endpoint::Local => {
-            json!({"type":"image_url","image_url":{"url":url,"detail":"high"}})
-        }
-        Endpoint::Responses => json!({"type":"input_image","image_url":url,"detail":"high"}),
-        Endpoint::Anthropic | Endpoint::Gemini => {
-            if let Some((mime, data)) = url
-                .strip_prefix("data:")
-                .and_then(|s| s.split_once(";base64,"))
-            {
-                if endpoint == Endpoint::Gemini {
-                    json!({"inline_data":{"mime_type":mime,"data":data}})
-                } else {
-                    json!({"type":"image","source":{"type":"base64","media_type":mime,"data":data}})
-                }
-            } else if endpoint == Endpoint::Anthropic {
-                json!({"type":"image","source":{"type":"url","url":url}})
-            } else {
-                return Err(ResponseError::InvalidMessages);
-            }
-        }
-    })
-}
-
 fn content(raw: &Value, role: &str, endpoint: Endpoint) -> Result<Vec<Value>, ResponseError> {
     let parts = match raw {
         Value::Null => return Ok(Vec::new()),
@@ -135,6 +59,7 @@ fn content(raw: &Value, role: &str, endpoint: Endpoint) -> Result<Vec<Value>, Re
         _ => return Err(ResponseError::InvalidMessages),
     };
     let mut blocks = Vec::with_capacity(parts.len());
+    let mut budget = Budget::default();
     for part in parts {
         let text = if let Some(text) = part.as_str() {
             text
@@ -144,7 +69,7 @@ fn content(raw: &Value, role: &str, endpoint: Endpoint) -> Result<Vec<Value>, Re
                     .as_str()
                     .ok_or(ResponseError::InvalidMessages)?,
                 Some("image" | "image_url" | "input_image") if role == "user" => {
-                    blocks.push(image(part, endpoint)?);
+                    blocks.push(budget.image(part, endpoint, false)?);
                     continue;
                 }
                 _ => return Err(ResponseError::InvalidMessages),
@@ -191,13 +116,20 @@ struct Link {
     name: String,
 }
 
-fn tool_result(raw: &Value, link: Link, endpoint: Endpoint) -> Value {
-    let output = match &raw["content"] {
+fn tool_result(
+    raw: &Value,
+    id: &str,
+    link: Link,
+    endpoint: Endpoint,
+    observations: &mut ToolParts,
+) -> Result<Value, ResponseError> {
+    let mut output = match &raw["content"] {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
         other => other.to_string(),
     };
-    match endpoint {
+    observations.collect(raw, id, endpoint, &mut output)?;
+    Ok(match endpoint {
         Endpoint::Cloud | Endpoint::Local => {
             json!({"role":"tool","tool_call_id":link.wire,"content":output})
         }
@@ -214,7 +146,7 @@ fn tool_result(raw: &Value, link: Link, endpoint: Endpoint) -> Value {
         Endpoint::Gemini => {
             json!({"functionResponse":{"id":link.wire,"name":link.name,"response":{"result":output}}})
         }
-    }
+    })
 }
 
 fn tool_call(
@@ -291,7 +223,8 @@ fn append(rendered: &mut Vec<Value>, role: &str, blocks: Vec<Value>, endpoint: E
                         "input_text"
                     });
                 }
-                let mut row = json!({"type":"message","role":role,"content":[block]});
+                let mut row = json!({"type":"message","role":role});
+                row["content"] = Value::Array(vec![block]);
                 if role == "assistant" {
                     row["status"] = json!("completed");
                 }
@@ -314,7 +247,9 @@ fn append(rendered: &mut Vec<Value>, role: &str, blocks: Vec<Value>, endpoint: E
             return;
         }
     }
-    rendered.push(json!({"role":role,(key):blocks}));
+    let mut row = json!({"role":role});
+    row[key] = Value::Array(blocks);
+    rendered.push(row);
 }
 
 fn append_replay(call: &Value, rows: &mut Vec<Value>, seen: &mut HashSet<String>) {
@@ -355,6 +290,7 @@ pub(super) fn render(
     let mut used = HashSet::new();
     let mut pending = HashMap::new();
     let mut replayed = HashSet::new();
+    let mut observations = ToolParts::default();
     let mut rendered = Vec::with_capacity(messages.len());
     let mut system = Vec::new();
     for (number, raw) in messages.iter().enumerate() {
@@ -374,13 +310,29 @@ pub(super) fn render(
             } else {
                 pending.remove(id).ok_or(ResponseError::InvalidMessages)?
             };
-            let result = tool_result(raw, link, endpoint);
+            let result = tool_result(raw, id, link, endpoint, &mut observations)?;
             if endpoint.chat_completions() {
                 rendered.push(result);
             } else {
                 append(&mut rendered, role, vec![result], endpoint);
             }
+            if pending.is_empty() {
+                let images = std::mem::take(&mut observations).images;
+                if images.is_empty() {
+                    continue;
+                }
+                if endpoint.chat_completions() {
+                    let mut row = json!({"role":"user"});
+                    row["content"] = Value::Array(images);
+                    rendered.push(row);
+                } else {
+                    append(&mut rendered, "user", images, endpoint);
+                }
+            }
             continue;
+        }
+        if !observations.images.is_empty() {
+            return Err(ResponseError::InvalidMessages);
         }
         let mut blocks = content(&raw["content"], role, endpoint)?;
         let mut rows = Vec::new();
@@ -407,7 +359,8 @@ pub(super) fn render(
             }
         }
         if endpoint.chat_completions() {
-            let mut message = json!({"role":role,"content":chat_content(blocks)});
+            let mut message = json!({"role":role});
+            message["content"] = chat_content(blocks);
             if !rows.is_empty() {
                 message["tool_calls"] = Value::Array(rows);
             }

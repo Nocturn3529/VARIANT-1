@@ -129,10 +129,14 @@ impl Native {
         data: &Path,
         instance: &str,
         version: &str,
+        installed_worker: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
         let version = version.to_owned();
         let profile = data.to_owned();
-        let mut kernel = KernelConfig::source(root, data, instance)?;
+        let mut kernel = match &installed_worker {
+            Some(worker) => KernelConfig::packaged(worker, data, instance)?,
+            None => KernelConfig::source(root, data, instance)?,
+        };
         let app_root = root.to_owned();
         let home = std::env::var_os("VARIANT1_PROJECT_ROOT")
             .map(PathBuf::from)
@@ -142,23 +146,29 @@ impl Native {
         let owner = instance.to_owned();
         let active = ActiveRuns::default();
         let runs = active.clone();
-        let browser = Browser::new(active.clone());
-        let bridge = browser.clone();
-        let (store, catalog, kernels, work, tools, peers, questions, integrations, policy) =
+        let (store, catalog, kernels, work, tools, peers, questions, integrations, policy, browser) =
             tokio::task::spawn_blocking(move || {
                 let catalog = Catalog::load(&profile)?;
+                let interpreter = kernel
+                    .command
+                    .first()
+                    .context("missing worker executable")?
+                    .clone();
+                let policy = policy::Policy::load(
+                    &mut kernel,
+                    catalog.action_surface(),
+                    installed_worker.is_some(),
+                )?;
                 let store = SessionStore::open(&profile)?;
                 let work = WorkService::open(&profile, &owner, 4)?;
                 let integrations = Integrations::open(
                     &profile,
                     &version,
-                    kernel
-                        .command
-                        .first()
-                        .context("missing worker executable")?,
+                    &interpreter,
+                    installed_worker.is_some(),
                 )?;
-                let policy = policy::Policy::load(&mut kernel, catalog.action_surface())?;
                 let kernels = KernelManager::open(kernel)?;
+                let browser = Browser::new(runs.clone(), kernels.artifacts()?);
                 jobs::start(&work, &kernels)?;
                 let peers = PeerService::open(&profile, &store)?;
                 let questions = Questions::new(work.clone(), runs.clone())?;
@@ -167,15 +177,15 @@ impl Native {
                     runs,
                     work.clone(),
                     &questions,
-                    &bridge,
+                    &browser,
                     &integrations,
                 )?;
-                registry.mutation_worker(
-                    variant1_runtime::mutation_worker::MutationWorkerClient::source(
-                        &app_root,
-                        &profile.join("data/astb/mutation-workers"),
-                    )?,
-                );
+                use variant1_runtime::mutation_worker::MutationWorkerClient;
+                let mutation = profile.join("data/astb/mutation-workers");
+                registry.mutation_worker(match &installed_worker {
+                    Some(worker) => MutationWorkerClient::packaged(worker, &mutation)?,
+                    None => MutationWorkerClient::source(&app_root, &mutation)?,
+                });
                 let tools = ToolRuntime::with_registry(&profile, &owner, &kernels, registry)?;
                 tools.set_mutation_allowed(policy.mutation_allowed())?;
                 store.active_with_default(&catalog.default_route())?;
@@ -189,6 +199,7 @@ impl Native {
                     questions,
                     integrations,
                     policy,
+                    browser,
                 ))
             })
             .await??;

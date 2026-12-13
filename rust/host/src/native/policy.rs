@@ -32,7 +32,7 @@ where
     }
 }
 
-fn configure(cfg: &mut KernelConfig, settings: &Value) -> Result<()> {
+fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result<()> {
     ensure!(
         settings.is_object() || settings.is_null(),
         "invalid kernel settings"
@@ -97,6 +97,7 @@ fn configure(cfg: &mut KernelConfig, settings: &Value) -> Result<()> {
             .context("invalid worker executable")?
             .trim();
         if !path.is_empty() {
+            ensure!(!packaged, "packaged mode requires the installed worker");
             let worker = Path::new(path);
             ensure!(
                 worker.is_absolute() && worker.is_file(),
@@ -158,7 +159,7 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    pub(super) fn load(cfg: &mut KernelConfig, surface: &Value) -> Result<Self> {
+    pub(super) fn load(cfg: &mut KernelConfig, surface: &Value, packaged: bool) -> Result<Self> {
         let defaults = if surface.is_null() {
             Controls::default()
         } else {
@@ -166,7 +167,7 @@ impl Policy {
         };
         let path = cfg.root.join("astb.sqlite3");
         let controls = Controls::read(&path, defaults)?;
-        configure(cfg, &surface["kernel"])?;
+        configure(cfg, &surface["kernel"], packaged)?;
         cfg.stop_new_kernels = controls.stop_new_kernels;
         Ok(Self {
             path,

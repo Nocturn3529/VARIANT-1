@@ -1,3 +1,4 @@
+use super::launch::Action;
 use super::{
     catalog,
     manifest::Manifest,
@@ -13,10 +14,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use variant1_execution_hosts::{
-    bounded::{run_bounded, Limits},
-    SpawnSpec, Transport,
-};
+use variant1_execution_hosts::bounded::{run_gated, Limits};
 
 impl Extensions {
     pub fn with_python(mut self, python: impl AsRef<Path>) -> Result<Self> {
@@ -26,31 +24,18 @@ impl Extensions {
             "extension Python must be an absolute executable path"
         );
         self.python = Some(python.to_owned());
+        self.packaged = false;
         Ok(self)
     }
 
     fn python_command(
         &self,
         cwd: &Path,
-        arguments: Vec<String>,
+        action: Action<'_>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<String> {
-        let python = self
-            .python
-            .as_ref()
-            .context("extension requires a configured Python interpreter")?;
-        let mut argv = vec![python.display().to_string(), "-I".into(), "-B".into()];
-        argv.extend(arguments);
-        let spec = SpawnSpec {
-            argv,
-            cwd: cwd.display().to_string(),
-            shell: false,
-            transport: Transport::Pipe,
-            env: variant1_execution_hosts::inherited_environment().collect(),
-            cols: 80,
-            rows: 24,
-        };
-        let result = run_bounded(
+        let (spec, gate) = self.launch(cwd, action)?;
+        let result = run_gated(
             spec,
             &[],
             &Limits {
@@ -60,6 +45,7 @@ impl Extensions {
                 terminate_on_overflow: true,
             },
             cancelled,
+            || gate.as_ref().map_or(Ok(()), |g| g.release()),
         )?;
         ensure!(!result.cancelled, "extension operation cancelled");
         ensure!(
@@ -84,14 +70,7 @@ impl Extensions {
         let snapshot = Snapshot::read(path, cancelled)?;
         let manifest = Manifest::read(path, &snapshot)?;
         manifest.check(&self.version, || {
-            let text = self.python_command(
-                path,
-                vec![
-                    "-c".into(),
-                    "import sys;print('.'.join(map(str,sys.version_info[:3])))".into(),
-                ],
-                cancelled,
-            )?;
+            let text = self.python_command(path, Action::Version, cancelled)?;
             Ok(Version::parse(text.trim())?)
         })?;
         Ok((snapshot, manifest))
@@ -113,8 +92,6 @@ impl Extensions {
         }
         Directory::open(environment, true)?;
         let mut args = vec![
-            "-m".into(),
-            "pip".into(),
             "install".into(),
             "--disable-pip-version-check".into(),
             "--target".into(),
@@ -131,7 +108,7 @@ impl Extensions {
         } else {
             return Ok(json!({"mode":"source_only","command":[],"stdout":""}));
         }
-        let log = self.python_command(source, args, cancelled)?;
+        let log = self.python_command(source, Action::Install(args), cancelled)?;
         let log = log
             .chars()
             .skip(log.chars().count().saturating_sub(2000))
@@ -264,7 +241,7 @@ impl Extensions {
         let environment = root.join("environment");
         let published = root.join("source");
         let worker = json!({"schema":"variant1.extension-worker.v2","python":self.python,
-            "launcher":"same_variant1_backend","protocol":"variant1.extension-worker.protocol.v1",
+            "launcher":if self.packaged{"variant1-worker"}else{"same_variant1_backend"},"protocol":"variant1.extension-worker.protocol.v1",
             "module":manifest.raw["entrypoints"]["python"]["module"],
             "environment":environment,"source":published,"import_paths":[environment,published.join("python"),published],
             "out_of_process":true,"build":build});

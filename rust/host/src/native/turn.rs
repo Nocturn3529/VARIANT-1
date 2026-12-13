@@ -10,6 +10,7 @@ use variant1_host::sessions::SessionHead;
 
 #[derive(Clone)]
 pub(super) struct Run {
+    pub images: super::browser::Images,
     pub id: String,
     pub admission: String,
     pub ticket: String,
@@ -27,10 +28,24 @@ pub(super) struct Admission {
     pub(super) out: mpsc::Sender<Value>,
 }
 
+struct Prompt {
+    text: String,
+    attachments: Value,
+    references: Value,
+}
+
+struct Start {
+    head: SessionHead,
+    route: Value,
+    history: Vec<Value>,
+    display: String,
+}
+
 impl Admission {
     pub fn reserve(native: &Arc<Native>, sid: &str, peer: &Peer, ticket: &str) -> Result<Self> {
         ensure!(!sid.is_empty(), "session required");
         let run = Run {
+            images: Default::default(),
             id: secret()?,
             finalizing: false,
             admission: secret()?,
@@ -58,10 +73,36 @@ impl Admission {
         json!({"type":kind,"session_id":self.sid,"run_id":self.run.id,"admission_id":self.run.admission,"ticket_id":self.run.ticket})
     }
 
-    async fn begin(&self, text: String) -> Result<(SessionHead, Value, Vec<Value>)> {
+    pub(super) fn images(&self) -> &super::browser::Images {
+        &self.run.images
+    }
+
+    async fn begin(&self, input: Prompt) -> Result<Start> {
         let sid = self.sid.clone();
         let ticket = self.run.ticket.clone();
-        let user = json!({"role":"user","text":text,"ticket_id":ticket,"transcript_id":format!("turn:{}",self.run.id)});
+        let run = self.run.clone();
+        let tabs = if input
+            .references
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            let chat = sid.clone();
+            let key = ticket.clone();
+            self.native
+                .db(move |s| {
+                    s.head(&chat)?;
+                    ensure!(!s.has_ticket(&chat, &key)?, "duplicate ticket");
+                    Ok(())
+                })
+                .await?;
+            let mut cancel = run.cancel.subscribe();
+            tokio::select! {
+                tabs = self.native.browser.tabs_for_input(&sid, &run.id) => tabs,
+                _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
+            }
+        } else {
+            Value::Null
+        };
         let native = self.native.clone();
         self.native
             .db(move |s| {
@@ -79,21 +120,62 @@ impl Admission {
                 let Value::Array(mut history) = projection["messages"].take() else {
                     anyhow::bail!("invalid session projection");
                 };
-                history.push(json!({"role":"user","content":user["text"]}));
+                ensure!(!*run.cancel.borrow(), "request cancelled");
+                let mut prepared = s
+                    .prepare_chat_input(&head, &input.text, &input.attachments)
+                    .context("attachment_preparation_failed")?;
+                prepared
+                    .add_tab_references(&sid, &input.references, &tabs)
+                    .context("attachment_preparation_failed")?;
+                ensure!(
+                    !prepared.display_text.is_empty(),
+                    "attachment_preparation_failed"
+                );
+                ensure!(!*run.cancel.borrow(), "request cancelled");
+                let mut user = json!({"role":"user","text":prepared.display_text,
+                    "ticket_id":ticket,"transcript_id":format!("turn:{}",run.id)});
+                if !prepared.attachments.is_empty() {
+                    user["attachments"] = Value::Array(prepared.attachments);
+                }
+                let mut prompt = json!({"role":"user"});
+                prompt["content"] = prepared.content;
+                history.push(prompt);
                 let head = s.append(&head, &[user])?;
-                Ok((head, route, history))
+                Ok(Start {
+                    head,
+                    route,
+                    history,
+                    display: prepared.display_text,
+                })
             })
             .await
     }
 
-    async fn run(self, text: String) {
-        let Ok((head, route, mut history)) = self.begin(text).await else {
-            let mut rejected = self.event("chat:rejected");
-            rejected["error"] =
-                "Chat, model or ticket unavailable. Refresh the chat before retrying.".into();
-            let _ = send(&self.out, rejected).await;
-            return;
+    async fn run(self, input: Prompt) {
+        let Start {
+            head,
+            route,
+            mut history,
+            display,
+        } = match self.begin(input).await {
+            Ok(start) => start,
+            Err(err) => {
+                let mut rejected = self.event("chat:rejected");
+                if err.to_string() == "attachment_preparation_failed" {
+                    rejected["error"] = "attachment_preparation_failed".into();
+                    rejected["text"] =
+                        "Could not prepare this message. Check the attachments and tab references."
+                            .into();
+                } else {
+                    rejected["error"] =
+                        "Chat, model or ticket unavailable. Refresh the chat before retrying."
+                            .into();
+                }
+                let _ = send(&self.out, rejected).await;
+                return;
+            }
         };
+        let user_index = history.len() - 1;
         {
             let mut runs = self.native.active.lock().unwrap();
             let Some(active) = runs.get_mut(&self.sid).filter(|run| run.id == self.run.id) else {
@@ -155,7 +237,14 @@ impl Admission {
                 let head =
                     s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt)?;
                 if let Some(route) = snapshot_route {
-                    if s.checkpoint_turn(&head, &route, &history).is_err() {
+                    let mut safe = variant1_host::models::without_attachments(&history);
+                    if let Some(row) = safe.get_mut(user_index).filter(|row| row["role"] == "user")
+                    {
+                        row["content"] = Value::String(display);
+                    } else {
+                        return Ok(());
+                    }
+                    if s.checkpoint_turn(&head, &route, &safe).is_err() {
                         eprintln!("[op] level=warn source=run event=checkpoint_unavailable");
                     }
                 }
@@ -199,20 +288,25 @@ impl Native {
             "ticket_id":ticket,"request_id":msg["request_id"],"error":error})
         };
         if sid.is_empty()
-            || text.is_empty()
+            || (!msg["text"].is_null() && !msg["text"].is_string())
+            || (text.is_empty()
+                && !["attachments", "references"]
+                    .iter()
+                    .any(|key| msg[*key].as_array().is_some_and(|v| !v.is_empty())))
             || text.len() > 8 * 1024 * 1024
             || ticket.is_empty()
             || ticket.chars().count() > 96
-            || msg
-                .get("attachments")
-                .is_some_and(|a| !a.as_array().is_some_and(|v| v.is_empty()))
         {
             return send(&peer.out, rejection("Invalid or unsupported chat input.")).await;
         }
         let Ok(guard) = Admission::reserve(self, sid, peer, ticket) else {
             return send(&peer.out, rejection("Chat is busy.")).await;
         };
-        tokio::spawn(guard.run(text.to_owned()));
+        tokio::spawn(guard.run(Prompt {
+            text: text.to_owned(),
+            attachments: msg["attachments"].clone(),
+            references: msg["references"].clone(),
+        }));
         Ok(())
     }
 }

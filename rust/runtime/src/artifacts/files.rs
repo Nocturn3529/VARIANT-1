@@ -13,7 +13,7 @@ use std::{
     os::unix::ffi::OsStrExt,
 };
 
-pub(crate) struct Directory {
+pub struct Directory {
     pub path: PathBuf,
     #[cfg(unix)]
     pub(crate) fd: File,
@@ -42,6 +42,19 @@ pub(crate) fn regular_or_missing(path: &Path) -> Result<bool> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
+}
+
+fn check_name(name: &OsStr) -> Result<()> {
+    ensure!(
+        Path::new(name).file_name() == Some(name) && !name.as_encoded_bytes().contains(&0),
+        "expected a single artifact path component"
+    );
+    #[cfg(windows)]
+    ensure!(
+        !name.as_encoded_bytes().contains(&b':') && !name.to_string_lossy().ends_with([' ', '.']),
+        "invalid Windows artifact path component"
+    );
+    Ok(())
 }
 
 impl Directory {
@@ -77,6 +90,7 @@ impl Directory {
 
     pub fn child(&self, name: impl AsRef<OsStr>, create: bool) -> Result<Self> {
         let name = name.as_ref();
+        check_name(name)?;
         let path = self.path.join(name);
         #[cfg(unix)]
         {
@@ -126,6 +140,7 @@ impl Directory {
 
     pub fn read(&self, name: impl AsRef<OsStr>) -> Result<File> {
         let name = name.as_ref();
+        check_name(name)?;
         #[cfg(unix)]
         let file = self.open_at(
             &CString::new(name.as_bytes())?,
@@ -148,7 +163,7 @@ impl Directory {
 }
 
 #[cfg(unix)]
-pub(crate) struct Stage<'a> {
+pub struct Stage<'a> {
     source: &'a Directory,
     name: CString,
     file: File,
@@ -178,6 +193,7 @@ impl<'a> Stage<'a> {
     }
 
     pub fn publish(mut self, dir: &Directory, name: &OsStr, overwrite: bool) -> Result<()> {
+        check_name(name)?;
         self.file.sync_all()?;
         let target = CString::new(name.as_bytes())?;
         let source_fd = self.source.fd.as_raw_fd();
@@ -209,7 +225,7 @@ impl Drop for Stage<'_> {
 }
 
 #[cfg(windows)]
-pub(crate) struct Stage(tempfile::NamedTempFile);
+pub struct Stage(tempfile::NamedTempFile);
 
 #[cfg(windows)]
 impl Stage {
@@ -226,6 +242,7 @@ impl Stage {
     }
 
     pub fn publish(self, dir: &Directory, name: &OsStr, overwrite: bool) -> Result<()> {
+        check_name(name)?;
         self.0.as_file().sync_all()?;
         let target = dir.path.join(name);
         if overwrite {

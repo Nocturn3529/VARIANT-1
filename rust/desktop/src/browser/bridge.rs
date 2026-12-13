@@ -10,6 +10,9 @@ use std::{
 use uuid::Uuid;
 use wry::dpi::{LogicalPosition, LogicalSize};
 
+#[path = "snapshot.rs"]
+mod snapshot;
+
 pub(super) struct Meta {
     pub id: String,
     pub agent: bool,
@@ -64,7 +67,9 @@ fn missing() -> Value {
     )
 }
 fn result(id: &str, receipt: Value) -> Value {
-    json!({"type":"browser:host:result","id":id,"result":receipt})
+    let mut reply = json!({"type":"browser:host:result","id":id});
+    reply["result"] = receipt;
+    reply
 }
 
 impl Tab {
@@ -176,7 +181,9 @@ impl Group {
             show = !internal && displayed;
             self.tabs.len() - 1
         } else {
-            if requested.is_empty() && matches!(action, "mark_page" | "activate_page") {
+            if requested.is_empty()
+                && matches!(action, "mark_page" | "activate_page" | "screenshot")
+            {
                 return Err(missing());
             }
             self.resolve(requested).ok_or_else(missing)?
@@ -213,7 +220,7 @@ impl Group {
                 }
             }
             "activate_page" => show = command["visible"] == true && displayed,
-            "new_page" | "read" | "state" | "drain_downloads" | "downloads" => {}
+            "new_page" | "read" | "state" | "screenshot" | "drain_downloads" | "downloads" => {}
             _ => {
                 return Err(failure(
                     "UNSUPPORTED_BROWSER_COMMAND",
@@ -230,7 +237,10 @@ impl Group {
             self.focus = false;
             self.error.clear();
         }
-        if !matches!(action, "mark_page" | "drain_downloads" | "downloads") {
+        if !matches!(
+            action,
+            "mark_page" | "drain_downloads" | "downloads" | "screenshot"
+        ) {
             self.bound = tab.meta.id.clone();
         }
 
@@ -303,6 +313,7 @@ struct Job {
     envelope: Envelope,
     tab: String,
     read: Option<Read>,
+    capture: Option<snapshot::Capture>,
     navigated: bool,
 }
 
@@ -472,6 +483,7 @@ impl Browser {
                         envelope,
                         tab: page.tab,
                         read: None,
+                        capture: None,
                         navigated: page.navigated,
                     });
                 }
@@ -526,7 +538,12 @@ impl Job {
             return Some(missing());
         };
         let tab = &mut group.tabs[index];
-        if matches!(action, "new_page" | "navigate" | "open" | "read") && tab.loading.get() {
+        if matches!(
+            action,
+            "new_page" | "navigate" | "open" | "read" | "screenshot"
+        ) && tab.loading.get()
+            && self.capture.is_none()
+        {
             return None;
         }
         if let Some(view) = &tab.view
@@ -549,6 +566,7 @@ impl Job {
             "navigate" | "open" => {
                 json!({"ok":true,"state":target,"navigated":self.navigated,"already_current":!self.navigated})
             }
+            "screenshot" => return snapshot::poll(&mut self.capture, tab, command, target, ctx),
             "read" => {
                 if let Some(read) = &self.read {
                     if tab.document.get() != read.document {

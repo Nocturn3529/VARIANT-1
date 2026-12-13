@@ -1,5 +1,6 @@
 mod descriptors;
 mod records;
+mod service;
 mod source;
 mod storage;
 
@@ -42,15 +43,22 @@ fn digest(value: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(canonical(value.clone())?)))
 }
 
+fn scope_key(scope: &Value) -> Result<String> {
+    Ok(format!("work-scope:{}", digest(&compact(scope))?))
+}
+
+fn random_id(prefix: &str) -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| anyhow::anyhow!("artifact entropy unavailable: {e}"))?;
+    Ok(format!("{prefix}_{:032x}", u128::from_be_bytes(bytes)))
+}
+
 fn fresh_id(scope: &Value, key: &str) -> Result<String> {
-    let hex = if key.is_empty() {
-        let mut bytes = [0; 16];
-        getrandom::fill(&mut bytes)
-            .map_err(|e| anyhow::anyhow!("artifact entropy unavailable: {e}"))?;
-        format!("{:032x}", u128::from_be_bytes(bytes))
-    } else {
-        digest(&json!({"scope":compact(scope),"key":key}))?
-    };
+    if key.is_empty() {
+        return random_id("artifact");
+    }
+    let hex = digest(&json!({"scope":compact(scope),"key":key}))?;
     Ok(format!("artifact_{}", &hex[..32]))
 }
 

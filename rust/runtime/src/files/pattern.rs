@@ -73,47 +73,91 @@ fn segment(output: &mut String, pattern: &str, ignore: bool) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn expression(pattern: &str, ignore: bool) -> Result<String> {
-    ensure!(pattern.len() <= 8192, "glob pattern too long");
-    let text = if ignore {
-        pattern.to_owned()
-    } else {
-        pattern.replace('\\', "/")
-    };
-    let text = if ignore || cfg!(windows) {
-        text.as_str().case_fold().collect::<String>()
-    } else {
-        text
-    };
+pub(super) struct IgnorePattern {
+    pub directory: Option<String>,
+    pub direct: Option<String>,
+}
+
+pub(super) fn ignore_pattern(pattern: &str) -> Result<IgnorePattern> {
+    ensure!(pattern.len() <= 8192, "ignore pattern too long");
+    let text: String = pattern.case_fold().collect();
+    let directory = text.ends_with('/');
     let stripped = text.trim_matches('/');
-    let anchored = ignore && (text.starts_with('/') || stripped.contains('/'));
+    ensure!(!stripped.is_empty(), "empty ignore pattern");
+    let mut parts: Vec<_> = stripped.split('/').collect();
+    parts.dedup_by(|a, b| *a == "**" && *b == "**");
+    if matches!(parts.as_slice(), ["**"] | ["**", "*"]) || stripped == "*" && !text.starts_with('/')
+    {
+        return Ok(IgnorePattern {
+            directory: directory.then(|| "/".into()),
+            direct: (!directory).then(|| r"\A".into()),
+        });
+    }
+    let anchored = text.starts_with('/') || parts.len() > 1;
     let mut output = String::from(if anchored { r"\A" } else { r"(?:\A|/)" });
-    let mut parts = stripped
-        .split('/')
-        .filter(|s| ignore || !matches!(*s, "" | "."))
-        .peekable();
-    let mut first = true;
-    while let Some(part) = parts.next() {
-        if part == "**" && parts.peek().is_some() {
-            if ignore {
-                output.push_str("(?:[^/]+/)*");
-            } else if !first {
-                output.push_str("(?:[^/]+/)?");
+    for (index, part) in parts.iter().enumerate() {
+        let last = index + 1 == parts.len();
+        if *part == "**" {
+            if last {
+                return Ok(IgnorePattern {
+                    directory: directory.then(|| output.clone()),
+                    direct: (!directory).then_some(output),
+                });
             }
+            output.push_str("(?:[^/]+/)*");
         } else {
-            segment(&mut output, part, ignore)?;
-            if parts.peek().is_some() {
+            if *part == "*" {
+                output.push_str("[^/]+");
+            } else {
+                segment(&mut output, part, true)?;
+            }
+            if !last {
                 output.push('/');
             }
         }
-        first = false;
+    }
+    Ok(IgnorePattern {
+        directory: Some(format!("{output}/")),
+        direct: (!directory).then(|| format!(r"{output}\z")),
+    })
+}
+
+fn add_glob(output: &mut String, pattern: &str) -> Result<()> {
+    if !output.is_empty() {
+        output.push('|');
+    }
+    output.push_str(r"(?:\A|/)");
+    let mut parts = pattern
+        .split('/')
+        .filter(|s| !matches!(*s, "" | "."))
+        .peekable();
+    while let Some(part) = parts.next() {
+        segment(output, part, false)?;
+        if parts.peek().is_some() {
+            output.push('/');
+        }
     }
     output.push_str(r"\z");
-    Ok(output)
+    ensure!(output.len() <= 1 << 20, "glob pattern too complex");
+    Ok(())
 }
 
 pub(super) fn glob(pattern: &str) -> Result<Regex> {
-    Ok(RegexBuilder::new(&expression(pattern, false)?)
-        .size_limit(1 << 20)
-        .build()?)
+    ensure!(pattern.len() <= 8192, "glob pattern too long");
+    let mut pattern = pattern.replace('\\', "/");
+    if cfg!(windows) {
+        pattern = pattern.as_str().case_fold().collect();
+    }
+    let pattern = pattern.trim_matches('/');
+    let mut output = String::new();
+    add_glob(&mut output, pattern)?;
+    if let Some(shorter) = pattern.strip_prefix("**/") {
+        add_glob(&mut output, shorter)?;
+    }
+    let mut reduced = pattern.to_owned();
+    while let Some(offset) = reduced.find("/**/") {
+        reduced.replace_range(offset..offset + 3, "");
+        add_glob(&mut output, &reduced)?;
+    }
+    Ok(RegexBuilder::new(&output).size_limit(1 << 20).build()?)
 }

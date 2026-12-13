@@ -26,13 +26,27 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release --workspace
 cargo test --locked --workspace
 cargo test --locked -p variant1-host -- --ignored
-cargo test --locked -p variant1-runtime -- --ignored --skip child_fixture --skip command_fixture --skip ws_fixture
+cargo test --locked -p variant1-runtime -- --ignored --skip fixture
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
   node scripts/test-python.js tests/test_rust_host.py tests/test_rust_host_continuity.py \
-    tests/test_rust_host_extensions.py tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
+    tests/test_rust_host_extensions.py tests/test_rust_host_media.py tests/test_rust_host_packaged.py \
+    tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
-The ignored host checks need the local Python environment with SQLite FTS5 and Node. The last Cargo command runs cross-language tests. The skipped fixture functions are child-process entry points exercised by their parent tests.
+The ignored host checks need the local Python environment with SQLite FTS5 and Node. The last Cargo command runs cross-language tests. It skips child-process entry points exercised by their parent tests and the separate packaged fixtures that require a frozen worker.
+
+### Test a relocated installation
+
+Build the [private CPython worker](NATIVE_WORKER.md) first. Set `WORKER` to its absolute executable path next to the matching `_internal` directory.
+
+```sh
+VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
+  cargo test --locked -p variant1-runtime --test packaged_worker -- --ignored
+VARIANT1_RUST_TEST_WORKER="$WORKER" VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+  node scripts/test-python.js tests/test_rust_host_packaged.py -q
+```
+
+The opt-in bundled desktop sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native`. Its installation contains `package.json` with the matching app version, `config`, `bin/variant1-host`, `bin/variant1-worker` and `bin/_internal`. Windows executables have the `.exe` suffix. The installed host checks the location of its own executable, requires a live desktop owner and writes `backend.json` in a separate profile. It rejects a configured replacement worker. The kernel, mutation and plugin entry points all use the installed worker. These checks exercise a local staging layout. The published Electron startup and packaging workflows remain unchanged.
 
 For an end-to-end test with a real window on macOS, follow the [desktop harness instructions](NATIVE_DESKTOP.md#run-the-local-fixture). The `--capabilities --browser --relaunch` combination checks two chats, execution IDs, interpreter reuse, typed file continuation, an asynchronous command, transcript restoration and isolated WebKit stores. Run `--agent-browser --relaunch` separately to exercise page handles from CPython. Use `--questions --browser --relaunch` to answer or skip an interactive question and check chat ownership. The desktop has its own Cargo workspace.
 
@@ -78,6 +92,8 @@ The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Ea
 
 ### Native services
 
+- Desktop attachments use bounded image decoding and file preparation. The provider sees the prepared input for the current turn. Saved chat history keeps the display text and attachment labels. A large document can leave a staged file in the profile. Browser references are checked against the current tab, owning chat, URL and title.
+- Use `browser.screenshot(tab_id=...)` or `page.screenshot()` to capture one owned browser viewport. A successful capture places a PNG in the chat’s artifact store and attaches the last capture in the cell to its linked tool response. The tool receipt and saved history omit the image bytes. A changed document or owner invalidates the capture.
 - A completed chat reply and its receipt commit together. The host can rebuild model input from the transcript when a checkpoint is missing or incomplete. It verifies the original sender and branch for recorded peer turns, including inherited turns. A prompt that quotes a peer envelope remains ordinary user text.
 - A pending question belongs to its original chat. A detached view of that chat can answer or skip it. Cancelling the turn closes the question. Reopening the profile retires abandoned questions.
 - Browser commands go to the registered main window. `browser.tabs()` reports this chat’s page handles. Use `page.observe()` for a fresh read and check `page.show()["shown"]` for visibility. A reconnect invalidates old handles. Check the tab inventory after a lost reply before deciding whether to repeat an action.
