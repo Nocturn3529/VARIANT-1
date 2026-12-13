@@ -661,6 +661,10 @@ async def test_data_runtime_profile_is_enforced_before_model_code(kernel_stack):
 
 @pytest.fixture
 def kernel_stack(tmp_path):
+    return create_kernel_stack(tmp_path)
+
+
+def create_kernel_stack(tmp_path, *, limits=None):
     registry = ToolRegistry()
 
     async def read_file(args):
@@ -712,7 +716,7 @@ def kernel_stack(tmp_path):
         instance_id="test-instance",
         app_root=str(tmp_path),
         worker_executable=os.environ.get("VARIANT1_TEST_KERNEL_EXE", ""),
-        limits=KernelLimits(
+        limits=limits or KernelLimits(
             boot_timeout_s=30,
             cell_timeout_s=15,
             interrupt_grace_s=1.0,
@@ -732,7 +736,7 @@ def kernel_stack(tmp_path):
             ),
         ),
     )
-    yield manager, runtimes, artifacts
+    return manager, runtimes, artifacts
 
 
 @pytest.mark.asyncio

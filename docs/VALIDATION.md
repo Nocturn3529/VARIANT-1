@@ -42,6 +42,92 @@ available cost measurements under the locally ignored canary run directory.
 Qualification checks the commit and working tree before and after each round.
 Tracked edits, untracked runnable source, or a different commit fail the gate.
 
+## Rust kernel supervisor
+
+This source experiment is opt-in. Use a Rust toolchain with Cargo, rustfmt
+and Clippy alongside the [normal development setup](SETUP.md). Run these
+commands from the checkout root.
+
+If you installed rustup under this checkout's ignored `runtimes/rust`
+directory, select it in the current shell on macOS or Linux.
+
+```sh
+export RUSTUP_HOME="$PWD/runtimes/rust/rustup" CARGO_HOME="$PWD/runtimes/rust/cargo"
+export PATH="$CARGO_HOME/bin:$PATH"
+```
+
+Build the local supervisor and run both sets of protocol checks.
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked --release -p variant1-kernel-supervisor
+node scripts/test-python.js tests/test_kernel_protocol_fixtures.py tests/test_kernel_launch_selection.py -q
+```
+
+For a Python-only baseline, leave `VARIANT1_RUST_KERNEL_SUPERVISOR` unset
+and run `node scripts/test-python.js tests/benchmark_kernel.py -q -s`.
+Use the release executable from the same checkout for the delivery tests
+and comparison. On macOS and Linux, limit the setting to the two commands.
+
+```sh
+VARIANT1_RUST_KERNEL_SUPERVISOR="$PWD/target/release/variant1-kernel-supervisor" \
+  node scripts/test-python.js tests/test_rust_kernel_supervisor.py tests/test_kernel_write_lifecycle.py -q
+VARIANT1_RUST_KERNEL_SUPERVISOR="$PWD/target/release/variant1-kernel-supervisor" \
+  node scripts/test-python.js tests/benchmark_kernel.py -q -s
+```
+
+On Windows, run in a fresh PowerShell session.
+
+```powershell
+$env:VARIANT1_RUST_KERNEL_SUPERVISOR = (Resolve-Path -LiteralPath .\target\release\variant1-kernel-supervisor.exe).Path
+try {
+    node scripts/test-python.js tests/test_rust_kernel_supervisor.py tests/test_kernel_write_lifecycle.py -q
+    if ($LASTEXITCODE -ne 0) { throw "Supervisor checks failed" }
+    node scripts/test-python.js tests/benchmark_kernel.py -q -s
+} finally {
+    Remove-Item Env:VARIANT1_RUST_KERNEL_SUPERVISOR
+}
+```
+
+The runner alternates the order of the two modes over four rounds at one,
+four and eight concurrent chats. Each trial uses fresh stores and temporary
+projects. Scripted `ipython` calls exercise the real worker, a retained
+variable, top-level await and a synthetic `read_file` handler through the
+broker. No model account or network service is needed. Set
+`VARIANT1_BENCHMARK_ROUNDS` to a positive integer for longer runs.
+
+`KERNEL_SAMPLE` lines contain the measurements and `KERNEL_SUMMARY` lines
+give sample counts, medians and nearest-rank p95. Ready time starts at the
+first cell request and includes any wait for a launch slot. Nested latency
+includes the entire cell. CPU time combines user and system time for the
+host during the workload and for each new worker and supervisor since launch.
+RSS is sampled after the workload and can include shared pages. Save the log
+with the commit, build profile and platform. These timings exclude Electron,
+inference and installer startup.
+
+To test the application, fully quit it and set the same variable for
+`npm start` in a disposable development environment. Use an absolute path
+to a trusted executable. The host resolves the path when constructing the
+kernel manager. An empty or invalid setting fails startup. A failed
+supervised launch stays on the selected path. To return to direct Python
+launches, quit the app, unset the variable and start a fresh host. Quitting
+ends live Python state.
+
+On Windows the supervisor uses one additional process slot in the existing
+Job Object. The host rejects an explicit `max_processes=1` with this option.
+Allow room for the interpreter, any virtual environment launcher and the
+child processes your cells need. The default of zero leaves the count
+unlimited. Opting in never raises a configured limit.
+
+For the Electron check, run `npm run build:deck` and then
+`node scripts/test-desktop-host-native.js --chats 2` once per launch mode.
+This uses a disposable profile and a local scripted provider. Use `--chats`
+with a count from 1 to 8 to check retained chats, or add `--abrupt` to
+exercise loss of the test desktop. Run native checks in a dedicated desktop
+session.
+
 ## Native desktop tests
 
 Desktop checks run separately:

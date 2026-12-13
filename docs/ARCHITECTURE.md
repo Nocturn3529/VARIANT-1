@@ -153,6 +153,20 @@ The separate `resources` module observes the interpreter and its owned process
 tree without changing their lifetime. Resource protocols describe the process
 and ownership interfaces used by that observer.
 
+The [optional Rust supervisor](VALIDATION.md#rust-kernel-supervisor) sits
+between a lease and its existing CPython command. The host still admits cells,
+reserves generations, owns the process group or Job Object, and records effects.
+The supervisor starts one interpreter and relays bounded REPL frames. The
+interpreter connects directly to the existing authenticated capability bridge.
+Disposable mutation workers use their original launch path.
+
+On the supervised path the host checks the launcher's identity and the
+interpreter's process membership before accepting readiness. Kernel status
+reports the interpreter as `pid` and the launcher as `supervisor_pid`. A write
+receipt confirms delivery to the interpreter's input pipe. Only the worker's
+terminal event establishes the cell outcome. A lost receipt after dispatch
+must never trigger automatic replay.
+
 ## State lifetimes
 
 **Live state is not the same as saved history or restart recovery.** Variables,
