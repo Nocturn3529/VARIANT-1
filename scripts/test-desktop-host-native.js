@@ -78,8 +78,8 @@ runtime = backend
 host = os.environ.get('VARIANT1_RUST_HOST')
 if host:
     assert os.path.samefile(backend.exe(), host)
-    adapter = os.path.realpath('backend/host_adapter.py')
-    runtimes = [p for p in backend.children() if any(os.path.realpath(arg) == adapter for arg in p.cmdline()[1:])]
+    server = os.path.realpath('backend/server.py')
+    runtimes = [p for p in backend.children() if (args := p.cmdline())[-1:] == ["--host-adapter"] and len(args) >= 2 and os.path.realpath(args[-2]) == server]
     assert len(runtimes) == 1, 'Expected one private runtime for the Rust listener'
     runtime = runtimes[0]
 libraries = [os.environ[key] for key in ('VARIANT1_RUST_HOST_SERVICES', 'VARIANT1_RUST_EXECUTION_HOSTS') if key in os.environ]

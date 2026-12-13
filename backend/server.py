@@ -54,6 +54,12 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "--extension-
 
     raise SystemExit(_extension_worker_main(sys.argv[2:]))
 
+_adapter_startup = None
+if __name__ == "__main__" and sys.argv[1:] == ["--host-adapter"]:
+    import host_adapter
+
+    _adapter_startup = host_adapter.bootstrap()
+
 if __name__ == "__main__":
     from lifecycle import protect_desktop_log_pipes
 
@@ -84,7 +90,7 @@ START_TIME = time.time()
 DATA_DIR = os.path.abspath(os.environ.get("VARIANT1_DATA_DIR") or APP_ROOT)
 CONFIG_DIR = os.path.join(DATA_DIR, "config")
 
-AUTH_TOKEN = secrets.token_hex(24)
+AUTH_TOKEN = _adapter_startup[1]["token"] if _adapter_startup else secrets.token_hex(24)
 INSTANCE_ID = (
     os.environ.get("VARIANT1_BACKEND_INSTANCE_ID", "").strip()
     or secrets.token_hex(16)
@@ -256,6 +262,11 @@ def _bind_server_socket(port: int = 0) -> socket.socket:
         raise
 
 def main() -> int:
+    if _adapter_startup is not None:
+        return host_adapter.serve(
+            _adapter_startup, app=app, host=APP, runtime=_RUNTIME,
+            bind_socket=_bind_server_socket, publish_bridge=publish_bridge,
+        )
     parser = argparse.ArgumentParser(description="VARIANT-1 backend")
     parser.add_argument("--port-file", required=True)
     parser.add_argument("--port", type=int, default=0)

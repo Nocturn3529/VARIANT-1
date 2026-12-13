@@ -197,8 +197,8 @@ assert host.create_time()==float(sys.argv[3])
 rust=os.environ.get("VARIANT1_RUST_HOST")
 if rust:
     assert os.path.samefile(host.exe(),rust)
-adapter=os.path.realpath("backend/host_adapter.py")
-services=[p for p in host.children() if any(os.path.realpath(arg)==adapter for arg in p.cmdline()[1:])]
+server=os.path.realpath("backend/server.py")
+services=[p for p in host.children() if (args:=p.cmdline())[-1:]==["--host-adapter"] and len(args)>=2 and os.path.realpath(args[-2])==server]
 assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
 descendants={p.pid:p for p in host.children(recursive=True)}
 for pid in sys.argv[4:]:

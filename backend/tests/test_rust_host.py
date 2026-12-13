@@ -128,6 +128,21 @@ def frame(sock, kind, **match):
     pytest.fail(f"missing {kind} in {received}")
 
 
+def adapter_child(process):
+    args = process.cmdline()
+    return len(args) >= 2 and args[-1] == "--host-adapter" and Path(args[-2]).resolve() == ROOT / "backend/server.py"
+
+
+def test_invalid_adapter_bootstrap_never_installs_a_server(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "backend/server.py"), "--host-adapter"],
+        input=b'{"host_pid":1}\n', timeout=5, capture_output=True, cwd=tmp_path,
+        env=environment(tmp_path, os.getpid()),
+    )
+    assert result.returncode and b"Invalid native host bootstrap" in result.stderr
+    assert not result.stdout and not (tmp_path / "data").exists()
+
+
 def test_host_auth_identity_and_serial_dispatch(tmp_path):
     with running(tmp_path) as host:
         command = [BINARY, "--check-backend-owner", str(host.proc.pid),
@@ -166,7 +181,7 @@ def test_host_auth_identity_and_serial_dispatch(tmp_path):
             new.send('{"type":"ping"}')
             frame(new, "pong")
             children = psutil.Process(host.proc.pid).children()
-            assert len([child for child in children if any(arg.endswith("host_adapter.py") for arg in child.cmdline())]) == 1
+            assert len([child for child in children if adapter_child(child)]) == 1
             host.shutdown()
         assert not host.record.exists()
         assert all(not child.is_running() for child in children)
@@ -193,7 +208,7 @@ def test_host_lifetime(tmp_path, cause):
     try:
         with running(tmp_path, owner=ui.pid) as host:
             adapter, = [p for p in psutil.Process(host.proc.pid).children()
-                        if any(arg.endswith("host_adapter.py") for arg in p.cmdline())]
+                        if adapter_child(p)]
             if cause == "ui":
                 ui.terminate()
                 ui.wait(timeout=5)

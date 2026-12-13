@@ -54,7 +54,7 @@ impl Config {
         }
         let root = root.unwrap_or(env::current_dir()?).canonicalize()?;
         ensure!(
-            root.join("backend/host_adapter.py").is_file(),
+            root.join("backend/server.py").is_file(),
             "provide the checkout with --app-root"
         );
         Ok(Self {

@@ -89,7 +89,8 @@ impl Adapter {
         let mut command = Command::new(interpreter(root)?);
         command
             .arg("-u")
-            .arg(root.join("backend/host_adapter.py"))
+            .arg(root.join("backend/server.py"))
+            .arg("--host-adapter")
             .env("VARIANT1_BACKEND_INSTANCE_ID", instance)
             .env_remove("VARIANT1_RUST_HOST")
             .stdin(Stdio::piped())

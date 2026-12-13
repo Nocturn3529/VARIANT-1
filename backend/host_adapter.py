@@ -7,29 +7,37 @@ import socket
 import sys
 
 
-def main() -> int:
+def bootstrap() -> tuple[int, dict]:
     announcement = os.dup(sys.stdout.fileno())
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-    config = json.loads(sys.stdin.buffer.readline(16_384))
-    parent = int(config["host_pid"])
-    if parent <= 1 or os.getppid() != parent:
-        raise RuntimeError("Native host is unavailable")
+    try:
+        config = json.loads(sys.stdin.buffer.readline(16_384))
+        parent = int(config["host_pid"])
+        if parent <= 1 or os.getppid() != parent:
+            raise ValueError
+        if not config["instance_id"] or config["instance_id"] != os.environ.get("VARIANT1_BACKEND_INSTANCE_ID"):
+            raise ValueError
+        if not 0 < int(config["port"]) <= 65535:
+            raise ValueError
+        for key in ("private_key", "token"):
+            if not isinstance(config[key], str) or len(config[key]) != 48 or len(bytes.fromhex(config[key])) != 24:
+                raise ValueError
+        return announcement, config
+    except (KeyError, TypeError, ValueError, OverflowError):
+        os.close(announcement)
+        raise RuntimeError("Invalid native host bootstrap") from None
 
-    import lifecycle
-    lifecycle.protect_desktop_log_pipes()
+
+def serve(startup, *, app, host, runtime, bind_socket, publish_bridge) -> int:
     import httpx
-    import server
     import uvicorn
     import ws_dispatch
     import ws_work
 
+    announcement, config = startup
     address = f"http://127.0.0.1:{int(config['port'])}"
     secret = config["private_key"].encode("ascii")
-    server.AUTH_TOKEN = config["token"]
-    if server.INSTANCE_ID != config["instance_id"]:
-        raise RuntimeError("Native host identity mismatch")
-    runtime = server._RUNTIME
-    runtime.update(ui_pid=parent, port=int(config["port"]), port_file=None)
+    runtime.update(ui_pid=int(config["host_pid"]), port=int(config["port"]), port_file=None)
 
     async def inspect_state(srv, websocket, session, msg):
         pinned = str(session.viewed_session_id or "") if session.view_role == "detached_chat" else None
@@ -64,14 +72,14 @@ def main() -> int:
                 return
             scope["headers"] = [(k, v) for k, v in scope["headers"] if k != b"x-variant1-runtime"]
             scope["client"] = ("127.0.0.1", 0)
-        await server.app(scope, receive, send)
+        await app(scope, receive, send)
 
     if config.get("socket"):
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         listener.bind(config["socket"])
         port = 0
     else:
-        listener = server._bind_server_socket(0)
+        listener = bind_socket(0)
         port = listener.getsockname()[1]
     with listener, os.fdopen(announcement, "wb") as channel:
         listener.set_inheritable(False)
@@ -82,11 +90,11 @@ def main() -> int:
         )
         service = uvicorn.Server(options)
         runtime["server"] = service
-        publication = server.publish_bridge(server.APP, address)
+        publication = publish_bridge(host, address)
         try:
             channel.write(json.dumps({
-                "pid": os.getpid(), "port": port, "version": server.VERSION,
-                "instance_id": server.INSTANCE_ID,
+                "pid": os.getpid(), "port": port, "version": host.version,
+                "instance_id": host.instance_id,
             }).encode() + b"\n")
             channel.flush()
             service.run(sockets=[listener])
@@ -94,7 +102,3 @@ def main() -> int:
         finally:
             runtime.pop("server", None)
             publication.close()
-
-
-if __name__ == "__main__":
-    sys.exit(main())
