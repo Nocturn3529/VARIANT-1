@@ -1,5 +1,5 @@
 pub mod bridge;
-mod read_file;
+pub mod read_file;
 
 #[no_mangle]
 pub extern "C" fn variant1_host_services_abi() -> u32 {

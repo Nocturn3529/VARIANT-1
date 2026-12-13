@@ -18,7 +18,7 @@ import uuid
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
 from core_invariants import cancellation_is_requested
-from .local import StructuredChildProcess, inherited_environment, spawn_terminal
+from .local import ProcessRuntime, inherited_environment, spawn_process, spawn_terminal
 from .models import (
     ACTIVE_TERMINAL_STATES,
     BoundedProcessResult,
@@ -574,7 +574,7 @@ class ProcessService:
         self.repository = repository
         self.backend_instance_id = str(backend_instance_id)
         self.terminals = terminals
-        self._live: dict[str, StructuredChildProcess] = {}
+        self._live: dict[str, ProcessRuntime] = {}
         self._watchers: dict[str, threading.Thread] = {}
         self._registered: dict[str, threading.Event] = {}
         self._stop_requested: set[str] = set()
@@ -703,7 +703,7 @@ class ProcessService:
 
     def _spawn_runtime(
         self, process_id: str, recipe: ProcessRecipe, registered: threading.Event,
-    ) -> StructuredChildProcess:
+    ) -> ProcessRuntime:
         def on_output(stream: str, payload: bytes) -> None:
             if not registered.wait(timeout=5):
                 return
@@ -718,13 +718,13 @@ class ProcessService:
                 except Exception:
                     pass
 
-        return StructuredChildProcess(
+        return spawn_process(
             recipe.argv, cwd=recipe.cwd,
             env=inherited_environment(recipe.environment), shell=recipe.shell,
             on_output=on_output,
         )
 
-    def _start_watcher(self, process_id: str, runtime: StructuredChildProcess) -> None:
+    def _start_watcher(self, process_id: str, runtime: ProcessRuntime) -> None:
         watcher = threading.Thread(
             target=self._watch_process, args=(process_id, runtime),
             name=f"variant1-process-watch-{process_id}", daemon=True,
@@ -733,7 +733,7 @@ class ProcessService:
             self._watchers[process_id] = watcher
         watcher.start()
 
-    def _watch_process(self, process_id: str, runtime: StructuredChildProcess) -> None:
+    def _watch_process(self, process_id: str, runtime: ProcessRuntime) -> None:
         try:
             code = runtime.wait(timeout=None)
         except Exception:
@@ -846,7 +846,7 @@ class ProcessService:
             pending.done.set()
 
     def _wait_owned_descendants(
-        self, process_id: str, runtime: StructuredChildProcess, code: int | None,
+        self, process_id: str, runtime: ProcessRuntime, code: int | None,
     ) -> None:
         """Keep launcher handoffs owned and stoppable until their group is empty."""
         previous = None

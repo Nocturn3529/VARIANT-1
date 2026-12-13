@@ -1,0 +1,239 @@
+mod adapter;
+mod native;
+mod routes;
+
+use adapter::Adapter;
+use anyhow::{bail, ensure, Context, Result};
+use native::Native;
+use serde_json::Value;
+use std::env;
+use std::net::Ipv4Addr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::process::Child;
+use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
+use variant1_host::identity::{self, Owner};
+use variant1_host::sessions::SessionReader;
+use variant1_host::workspace::WorkReader;
+
+const RUNTIME_HEADER: &str = "x-variant1-runtime";
+
+struct Config {
+    root: PathBuf,
+    port_file: PathBuf,
+    port: u16,
+}
+
+impl Config {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut port_file = None;
+        let mut root = None;
+        let mut port = None;
+        for pair in args.chunks(2) {
+            let [flag, value] = pair else {
+                bail!("expected a value for each host argument")
+            };
+            ensure!(!value.is_empty(), "empty host argument");
+            match flag.as_str() {
+                "--port-file" if port_file.is_none() => {
+                    let path = PathBuf::from(value);
+                    ensure!(path.is_absolute(), "--port-file must be absolute");
+                    port_file = Some(path);
+                }
+                "--port" if port.is_none() => port = Some(value.parse::<u16>()?),
+                "--app-root" if root.is_none() => {
+                    let path = PathBuf::from(value);
+                    ensure!(path.is_absolute(), "--app-root must be absolute");
+                    root = Some(path);
+                }
+                _ => bail!("unsupported or repeated host option"),
+            }
+        }
+        let root = root.unwrap_or(env::current_dir()?).canonicalize()?;
+        ensure!(
+            root.join("backend/host_adapter.py").is_file(),
+            "provide the checkout with --app-root"
+        );
+        Ok(Self {
+            root,
+            port_file: port_file.context("missing --port-file")?,
+            port: port.unwrap_or(0),
+        })
+    }
+}
+
+struct Host {
+    runtime: Runtime,
+    token: String,
+    instance: String,
+    version: String,
+    shutdown: watch::Sender<bool>,
+    work: WorkReader,
+}
+
+enum Runtime {
+    Attached {
+        service: Adapter,
+        sessions: Box<SessionReader>,
+    },
+    Native(Arc<Native>),
+}
+
+async fn service_exit(child: &mut Option<Child>) -> Result<()> {
+    match child {
+        Some(process) => bail!("service unexpectedly exited ({})", process.wait().await?),
+        None => std::future::pending().await,
+    }
+}
+
+fn secret() -> Result<String> {
+    let mut bytes = [0_u8; 24];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no system randomness available"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+async fn termination(owner: Owner) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut hangup = signal(SignalKind::hangup())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        tokio::select! {
+            _ = terminate.recv() => {},
+            _ = hangup.recv() => {},
+            _ = interrupt.recv() => {},
+            _ = wait_for_desktop(owner) => {},
+        }
+    }
+    #[cfg(windows)]
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result?,
+        _ = wait_for_desktop(owner) => {},
+    }
+    Ok(())
+}
+
+async fn wait_for_desktop(owner: Owner) {
+    while !owner.desktop_gone() {
+        sleep(Duration::from_millis(500)).await;
+    }
+}
+
+async fn run(config: Config) -> Result<()> {
+    let owner = Owner::current()?;
+    let token = secret()?;
+    let instance = env::var("VARIANT1_BACKEND_INSTANCE_ID")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let instance = if instance.is_empty() {
+        secret()?
+    } else {
+        instance
+    };
+    let version = serde_json::from_str::<Value>(include_str!("../../../package.json"))?["version"]
+        .as_str()
+        .context("missing app version")?
+        .to_owned();
+    let data = env::var_os("VARIANT1_DATA_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config.root.clone());
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
+    let port = listener.local_addr()?.port();
+    let record = owner.publish(&config.port_file, port, &token, &version, &instance)?;
+    let signal = termination(owner);
+    tokio::pin!(signal);
+    let startup = async {
+        let mode = env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default();
+        match mode.as_str() {
+            "" | "adapter" => {
+                let (service, child) =
+                    Adapter::start(&config.root, port, &token, &instance, &version).await?;
+                Ok::<_, anyhow::Error>((
+                    Runtime::Attached {
+                        service,
+                        sessions: Box::new(SessionReader::from_profile(&data)),
+                    },
+                    Some(child),
+                ))
+            }
+            "native" => {
+                ensure!(
+                    data.is_absolute() && data.canonicalize()? != config.root,
+                    "native mode requires its own absolute VARIANT1_DATA_DIR"
+                );
+                let native = Native::open(&config.root, &data, &instance).await?;
+                Ok((Runtime::Native(Arc::new(native)), None))
+            }
+            _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
+        }
+    };
+    let (runtime, mut child) = tokio::select! {
+        biased;
+        result = &mut signal => return result,
+        result = timeout(Duration::from_secs(42), startup) => result.context("service readiness timed out")??,
+    };
+    let (shutdown, mut requested) = watch::channel(false);
+    let host = Arc::new(Host {
+        runtime,
+        token,
+        instance,
+        version,
+        shutdown,
+        work: WorkReader::from_profile(data),
+    });
+    let app = routes::router(host.clone());
+    let mut stop = host.shutdown.subscribe();
+    let serve = axum::serve(listener, app).with_graceful_shutdown(async move {
+        let _ = stop.wait_for(|value| *value).await;
+    });
+    let mut listening = tokio::spawn(async move { serve.await });
+    eprintln!("[variant1-backend] listening on 127.0.0.1:{port}");
+    let outcome = tokio::select! {
+        result = &mut signal => result,
+        _ = requested.wait_for(|value| *value) => Ok(()),
+        result = service_exit(&mut child) => result,
+        result = &mut listening => match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(err.into()),
+            Err(err) => Err(err.into()),
+        },
+    };
+    host.shutdown.send_replace(true);
+    if !listening.is_finished()
+        && timeout(Duration::from_millis(700), &mut listening)
+            .await
+            .is_err()
+    {
+        listening.abort();
+    }
+    match (&host.runtime, child.as_mut()) {
+        (Runtime::Attached { service, .. }, Some(child)) => {
+            if child.try_wait()?.is_none() {
+                service.stop(child, &host.token).await?;
+            }
+        }
+        (Runtime::Native(native), _) => native.stop().await?,
+        _ => {}
+    }
+    drop(record);
+    outcome
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = identity::helper(&args) {
+        std::process::exit(code);
+    }
+    let config = Config::parse(&args)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()?
+        .block_on(run(config))
+}

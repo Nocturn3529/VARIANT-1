@@ -1,0 +1,36 @@
+CREATE TABLE IF NOT EXISTS artifact_object (
+    ref TEXT PRIMARY KEY,
+    sha256 TEXT NOT NULL UNIQUE,
+    bytes INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifact_grant (
+    scope TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(scope, ref)
+);
+CREATE TABLE IF NOT EXISTS artifact_semantic_grant (
+    scope TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    PRIMARY KEY(scope, ref, media_type, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_artifact_semantic_kind
+    ON artifact_semantic_grant(scope, kind, created_at, ref);
+
+INSERT OR IGNORE INTO artifact_object(ref, sha256, bytes, media_type, kind, created_at)
+SELECT ref, sha256, bytes, media_type, kind, created_at FROM artifact_grant
+ORDER BY created_at ASC, scope ASC;
+INSERT OR IGNORE INTO artifact_semantic_grant(scope, ref, sha256, bytes, media_type, kind, created_at)
+SELECT scope, ref, sha256, bytes, media_type, kind, created_at FROM artifact_grant;

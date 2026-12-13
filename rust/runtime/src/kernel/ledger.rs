@@ -1,0 +1,417 @@
+use super::{digest, CellRequest, CellResult, KernelConfig};
+use crate::artifacts::ArtifactStore;
+use crate::execution_store::normalize_scope;
+use crate::identity::birth;
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const OWNER: &str = "variant1.kernel-owner.v1";
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn dead(owner: &Value) -> bool {
+    if owner["schema"] != OWNER {
+        return false;
+    }
+    let Some(pid) = owner["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    let Some(started) = owner["created_at"].as_f64().filter(|s| *s > 0.0) else {
+        return false;
+    };
+    match birth(pid) {
+        Ok(current) => (started - current).abs() > 0.001,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+fn save_owner(file: &mut File, owner: &Value) -> Result<()> {
+    let mut bytes = vec![0];
+    serde_json::to_writer(&mut bytes, owner)?;
+    file.rewind()?;
+    file.write_all(&bytes)?;
+    file.set_len(bytes.len() as u64)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+struct Ownership {
+    files: Vec<File>,
+    identity: Value,
+    retired: HashSet<String>,
+}
+
+impl Ownership {
+    fn acquire(root: &Path, database: &Path, instance: &str) -> Result<Self> {
+        let pid = std::process::id();
+        let identity = json!({"schema": OWNER, "instance_id": instance, "pid": pid, "created_at": birth(pid)?});
+        let mut yes = identity.clone();
+        yes["state"] = json!("owned");
+        yes["acquired_at"] = json!(now());
+        let mut ownership = Self {
+            files: Vec::new(),
+            identity,
+            retired: HashSet::new(),
+        };
+        let mut paths = [root, database];
+        paths.sort();
+        for path in paths {
+            let mut name = path.as_os_str().to_owned();
+            name.push(".owner.lock");
+            let mut options = OpenOptions::new();
+            options.create(true).read(true).write(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut file = options.open(name)?;
+            file.try_lock()
+                .context("kernel storage is already owned or inaccessible")?;
+            let mut bytes = Vec::new();
+            file.seek(SeekFrom::Start(1))?;
+            Read::by_ref(&mut file).take(8192).read_to_end(&mut bytes)?;
+            if let Ok(prior) = serde_json::from_slice::<Value>(&bytes) {
+                if prior["schema"] == OWNER && (prior["state"] == "released" || dead(&prior)) {
+                    if let Some(id) = prior["instance_id"].as_str().filter(|v| !v.is_empty()) {
+                        ownership.retired.insert(id.to_owned());
+                    }
+                }
+            }
+            ownership.files.push(file);
+        }
+        for file in &mut ownership.files {
+            save_owner(file, &yes)?;
+        }
+        Ok(ownership)
+    }
+}
+
+impl Drop for Ownership {
+    fn drop(&mut self) {
+        if self.files.len() != 2 {
+            return;
+        }
+        let mut state = self.identity.clone();
+        state["state"] = json!("released");
+        state["released_at"] = json!(now());
+        for file in &mut self.files {
+            let _ = save_owner(file, &state);
+            let _ = file.unlock();
+        }
+    }
+}
+
+pub(super) struct Ledger {
+    db: Mutex<Connection>,
+    pub artifacts: Arc<ArtifactStore>,
+    owner: Ownership,
+}
+
+impl Ledger {
+    pub fn open(config: &KernelConfig) -> Result<Self> {
+        ensure!(
+            config.root.is_absolute() && !config.instance_id.trim().is_empty(),
+            "invalid kernel storage identity"
+        );
+        fs::create_dir_all(&config.root)?;
+        let base = config.root.canonicalize()?;
+        let db_path = base.join("kernel-cells.sqlite3");
+        let scratch = base.join("kernels");
+        for path in [&db_path, &scratch] {
+            ensure!(
+                !path.is_symlink(),
+                "kernel storage cannot be a symbolic link"
+            );
+        }
+        let owner = Ownership::acquire(&scratch, &db_path, &config.instance_id)?;
+        fs::create_dir_all(&scratch)?;
+        let conn = Connection::open(db_path)?;
+        conn.busy_timeout(Duration::from_secs(10))?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
+        conn.execute_batch(include_str!("ledger.sql"))?;
+        let store = Self {
+            db: Mutex::new(conn),
+            artifacts: Arc::new(ArtifactStore::open(base.join("artifacts"))?),
+            owner,
+        };
+        store.recover()?;
+        Ok(store)
+    }
+
+    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.db
+            .lock()
+            .map_err(|_| anyhow::anyhow!("cell ledger unavailable"))
+    }
+
+    fn recover(&self) -> Result<()> {
+        let pending = {
+            let conn = self.connection()?;
+            let mut rows = conn.prepare(
+                "SELECT a.instance_id,a.payload_json FROM kernel_cell_admission a LEFT JOIN kernel_cell_ledger l
+                 ON a.execution_id=l.execution_id WHERE l.execution_id IS NULL ORDER BY a.created_at"
+            )?;
+            let pending = rows.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            pending.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (instance, raw) in pending {
+            let record: Value = serde_json::from_str(&raw)?;
+            if !self.owner.retired.contains(&instance) && !dead(&record["storage_owner"]) {
+                continue;
+            }
+            let result = json!({
+                "schema":"variant1.kernel-execution.v1", "status":"unknown_effect",
+                "execution_id":record["execution_id"],"chat_id":record["chat_id"],
+                "kernel_generation":record["kernel_generation"], "duration_ms":null,
+                "text":"The host exited before cell completion. Inspect the recorded effects before retrying.",
+                "error":{"code":"kernel_host_interrupted","message":"Cell completion was not observed."}
+            });
+            self.record(&record, &result)?;
+        }
+        Ok(())
+    }
+
+    pub fn next_generation(&self, chat: &str) -> Result<u64> {
+        let prior: u64 = self.connection()?.query_row(
+            "SELECT MAX(previous) FROM (
+                SELECT COALESCE(MAX(kernel_generation),0) AS previous FROM kernel_cell_ledger WHERE chat_id=?1
+                UNION ALL SELECT generation FROM kernel_generation_watermark WHERE chat_id=?1
+                UNION ALL SELECT COALESCE(MAX(json_extract(payload_json,'$.kernel_generation')),0)
+                    FROM kernel_cell_admission WHERE json_extract(payload_json,'$.chat_id')=?1
+             )", [chat], |row| row.get(0))?;
+        ensure!(prior < i64::MAX as u64, "kernel generation exhausted");
+        Ok(prior + 1)
+    }
+
+    pub fn begin_generation(&self, chat: &str, generation: u64) -> Result<()> {
+        let inserted = self.connection()?.execute(
+            "INSERT INTO kernel_generation_watermark(chat_id,generation) VALUES (?1,?2)
+            ON CONFLICT(chat_id) DO UPDATE SET generation=excluded.generation
+            WHERE kernel_generation_watermark.generation < excluded.generation",
+            params![chat, generation],
+        )?;
+        ensure!(inserted == 1, "stale kernel generation");
+        Ok(())
+    }
+
+    pub fn admit(&self, request: &CellRequest) -> Result<Value> {
+        let scope = normalize_scope(&request.namespace["work_scope"])?;
+        ensure!(
+            scope["chat_id"] == "" || scope["chat_id"] == request.chat_id,
+            "cell workspace scope mismatch"
+        );
+        let mut scope = scope;
+        scope["chat_id"] = json!(request.chat_id);
+        scope["run_id"] = json!(request.run_id);
+        let mut path = request.cwd.to_string_lossy().into_owned();
+        if cfg!(windows) {
+            path = path.replace('/', "\\").to_lowercase();
+        }
+        let fingerprint = digest(&json!({
+            "schema":"variant1.kernel-workspace-binding.v1", "roots":[path],
+            "revision":scope["workspace_revision"],
+        }))?;
+        let source =
+            self.artifacts
+                .put_text(&request.code, "kernel_cell_source", &request.chat_id)?;
+        let record = json!({
+            "chat_id":request.chat_id, "run_id":request.run_id,
+            "execution_id":request.execution_id, "outer_tool_call_id":request.outer_tool_call_id,
+            "kernel_generation":request.generation, "workspace_fingerprint":fingerprint,
+            "workspace_root_ids":request.namespace["workspace_root_ids"].as_array().cloned().unwrap_or_default(),
+            "workspace_revision":scope["workspace_revision"], "work_scope":scope,
+            "storage_owner":self.owner.identity, "started_at":now(),
+            "source_ref":source, "source_sha256":sha(&source)?,
+        });
+        let mut db = self.connection()?;
+        let tx = db.transaction()?;
+        let prior = tx.query_row(
+            "SELECT execution_id FROM kernel_cell_admission WHERE execution_id=?1
+             OR (json_extract(payload_json,'$.chat_id')=?2 AND json_extract(payload_json,'$.run_id')=?3
+                 AND json_extract(payload_json,'$.outer_tool_call_id')=?4)
+             UNION ALL SELECT execution_id FROM kernel_cell_ledger WHERE execution_id=?1
+             OR (chat_id=?2 AND run_id=?3 AND outer_tool_call_id=?4) LIMIT 1",
+            params![request.execution_id,request.chat_id,request.run_id,request.outer_tool_call_id],
+            |row| row.get::<_,String>(0)
+        ).optional()?;
+        if let Some(id) = prior {
+            bail!("cell already admitted as {id}; automatic replay is forbidden");
+        }
+        tx.execute(
+            "INSERT INTO kernel_cell_admission(execution_id,instance_id,payload_json,created_at) VALUES (?,?,?,?)",
+            params![request.execution_id,self.owner.identity["instance_id"].as_str(),record.to_string(),now()]
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    pub fn settle(&self, record: Value, result: &mut CellResult, evidence: Value) -> Result<()> {
+        let reference =
+            self.artifacts
+                .put_json(&evidence, "kernel_output_evidence", &result.chat_id)?;
+        let metadata = self
+            .artifacts
+            .stat(&reference, Some(&result.chat_id), false)?;
+        let info = &mut result.details["output_evidence"];
+        info["schema"] = json!("variant1.kernel-output-events.v1");
+        info["ref"] = json!(reference);
+        info["bytes"] = json!(metadata.bytes);
+        info["sha256"] = json!(metadata.sha256);
+        let (seq, artifact) = self.record(&record, &result.to_dict())?;
+        result.details["ledger"] = json!({
+            "sequence":seq,"source_ref":record["source_ref"],"result_ref":artifact,"error":null,
+        });
+        Ok(())
+    }
+
+    fn record(&self, record: &Value, result: &Value) -> Result<(i64, String)> {
+        let field = |name: &str| {
+            record[name]
+                .as_str()
+                .context("missing cell admission field")
+        };
+        let artifact = self
+            .artifacts
+            .put_json(result, "kernel_cell_result", field("chat_id")?)?;
+        let completed = now();
+        let db = self.connection()?;
+        db.execute(
+            "INSERT INTO kernel_cell_ledger(
+                execution_id,chat_id,run_id,outer_tool_call_id,kernel_generation,workspace_revision,
+                workspace_fingerprint,workspace_root_ids_json,work_scope_json,source_ref,source_sha256,
+                result_ref,result_sha256,status,execution_count,started_at,completed_at,duration_ms,error_code,created_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                field("execution_id")?,field("chat_id")?,field("run_id")?,field("outer_tool_call_id")?,
+                record["kernel_generation"].as_u64().context("missing generation")?,
+                record["workspace_revision"].as_u64().unwrap_or_default(),field("workspace_fingerprint")?,
+                record["workspace_root_ids"].to_string(),record["work_scope"].to_string(),
+                field("source_ref")?,field("source_sha256")?,artifact,sha(&artifact)?,
+                result["status"].as_str().context("missing cell outcome")?,
+                result["execution_count"].as_u64().unwrap_or_default(),
+                record["started_at"].as_f64().context("missing admission time")?,completed,
+                result["duration_ms"].as_f64().unwrap_or_default(),
+                result["error"]["code"].as_str().unwrap_or(""),completed,
+            ],
+        )?;
+        Ok((db.last_insert_rowid(), artifact))
+    }
+}
+
+fn sha(reference: &str) -> Result<&str> {
+    reference
+        .strip_prefix("artifact://sha256/")
+        .context("invalid kernel artifact reference")
+}
+
+impl Ledger {
+    pub fn history(
+        &self,
+        chat: &str,
+        after: u64,
+        limit: usize,
+        tail: Option<usize>,
+        labels: bool,
+    ) -> Result<Value> {
+        ensure!(!chat.trim().is_empty(), "missing chat identity");
+        let limit = limit.clamp(1, 500);
+        let (cursor, count, order) = match tail {
+            Some(n) => (0, n.clamp(1, 50), "DESC"),
+            None => (after.min(i64::MAX as u64), limit, "ASC"),
+        };
+        let mut items = Vec::with_capacity(count);
+        {
+            let db = self.connection()?;
+            let mut statement = db.prepare(&format!(
+                "SELECT * FROM kernel_cell_ledger WHERE chat_id=? AND sequence>? ORDER BY sequence {order} LIMIT ?"
+            ))?;
+            let mut rows = statement.query(params![chat, cursor, count])?;
+            while let Some(row) = rows.next()? {
+                let mut item = json!({"schema":"variant1.kernel-cell-ledger-entry.v2"});
+                for key in [
+                    "execution_id",
+                    "chat_id",
+                    "run_id",
+                    "outer_tool_call_id",
+                    "workspace_fingerprint",
+                    "source_ref",
+                    "source_sha256",
+                    "result_ref",
+                    "result_sha256",
+                    "status",
+                    "error_code",
+                ] {
+                    item[key] = json!(row.get::<_, String>(key)?);
+                }
+                for key in [
+                    "sequence",
+                    "kernel_generation",
+                    "workspace_revision",
+                    "execution_count",
+                ] {
+                    item[key] = json!(row.get::<_, u64>(key)?);
+                }
+                for key in ["started_at", "completed_at", "duration_ms"] {
+                    item[key] = json!(row.get::<_, f64>(key)?);
+                }
+                if item["error_code"] == "kernel_host_interrupted" {
+                    item["duration_ms"] = Value::Null;
+                }
+                item["code_sha256"] = item["source_sha256"].clone();
+                item["workspace_root_ids"] =
+                    serde_json::from_str(&row.get::<_, String>("workspace_root_ids_json")?)?;
+                item["work_scope"] =
+                    serde_json::from_str(&row.get::<_, String>("work_scope_json")?)?;
+                items.push(item);
+            }
+        }
+        if tail.is_some() {
+            items.reverse();
+        }
+        if labels {
+            for item in &mut items {
+                let reference = item["source_ref"].as_str().unwrap_or_default();
+                let bytes = self
+                    .artifacts
+                    .read_bytes_bounded(reference, chat, 64 * 1024 * 1024)
+                    .unwrap_or_default();
+                let source = String::from_utf8_lossy(&bytes);
+                let line = source
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .unwrap_or_default();
+                let safe = crate::display::text(&json!(line), line.len(), false);
+                let label = safe.split_whitespace().collect::<Vec<_>>().join(" ");
+                item["label"] = json!(label.chars().take(120).collect::<String>());
+            }
+        }
+        let next = items
+            .last()
+            .and_then(|item| item["sequence"].as_u64())
+            .unwrap_or(after);
+        Ok(json!({
+            "schema":"variant1.kernel-cell-ledger.v1", "runtime_chat_id":chat, "items":items,
+            "after_sequence":after, "next_sequence":next, "limit":limit, "through_sequence":null,
+        }))
+    }
+}

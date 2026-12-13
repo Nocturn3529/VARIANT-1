@@ -102,7 +102,93 @@ const EXCEEDED: i32 = 2;
 const IO_ERROR: i32 = 3;
 const PANIC: i32 = 4;
 
-fn scan(mut file: impl Read, request: &Request, output: &mut [u8]) -> Result<Summary, i32> {
+#[derive(Debug)]
+pub struct Snapshot {
+    pub selected: Vec<u8>,
+    pub full: Option<Vec<u8>>,
+    pub total_lines: u64,
+    pub selected_lines: u64,
+    pub source: [u8; 32],
+    pub decoded: [u8; 32],
+    pub byte_limited: bool,
+    pub oversized_first: bool,
+}
+
+pub fn read_snapshot(
+    file: impl Read,
+    offset: u64,
+    limit: u64,
+    display_limit: usize,
+    artifact_limit: usize,
+    complete: bool,
+) -> io::Result<Snapshot> {
+    if offset == 0 || limit == 0 || (complete && offset != 1) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let capacity = if complete {
+        artifact_limit
+    } else {
+        display_limit
+    };
+    let mut output = Vec::new();
+    let request = Request {
+        handle: -1,
+        offset,
+        limit,
+        display_limit,
+        output: std::ptr::null_mut(),
+        capacity,
+        complete: u8::from(complete),
+    };
+    let summary = scan_into(file, &request, |offset, bytes| {
+        if bytes.len() > capacity - offset {
+            return Err(EXCEEDED);
+        }
+        output.try_reserve(bytes.len()).map_err(|_| IO_ERROR)?;
+        output.extend_from_slice(bytes);
+        Ok(())
+    })
+    .map_err(|code| match code {
+        EXCEEDED => io::Error::from(io::ErrorKind::FileTooLarge),
+        INVALID => io::Error::from(io::ErrorKind::InvalidInput),
+        _ => io::Error::other("file scan failed"),
+    })?;
+    let (selected, full) = if complete {
+        (output[..summary.selected_bytes].to_vec(), Some(output))
+    } else {
+        (output, None)
+    };
+    Ok(Snapshot {
+        selected,
+        full,
+        total_lines: summary.lines,
+        selected_lines: summary.selected_lines,
+        source: summary.source,
+        decoded: summary.decoded,
+        byte_limited: summary.byte_limited != 0,
+        oversized_first: summary.oversized_first != 0,
+    })
+}
+
+fn scan(file: impl Read, request: &Request, output: &mut [u8]) -> Result<Summary, i32> {
+    scan_into(file, request, |offset, bytes| {
+        output
+            .get_mut(offset..offset + bytes.len())
+            .ok_or(if request.complete == 1 {
+                EXCEEDED
+            } else {
+                INVALID
+            })?
+            .copy_from_slice(bytes);
+        Ok(())
+    })
+}
+
+fn scan_into(
+    mut file: impl Read,
+    request: &Request,
+    mut append: impl FnMut(usize, &[u8]) -> Result<(), i32>,
+) -> Result<Summary, i32> {
     let mut window = Window {
         request,
         summary: Summary::default(),
@@ -136,12 +222,8 @@ fn scan(mut file: impl Read, request: &Request, output: &mut [u8]) -> Result<Sum
         }
         window.push(text.as_bytes());
         if request.complete == 1 {
-            let next = written + text.len();
-            output
-                .get_mut(written..next)
-                .ok_or(EXCEEDED)?
-                .copy_from_slice(text.as_bytes());
-            written = next;
+            append(written, text.as_bytes())?;
+            written += text.len();
         }
         if n == 0 {
             break;
@@ -154,10 +236,7 @@ fn scan(mut file: impl Read, request: &Request, output: &mut [u8]) -> Result<Sum
     }
     if request.complete == 0 {
         written = window.selected.len();
-        output
-            .get_mut(..written)
-            .ok_or(INVALID)?
-            .copy_from_slice(&window.selected);
+        append(0, &window.selected)?;
     }
     let mut summary = window.summary;
     summary.source = raw_hash.finalize().into();

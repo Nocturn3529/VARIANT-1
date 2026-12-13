@@ -1,0 +1,32 @@
+[package]
+name = "variant1-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+getrandom = "0.3"
+globset = "0.4"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["full"] }
+variant1-execution-hosts = { path = "../execution-hosts" }
+variant1-host-services = { path = "../host-services" }
+variant1-kernel-supervisor = { path = "../kernel-supervisor" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

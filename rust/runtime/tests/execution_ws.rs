@@ -1,0 +1,508 @@
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use variant1_runtime::artifacts::ArtifactStore;
+use variant1_runtime::execution::ExecutionService;
+use variant1_runtime::execution_store::ExecutionStore;
+use variant1_runtime::execution_ws::{dispatch, handles, rejected};
+
+const MODE: &str = "VARIANT1_EXECUTION_WS_TEST";
+
+#[test]
+#[ignore = "isolated subprocess for execution WebSocket tests"]
+fn ws_fixture() {
+    let Ok(mode) = env::var(MODE) else { return };
+    match mode.as_str() {
+        "hold" => thread::sleep(Duration::from_secs(30)),
+        "echo" => {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            writeln!(io::stdout(), "echo:{}", line.trim()).unwrap();
+        }
+        "output" => io::stdout().write_all(&vec![b'x'; 300_000]).unwrap(),
+        _ => panic!("unknown fixture"),
+    }
+}
+
+fn argv() -> Value {
+    json!([
+        env::current_exe().unwrap(),
+        "--exact",
+        "ws_fixture",
+        "--ignored",
+        "--nocapture"
+    ])
+}
+
+fn launch(mode: &str, terminal: bool) -> Value {
+    let mut payload = json!({"chat_id":"A","request_id":"open","environment":{(MODE):mode}});
+    if terminal {
+        payload["type"] = "terminal:open".into();
+        payload["argv"] = argv();
+        payload["force_pipe_fallback"] = true.into();
+    } else {
+        payload["type"] = "process:start".into();
+        payload["command"] = argv();
+    }
+    payload
+}
+
+struct Host {
+    service: ExecutionService,
+    project: PathBuf,
+    root: TempDir,
+}
+
+impl Host {
+    fn open() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("project");
+        fs::create_dir_all(project.join("sub"))?;
+        let artifacts = Arc::new(ArtifactStore::open(root.path().join("artifacts"))?);
+        let store = Arc::new(ExecutionStore::open(
+            root.path().join("execution.sqlite3"),
+            artifacts,
+            8192,
+        )?);
+        let service = ExecutionService::new(store, "runtime")?;
+        Ok(Self {
+            service,
+            project,
+            root,
+        })
+    }
+
+    fn send(&self, message: &Value) -> Result<Value> {
+        dispatch(&self.service, message, "A", &self.project, &|| false)
+    }
+
+    fn request(&self, name: &str, mut fields: Value) -> Result<Value> {
+        fields["chat_id"] = "A".into();
+        fields["request_id"] = " ticket ".into();
+        fields["type"] = name.into();
+        let reply = self.send(&fields)?;
+        assert_eq!(reply["chat_id"], "A");
+        assert_eq!(reply["request_id"], "ticket");
+        assert!(reply["error"].is_null(), "{reply}");
+        if name == "execution:get" {
+            assert_eq!(reply["type"], "execution:snapshot");
+            assert_eq!(reply["schema"], "variant1.execution-snapshot.v1");
+            return Ok(reply);
+        }
+        let (family, op) = name.split_once(':').unwrap();
+        assert_eq!(reply["type"], format!("{family}:accepted"));
+        assert_eq!(reply["operation"], op);
+        assert_eq!(reply["schema"], "variant1.execution-command.v1");
+        assert_eq!(reply["result"]["chat_id"], "A");
+        Ok(reply["result"].clone())
+    }
+
+    fn seed(&self, id: &str, owner: Value) -> Result<()> {
+        self.service.store().reserve_process(
+            id,
+            &owner,
+            &json!({"argv":["fixture"],"cwd":self.project}),
+            "old",
+        )?;
+        Ok(())
+    }
+}
+
+fn owner(chat: &str, generation: u64) -> Value {
+    json!({"kind":"chat","id":chat,"scope":{"chat_id":chat,"kernel_generation":generation,
+           "catalog_release_id":format!("release-{generation}")}})
+}
+
+#[test]
+fn only_known_requests_dispatch_and_mutations_require_correlation() -> Result<()> {
+    let host = Host::open()?;
+    for route in [
+        "execution:get",
+        "terminal:open",
+        "terminal:get",
+        "terminal:read",
+        "terminal:write",
+        "terminal:signal",
+        "terminal:attach",
+        "terminal:detach",
+        "terminal:resize",
+        "terminal:close",
+        "process:start",
+        "process:get",
+        "process:write",
+        "process:signal",
+        "process:logs",
+        "process:stop",
+        "process:wait",
+    ] {
+        assert!(handles(route));
+        let reply = host.send(&json!({"type":route,"chat_id":"A"}))?;
+        let mutation = !matches!(
+            route,
+            "execution:get" | "terminal:get" | "terminal:read" | "process:get" | "process:logs"
+        );
+        assert_eq!(
+            reply["error"] == "request_id is required",
+            mutation,
+            "{route}: {reply}"
+        );
+    }
+    for name in [
+        "process:terminate",
+        "terminal:wait",
+        "execution:open",
+        "process:start:",
+        "terminal:logs",
+        "",
+    ] {
+        assert!(!handles(name));
+        assert!(host.send(&json!({"type":name,"chat_id":"A"})).is_err());
+    }
+    let wrong = json!({"type":"process:start","request_id":format!("  {} ","猫".repeat(700)),"chat_id":" B "});
+    let response = host.send(&wrong)?;
+    assert_eq!(
+        response,
+        rejected(
+            &wrong,
+            "execution_chat_unknown",
+            "execution chat does not exist"
+        )?
+    );
+    assert_eq!(response["request_id"], "猫".repeat(512));
+    assert_eq!(response["chat_id"], "B");
+    let missing = host.send(&json!({"type":"execution:get"}))?;
+    assert_eq!(
+        missing,
+        json!({"type":"execution:rejected","schema":"variant1.execution-snapshot.v1","chat_id":"",
+        "request_id":"","reason_code":"execution_chat_id_required","error":"chat_id is required"})
+    );
+    assert!(host.request("execution:get", json!({}))?["events"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    Ok(())
+}
+
+#[test]
+fn starts_use_pinned_project_and_ignore_supplied_authority_and_identity() -> Result<()> {
+    let host = Host::open()?;
+    let mut msg = launch("hold", false);
+    msg["scope"] = owner("B", 4)["scope"].clone();
+    msg["owner"] = owner("B", 4);
+    msg["process_id"] = "injected".into();
+    msg["argv"] = json!(["bad"]);
+    msg["cwd"] = "sub".into();
+    msg["environment"]["NUMBER"] = 7.into();
+    let process = host.request("process:start", msg)?;
+    assert_ne!(process["id"], "injected");
+    assert_eq!(process["owner"]["id"], "A");
+    assert_eq!(process["owner"]["scope"]["kernel_generation"], 0);
+    assert_eq!(process["recipe"]["argv"], argv());
+    assert_eq!(process["recipe"]["environment"]["NUMBER"], "7");
+    assert!(Path::new(process["recipe"]["cwd"].as_str().unwrap()).ends_with("project/sub"));
+    let stopped = host.request("process:stop", json!({"process_id":process["id"]}))?;
+    assert_eq!(stopped["state"], "terminated");
+    let mut terminal = launch("hold", true);
+    terminal["terminal_id"] = "injected".into();
+    terminal["initial_input"] = "injected".into();
+    let opened = host.request("terminal:open", terminal)?;
+    assert_ne!(opened["id"], "injected");
+    assert!(opened["initial_input"].is_null());
+    assert!(Path::new(opened["cwd"].as_str().unwrap()).ends_with("project"));
+    assert_eq!(opened["dimensions"], json!({"cols":120,"rows":30}));
+    host.request("terminal:close", json!({"terminal_id":opened["id"]}))?;
+    let mut bad = launch("hold", false);
+    bad["cwd"] = "missing".into();
+    assert_eq!(host.send(&bad)?["type"], "process:rejected");
+    bad["cwd"] = "sub".into();
+    bad["command"] = "not argv".into();
+    assert_eq!(host.send(&bad)?["type"], "process:rejected");
+    bad["shell"] = "false".into();
+    assert_eq!(host.send(&bad)?["type"], "process:rejected");
+    Ok(())
+}
+
+#[test]
+fn operator_controls_each_prior_generation_only_within_its_exact_chat() -> Result<()> {
+    let host = Host::open()?;
+    let start = |chat: &str, generation, id: &str| {
+        host.service.start_process(&owner(chat,generation),
+        &json!({"argv":argv(),"environment":{(MODE):"hold"},"cwd":host.project,"process_id":id}),||false)
+    };
+    start("A", 1, "first")?;
+    start("A", 9, "second")?;
+    start("B", 1, "foreign")?;
+    for op in ["get", "logs", "write", "signal", "stop", "wait"] {
+        let response = host.send(
+            &json!({"type":format!("process:{op}"),"chat_id":"A","request_id":"r",
+            "scope":owner("B",1)["scope"],"process_id":"foreign","data":"ignored"}),
+        )?;
+        assert_eq!(response["type"], "process:rejected");
+        assert_eq!(response["reason_code"], "ExecutionScopeMismatch");
+    }
+    let stopped = host.request(
+        "process:stop",
+        json!({"process_id":"first","revision":321,"kernel_generation":9}),
+    )?;
+    assert_eq!(stopped["state"], "terminated");
+    assert_eq!(stopped["owner"]["scope"]["kernel_generation"], 1);
+    assert_eq!(
+        host.request("process:get", json!({"process_id":"second"}))?["state"],
+        "running"
+    );
+    assert_eq!(
+        host.service
+            .store()
+            .get_for_chat("process", "foreign", "B")?["state"],
+        "running"
+    );
+    let msg = json!({"type":"process:get","chat_id":"A","process_id":"absent"});
+    assert_eq!(host.send(&msg)?["reason_code"], "ExecutionNotFound");
+    Ok(())
+}
+
+#[test]
+fn execution_history_is_cursor_bounded_and_recovery_is_scoped_before_projection() -> Result<()> {
+    let mut host = Host::open()?;
+    host.seed("one", owner("A", 1))?;
+    host.seed(
+        "two",
+        json!({"kind":"goal","id":"g","scope":{"chat_id":"A","goal_id":"g"}}),
+    )?;
+    host.seed("foreign", owner("B", 1))?;
+    host.seed(
+        "wrong_owner",
+        json!({"kind":"chat","id":"B","scope":{"chat_id":"A"}}),
+    )?;
+    host.seed("unscoped", json!({"kind":"goal","id":"g","scope":{}}))?;
+    let recovery = host.service.store().reconcile_stale_backends("runtime")?;
+    host.service = host.service.with_recovery_report(recovery);
+    let snapshot = host.request("execution:get", json!({"after_sequence":-1,"limit":1}))?;
+    assert_eq!(snapshot["events"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["events"][0]["entity"]["id"], "one");
+    assert_eq!(snapshot["scope"]["chat_id"], "A");
+    assert_eq!(snapshot["processes"].as_array().unwrap().len(), 2);
+    let recovered = snapshot["recovery"]["processes"].as_array().unwrap();
+    assert_eq!(recovered.len(), 2);
+    assert!(recovered.iter().all(|v| v == "one" || v == "two"));
+    let cursor = snapshot["cursor"].as_i64().unwrap();
+    for index in 0..501 {
+        host.service.store().record_action(
+            "process",
+            "one",
+            "fixture.event",
+            &json!({"index":index}),
+        )?;
+    }
+    let page = host.request(
+        "execution:get",
+        json!({"after_sequence":cursor,"limit":5000}),
+    )?;
+    let events = page["events"].as_array().unwrap();
+    assert_eq!(events.len(), 500);
+    assert_eq!(events[0]["entity"]["id"], "two");
+    assert!(events
+        .iter()
+        .all(|row| matches!(row["entity"]["id"].as_str(), Some("one" | "two"))));
+    assert_eq!(events.last().unwrap()["sequence"], page["cursor"]);
+    let next = host.request("execution:get", json!({"after_sequence":page["cursor"]}))?;
+    assert!(!next["events"].as_array().unwrap().is_empty());
+    let empty = host.request("execution:get", json!({"after_sequence":next["cursor"]}))?;
+    assert_eq!(empty["cursor"], next["cursor"]);
+    assert_eq!(empty["events"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn terminal_input_resize_attach_and_output_are_authorized_before_effects() -> Result<()> {
+    let host = Host::open()?;
+    let opened = host.request("terminal:open", launch("echo", true))?;
+    let id = &opened["id"];
+    let fields = json!({"terminal_id":id});
+    let attached = host.request("terminal:attach", fields.clone())?;
+    assert_eq!(
+        attached["attachments"].as_i64(),
+        Some(opened["attachments"].as_i64().unwrap() + 1)
+    );
+    let detached = host.request("terminal:detach", fields.clone())?;
+    assert_eq!(detached["attachments"], opened["attachments"]);
+    let resized = host.request("terminal:resize", json!({"terminal_id":id,"cols":140}))?;
+    assert_eq!(resized["dimensions"], opened["dimensions"]);
+    let data = json!({"type":"terminal:write","chat_id":"B","request_id":"deny","terminal_id":id,"data":"denied\n"});
+    let rejected = dispatch(&host.service, &data, "B", &host.project, &|| false)?;
+    assert_eq!(rejected["type"], "terminal:rejected");
+    let wrote = host.request(
+        "terminal:write",
+        json!({"terminal_id":id,"data":"allowed\n"}),
+    )?;
+    assert_eq!(wrote["input_writes"].as_array().unwrap().len(), 1);
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = host.request("terminal:get", fields.clone())?;
+        if status["state"] == "exited" {
+            assert_eq!(status["input_writes"][0]["state"], "written");
+            break;
+        }
+        ensure!(Instant::now() < end, "terminal failed to exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let page = host.request("terminal:read", fields)?;
+    let output = page["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["text"].as_str())
+        .collect::<String>();
+    assert!(output.contains("echo:allowed"));
+    assert!(!output.contains("denied"));
+    Ok(())
+}
+
+#[test]
+fn logs_and_signals_return_bounded_pages_and_real_receipts() -> Result<()> {
+    let host = Host::open()?;
+    let process = host.request("process:start", launch("output", false))?;
+    let id = &process["id"];
+    let exited = host.request("process:wait", json!({"process_id":id,"timeout":5}))?;
+    assert_eq!(exited["state"], "exited");
+    let first = host.request("process:logs", json!({"process_id":id}))?;
+    assert_eq!(first["next_cursor"], 262144);
+    assert_eq!(first["more"], true);
+    let next = host.request(
+        "process:logs",
+        json!({"process_id":id,"after_cursor":262144,"max_bytes":11}),
+    )?;
+    assert_eq!(next["next_cursor"], 262155);
+    for terminal in [true, false] {
+        let record = host.send(&launch("hold", terminal))?;
+        let kind = if terminal { "terminal" } else { "process" };
+        let id = &record["result"]["id"];
+        let key = format!("{kind}_id");
+        let result = host.request(
+            &format!("{kind}:signal"),
+            json!({(key.clone()):id,"name":"kill"}),
+        )?;
+        let receipt = &result["signal_receipt"];
+        assert_eq!(receipt[&key], *id);
+        assert_eq!(receipt["accepted"], true);
+        assert_eq!(receipt["effect"], "unverified");
+    }
+    Ok(())
+}
+
+#[test]
+fn cancellation_fences_launch_and_aborts_wait_without_stopping_an_owned_process() -> Result<()> {
+    let host = Host::open()?;
+    let launch = launch("hold", false);
+    let cancelled = dispatch(&host.service, &launch, "A", &host.project, &|| true)?;
+    assert_eq!(cancelled["reason_code"], "cancelled");
+    assert_eq!(
+        host.request("execution:get", json!({}))?["processes"],
+        json!([])
+    );
+    let record = host.send(&launch)?;
+    let id = &record["result"]["id"];
+    let wait = json!({"type":"process:wait","chat_id":"A","request_id":"wait","process_id":id,"timeout":99});
+    let start = Instant::now();
+    let reply = dispatch(&host.service, &wait, "A", &host.project, &|| {
+        start.elapsed() > Duration::from_millis(40)
+    })?;
+    assert_eq!(reply["type"], "process:rejected");
+    assert_eq!(reply["reason_code"], "cancelled");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        host.request("process:get", json!({"process_id":id}))?["state"],
+        "running"
+    );
+    let mut write = json!({"type":"process:write","request_id":"w","chat_id":"A","process_id":id,"data":"input"});
+    write["data_base64"] = "AA==".into();
+    let accepted = host.send(&write)?;
+    assert_eq!(accepted["type"], "process:accepted");
+    assert_eq!(
+        accepted["result"]["input_writes"].as_array().unwrap().len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the backend CPython environment"]
+fn python_websocket_responder_replays_real_snapshot_and_log_pages_identically() -> Result<()> {
+    let host = Host::open()?;
+    let record = host.request("process:start", launch("output", false))?;
+    let id = record["id"].as_str().context("missing process id")?;
+    let wait = host.request("process:wait", json!({"process_id":id,"timeout":5}))?;
+    assert_eq!(wait["state"], "exited");
+    let messages = json!([
+        {"type":"execution:get","request_id":" test ","chat_id":"A"},
+        {"type":"process:get","request_id":"query","chat_id":"A","process_id":id},
+        {"type":"process:logs","chat_id":"A","process_id":id,"after_cursor":10,"max_bytes":100},
+        {"type":"process:stop","chat_id":"A","process_id":id},
+        {"type":"terminal:get","chat_id":"A","terminal_id":"missing"},
+        {"type":"execution:get","chat_id":""}
+    ]);
+    let expected = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|msg| host.send(msg))
+        .collect::<Result<Vec<_>>>()?;
+    let Host { service, root, .. } = host;
+    drop(service);
+    let backend = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../backend");
+    let python = backend.join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    });
+    let script = r#"
+import asyncio, json, sys
+from types import SimpleNamespace
+sys.path.insert(0,sys.argv[1])
+from execution_hosts import ExecutionRepository
+from artifacts import ContentAddressedArtifactStore
+import ws_execution
+store=ExecutionRepository("execution.sqlite3",artifact_store=ContentAddressedArtifactStore("artifacts"),live_spool_bytes=8192)
+runtime=SimpleNamespace(repository=store,recovery_report={},processes=SimpleNamespace(
+    get=store.get_process,input_status=lambda _:[],
+    logs=lambda identity,**kwargs:store.read_output("process",identity,**kwargs)))
+srv=SimpleNamespace(require_runtime=lambda:SimpleNamespace(execution=runtime,sessions=SimpleNamespace(has_session=lambda chat:chat=="A")))
+handlers={}
+def register(*names):
+    return lambda func:handlers.update({name:func for name in names})
+ws_execution.register(register)
+replies=[]
+async def send(reply):
+    replies.append(reply)
+async def run():
+    for msg in json.loads(sys.argv[2]):
+        await handlers[msg["type"]](srv,SimpleNamespace(send_json=send),None,msg)
+asyncio.run(run())
+print(json.dumps(replies))
+"#;
+    let output = Command::new(python)
+        .args(["-I", "-B", "-c", script])
+        .arg(backend)
+        .arg(messages.to_string())
+        .current_dir(root.path())
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies: Vec<Value> = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(replies.len(), expected.len());
+    for (actual, expected) in replies.iter().zip(expected.iter()) {
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}

@@ -1,0 +1,106 @@
+use super::{field, send, Native, Peer};
+use anyhow::{ensure, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use variant1_host::sessions::SessionStore;
+use variant1_runtime::execution_ws;
+
+fn workspace(store: &SessionStore, chat: &str, home: &Path) -> Result<(PathBuf, Value)> {
+    let head = store.head(chat)?;
+    let binding = store.project_snapshot(chat)?;
+    let root = binding["project"]["root"]
+        .as_str()
+        .map(Path::new)
+        .unwrap_or(home);
+    ensure!(
+        root.is_absolute() && root.is_dir(),
+        "chat project unavailable"
+    );
+    let root = root.canonicalize()?;
+    let namespace = json!({
+        "work_scope":{"chat_id":chat, "conversation_id":head.conversation_id, "branch_id":head.branch_id,
+            "workspace_revision":binding["project_revision"]},
+        "workspace_root_ids":[root],
+    });
+    Ok((root, namespace))
+}
+
+impl Native {
+    pub(super) async fn workspace(&self, chat: &str) -> Result<(PathBuf, Value)> {
+        let chat = chat.to_owned();
+        let home = self.home.clone();
+        self.db(move |store| workspace(&store, &chat, &home)).await
+    }
+
+    pub(super) async fn execution(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        let chat = field(msg, "chat_id");
+        let reply = |reason: &str, error: &str| execution_ws::rejected(msg, reason, error);
+        if chat.is_empty() {
+            return send(
+                &peer.out,
+                reply("execution_chat_id_required", "chat_id is required")?,
+            )
+            .await;
+        }
+        if !self.has_session(chat).await {
+            return send(
+                &peer.out,
+                reply("execution_chat_unknown", "execution chat does not exist")?,
+            )
+            .await;
+        }
+        let cwd = if matches!(field(msg, "type"), "terminal:open" | "process:start") {
+            match self.workspace(chat).await {
+                Ok((cwd, _)) => cwd,
+                Err(_) => {
+                    return send(
+                        &peer.out,
+                        reply("execution_project_unavailable", "chat project unavailable")?,
+                    )
+                    .await
+                }
+            }
+        } else {
+            self.home.clone()
+        };
+        let service = self.tools.execution();
+        let waiting = msg["type"] == "process:wait";
+        let slot = if waiting {
+            let Ok(slot) = self.waiters.clone().try_acquire_owned() else {
+                return send(
+                    &peer.out,
+                    reply("execution_busy", "too many pending process waits")?,
+                )
+                .await;
+            };
+            Some(slot)
+        } else {
+            None
+        };
+        let message = msg.clone();
+        let chat = chat.to_owned();
+        let out = peer.out.clone();
+        let stop = self.stopping.subscribe();
+        let task = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            execution_ws::dispatch(&service, &message, &chat, &cwd, &|| {
+                *stop.borrow() || out.is_closed()
+            })
+        });
+        if waiting {
+            let out = peer.out.clone();
+            let failure = reply("execution_wait_failed", "process wait did not complete")?;
+            tokio::spawn(async move {
+                let response = match task.await {
+                    Ok(Ok(response)) => response,
+                    _ => failure,
+                };
+                let _ = send(&out, response).await;
+            });
+            Ok(())
+        } else {
+            send(&peer.out, task.await??).await
+        }
+    }
+}

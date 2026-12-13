@@ -88,11 +88,12 @@ async function prepareRead(dataDir) {
   };
 }
 
-function createScenario(readDir) {
+function createScenario(readDir, command = false) {
   const turns = [];
   const chats = [];
   const timings = {cold: [], warm: [], switchMs: []};
   if (readDir) Object.assign(timings, {readFirst: [], readNext: []});
+  if (command) timings.command = [];
   let failure;
 
   function completionFor(body) {
@@ -104,7 +105,7 @@ function createScenario(readDir) {
     const result = body.messages.slice(user + 1).find(row => row.role === 'tool' && row.tool_call_id === turn.id);
     if (!result && !turn.issued) {
       turn.issued = performance.now();
-      const category = turn.phase === 'readFirst' || turn.phase === 'readNext' ? 'build' : 'explore';
+      const category = ['readFirst','readNext','command'].includes(turn.phase) ? 'build' : 'explore';
       return {content: null, tool_calls: [{
         id: turn.id, type: 'function', function: {name:'ipython', arguments: JSON.stringify({category, code:turn.code})},
       }]};
@@ -208,6 +209,10 @@ function createScenario(readDir) {
       await verifyTranscript(client, chat);
       await runCell(client, chat, 'warm');
       if (chat.read) await runCell(client, chat, 'readNext', {fixture_large:chat.read.large}, chat.read.resumed);
+      if (command) {
+        const payload = 'rust-command-東京-' + randomUUID();
+        await runCell(client, chat, 'command', {fixture_command:payload}, createHash('sha256').update(payload).digest('hex'));
+      }
       await verifyTranscript(client, chat);
     }
     if (readDir) {

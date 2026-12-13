@@ -22,6 +22,7 @@ from model_runtime.request_manifest import (
     provider_response_identity,
 )
 from model_runtime.prompt_cache import apply_prompt_cache_identity
+from model_runtime.native_openai import ChatStream, pending_tools
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 from reasoning_summaries import ReasoningBuffer, extract_readable_thought_parts, thoughts_enabled
 
@@ -44,6 +45,9 @@ async def call_local(router, messages: list, sampling: dict, json_mode: bool = F
         gate = gate_factory() if gate_factory else null_gate()
     else:
         gate = _local_lifecycle_slot(router)
+    pending = pending_tools(tool_call_sink)
+    if pending is not None:
+        tool_call_sink = pending
     async with gate:
         async with aclosing(call_local_inner(
                 router, messages, sampling, json_mode, image_b64, reasoning_budget,
@@ -52,6 +56,8 @@ async def call_local(router, messages: list, sampling: dict, json_mode: bool = F
                 prompt_cache_identity=prompt_cache_identity)) as owned_stream:
             async for tok in owned_stream:
                 yield tok
+    if pending is not None:
+        pending.commit()
 
 
 def _is_unreachable_local(exc: BaseException) -> bool:
@@ -235,6 +241,7 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                 context_limit_tokens=int(
                     getattr(router.engine, "ctx_size", 0) or 0),
             )
+            decoder = OpenAIChatSSEDecoder()
             async with httpx.AsyncClient(
                     timeout=STREAM_TIMEOUT, trust_env=False,
                     event_hooks=event_hooks) as client:
@@ -243,7 +250,7 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                     url,
                     json=payload,
                     headers=request_headers,
-                ) as resp:
+                ) as resp, ChatStream(decoder, tool_call_sink, stream_diagnostics) as stream:
                     if resp.status_code != 200:
                         body = await resp.aread()
                         raise LocalEngineError(
@@ -251,15 +258,8 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                             f"{resp.status_code}: {body[:200]!r}"
                         )
                     had_content = False
-                    decoder = OpenAIChatSSEDecoder()
                     reasoning = []
-                    async for line in resp.aiter_lines():
-                        event = decoder.decode_line(line)
-                        if event is None:
-                            continue
-                        if event.done:
-                            break
-                        obj = event.payload or {}
+                    async for obj, delta in stream.events(resp):
                         embedded_error = obj.get("error")
                         if embedded_error:
                             detail = (
@@ -275,19 +275,12 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
                             final_timings = obj["timings"]
                         if isinstance(obj.get("usage"), dict):
                             final_usage = obj["usage"]
-                        choices = obj.get("choices") or []
-                        if not choices:
+                        if delta is None:
                             continue
-                        choice = choices[0]
-                        finish_reason = choice.get("finish_reason")
                         if stream_diagnostics is not None:
-                            stream_diagnostics.note_finish_reason(
-                                finish_reason)
-                        delta = choice.get("delta") or {}
+                            stream_diagnostics.note_finish_reason(delta.get("finish_reason"))
                         tok = delta.get("content")
-                        rtok = next((value for value in (
-                            delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"),
-                        ) if isinstance(value, str) and value), "")
+                        rtok = delta["reasoning"]
                         if tool_call_sink is not None and delta.get("tool_calls"):
                             observable_delta_delivered = True
                             try:

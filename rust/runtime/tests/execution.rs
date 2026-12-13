@@ -1,0 +1,461 @@
+use anyhow::{Context, Result};
+use serde_json::{json, Value};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Read, Write};
+use std::net::TcpListener;
+use std::process::{self, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
+use std::thread;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
+use variant1_runtime::artifacts::ArtifactStore;
+use variant1_runtime::execution::ExecutionService;
+use variant1_runtime::execution_store::ExecutionStore;
+
+const CHILD: &[&str] = &["--exact", "child_fixture", "--nocapture", "--ignored"];
+const MODE: &str = "VARIANT1_EXECUTION_SERVICE_FIXTURE";
+
+#[test]
+#[ignore = "explicit Rust subprocess fixture for the service tests"]
+fn child_fixture() {
+    let Ok(mode) = env::var(MODE) else { return };
+    let mut marker = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("attempts")
+        .unwrap();
+    writeln!(marker, "{mode}").unwrap();
+    drop(marker);
+    match mode.as_str() {
+        "echo" => {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).unwrap();
+            writeln!(io::stdout(), "ECHO:{}", line.trim()).unwrap();
+        }
+        "report" => {
+            io::stdout().write_all(b"stdout-data\n").unwrap();
+            io::stderr().write_all(b"stderr-data\n").unwrap();
+            process::exit(7);
+        }
+        "large" => {
+            io::stdout().write_all(&vec![b'o'; 128 * 1024]).unwrap();
+            io::stderr().write_all(&vec![b'e'; 128 * 1024]).unwrap();
+        }
+        "restart" => {
+            if fs::read_to_string("attempts").unwrap().lines().count() == 1 {
+                process::exit(1);
+            }
+        }
+        "sleep" => thread::sleep(Duration::from_secs(20)),
+        "launcher" => {
+            let _child = Command::new(env::current_exe().unwrap())
+                .args(CHILD)
+                .env(MODE, "sleep")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            process::exit(8);
+        }
+        _ => panic!("unknown fixture"),
+    }
+    process::exit(0);
+}
+
+struct Runtime {
+    service: Arc<ExecutionService>,
+    root: TempDir,
+}
+
+fn owner() -> Value {
+    json!({"kind":"chat","id":"chat","scope":{"chat_id":"chat","branch_id":"branch","kernel_generation":2}})
+}
+
+impl Runtime {
+    fn open() -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let artifacts = Arc::new(ArtifactStore::open(root.path().join("artifacts"))?);
+        let store = Arc::new(ExecutionStore::open(
+            root.path().join("execution.sqlite3"),
+            artifacts,
+            4096,
+        )?);
+        let service = Arc::new(ExecutionService::new(store, "rust-host")?);
+        Ok(Self { service, root })
+    }
+
+    fn args(&self, mode: &str) -> Value {
+        let mut argv = vec![env::current_exe().unwrap().to_string_lossy().into_owned()];
+        argv.extend(CHILD.iter().map(|arg| arg.to_string()));
+        json!({"argv":argv,"cwd":self.root.path(),"environment":{(MODE):mode},
+            "process_id":"p","terminal_id":"t","timeout":5.0})
+    }
+
+    fn call(&self, kind: &str, action: &str, args: Value) -> Result<Value> {
+        let id = if kind == "process" { "p" } else { "t" };
+        self.service
+            .action(kind, id, &owner()["scope"], action, &args, || false)
+    }
+
+    fn wait(&self, kind: &str) -> Result<Value> {
+        self.call(kind, "wait", json!({"timeout":5.0,"poll_interval_s":0.02}))
+    }
+    fn attempts(&self) -> Result<String> {
+        Ok(fs::read_to_string(self.root.path().join("attempts"))?)
+    }
+    fn output(&self, kind: &str) -> Result<String> {
+        let page = self.call(kind, "read", json!({}))?;
+        Ok(page["frames"]
+            .as_array()
+            .context("missing output frames")?
+            .iter()
+            .map(|frame| frame["text"].as_str().unwrap())
+            .collect())
+    }
+}
+
+#[test]
+fn bounded_receipt_replays_real_leader_status_and_data_without_launching_again() -> Result<()> {
+    let rt = Runtime::open()?;
+    let args = rt.args("report");
+    for _ in 0..2 {
+        let result = rt.service.run_bounded_process(&owner(), &args, || false)?;
+        assert_eq!(result["schema"], "variant1.execution-bounded-result.v1");
+        assert_eq!(result["process"]["exit_code"], 7);
+        assert_eq!(result["process"]["state"], "exited");
+        assert!(result["stdout"]
+            .as_str()
+            .unwrap()
+            .ends_with("stdout-data\n"));
+        assert_eq!(result["stderr"], "stderr-data\n");
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["timed_out"], false);
+    }
+    assert_eq!(rt.attempts()?, "report\n");
+    assert!(rt
+        .service
+        .run_bounded_process(&owner(), &rt.args("sleep"), || false)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn bounded_projection_caps_bytes_without_losing_the_durable_output() -> Result<()> {
+    let rt = Runtime::open()?;
+    let mut args = rt.args("large");
+    args["max_output_bytes"] = 1024.into();
+    let result = rt.service.run_bounded_process(&owner(), &args, || false)?;
+    assert_eq!(result["truncated"], true);
+    assert_eq!(
+        result["stdout"].as_str().unwrap().len() + result["stderr"].as_str().unwrap().len(),
+        1024
+    );
+    assert!(result["output_cursor"].as_u64().unwrap() >= 256 * 1024);
+    let page = rt.call(
+        "process",
+        "logs",
+        json!({"max_bytes":524288,"max_frames":1000}),
+    )?;
+    assert_eq!(page["next_cursor"], result["output_cursor"]);
+    assert_eq!(page["more"], false);
+    Ok(())
+}
+
+#[test]
+fn bounded_shutdown_distinguishes_timeout_from_cancellation() -> Result<()> {
+    for cancel in [false, true] {
+        let rt = Runtime::open()?;
+        let mut args = rt.args("sleep");
+        args["timeout"] = if cancel { 10.0 } else { 0.15 }.into();
+        let start = Instant::now();
+        let result = rt.service.run_bounded_process(&owner(), &args, || {
+            cancel && start.elapsed() >= Duration::from_millis(150)
+        })?;
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert_eq!(result["process"]["state"], "terminated");
+        assert_eq!(result["cancelled"], cancel);
+        assert_eq!(result["timed_out"], !cancel);
+        assert!(rt.service.store().live_ids_for_chat("chat")?.1.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn descendant_after_launcher_exit_remains_owned_and_stoppable() -> Result<()> {
+    let rt = Runtime::open()?;
+    let result = rt
+        .service
+        .run_bounded_process(&owner(), &rt.args("launcher"), || false)?;
+    assert_eq!(result["process"]["state"], "running");
+    assert_eq!(result["process"]["exit_code"], 8);
+    assert_eq!(result["process"]["health"]["leader_alive"], false);
+    assert!(
+        result["process"]["health"]["owned_descendant_count"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    let stopped = rt.call("process", "stop", json!({}))?;
+    assert_eq!(stopped["state"], "terminated");
+    assert_eq!(stopped["health"]["owned_descendant_count"], 0);
+    assert_eq!(rt.call("process", "stop", json!({}))?, stopped);
+    Ok(())
+}
+
+#[test]
+fn terminal_retries_do_not_replay_the_startup_write() -> Result<()> {
+    let rt = Runtime::open()?;
+    let mut args = rt.args("echo");
+    args["initial_input"] = "hello 東京\n".into();
+    args["force_pipe_fallback"] = true.into();
+    let started = rt.service.open_terminal(&owner(), &args, || false)?;
+    assert_eq!(started["transport"], "pipe_fallback");
+    assert_eq!(started["initial_input"]["state"], "queued");
+    let ended = rt.wait("terminal")?;
+    assert_eq!(ended["state"], "exited");
+    let replay = rt.service.open_terminal(&owner(), &args, || false)?;
+    assert_eq!(
+        replay["initial_input"]["write_id"],
+        started["initial_input"]["write_id"]
+    );
+    assert_eq!(replay["initial_input"]["state"], "written");
+    assert_eq!(rt.attempts()?, "echo\n");
+    assert!(rt.output("terminal")?.contains("ECHO:hello 東京"));
+    args["initial_input"] = "new input\n".into();
+    assert!(rt.service.open_terminal(&owner(), &args, || false).is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn pty_resize_attachment_and_interactive_input_use_the_live_generation() -> Result<()> {
+    let rt = Runtime::open()?;
+    let active = rt
+        .service
+        .open_terminal(&owner(), &rt.args("echo"), || false)?;
+    assert_eq!(active["transport"], "posix_pty");
+    assert_eq!(active["capabilities"]["true_pty"], true);
+    assert_eq!(rt.call("terminal", "detach", json!({}))?["attachments"], 0);
+    assert_eq!(rt.call("terminal", "attach", json!({}))?["attachments"], 1);
+    let size = rt.call("terminal", "resize", json!({"cols":90,"rows":46}))?;
+    assert_eq!(size["supported"], true);
+    assert_eq!(size["effective_cols"], 90);
+    assert!(rt
+        .call(
+            "terminal",
+            "write",
+            json!({"data":"wrong\n","revision":active["revision"]})
+        )
+        .is_err());
+    let queued = rt.call("terminal", "write", json!({"data":"interactive\n"}))?;
+    assert_eq!(queued["state"], "queued");
+    assert_eq!(rt.wait("terminal")?["state"], "exited");
+    assert!(rt.output("terminal")?.contains("ECHO:interactive"));
+    assert_eq!(
+        rt.call("terminal", "input_status", json!({}))?[0]["state"],
+        "written"
+    );
+    Ok(())
+}
+
+#[test]
+fn process_actions_respect_exact_scope_and_operator_authority() -> Result<()> {
+    let rt = Runtime::open()?;
+    let record = rt
+        .service
+        .start_process(&owner(), &rt.args("echo"), || false)?;
+    let wrong = json!({"chat_id":"chat","branch_id":"branch","kernel_generation":1});
+    assert!(rt
+        .service
+        .action(
+            "process",
+            "p",
+            &wrong,
+            "write",
+            &json!({"data":"bad\n"}),
+            || false
+        )
+        .is_err());
+    assert!(rt
+        .service
+        .action_for_chat("process", "p", "other", "stop", &json!({}), || false)
+        .is_err());
+    let healthy = rt.call(
+        "process",
+        "wait",
+        json!({"condition":"healthy","timeout":0}),
+    )?;
+    assert_eq!(healthy["state"], "healthy");
+    assert!(rt
+        .call(
+            "process",
+            "write",
+            json!({"data":"stale\n","revision":record["revision"]})
+        )
+        .is_err());
+    rt.service.action_for_chat(
+        "process",
+        "p",
+        "chat",
+        "write",
+        &json!({"data":"ok\n"}),
+        || false,
+    )?;
+    assert_eq!(rt.wait("process")?["state"], "exited");
+    assert!(rt.output("process")?.contains("ECHO:ok"));
+    let inspected = rt.call("process", "inspect", json!({}))?;
+    assert_eq!(inspected["input_writes"][0]["written_bytes"], 3);
+    assert!(rt
+        .call("process", "write", json!({"data":"late\n"}))
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn backpressure_and_stop_settle_pending_input_before_shutdown() -> Result<()> {
+    let rt = Runtime::open()?;
+    rt.service
+        .start_process(&owner(), &rt.args("sleep"), || false)?;
+    rt.call("process", "write", json!({"data":"x".repeat(1024*1024)}))?;
+    assert!(rt
+        .call("process", "write", json!({"data":"another"}))
+        .is_err());
+    let stopped = rt.call("process", "stop", json!({}))?;
+    assert_eq!(stopped["state"], "terminated");
+    let latest = rt.call("process", "input_status", json!({}))?;
+    assert!(matches!(
+        latest[0]["state"].as_str(),
+        Some("cancelled" | "partial" | "unknown_effect")
+    ));
+    assert_eq!(latest[0]["cancel_requested"], true);
+    rt.service.shutdown()?;
+    assert!(rt
+        .service
+        .open_terminal(&owner(), &rt.args("sleep"), || false)
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn restart_policy_is_bounded_and_stopping_during_backoff_fences_relaunch() -> Result<()> {
+    for stop in [false, true] {
+        let rt = Runtime::open()?;
+        let mut args = rt.args("restart");
+        args["restart"] = "on_failure".into();
+        args["max_attempts"] = 2.into();
+        args["restart_delay_s"] = if stop { 5.0 } else { 0.01 }.into();
+        rt.service.start_process(&owner(), &args, || false)?;
+        if stop {
+            let started = Instant::now();
+            while rt.call("process", "refresh", json!({}))?["state"] != "restarting" {
+                assert!(started.elapsed() < Duration::from_secs(3));
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                rt.call("process", "stop", json!({}))?["state"],
+                "terminated"
+            );
+            assert_eq!(rt.attempts()?, "restart\n");
+        } else {
+            let ended = rt.wait("process")?;
+            assert_eq!(ended["state"], "exited");
+            assert_eq!(ended["attempt"], 2);
+            assert_eq!(ended["exit_code"], 0);
+            assert_eq!(rt.attempts()?, "restart\nrestart\n");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn terminal_spawn_failure_and_cancelled_dispatch_keep_the_identity_reserved() -> Result<()> {
+    let rt = Runtime::open()?;
+    let mut args = rt.args("sleep");
+    args["argv"] = json!([rt.root.path().join("missing")]);
+    assert!(rt.service.open_terminal(&owner(), &args, || false).is_err());
+    assert_eq!(
+        rt.service.open_terminal(&owner(), &args, || false)?["state"],
+        "failed"
+    );
+    let calls = AtomicUsize::new(0);
+    assert!(rt
+        .service
+        .start_process(&owner(), &rt.args("sleep"), || calls
+            .fetch_add(1, Ordering::SeqCst)
+            >= 2)
+        .is_err());
+    assert_eq!(
+        rt.service
+            .start_process(&owner(), &rt.args("sleep"), || false)?["state"],
+        "terminated"
+    );
+    Ok(())
+}
+
+#[test]
+fn deleting_chat_cancels_pending_admission_and_disallows_future_effects() -> Result<()> {
+    let rt = Runtime::open()?;
+    let service = rt.service.clone();
+    let args = rt.args("sleep");
+    let gate = Arc::new(Barrier::new(2));
+    let child_gate = gate.clone();
+    let caller = thread::spawn(move || {
+        let calls = AtomicUsize::new(0);
+        service.start_process(&owner(), &args, || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                child_gate.wait();
+                thread::sleep(Duration::from_millis(100));
+            }
+            false
+        })
+    });
+    gate.wait();
+    assert_eq!(rt.service.delete_chat("chat")?, 1);
+    assert!(caller.join().unwrap().is_err());
+    assert_eq!(
+        rt.call("process", "refresh", json!({}))?["state"],
+        "terminated"
+    );
+    assert!(rt
+        .service
+        .start_process(&owner(), &rt.args("report"), || false)
+        .is_err());
+    assert!(!rt.root.path().join("attempts").exists());
+    Ok(())
+}
+
+#[test]
+fn http_health_check_observes_the_configured_status_without_following_redirects() -> Result<()> {
+    let rt = Runtime::open()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let address = listener.local_addr()?;
+    let mut args = rt.args("sleep");
+    args["health_check"] =
+        json!({"kind":"http","url":format!("http://{address}/health"),"statuses":[302]});
+    rt.service.start_process(&owner(), &args, || false)?;
+    let server = thread::spawn(move || -> io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let mut buf = [0; 2048];
+        let n = stream.read(&mut buf)?;
+        assert!(std::str::from_utf8(&buf[..n])
+            .unwrap()
+            .starts_with("GET /health "));
+        stream
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /unused\r\nContent-Length: 0\r\n\r\n")?;
+        Ok(())
+    });
+    let alive = rt.call(
+        "process",
+        "wait",
+        json!({"condition":"healthy","timeout":0}),
+    )?;
+    assert_eq!(alive["state"], "healthy");
+    assert_eq!(alive["health"]["http_status"], 302);
+    server.join().unwrap()?;
+    rt.service.shutdown()?;
+    Ok(())
+}

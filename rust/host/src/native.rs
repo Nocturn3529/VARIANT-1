@@ -1,0 +1,405 @@
+mod catalog;
+mod controls;
+mod execution;
+mod receipts;
+mod settings;
+mod turn;
+
+use super::{secret, Host};
+use anyhow::{ensure, Context, Result};
+use axum::extract::ws::{Message, WebSocket};
+use catalog::Catalog;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
+use turn::{Admission, Run};
+use variant1_host::models::ChatClient;
+use variant1_host::peers::PeerService;
+use variant1_host::sessions::SessionStore;
+use variant1_host::workspace::WorkService;
+use variant1_runtime::broker::{ToolRegistry, ToolRuntime};
+use variant1_runtime::kernel::{KernelConfig, KernelManager};
+
+type ActiveRuns = Arc<Mutex<HashMap<String, Run>>>;
+
+fn busy_chats(runs: &ActiveRuns) -> Vec<String> {
+    runs.lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, run)| !run.ticket.is_empty())
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn registry(peers: PeerService, active: ActiveRuns) -> Result<ToolRegistry> {
+    let mut tools = ToolRegistry::default();
+    tools.register(
+        variant1_host::peers::read_descriptor(),
+        move |call, cancel| {
+            let service = peers.clone();
+            let busy = busy_chats(&active);
+            Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    ensure!(!cancel.is_cancelled(), "peer operation cancelled");
+                    service.read_for_chat(&call.chat_id, &call.args, &busy)
+                })
+                .await?
+            })
+        },
+    )?;
+    Ok(tools)
+}
+
+pub struct Native {
+    store: SessionStore,
+    work: WorkService,
+    peers: PeerService,
+    kernels: KernelManager,
+    tools: ToolRuntime,
+    waiters: Arc<tokio::sync::Semaphore>,
+    home: PathBuf,
+    client: ChatClient,
+    catalog: Catalog,
+    active: ActiveRuns,
+    usage: Mutex<HashMap<String, (String, String, u64)>>,
+    stopping: watch::Sender<bool>,
+    drained: tokio::sync::Notify,
+}
+
+struct Peer {
+    id: String,
+    pinned: Option<String>,
+    viewed: String,
+    out: mpsc::Sender<Value>,
+}
+
+fn field<'a>(msg: &'a Value, key: &str) -> &'a str {
+    msg[key].as_str().unwrap_or_default().trim()
+}
+
+async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<()> {
+    timeout(Duration::from_secs(5), out.send(value)).await??;
+    Ok(())
+}
+
+impl Native {
+    pub async fn open(root: &Path, data: &Path, instance: &str) -> Result<Self> {
+        let profile = data.to_owned();
+        let kernel = KernelConfig::source(root, data, instance)?;
+        let home = std::env::var_os("VARIANT1_PROJECT_ROOT")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute() && path.is_dir())
+            .unwrap_or_else(|| data.to_owned())
+            .canonicalize()?;
+        let owner = instance.to_owned();
+        let active = ActiveRuns::default();
+        let runs = active.clone();
+        let (store, catalog, kernels, work, tools, peers) =
+            tokio::task::spawn_blocking(move || {
+                let catalog = Catalog::load(&profile)?;
+                let store = SessionStore::open(&profile)?;
+                let work = WorkService::open(&profile, &owner, 4)?;
+                let kernels = KernelManager::open(kernel)?;
+                let peers = PeerService::open(&profile, &store)?;
+                let tools = ToolRuntime::with_registry(
+                    &profile,
+                    &owner,
+                    &kernels,
+                    registry(peers.clone(), runs)?,
+                )?;
+                store.active()?;
+                Ok::<_, anyhow::Error>((store, catalog, kernels, work, tools, peers))
+            })
+            .await??;
+        work.start().await?;
+        Ok(Self {
+            store,
+            work,
+            peers,
+            kernels,
+            tools,
+            waiters: Arc::new(tokio::sync::Semaphore::new(16)),
+            home,
+            client: ChatClient::loopback()
+                .map_err(|_| anyhow::anyhow!("could not initialize model transport"))?,
+            catalog,
+            active,
+            usage: Mutex::default(),
+            stopping: watch::channel(false).0,
+            drained: tokio::sync::Notify::new(),
+        })
+    }
+
+    async fn db<T: Send + 'static>(
+        &self,
+        callback: impl FnOnce(SessionStore) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || callback(store)).await?
+    }
+
+    pub async fn has_session(&self, id: &str) -> bool {
+        let sid = id.to_string();
+        self.db(move |s| s.head(&sid)).await.is_ok()
+    }
+
+    pub async fn stop(&self) -> Result<()> {
+        self.stopping.send_replace(true);
+        self.cancel_owned(None);
+        let drain = timeout(Duration::from_secs(8), async {
+            loop {
+                let changed = self.drained.notified();
+                if self.active.lock().unwrap().is_empty() {
+                    break;
+                }
+                changed.await;
+            }
+        })
+        .await
+        .context("turn shutdown exceeded the deadline");
+        let kernels = self.kernels.shutdown().await;
+        let tools = self.tools.clone();
+        let cleanup = tokio::task::spawn_blocking(move || tools.shutdown()).await;
+        self.work.shutdown().await?;
+        cleanup??;
+        kernels?;
+        drain
+    }
+
+    pub fn work_status(&self) -> Value {
+        let state = self.work.state();
+        json!({"ready":state["started"],"scheduler_running":state["scheduler"]["running"]})
+    }
+
+    fn cancel_owned(&self, owner: Option<&str>) {
+        for run in self.active.lock().unwrap().values() {
+            if owner.is_none_or(|id| run.owner == id) {
+                run.cancel.send_replace(true);
+            }
+        }
+    }
+
+    fn snapshot(&self, sid: &str) -> Value {
+        let active = self.active.lock().unwrap();
+        let run = active.get(sid).filter(|run| !run.ticket.is_empty());
+        json!({"chat_id":sid,"kernel":self.kernels.status(sid).unwrap_or_default(),"busy":run.is_some(),"active_run_id":run.map(|r|&r.id),
+            "active_admission_id":run.map(|r|&r.admission),"action_surface":"trusted-local.v1",
+            "mutation_toggle_available":false,"mutation_enabled":false})
+    }
+
+    pub async fn connect(
+        self: Arc<Self>,
+        client: WebSocket,
+        host: Arc<Host>,
+        pinned: Option<String>,
+    ) {
+        let Ok(id) = secret() else { return };
+        let (mut sink, mut source) = client.split();
+        let (out, mut output) = mpsc::channel::<Value>(64);
+        let viewed = match &pinned {
+            Some(chat) => chat.clone(),
+            None => match self.db(|s| s.active()).await {
+                Ok(head) => head.session_id,
+                Err(_) => return,
+            },
+        };
+        let mut peer = Peer {
+            id,
+            viewed,
+            pinned,
+            out,
+        };
+        let mut stop = host.shutdown.subscribe();
+        let writer = async {
+            while let Some(value) = output.recv().await {
+                if sink.send(Message::text(value.to_string())).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let reader = async {
+            let default = &self.catalog.default;
+            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],
+                "provider":default["provider"],"cloud_model":default["model"],"model_ready":!default.is_null(),
+                "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
+                "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
+            while let Some(Ok(message)) = source.next().await {
+                let text = match message {
+                    Message::Text(text) => text,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                    _ => break,
+                };
+                let msg = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                if self.dispatch(&mut peer, &msg).await.is_err() {
+                    send(&peer.out,json!({"type":"error","error":"request_failed","request_id":msg["request_id"],
+                        "session_id":msg["session_id"]})).await?;
+                }
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        tokio::select! {
+            _=reader=>{},
+            _=writer=>{},
+            _=stop.wait_for(|v|*v)=>{},
+        }
+        self.cancel_owned(Some(&peer.id));
+    }
+
+    async fn list(&self, peer: &Peer) -> Result<()> {
+        let (active, mut items) = self.db(|s| Ok((s.active()?.session_id, s.list()?))).await?;
+        if let Some(id) = &peer.pinned {
+            items.retain(|row| row["id"] == *id)
+        }
+        send(
+            &peer.out,
+            json!({"type":"chat:sessions","items":items,
+            "active_id":peer.pinned.as_ref().unwrap_or(&active)}),
+        )
+        .await
+    }
+
+    async fn empty(&self, id: &str) -> Result<bool> {
+        let sid = id.to_owned();
+        self.db(move |s| Ok(s.head(&sid)?.head_node_id.is_empty()))
+            .await
+    }
+
+    async fn session(&self, peer: &mut Peer, sid: &str, navigation: Option<&str>) -> Result<()> {
+        let id = sid.to_owned();
+        let Some(mut current) = self.db(move |s| s.get(&id)).await? else {
+            return send(
+                &peer.out,
+                json!({"type":"chat:session:error","session_id":sid,"error":"unknown_session"}),
+            )
+            .await;
+        };
+        if current["model_route"].is_null() && self.empty(sid).await? {
+            current["model_route"] = self.catalog.default.clone()
+        }
+        current["runtime"] = self.snapshot(sid);
+        peer.viewed = sid.to_owned();
+        let mut frame = json!({"type":"chat:session","session":current});
+        if let Some(key) = navigation {
+            frame["navigation"] = json!({"request_id":key,"effective_id":sid})
+        }
+        send(&peer.out, frame).await
+    }
+
+    async fn dispatch(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<()> {
+        let kind = field(msg, "type");
+        let request = field(msg, "request_id");
+        let sid = field(msg, "session_id");
+        let id = field(msg, "id");
+        let pinned = peer.pinned.as_deref();
+        let out = &peer.out;
+        if let Some(owner) = pinned {
+            if matches!(kind, "browser:host:register" | "browser:host:result") {
+                return send(
+                    out,
+                    json!({"type":"error","error":"detached_chat_browser_host_forbidden"}),
+                )
+                .await;
+            }
+            if kind == "chat:session:new" {
+                return send(
+                    out,
+                    json!({"type":"error","error":"detached_chat_is_pinned"}),
+                )
+                .await;
+            }
+            if [sid, id, field(msg, "chat_id")]
+                .iter()
+                .any(|s| !s.is_empty() && *s != owner)
+            {
+                return send(
+                    out,
+                    json!({"type":"error","error":"detached_chat_owner_mismatch"}),
+                )
+                .await;
+            }
+        }
+        if variant1_runtime::execution_ws::handles(kind) {
+            return self.execution(peer, msg).await;
+        }
+        if kind.starts_with("peers:") {
+            let busy = busy_chats(&self.active);
+            if let Some(reply) = self.peers.handle(msg, pinned, &busy).await {
+                return send(out, reply).await;
+            }
+        }
+        if let Some(reply) = self.work.handle(msg, &peer.viewed).await {
+            return send(out, reply).await;
+        }
+        if let Some(reply) = self.store.reader().handle(msg, pinned).await {
+            return send(out, reply).await;
+        }
+        match kind {
+            "ping" => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
+                send(out, json!({"type":"pong","t":now})).await
+            }
+            "chat:sessions" => self.list(peer).await,
+            "chat:session:rename" | "chat:session:archive" | "chat:session:pin" => {
+                self.edit_session(peer, msg).await
+            }
+            "chat:session:annotate" => self.annotate(peer, msg).await,
+            "chat:project:set" => self.project(peer, msg).await,
+            "kernel:get" | "kernel:history" | "kernel:namespace" => {
+                self.inspect_kernel(peer, msg).await
+            }
+            "kernel:restart" | "kernel:interrupt" => self.kernel_command(peer, msg).await,
+            "kernel:inventory:get" => self.inventory(peer, msg).await,
+            "kernel:release" => self.release(peer, msg).await,
+            "chat:session:get" => self.session(peer, id, None).await,
+            "chat:session:new" | "chat:session:switch" => self.navigate(peer, msg).await,
+            "chat:runtime:get" => {
+                let chat = [id, sid, &peer.viewed]
+                    .into_iter()
+                    .find(|s| !s.is_empty())
+                    .unwrap_or_default();
+                ensure!(self.has_session(chat).await, "missing session");
+                let reply = json!({"type":"chat:runtime","session_id":chat,"id":chat,
+                    "request_id":request,"runtime":self.snapshot(chat)});
+                send(out, reply).await
+            }
+            "model:options" | "chat:context" | "session:settings:get" => {
+                self.read_settings(peer, msg).await
+            }
+            "mode:set" => self.change_model(peer, msg).await,
+            "chat" => self.submit(peer, msg).await,
+            "cancel" => {
+                let accepted = self.cancel(sid, msg);
+                let reply = json!({"type":"cancelling","session_id":sid,"run_id":msg["run_id"],"accepted":accepted});
+                send(out, reply).await
+            }
+            _ => {
+                send(
+                    out,
+                    json!({"type":"error","error":"unsupported_operation","request_id":request}),
+                )
+                .await
+            }
+        }
+    }
+
+    fn cancel(&self, sid: &str, msg: &Value) -> bool {
+        let active = self.active.lock().unwrap();
+        let Some(run) = active.get(sid) else {
+            return false;
+        };
+        if run.finalizing
+            || run.ticket.is_empty()
+            || run.id != msg["run_id"]
+            || run.admission != msg["admission_id"]
+        {
+            return false;
+        }
+        run.cancel.send_replace(true);
+        true
+    }
+}

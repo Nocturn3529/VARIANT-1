@@ -1,0 +1,594 @@
+mod descriptors;
+mod receipts;
+
+use crate::artifacts::ArtifactStore;
+use crate::bridge::{Cancellation, InvokeFuture, InvokeHandler};
+use crate::catalog::{Catalog, Mount};
+use crate::commands::{self, Commands};
+use crate::execution::ExecutionService;
+use crate::execution_store::{normalize_scope, ExecutionStore, DEFAULT_LIVE_SPOOL_BYTES};
+use crate::files::{self, Files, PatchAuthorization};
+use crate::kernel::{CellRequest, KernelManager};
+use anyhow::{bail, ensure, Context, Result};
+use receipts::Receipts;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{RwLock, Semaphore};
+use tokio::task::{spawn_blocking, JoinSet};
+
+type Handler = Arc<dyn Fn(ToolCall, Cancellation) -> InvokeFuture + Send + Sync>;
+type Approval = Arc<dyn Fn(&ToolCall) -> bool + Send + Sync>;
+
+#[derive(Clone)]
+pub struct ToolCall {
+    pub alias: String,
+    pub args: Value,
+    pub chat_id: String,
+    pub run_id: String,
+    pub generation: u64,
+    pub cwd: PathBuf,
+    pub origin: Value,
+    pub owner: Value,
+    pub dispatch: Value,
+    pub workspace_revision: u64,
+}
+
+#[derive(Default)]
+pub struct ToolRegistry {
+    descriptors: Vec<Value>,
+    handlers: HashMap<String, Handler>,
+    approve: Option<Approval>,
+}
+
+impl ToolRegistry {
+    pub fn register(
+        &mut self,
+        descriptor: Value,
+        handler: impl Fn(ToolCall, Cancellation) -> InvokeFuture + Send + Sync + 'static,
+    ) -> Result<()> {
+        let name = descriptor["alias"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("capability alias missing")?;
+        ensure!(
+            !self.handlers.contains_key(name)
+                && !matches!(name, "remote_handle_dispatch" | "toolbelt"),
+            "duplicate or reserved host capability"
+        );
+        self.handlers.insert(name.to_owned(), Arc::new(handler));
+        self.descriptors.push(descriptor);
+        Ok(())
+    }
+    pub fn approve_patch(&mut self, policy: impl Fn(&ToolCall) -> bool + Send + Sync + 'static) {
+        self.approve = Some(Arc::new(policy));
+    }
+}
+
+struct Owner(File);
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+struct Host {
+    manager: KernelManager,
+    artifacts: Arc<ArtifactStore>,
+    execution: Arc<ExecutionService>,
+    journal: PathBuf,
+    catalog: Catalog,
+    registry: ToolRegistry,
+    receipts: Receipts,
+    fanout: usize,
+    closing: AtomicBool,
+    _owner: Owner,
+}
+
+#[derive(Clone)]
+pub struct ToolRuntime(Arc<Host>);
+
+impl ToolRuntime {
+    pub fn open(root: &Path, instance_id: &str, manager: &KernelManager) -> Result<Self> {
+        Self::with_registry(root, instance_id, manager, ToolRegistry::default())
+    }
+
+    pub fn with_registry(
+        root: &Path,
+        instance_id: &str,
+        manager: &KernelManager,
+        mut registry: ToolRegistry,
+    ) -> Result<Self> {
+        let data = root.join("data");
+        let astb = data.join("astb");
+        ensure!(
+            root.is_absolute() && manager.owns(&astb, instance_id),
+            "kernel and tool host storage must match"
+        );
+        let mut options = OpenOptions::new();
+        options.create(true).read(true).write(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let owner = options.open(astb.join("kernel-tool-receipts.sqlite3.owner.lock"))?;
+        owner
+            .try_lock()
+            .context("tool host storage already owned")?;
+        let owner = Owner(owner);
+        let artifacts = manager.artifacts()?;
+        let store = Arc::new(ExecutionStore::open(
+            data.join("execution/execution.sqlite3"),
+            artifacts.clone(),
+            DEFAULT_LIVE_SPOOL_BYTES,
+        )?);
+        let journal = data.join("file-patches");
+        let mut descriptors = descriptors::build();
+        descriptors.append(&mut registry.descriptors);
+        let catalog = Catalog::open(&astb, descriptors)?;
+        let receipts = Receipts::open(&astb.join("kernel-tool-receipts.sqlite3"))?;
+        let recovery = store.reconcile_stale_backends(instance_id)?;
+        let execution =
+            Arc::new(ExecutionService::new(store, instance_id)?.with_recovery_report(recovery));
+        Files::recover_patches(&journal)?;
+        Ok(Self(Arc::new(Host {
+            manager: manager.clone(),
+            artifacts,
+            execution,
+            journal,
+            catalog,
+            registry,
+            receipts,
+            fanout: manager.fanout(),
+            closing: AtomicBool::new(false),
+            _owner: owner,
+        })))
+    }
+
+    pub fn execution(&self) -> Arc<ExecutionService> {
+        self.0.execution.clone()
+    }
+
+    pub fn select(&self, chat_id: &str, category: &str) -> Result<Value> {
+        ensure!(
+            !self.0.closing.load(Ordering::Acquire),
+            "tool runtime closed"
+        );
+        self.0.catalog.select(chat_id, category)
+    }
+
+    pub fn prepare(
+        &self,
+        request: &mut CellRequest,
+        category: &str,
+    ) -> Result<Arc<dyn InvokeHandler>> {
+        ensure!(
+            !self.0.closing.load(Ordering::Acquire),
+            "tool runtime closed"
+        );
+        ensure!(
+            request.cwd.is_absolute() && request.cwd.is_dir(),
+            "tool workspace unavailable"
+        );
+        ensure!(
+            self.0.manager.generation(&request.chat_id)? == request.generation,
+            "stale kernel generation"
+        );
+        let mut scope = normalize_scope(&request.namespace["work_scope"])?;
+        ensure!(
+            scope["chat_id"] == "" || scope["chat_id"] == request.chat_id,
+            "tool scope does not own this chat"
+        );
+        scope["chat_id"] = json!(request.chat_id);
+        ensure!(
+            scope["kernel_generation"] == 0 || scope["kernel_generation"] == request.generation,
+            "tool scope generation mismatch"
+        );
+        let release = self.0.catalog.release_id();
+        ensure!(
+            scope["catalog_release_id"] == "" || scope["catalog_release_id"] == release,
+            "tool scope catalog mismatch"
+        );
+        scope["kernel_generation"] = json!(request.generation);
+        scope["catalog_release_id"] = json!(release);
+        let roots = match &request.namespace["workspace_root_ids"] {
+            Value::Null => json!([request.cwd]),
+            Value::Array(paths) if paths.is_empty() => json!([request.cwd]),
+            Value::Array(paths)
+                if paths
+                    .iter()
+                    .all(|p| p.as_str().is_some_and(|s| !s.trim().is_empty())) =>
+            {
+                json!(paths)
+            }
+            _ => bail!("invalid workspace root identifiers"),
+        };
+        let (kind, owner) = if let Some(goal) = scope["goal_id"].as_str().filter(|s| !s.is_empty())
+        {
+            ("goal", goal)
+        } else if let Some(workspace) = scope["workspace_id"].as_str().filter(|s| !s.is_empty()) {
+            ("workspace", workspace)
+        } else {
+            ("chat", request.chat_id.as_str())
+        };
+        let owner = json!({"kind":kind,"id":owner,"scope":scope});
+        let mut mount = self
+            .0
+            .catalog
+            .mount(&request.chat_id, category, request.generation)?;
+        mount.document["work_scope"] = scope.clone();
+        mount.document["workspace_root_ids"] = roots;
+        request.namespace = mount.document.clone();
+        let origin = json!({
+            "chat_id":request.chat_id,"run_id":request.run_id, "outer_tool_call_id":request.outer_tool_call_id,
+            "cell_execution_id":request.execution_id, "kernel_generation":request.generation.to_string(),
+        });
+        let context = ToolCall {
+            alias: String::new(),
+            args: Value::Null,
+            chat_id: request.chat_id.clone(),
+            run_id: request.run_id.clone(),
+            generation: request.generation,
+            cwd: request.cwd.clone(),
+            origin,
+            owner,
+            dispatch: mount.dispatch.clone(),
+            workspace_revision: scope["workspace_revision"].as_u64().unwrap_or_default(),
+        };
+        let grant = Arc::new(Grant {
+            host: self.0.clone(),
+            context,
+            mount: Mutex::new(mount),
+            gate: RwLock::new(()),
+            slots: Arc::new(Semaphore::new(self.0.fanout)),
+        });
+        Ok(Arc::new(move |request: Value, cancel: Cancellation| {
+            let grant = grant.clone();
+            async move { grant.invoke(request, cancel).await }
+        }))
+    }
+
+    pub fn shutdown(&self) -> Result<()> {
+        self.0.closing.store(true, Ordering::Release);
+        self.0.execution.shutdown()
+    }
+}
+
+struct Grant {
+    host: Arc<Host>,
+    context: ToolCall,
+    mount: Mutex<Mount>,
+    gate: RwLock<()>,
+    slots: Arc<Semaphore>,
+}
+
+fn failure(code: &str, reason: impl ToString, uncertain: bool) -> Value {
+    json!({"ok":false,"error":{
+        "code":code, "message":reason.to_string().chars().take(1500).collect::<String>(),
+        "retryable":false,"may_have_applied":uncertain,
+    }})
+}
+
+fn read_only(name: &str) -> bool {
+    matches!(name, "read_file" | "glob" | "grep")
+}
+
+impl Grant {
+    fn resolve(&self, request: &Value, nested: &str) -> Result<ToolCall> {
+        ensure!(request["args"].is_object(), "arguments must be an object");
+        let mount = self
+            .mount
+            .lock()
+            .map_err(|_| anyhow::anyhow!("stale category mount"))?;
+        let mut call = self.context.clone();
+        call.alias = mount.resolve(request)?;
+        call.dispatch = mount.dispatch.clone();
+        call.args = request["args"].clone();
+        call.origin["nested_call_id"] = json!(nested);
+        Ok(call)
+    }
+
+    async fn invoke(self: Arc<Self>, request: Value, cancel: Cancellation) -> Result<Value> {
+        if self.host.closing.load(Ordering::Acquire) || cancel.is_cancelled() {
+            return Ok(failure("cancelled", "tool admission cancelled", false));
+        }
+        if request["execution_id"] != self.context.origin["cell_execution_id"]
+            || request["outer_tool_call_id"] != self.context.origin["outer_tool_call_id"]
+            || request["generation"] != self.context.generation
+        {
+            return Ok(failure(
+                "stale_execution_admission",
+                "capability origin mismatch",
+                false,
+            ));
+        }
+        let deadline = match request.get("deadline_ms") {
+            Some(value) if !value.is_null() => match value.as_u64().filter(|n| *n > 0) {
+                None => {
+                    return Ok(failure(
+                        "invalid_deadline",
+                        "deadline_ms must be positive",
+                        false,
+                    ))
+                }
+                Some(n) => Some(Duration::from_millis(n)),
+            },
+            _ => None,
+        };
+        let operation = self.handle(&request, cancel.clone());
+        tokio::pin!(operation);
+        if let Some(duration) = deadline {
+            tokio::select! {
+                result=&mut operation => return result,
+                _=tokio::time::sleep(duration) => cancel.cancel(),
+            }
+        }
+        operation.await
+    }
+
+    async fn handle(self: &Arc<Self>, request: &Value, cancel: Cancellation) -> Result<Value> {
+        let nested = request["request_id"]
+            .as_str()
+            .context("missing invocation identity")?;
+        if request["op"] == "invoke_many" {
+            let Some(entries) = request["calls"]
+                .as_array()
+                .filter(|c| (1..=100).contains(&c.len()))
+            else {
+                return Ok(failure(
+                    "invalid_batch_size",
+                    "expected 1–100 read operations",
+                    false,
+                ));
+            };
+            let mut calls = Vec::with_capacity(entries.len());
+            for (index, entry) in entries.iter().enumerate() {
+                match self.resolve(entry, &format!("{nested}:{index}")) {
+                    Ok(call) if read_only(&call.alias) => calls.push(call),
+                    Ok(_) => {
+                        return Ok(failure(
+                            "invalid_batch_call",
+                            "batch contains a non-read operation",
+                            false,
+                        ))
+                    }
+                    Err(e) => return Ok(failure("stale_category_mount", e, false)),
+                }
+            }
+            let requested = request["max_concurrency"]
+                .as_u64()
+                .unwrap_or(self.host.fanout as u64);
+            let width = (requested as usize).clamp(1, self.host.fanout);
+            let mut pending = JoinSet::new();
+            let mut replies = vec![Value::Null; calls.len()];
+            let slots = Arc::new(Semaphore::new(width));
+            for (index, call) in calls.into_iter().enumerate() {
+                let grant = self.clone();
+                let signal = cancel.clone();
+                let slot = slots.clone().acquire_owned().await?;
+                pending.spawn(async move {
+                    let _slot = slot;
+                    (index, grant.execute(call, signal).await)
+                });
+            }
+            while let Some(answer) = pending.join_next().await {
+                let (index, result) = answer?;
+                replies[index] = result;
+            }
+            if let Some(error) = replies.iter().find(|r| r["ok"] != true) {
+                return Ok(error.clone());
+            }
+            let values: Vec<_> = replies
+                .into_iter()
+                .map(|mut v| v["result"].take())
+                .collect();
+            return Ok(json!({"ok":true,"results":values}));
+        }
+        if request["op"] != "invoke"
+            || !matches!(
+                request["invocation_mode"].as_str().unwrap_or("sync"),
+                "sync" | "async"
+            )
+        {
+            return Ok(failure(
+                "invalid_invocation_mode",
+                "expected sync or async invocation",
+                false,
+            ));
+        }
+        let call = match self.resolve(request, nested) {
+            Ok(call) => call,
+            Err(e) => return Ok(failure("stale_category_mount", e, false)),
+        };
+        Ok(self.execute(call, cancel).await)
+    }
+
+    async fn execute(&self, call: ToolCall, cancel: Cancellation) -> Value {
+        let (call, control) = if call.alias == "remote_handle_dispatch" {
+            let service = self.host.execution.clone();
+            let check = spawn_blocking(move || {
+                let allowed = Self::commands(service, &call)
+                    .is_ok_and(|commands| commands.control_admission(&call.args));
+                (call, allowed)
+            });
+            tokio::select! {
+                result=check=>match result {
+                    Ok(value)=>value,
+                    Err(err)=>return failure("capability_admission_failed",err,false),
+                },
+                _=cancel.cancelled()=>return failure("cancelled","handle check cancelled",false),
+            }
+        } else {
+            (call, false)
+        };
+        let _read;
+        let _write;
+        let _slot;
+        if !control {
+            if read_only(&call.alias) {
+                _read = tokio::select! {
+                    lock=self.gate.read()=>lock,
+                    _=cancel.cancelled()=>return failure("cancelled","read cancelled in queue",false),
+                };
+            } else {
+                _write = tokio::select! {
+                    lock=self.gate.write()=>lock,
+                    _=cancel.cancelled()=>return failure("cancelled","call cancelled in queue",false),
+                };
+            }
+            _slot = tokio::select! {
+                permit=self.slots.acquire()=>permit,
+                _=cancel.cancelled()=>return failure("cancelled","call cancelled before admission",false),
+            };
+        }
+        if cancel.is_cancelled() || self.host.closing.load(Ordering::Acquire) {
+            return failure("cancelled", "tool cancelled before dispatch", false);
+        }
+        let state = self.host.clone();
+        let admitted = call.clone();
+        let admission = spawn_blocking(move || state.receipts.admit(&admitted)).await;
+        let id = match admission {
+            Ok(Ok(id)) => id,
+            Ok(Err(err)) => return failure("capability_admission_failed", err, false),
+            Err(e) => return failure("capability_admission_failed", e, false),
+        };
+        let dangerous = !read_only(&call.alias);
+        let result = self.run(call, cancel).await;
+        let (mut reply, meta) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                let code = commands::error_code(&error);
+                let code = if code == "tool_error" {
+                    files::error_code(&error)
+                } else {
+                    code
+                };
+                let unclear =
+                    dangerous && matches!(code, "unknown_effect" | "receipt_persistence_failed");
+                (failure(code, error, unclear), json!({}))
+            }
+        };
+        let host = self.host.clone();
+        let outcome = spawn_blocking(move || {
+            let receipt = host.receipts.settle(&id, &reply, &meta)?;
+            reply["receipt"] = receipt;
+            Ok::<_, anyhow::Error>(reply)
+        })
+        .await;
+        match outcome {
+            Ok(Ok(reply)) => reply,
+            Ok(Err(e)) => failure("receipt_persistence_failed", e, dangerous),
+            Err(e) => failure("receipt_persistence_failed", e, dangerous),
+        }
+    }
+
+    fn commands(service: Arc<ExecutionService>, call: &ToolCall) -> Result<Commands> {
+        Commands::new(
+            service,
+            &call.cwd,
+            &call.owner,
+            &call.origin,
+            &call.dispatch,
+        )
+    }
+
+    async fn run(&self, call: ToolCall, cancel: Cancellation) -> Result<(Value, Value)> {
+        ensure!(
+            !cancel.is_cancelled() && !self.host.closing.load(Ordering::Acquire),
+            "call cancelled before dispatch"
+        );
+        if call.alias == "toolbelt" || call.alias == "session" && call.args["operation"] == "status"
+        {
+            let mut mount = self
+                .mount
+                .lock()
+                .map_err(|_| anyhow::anyhow!("category state unavailable"))?;
+            let result = if call.alias == "toolbelt" {
+                mount.toolbelt(&call.args)?
+            } else {
+                mount.session(&call.args)?
+            };
+            let mut reply = json!({"ok":true,"result":result});
+            if call.alias == "toolbelt" && call.args["operation"] == "mount" {
+                reply["namespace"] = mount.document.clone();
+            }
+            return Ok((reply, json!({})));
+        }
+        if let Some(handler) = self.host.registry.handlers.get(&call.alias) {
+            let result = handler(call, cancel).await?;
+            return Ok((json!({"ok":true,"result":result}), json!({})));
+        }
+        let host = self.host.clone();
+        spawn_blocking(move || {
+            let cancelled = || cancel.is_cancelled() || host.closing.load(Ordering::Acquire);
+            if cancelled() {
+                return Ok((
+                    failure("cancelled", "operation cancelled before dispatch", false),
+                    json!({}),
+                ));
+            }
+            let mut meta = json!({});
+            let result = match call.alias.as_str() {
+                "read_file" | "glob" | "grep" | "apply_patch" => {
+                    let files = Files::new(&call.cwd, host.artifacts.clone(), &call.chat_id)?
+                        .with_journal_root(&host.journal)?;
+                    let mut value = match call.alias.as_str() {
+                        "read_file" => files.read_file_cancellable(&call.args, &cancelled)?,
+                        "glob" => files.glob_cancellable(&call.args, &cancelled)?,
+                        "grep" => files.grep_cancellable(&call.args, &cancelled)?,
+                        _ => {
+                            if !host
+                                .registry
+                                .approve
+                                .as_ref()
+                                .is_some_and(|approve| approve(&call))
+                            {
+                                return Ok((
+                                    failure(
+                                        "approval_required",
+                                        "File patch requires host approval.",
+                                        false,
+                                    ),
+                                    meta,
+                                ));
+                            }
+                            let auth = PatchAuthorization::approved(
+                                &host.journal,
+                                &call.chat_id,
+                                &call.run_id,
+                                call.origin["outer_tool_call_id"]
+                                    .as_str()
+                                    .context("missing call identity")?,
+                                call.origin["nested_call_id"]
+                                    .as_str()
+                                    .context("missing nested identity")?,
+                                call.args["idempotency_key"].as_str().unwrap_or_default(),
+                                &call.args,
+                            )?;
+                            files.apply_patch(&call.args, &auth, &cancelled)?
+                        }
+                    };
+                    meta = value["receipt_metadata"].take();
+                    value["result"].take()
+                }
+                "run_command" | "remote_handle_dispatch" => {
+                    let commands = Self::commands(host.execution.clone(), &call)?;
+                    if call.alias == "run_command" {
+                        commands.run_command(&call.args, &cancelled)?
+                    } else {
+                        commands.dispatch(&call.args, &cancelled)?
+                    }
+                }
+                _ => bail!("capability unavailable in this host"),
+            };
+            Ok((json!({"ok":true,"result":result}), meta))
+        })
+        .await?
+    }
+}

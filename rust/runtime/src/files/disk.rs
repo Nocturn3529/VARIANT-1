@@ -1,0 +1,250 @@
+use super::{directory, missing, name, open, signature, Directory, Signature};
+use anyhow::{ensure, Result};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
+use std::io::{self, Write};
+#[cfg(windows)]
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+use std::path::Path;
+#[cfg(unix)]
+use std::{
+    ffi::CString,
+    os::fd::{AsRawFd, FromRawFd},
+    os::unix::ffi::OsStrExt,
+};
+
+#[cfg(unix)]
+fn checked(value: libc::c_int) -> io::Result<libc::c_int> {
+    if value == -1 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(value)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn identity(
+    file: &File,
+) -> Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+    let mut info = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(info)
+}
+
+pub(super) fn inspect(path: &Path) -> Result<(Signature, String)> {
+    let mut file = match open(path) {
+        Ok(file) => file,
+        Err(e) if missing(&e) => return Ok((Signature::default(), String::new())),
+        Err(e) => return Err(e),
+    };
+    let before = signature(&file)?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    ensure!(
+        before == signature(&file)?,
+        "file changed during patch inspection: {}",
+        path.display()
+    );
+    Ok((before, format!("{:x}", hash.finalize())))
+}
+
+pub(super) fn create(dir: &Directory, path: &Path, mode: u32, lock: bool) -> Result<File> {
+    ensure!(
+        path.parent() == Some(dir.path.as_path()),
+        "patch stage outside target directory"
+    );
+    #[cfg(unix)]
+    let file = {
+        let name = CString::new(name(path)?.as_bytes())?;
+        let access = if lock {
+            libc::O_RDWR
+        } else {
+            libc::O_WRONLY | libc::O_EXCL
+        };
+        let flags = libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CREAT | access;
+        let fd = checked(unsafe {
+            libc::openat(
+                dir.fd.as_raw_fd(),
+                name.as_ptr(),
+                flags,
+                mode as libc::c_int,
+            )
+        })?;
+        unsafe { File::from_raw_fd(fd) }
+    };
+    #[cfg(windows)]
+    let file = {
+        let _ = mode;
+        let file = File::options()
+            .read(lock)
+            .write(true)
+            .create(lock)
+            .create_new(!lock)
+            .custom_flags(0x0020_0000)
+            .open(path)?;
+        ensure!(
+            identity(&file)?.dwFileAttributes & 0x400 == 0,
+            "reparse point in patch staging"
+        );
+        file
+    };
+    ensure!(file.metadata()?.is_file(), "invalid patch staging file");
+    Ok(file)
+}
+
+fn preserve(source: &File, destination: &File) -> Result<()> {
+    destination.set_permissions(source.metadata()?.permissions())?;
+    #[cfg(target_os = "macos")]
+    checked(unsafe {
+        libc::fcopyfile(
+            source.as_raw_fd(),
+            destination.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_ACL | libc::COPYFILE_XATTR,
+        )
+    })?;
+    Ok(())
+}
+
+pub(super) fn stage(path: &Path, content: &str, original: Option<&Path>) -> Result<()> {
+    let dir = directory(path, true)?;
+    let mut file = create(
+        &dir,
+        path,
+        if original.is_some() { 0o600 } else { 0o666 },
+        false,
+    )?;
+    file.write_all(content.as_bytes())?;
+    if let Some(source) = original {
+        preserve(&open(source)?, &file)?;
+    }
+    file.sync_all()?;
+    sync(&dir)
+}
+
+pub(super) fn backup(original: &Path, path: &Path) -> Result<()> {
+    let dir = directory(path, false)?;
+    let mut source = open(original)?;
+    let mut file = create(&dir, path, 0o600, false)?;
+    io::copy(&mut source, &mut file)?;
+    let meta = source.metadata()?;
+    file.set_times(
+        fs::FileTimes::new()
+            .set_modified(meta.modified()?)
+            .set_accessed(meta.accessed()?),
+    )?;
+    preserve(&source, &file)?;
+    file.sync_all()?;
+    sync(&dir)
+}
+
+fn sync(_dir: &Directory) -> Result<()> {
+    #[cfg(unix)]
+    _dir.fd.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn publish(from: &Path, to: &Path, overwrite: bool) -> Result<()> {
+    ensure!(
+        from.parent() == to.parent(),
+        "patch stage must be a sibling of its target"
+    );
+    let dir = directory(to, false)?;
+    #[cfg(unix)]
+    {
+        let source = CString::new(name(from)?.as_bytes())?;
+        let destination = CString::new(name(to)?.as_bytes())?;
+        let fd = dir.fd.as_raw_fd();
+        if overwrite {
+            checked(unsafe { libc::renameat(fd, source.as_ptr(), fd, destination.as_ptr()) })?;
+        } else {
+            #[cfg(target_os = "macos")]
+            checked(unsafe {
+                libc::renameatx_np(
+                    fd,
+                    source.as_ptr(),
+                    fd,
+                    destination.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            })?;
+            #[cfg(target_os = "linux")]
+            checked(unsafe {
+                libc::renameat2(
+                    fd,
+                    source.as_ptr(),
+                    fd,
+                    destination.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            })?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            {
+                fs::hard_link(from, to)?;
+                fs::remove_file(from)?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+        let wide = |path: &Path| {
+            path.as_os_str()
+                .encode_wide()
+                .chain([0])
+                .collect::<Vec<_>>()
+        };
+        let source = wide(from);
+        let target = wide(to);
+        let mut flags = MOVEFILE_WRITE_THROUGH;
+        if overwrite {
+            flags |= MOVEFILE_REPLACE_EXISTING;
+        }
+        if unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), flags) } == 0 {
+            return Err(io::Error::last_os_error().into());
+        }
+    }
+    sync(&dir)
+}
+
+pub(super) fn remove(path: &Path, expected: &str) -> Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let (signature, hash) = inspect(path)?;
+    if !signature.0 {
+        return Ok(());
+    }
+    ensure!(
+        expected.is_empty() || hash == expected,
+        "patch staging identity changed: {}",
+        path.display()
+    );
+    let dir = directory(path, false)?;
+    #[cfg(unix)]
+    {
+        let name = CString::new(name(path)?.as_bytes())?;
+        checked(unsafe { libc::unlinkat(dir.fd.as_raw_fd(), name.as_ptr(), 0) })?;
+    }
+    #[cfg(windows)]
+    {
+        let file = open(path)?;
+        let mut permissions = file.metadata()?.permissions();
+        if permissions.readonly() {
+            ensure!(
+                !expected.is_empty() && identity(&file)?.nNumberOfLinks == 1,
+                "cannot confirm read-only staging identity"
+            );
+            permissions.set_readonly(false);
+            file.set_permissions(permissions)?;
+        }
+        fs::remove_file(path)?;
+    }
+    sync(&dir)
+}

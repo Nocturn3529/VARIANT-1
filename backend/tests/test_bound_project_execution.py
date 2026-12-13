@@ -220,14 +220,14 @@ async def test_terminal_startup_reuses_one_receipt_across_cells(workspace, execu
 async def test_terminal_startup_does_not_replay_an_uncertain_write(
     workspace, execution_runtime, monkeypatch,
 ):
-    from execution_hosts.local import PipeTerminalProcess
+    from execution_hosts.pipe_reader import PipeInput
 
     attempts = []
-    def uncertain(_runtime, raw):
+    def uncertain(_input, raw, *, should_stop=None):
         attempts.append(raw)
         raise OSError("input delivery uncertain")
 
-    monkeypatch.setattr(PipeTerminalProcess, "write", uncertain)
+    monkeypatch.setattr(PipeInput, "write", uncertain)
     invoke = _terminal_fixture(execution_runtime, workspace)
     first = await invoke(1)
     assert first.ok, first.to_dict()

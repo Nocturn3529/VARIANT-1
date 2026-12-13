@@ -133,6 +133,8 @@ async def complete_turn(
                 return AssistantTurn(stop_reason="aborted")
             text_parts.append(token)
 
+    if cancellation_is_requested(should_stop):
+        return AssistantTurn(stop_reason="aborted")
     actions = accum.actions()
     if actions:
         print(

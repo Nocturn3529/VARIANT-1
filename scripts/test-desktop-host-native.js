@@ -24,6 +24,7 @@ const {values} = parseArgs({options:{
   chats: {type:'string', default:'2'},
   abrupt: {type:'boolean', default:false},
   'read-file': {type:'boolean', default:false},
+  command: {type:'boolean', default:false},
 }});
 const count = Number(values.chats);
 assert.ok(Number.isInteger(count) && count >= 1 && count <= 8, 'Use --chats 1 through 8');
@@ -31,6 +32,11 @@ const supervisor = process.env.VARIANT1_RUST_KERNEL_SUPERVISOR;
 if (supervisor !== undefined) assert.ok(path.isAbsolute(supervisor), 'Expected an absolute supervisor path');
 const services = process.env.VARIANT1_RUST_HOST_SERVICES;
 if (services !== undefined) assert.ok(path.isAbsolute(services), 'Expected an absolute host library path');
+const rustHost = process.env.VARIANT1_RUST_HOST;
+const execution = process.env.VARIANT1_RUST_EXECUTION_HOSTS;
+if (rustHost !== undefined) assert.ok(path.isAbsolute(rustHost), 'Expected an absolute host path');
+if (execution !== undefined) assert.ok(path.isAbsolute(execution), 'Expected an absolute execution library path');
+if (values.command) assert.notEqual(process.platform, 'win32', 'The command fixture requires /usr/bin/printf');
 const python = resolveBackendLaunch(path.resolve(__dirname, '..'), null, []).command;
 
 function isolatedEnv() {
@@ -38,6 +44,8 @@ function isolatedEnv() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => names.test(key)));
   if (supervisor) env.VARIANT1_RUST_KERNEL_SUPERVISOR = supervisor;
   if (services) env.VARIANT1_RUST_HOST_SERVICES = services;
+  if (rustHost) env.VARIANT1_RUST_HOST = rustHost;
+  if (execution) env.VARIANT1_RUST_EXECUTION_HOSTS = execution;
   return {...env, PYTHONDONTWRITEBYTECODE:'1'};
 }
 
@@ -66,15 +74,23 @@ if 'stopped' in data:
     sys.exit()
 backend = psutil.Process(data['backend'])
 assert backend.create_time() == data['started'], 'Backend PID changed'
-services = os.environ.get('VARIANT1_RUST_HOST_SERVICES')
-if services:
+runtime = backend
+host = os.environ.get('VARIANT1_RUST_HOST')
+if host:
+    assert os.path.samefile(backend.exe(), host)
+    adapter = os.path.realpath('backend/host_adapter.py')
+    runtimes = [p for p in backend.children() if any(os.path.realpath(arg) == adapter for arg in p.cmdline()[1:])]
+    assert len(runtimes) == 1, 'Expected one private runtime for the Rust listener'
+    runtime = runtimes[0]
+libraries = [os.environ[key] for key in ('VARIANT1_RUST_HOST_SERVICES', 'VARIANT1_RUST_EXECUTION_HOSTS') if key in os.environ]
+if libraries:
     if sys.platform == 'darwin':
         import subprocess
-        rows = subprocess.check_output(['/usr/sbin/lsof', '-nP', '-p', str(backend.pid), '-a', '-d', 'txt', '-Fn'], timeout=5)
+        rows = subprocess.check_output(['/usr/sbin/lsof', '-nP', '-p', str(runtime.pid), '-a', '-d', 'txt', '-Fn'], timeout=5)
         paths = [os.fsdecode(row[1:]) for row in rows.splitlines() if row.startswith(b'n/')]
     else:
-        paths = [mapping.path for mapping in backend.memory_maps() if os.path.isabs(mapping.path)]
-    assert os.path.realpath(services) in map(os.path.realpath, paths), 'Host library is not mapped by the backend'
+        paths = [mapping.path for mapping in runtime.memory_maps() if os.path.isabs(mapping.path)]
+    assert set(map(os.path.realpath,libraries)) <= set(map(os.path.realpath, paths)), 'Selected Rust library missing from runtime'
 owned = {p.pid:p for p in backend.children(recursive=True)}
 workers = [owned[pid] for pid in data['workers']]
 supervisor = os.environ.get('VARIANT1_RUST_KERNEL_SUPERVISOR')
@@ -86,6 +102,8 @@ for worker in workers:
         ancestry.append(owned[parent])
         parent = owned[parent].ppid()
     assert parent == backend.pid, 'Worker left the application process tree'
+    if host:
+        assert runtime in ancestry, 'Worker is outside the private service process'
     matches = [p for p in ancestry if p.cmdline()[1:2] == ['--']]
     if supervisor:
         matches = [p for p in matches if os.path.samefile(p.exe(), supervisor)]
@@ -111,6 +129,7 @@ async function inspectHost(isolated, browser, run, client) {
   const file = path.join(isolated.profile, 'backend.json');
   const record = JSON.parse(await fs.readFile(file, 'utf8'));
   assert.equal(record.ui_pid, owners.desktopPid);
+  assert.equal(record.host_runtime === 'rust', !!rustHost);
   assert.equal(record.instance_id, owners.instanceId);
   assert.ok(Number.isFinite(record.process_started_at) && record.process_started_at > 0);
   assert.ok(await client.evaluate("(async () => {const info = await window.variant1Deck.getBackendInfo();"
@@ -189,7 +208,7 @@ async function main() {
   const home = path.dirname(isolated.profile);
   Object.assign(isolated.env, {HOME:home, USERPROFILE:home, XDG_CONFIG_HOME:path.join(home,'config'),
     XDG_CACHE_HOME:path.join(home,'cache'), XDG_DATA_HOME:path.join(home,'data')});
-  const scenario = createScenario(values['read-file'] ? isolated.dataDir : undefined);
+  const scenario = createScenario(values['read-file'] ? isolated.dataDir : undefined, values.command);
   const marker = randomUUID();
   const server = http.createServer((req, res) => {
     if (req.url !== '/probe') return res.writeHead(404).end();
@@ -204,10 +223,14 @@ async function main() {
     const page = {marker, url:'http://127.0.0.1:' + server.address().port + '/probe'};
     const hash = supervisor && createHash('sha256').update(await fs.readFile(supervisor)).digest('hex');
     const servicesHash = services && createHash('sha256').update(await fs.readFile(services)).digest('hex');
+    const hostHash = rustHost && createHash('sha256').update(await fs.readFile(rustHost)).digest('hex');
+    const executionHash = execution && createHash('sha256').update(await fs.readFile(execution)).digest('hex');
     const report = await runOnce(isolated, scenario, page);
     if (hash) report.supervisorSha256 = hash;
     if (services || values['read-file']) report.hostServices = services ? 'rust' : 'python';
     if (servicesHash) report.hostServicesSha256 = servicesHash;
+    if (hostHash) report.rustHostSha256 = hostHash;
+    if (executionHash) report.executionSha256 = executionHash;
     console.log(JSON.stringify(report));
   } finally {
     server.close();

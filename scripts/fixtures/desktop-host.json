@@ -27,6 +27,13 @@
   "cells": {
     "cold": "import os\nassert 'deck_state' not in globals()\ndeck_state = [owner]\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
     "warm": "deck_state.append('second')\nprint('deck', deck_state[0], len(deck_state), os.getpid(), sep='|')",
+    "command": [
+      "import hashlib",
+      "assert 'VARIANT1_RUST_EXECUTION_HOSTS' not in os.environ",
+      "result = await tools.run_command.async_(argv=['/usr/bin/printf', '%s', fixture_command], timeout=10)",
+      "assert result['exit_code'] == 0",
+      "print('deck', deck_state[0], len(deck_state), os.getpid(), hashlib.sha256(result['stdout'].encode()).hexdigest(), sep='|')"
+    ],
     "readFirst": [
       "import hashlib",
       "assert 'VARIANT1_RUST_HOST_SERVICES' not in os.environ",

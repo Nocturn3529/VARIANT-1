@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const {
   validPortRecord,
+  resolveBackendLaunch,
   backendIdentityMatches,
   backendSpawnEnv,
   createBackendManager,
@@ -43,6 +44,12 @@ function assertIdentityContracts() {
   assert.strictEqual(validPortRecord(record, '0.2.0'), false);
 
   assert.strictEqual(backendIdentityMatches(record, health, VERSION), true);
+  const rustRecord = {...record,host_runtime:'rust'};
+  const rustHealth = {...health,host_runtime:'rust'};
+  assert.equal(backendIdentityMatches(rustRecord,rustHealth),true);
+  assert.equal(backendIdentityMatches(rustRecord,{...rustHealth,ready:false}),false);
+  assert.equal(backendIdentityMatches(record,rustHealth),false);
+  assert.equal(backendIdentityMatches(rustRecord,health),false);
   assert.strictEqual(
     backendIdentityMatches(record, {...health, status: 'starting'}, VERSION),
     false,
@@ -141,6 +148,56 @@ function managerFor(portFile, overrides = {}) {
   });
   manager.setPortFile(portFile);
   return {manager, logs, killed};
+}
+
+async function testDevelopmentHost(tempDir) {
+  const previous = process.env.VARIANT1_RUST_HOST;
+  const portFile = path.join(tempDir,'rust-host.json');
+  const args = ['--port-file',portFile];
+  const binary = process.execPath;
+  try {
+    const dev = resolveBackendLaunch(tempDir,null,args,binary);
+    assert.equal(dev.command,binary);
+    assert.deepEqual(dev.args,[...args,'--app-root',tempDir]);
+    for (const flag of ['--check-backend-owner','--check-backend-group','--engine-identity']) {
+      const call = resolveBackendLaunch(tempDir,null,[flag,'123'],binary);
+      assert.equal(call.command,binary);
+      assert.deepEqual(call.args,[flag,'123']);
+    }
+    assert.equal(path.basename(resolveBackendLaunch(tempDir,null,['--cleanup-searxng',tempDir],binary).args[0]),'server.py');
+    assert.throws(()=>resolveBackendLaunch(tempDir,null,args,'relative-path'),/absolute/);
+    assert.throws(()=>resolveBackendLaunch(tempDir,null,args,tempDir),/executable/);
+    assert.throws(()=>resolveBackendLaunch(tempDir,tempDir,args,binary),/Packaged backend executable is missing/);
+    assert.equal(backendSpawnEnv({VARIANT1_RUST_HOST:binary},tempDir,123).VARIANT1_RUST_HOST,undefined);
+    process.env.VARIANT1_RUST_HOST='invalid';
+    let spawned = 0;
+    const invalid = managerFor(portFile,{deps:{spawnProcess:()=>{spawned++;}}});
+    await invalid.manager.startBackend();
+    assert.equal(spawned,0,'An invalid opt-in must not fall back to the default backend');
+    process.env.VARIANT1_RUST_HOST=binary;
+    for(const rust of [false,true]) {
+      const checked = [];
+      writeRecord(portFile,{pid:process.pid,port:12345,instance_id:'other',version:VERSION,token:'other',
+        ...(rust && {host_runtime:'rust'})});
+      const other = managerFor(portFile,{deps:{
+        runFile:async(command,argv)=>{
+          checked.push({command,argv});
+          return {stdout:JSON.stringify({ui_pid:process.pid+10,ui_alive:true})};
+        },
+        spawnProcess:()=>{spawned++;},
+      }});
+      await other.manager.startBackend();
+      assert.equal(checked.length,1);
+      assert.equal(checked[0].command===binary,rust,'Verify the existing process using its own runtime');
+      assert.equal(checked[0].argv.includes('--check-backend-owner'),true);
+      assert.deepEqual(other.killed,[]);
+      assert.equal(spawned,0);
+    }
+  } finally {
+    if (previous===undefined) delete process.env.VARIANT1_RUST_HOST;
+    else process.env.VARIANT1_RUST_HOST=previous;
+    fs.rmSync(portFile,{force:true});
+  }
 }
 
 async function testProfileSearchCleanup(tempDir) {
@@ -1471,6 +1528,7 @@ async function main() {
       return;
     }
     await testShutdownHttpContract();
+    await testDevelopmentHost(tempDir);
     await testAdoptedBackendLivenessAndQuitOwnership(tempDir);
     await testLiveBackendGetsHealthMissGraceBeforeTermination(tempDir);
     await testStaleRecordNeedsIndependentOwnership(tempDir);

@@ -260,7 +260,7 @@ fn decode_mac(hex: &str) -> Result<[u8; 32]> {
     Ok(result)
 }
 
-fn canonicalize(value: &mut Value) -> Result<()> {
+pub fn canonicalize(value: &mut Value) -> Result<()> {
     match value {
         Value::Object(fields) => {
             fields.sort_keys();

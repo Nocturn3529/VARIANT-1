@@ -21,6 +21,7 @@ from process_tree import (
     process_started_at,
 )
 from .pipe_reader import PipeInput, PipeReader, join_readers, stop_readers
+from .native import NativeProcess, run_bounded, selected_library
 from .command_environment import helper_environment, windows_system_executable
 
 
@@ -482,6 +483,16 @@ class StructuredChildProcess:
         self.close_input()
 
 
+ProcessRuntime = StructuredChildProcess | NativeProcess
+
+
+def spawn_process(argv, *, cwd, env, shell, on_output) -> ProcessRuntime:
+    library = selected_library()
+    if library is not None:
+        return NativeProcess(library, argv, cwd=cwd, env=env, shell=shell, on_output=on_output)
+    return StructuredChildProcess(argv, cwd=cwd, env=env, shell=shell, on_output=on_output)
+
+
 def run_bounded_child(
     argv: Sequence[str],
     *,
@@ -502,6 +513,14 @@ def run_bounded_child(
     emits faster than the polling loop can observe it.
     """
 
+    library = selected_library()
+    if library is not None:
+        return BoundedChildResult(**run_bounded(
+            library, argv, cwd=cwd, env=env, input_bytes=input_bytes,
+            timeout=timeout, cancellation_requested=cancellation_requested,
+            max_stdout_bytes=max_stdout_bytes, max_stderr_bytes=max_stderr_bytes,
+            terminate_on_overflow=terminate_on_overflow,
+        ))
     stdout = bytearray()
     stderr = bytearray()
     stdout_limit = max(0, int(max_stdout_bytes))
@@ -593,6 +612,12 @@ def spawn_terminal(
     on_output: OutputCallback,
     force_pipe_fallback: bool = False,
 ):
+    library = selected_library()
+    if library is not None:
+        return NativeProcess(
+            library, argv, cwd=cwd, env=env, cols=cols, rows=rows,
+            on_output=on_output, terminal=True, force_pipe_fallback=force_pipe_fallback,
+        )
     if os.name == "nt" and not force_pipe_fallback:
         from .windows_conpty import WindowsConPtyProcess, conpty_available
         if conpty_available():
@@ -628,6 +653,6 @@ def spawn_terminal(
 __all__ = [
     "BoundedChildResult", "PipeTerminalProcess", "PosixPtyProcess",
     "StructuredChildProcess", "inherited_environment", "process_started_at",
-    "run_bounded_child", "spawn_terminal",
+    "ProcessRuntime", "run_bounded_child", "spawn_process", "spawn_terminal",
     "terminate_process_tree",
 ]

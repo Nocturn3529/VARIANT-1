@@ -1,3 +1,9 @@
 [workspace]
-members = ["rust/kernel-supervisor", "rust/host-services"]
+members = [
+    "rust/kernel-supervisor",
+    "rust/host-services",
+    "rust/execution-hosts",
+    "rust/host",
+    "rust/runtime",
+]
 resolver = "2"

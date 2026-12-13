@@ -1,0 +1,121 @@
+mod anthropic;
+mod gemini;
+
+use super::{ChatEvent, Delta, Disposition, Endpoint, StreamError, ToolCall, ToolCalls};
+use serde_json::{json, Map, Value};
+
+enum State {
+    Anthropic(anthropic::Messages),
+    Gemini(gemini::GenerateContent),
+}
+
+pub(super) struct Provider(State);
+
+impl Provider {
+    pub(super) fn new(endpoint: Endpoint) -> Option<Self> {
+        match endpoint {
+            Endpoint::Anthropic => Some(Self(State::Anthropic(Default::default()))),
+            Endpoint::Gemini => Some(Self(State::Gemini(Default::default()))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        payload: Value,
+        wire_bytes: usize,
+        tools: &mut ToolCalls,
+        emit: &mut impl FnMut(ChatEvent),
+    ) -> Result<(), StreamError> {
+        match &mut self.0 {
+            State::Anthropic(state) => state.receive(payload, wire_bytes, tools, emit),
+            State::Gemini(state) => state.receive(payload, wire_bytes, tools, emit),
+        }
+    }
+
+    pub(super) fn finish(&self) -> Option<Disposition> {
+        match &self.0 {
+            State::Anthropic(state) => state.finish,
+            State::Gemini(state) => state.finish,
+        }
+    }
+
+    pub(super) fn done(&self) -> bool {
+        matches!(&self.0,State::Anthropic(state) if state.done)
+    }
+
+    pub(super) fn validate(&self, has_tools: bool) -> Result<(), StreamError> {
+        if self.finish().is_none() {
+            return Err(StreamError::IncompleteEof);
+        }
+        if let State::Anthropic(state) = &self.0 {
+            state.validate(has_tools)?;
+        }
+        Ok(())
+    }
+}
+
+fn usage(raw: &Value, emit: &mut impl FnMut(ChatEvent)) -> Result<(), StreamError> {
+    match raw {
+        Value::Object(_) => emit(ChatEvent {
+            metadata: json!({"usage":raw}),
+            delta: None,
+        }),
+        Value::Null => (),
+        _ => return Err(StreamError::MalformedEvent),
+    }
+    Ok(())
+}
+
+fn text(raw: &Value, thinking: bool, emit: &mut impl FnMut(ChatEvent)) -> Result<(), StreamError> {
+    let content = raw.as_str().ok_or(StreamError::MalformedEvent)?;
+    if !content.is_empty() {
+        let mut delta = Delta::default();
+        if thinking {
+            delta.reasoning = content.to_owned();
+        } else {
+            delta.content = content.to_owned();
+        }
+        emit(ChatEvent {
+            metadata: Value::Null,
+            delta: Some(delta),
+        });
+    }
+    Ok(())
+}
+
+fn activity(emit: &mut impl FnMut(ChatEvent)) {
+    emit(ChatEvent {
+        metadata: Value::Null,
+        delta: Some(Delta {
+            activity: 1,
+            ..Delta::default()
+        }),
+    });
+}
+
+fn tool_call(raw: &Value, args_key: &str, default_id: String) -> Result<ToolCall, StreamError> {
+    let id = match raw.get("id") {
+        None | Some(Value::Null) => default_id,
+        Some(Value::String(id)) if id.is_empty() => default_id,
+        Some(Value::String(id)) if !id.trim().is_empty() => id.clone(),
+        _ => return Err(StreamError::MalformedToolStream),
+    };
+    let tool = raw["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .ok_or(StreamError::MalformedToolStream)?
+        .to_owned();
+    let args = match raw.get(args_key) {
+        None => Map::new(),
+        Some(Value::Object(value)) => value.clone(),
+        _ => return Err(StreamError::MalformedToolStream),
+    };
+    Ok(ToolCall {
+        id,
+        tool,
+        args,
+        provider_replay: Map::new(),
+        argument_error: None,
+    })
+}

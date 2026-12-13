@@ -925,9 +925,7 @@ class KernelLease:
                     )
                 ):
                     continue
-                if name in {
-                    "GIT_CONFIG_COUNT", "VARIANT1_RUST_KERNEL_SUPERVISOR", "VARIANT1_RUST_HOST_SERVICES",
-                } or name.startswith("GIT_CONFIG_VALUE_"):
+                if name == "GIT_CONFIG_COUNT" or name.startswith(("GIT_CONFIG_VALUE_", "VARIANT1_RUST_")):
                     continue
                 env[key] = value
             env.update({

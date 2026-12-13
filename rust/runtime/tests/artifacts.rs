@@ -1,0 +1,240 @@
+use anyhow::Result;
+use rusqlite::{params, Connection};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Barrier};
+use tempfile::tempdir;
+use variant1_runtime::artifacts::{ArtifactStore, ExportCancellation};
+use variant1_runtime::execution_store::ExecutionArtifacts;
+
+fn blob(root: &Path, artifact_ref: &str) -> PathBuf {
+    let hash = artifact_ref.strip_prefix("artifact://sha256/").unwrap();
+    root.join(&hash[..2]).join(&hash[2..4]).join(hash)
+}
+
+#[test]
+fn python_json_and_manifest_hashes_round_trip_through_legacy_grants() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let db_path = root.join("artifact-grants.sqlite3");
+    // Captured from ContentAddressedArtifactStore with created_at pinned to 123.0.
+    let digest = "c192744f6acd52a1e46315a65af361d4223a8f76e7890fa6a78dc8aace4e7f9f";
+    let artifact_ref = format!("artifact://sha256/{digest}");
+    let raw = r#"{"unicode":"नमस्ते 🌏","values":[-0.0,1e-07,1e-05,1e+16,115792089237316195423570985008687907853269984665640564039457584007913129639936]}"#;
+    let target = blob(root, &artifact_ref);
+    fs::create_dir_all(target.parent().unwrap())?;
+    fs::write(&target, raw)?;
+    let before = target.metadata()?.modified()?;
+    let db = Connection::open(&db_path)?;
+    db.execute_batch("CREATE TABLE artifact_grant (
+        scope TEXT NOT NULL, ref TEXT NOT NULL, sha256 TEXT NOT NULL, bytes INTEGER NOT NULL,
+        media_type TEXT NOT NULL, kind TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY(scope,ref));")?;
+    db.execute("INSERT INTO artifact_grant VALUES ('raw-chat',?,?,150,'application/json','kernel_cell_result',123.0)",params![artifact_ref,digest])?;
+    drop(db);
+    let store = ArtifactStore::open(root)?;
+    assert_eq!(store.stat(&artifact_ref, None, true)?.created_at, 123.0);
+    let input: Value = serde_json::from_str(raw)?;
+    assert_eq!(
+        store.put_json(&input, "kernel_cell_result", "raw-chat")?,
+        artifact_ref
+    );
+    assert_eq!(target.metadata()?.modified()?, before);
+    assert_eq!(
+        store.read_bytes_scoped(&artifact_ref, "raw-chat")?,
+        raw.as_bytes()
+    );
+    let manifest = store.manifest("raw-chat", 200, "", true)?;
+    assert_eq!(
+        manifest.digest,
+        "e6376e9842c52f7f3db76c40c2c0de84bebeab1f90b23c30ba980fa7a42361b1"
+    );
+    assert_eq!(
+        serde_json::to_value(&manifest)?["items"][0]["ref"],
+        artifact_ref
+    );
+    Ok(())
+}
+
+#[test]
+fn every_semantic_grant_survives_dedup_and_reopen() -> Result<()> {
+    let dir = tempdir()?;
+    let store = ArtifactStore::open(dir.path())?;
+    let execution: &dyn ExecutionArtifacts = &store;
+    let first = execution.put_bytes(b"payload", "audio/wav", "voice", "scope-a")?;
+    let second = store.put_bytes(b"payload", "image/png", "image", "scope-b")?;
+    let third = store.put_bytes(b"payload", "application/json", "pointer", "scope-b")?;
+    assert_eq!(first, second);
+    assert_eq!(first, third);
+    assert_eq!(execution.read_bytes_scoped(&first, "scope-a")?, b"payload");
+    assert_eq!(store.stat(&first, None, false)?.kind, "voice");
+    drop(store);
+    let store = ArtifactStore::open(dir.path())?;
+    assert_eq!(
+        store
+            .stat_semantic(&first, "scope-b", "image/png", "image")?
+            .bytes,
+        7
+    );
+    assert!(store
+        .stat_semantic(&first, "scope-a", "image/png", "image")
+        .is_err());
+    assert_eq!(store.list_scope("scope-b", 20, "pointer")?.len(), 1);
+    assert_eq!(store.list_scope("scope-b", 20, "")?.len(), 2);
+    assert_eq!(store.manifest("scope-b", 20, "", true)?.count, 1);
+    assert!(store.grant(&first, "target", Some("wrong")).is_err());
+    assert!(store.grant(&first, "", None).is_err());
+    assert!(store.read_bytes_scoped(&first, "target").is_err());
+    assert!(store.read_bytes_scoped(&first, "   ").is_err());
+    let granted = store.grant(&first, " target ", Some("scope-a"))?;
+    assert_eq!(granted.scope, "target");
+    assert_eq!(granted.media_type, "audio/wav");
+    assert_eq!(store.read_bytes_bounded(&first, "target", 7)?, b"payload");
+    assert!(store.read_bytes_bounded(&first, "target", 6).is_err());
+    for invalid in [
+        "../secret",
+        "artifact://sha256/../secret",
+        &first.to_uppercase(),
+        &format!("{first}/a"),
+    ] {
+        assert!(store.stat(invalid, None, false).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn object_only_writes_require_an_explicit_grant_and_manifests_page_by_ref() -> Result<()> {
+    let dir = tempdir()?;
+    let store = ArtifactStore::open(dir.path())?;
+    let mut refs = Vec::new();
+    for value in ["alpha", "bravo", "charlie", "delta"] {
+        let key = store.put_text(value, "note", "")?;
+        assert!(store.read_bytes_scoped(&key, "scope").is_err());
+        store.grant(&key, "scope", None)?;
+        refs.push(key);
+    }
+    refs.sort();
+    let page = store.manifest("scope", 2, "", false)?;
+    assert_eq!(page, store.manifest("scope", 2, "", true)?);
+    assert!(page.has_more);
+    assert_eq!(page.items[0].artifact_ref, refs[0]);
+    assert_eq!(page.next_after_ref, refs[1]);
+    let next = store.manifest("scope", 5000, &page.next_after_ref, true)?;
+    assert_eq!(next.items[0].artifact_ref, refs[2]);
+    assert_eq!(next.items[1].artifact_ref, refs[3]);
+    assert_eq!(next.next_after_ref, "");
+    assert!(!next.has_more);
+    assert!(store.manifest("scope", 2, "not-a-ref", false).is_err());
+    Ok(())
+}
+
+#[test]
+fn file_ingest_and_export_are_bounded_verified_and_atomic() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().join("cas");
+    let store = ArtifactStore::open(&root)?;
+    let file = dir.path().join("upload.bin");
+    let bytes = (0..=255).cycle().take(250_000).collect::<Vec<u8>>();
+    fs::write(&file, &bytes)?;
+    assert!(store.put_file(&file, "", "file", "s", 10).is_err());
+    assert!(store.manifest("s", 1, "", false)?.items.is_empty());
+    let key = store.put_file(&file, "", "file", "s", 250_000)?;
+    let target = dir.path().join("out").join("saved.bin");
+    assert!(store.export_to(&key, "other", &target, false).is_err());
+    assert!(!target.exists());
+    let receipt = store.export_to(&key, "s", &target, false)?;
+    assert_eq!(receipt.bytes, 250_000);
+    assert_eq!(fs::read(&target)?, bytes);
+    assert!(receipt.verified);
+    fs::write(&target, b"winner")?;
+    assert!(store.export_to(&key, "s", &target, false).is_err());
+    let cancelled = ExportCancellation::default();
+    cancelled.cancel();
+    assert!(store
+        .export_cancellable(&key, "s", &target, true, &cancelled)
+        .is_err());
+    let object = blob(&root, &key);
+    assert!(store.export_to(&key, "s", &object, true).is_err());
+    fs::write(&object, vec![7; bytes.len()])?;
+    assert!(store.export_to(&key, "s", &target, true).is_err());
+    assert_eq!(fs::read(&target)?, b"winner");
+    assert_eq!(fs::read_dir(target.parent().unwrap())?.count(), 1);
+    assert!(store.read_bytes_scoped(&key, "s").is_err());
+    assert!(store.grant(&key, "other", Some("s")).is_err());
+    assert_eq!(store.put_bytes(&bytes, "", "file", "s")?, key);
+    store.export_to(&key, "s", &target, true)?;
+    assert_eq!(fs::read(&target)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn concurrent_publication_has_a_single_winner_without_overwrite() -> Result<()> {
+    let dir = tempdir()?;
+    let store = Arc::new(ArtifactStore::open(dir.path().join("cas"))?);
+    let barrier = Arc::new(Barrier::new(4));
+    let target = dir.path().join("export");
+    let workers = (0..4)
+        .map(|i| {
+            let (store, barrier, target) = (store.clone(), barrier.clone(), target.clone());
+            std::thread::spawn(move || {
+                let scope = format!("writer-{i}");
+                barrier.wait();
+                let key = store
+                    .put_bytes(b"same bytes", "", "payload", &scope)
+                    .unwrap();
+                assert_eq!(
+                    store.read_bytes_scoped(&key, &scope).unwrap(),
+                    b"same bytes"
+                );
+                store.export_to(&key, &scope, &target, false).is_ok()
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .filter(|won| *won)
+            .count(),
+        1
+    );
+    assert_eq!(fs::read(target)?, b"same bytes");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_cannot_redirect_database_shards_objects_sources_or_exports() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir()?;
+    let root = dir.path().join("cas");
+    let outside = dir.path().join("other");
+    fs::create_dir_all(&outside)?;
+    let file = outside.join("secret");
+    fs::write(&file, b"secret")?;
+    fs::create_dir_all(&root)?;
+    let db = root.join("artifact-grants.sqlite3");
+    symlink(&file, &db)?;
+    assert!(ArtifactStore::open(&root).is_err());
+    fs::remove_file(&db)?;
+    let store = ArtifactStore::open(&root)?;
+    let digest = format!("{:x}", Sha256::digest(b"secret"));
+    let shard = root.join(&digest[..2]);
+    symlink(&outside, &shard)?;
+    assert!(store.put_bytes(b"secret", "", "", "scope").is_err());
+    assert_eq!(fs::read_dir(&outside)?.count(), 1);
+    fs::remove_file(shard)?;
+    let key = store.put_bytes(b"secret", "", "", "scope")?;
+    let dest = dir.path().join("out");
+    symlink(&file, &dest)?;
+    assert!(store.export_to(&key, "scope", &dest, true).is_err());
+    assert!(store.put_file(&dest, "", "", "scope", 100).is_err());
+    let object = blob(&root, &key);
+    fs::remove_file(&object)?;
+    symlink(&file, &object)?;
+    assert!(store.read_bytes_scoped(&key, "scope").is_err());
+    assert!(store.put_bytes(b"secret", "", "", "scope").is_err());
+    assert_eq!(fs::read(&file)?, b"secret");
+    Ok(())
+}

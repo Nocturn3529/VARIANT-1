@@ -35,6 +35,7 @@ from model_runtime.request_manifest import (
     provider_response_identity,
 )
 from model_runtime.prompt_cache import apply_prompt_cache_identity
+from model_runtime.native_openai import ChatStream, pending_tools
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 from model_runtime.context import context_limit_tokens as _context_limit_tokens
 from model_runtime.request_policy import (
@@ -512,6 +513,9 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     b = (base or (profile.base_url if profile else "https://api.openai.com/v1")).rstrip("/")
     url = router._openai_url(b, "chat/completions", profile=profile)
     request_started = time.perf_counter()
+    pending = pending_tools(tool_call_sink)
+    if pending is not None:
+        tool_call_sink = pending
     decoder = OpenAIChatSSEDecoder()
     event_hooks = None
     try:
@@ -537,7 +541,8 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
         )
         async with httpx.AsyncClient(
                 timeout=STREAM_TIMEOUT, trust_env=False, event_hooks=event_hooks) as client:
-            async with client.stream("POST", url, headers=headers, json=payload) as resp:
+            async with client.stream("POST", url, headers=headers, json=payload) as resp, ChatStream(
+                    decoder, tool_call_sink, stream_diagnostics) as stream:
                 router._observe_cloud_response(label, model, resp)
                 if resp.status_code != 200:
                     body = await resp.aread()
@@ -548,13 +553,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                 got_content = False
                 reasoning = []
                 out_chars = 0
-                async for line in resp.aiter_lines():
-                    event = decoder.decode_line(line)
-                    if event is None:
-                        continue
-                    if event.done:
-                        break
-                    obj = event.payload or {}
+                async for obj, delta in stream.events(resp):
                     observe_provider_chunk(router, event_hooks.request_ref, obj)
                     stream_error = _provider_stream_error(label, obj)
                     if stream_error is not None:
@@ -562,17 +561,11 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                     response_identity.update(provider_response_identity(obj))
                     if isinstance(obj.get("usage"), dict):
                         usage = merge_reported_usage(usage, obj["usage"])
-                    choices = obj.get("choices") or []
-                    if not choices:
+                    if delta is None:
                         continue
-                    choice = choices[0]
-                    finish_reason = choice.get("finish_reason")
                     if stream_diagnostics is not None:
-                        stream_diagnostics.note_finish_reason(finish_reason)
-                    delta = choice.get("delta") or {}
-                    rc = next((value for value in (
-                        delta.get("reasoning_content"), delta.get("reasoning"), delta.get("thinking"),
-                    ) if isinstance(value, str) and value), "")
+                        stream_diagnostics.note_finish_reason(delta.get("finish_reason"))
+                    rc = delta["reasoning"]
                     if rc:
                         if reasoning_sink is None:
                             reasoning.append(rc)
@@ -629,6 +622,8 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
             inference_time_s=time.perf_counter() - request_started,
             manifest_ref=event_hooks.request_ref,
         )
+        if pending is not None:
+            pending.commit()
     except asyncio.CancelledError:
         decoder.end_reason = "cancelled"
         raise
