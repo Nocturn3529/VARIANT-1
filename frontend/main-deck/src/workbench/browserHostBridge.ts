@@ -4,7 +4,7 @@ import {browserCommandDiagnostics, isBrowserRecoveryAction, runWorkbenchBrowserC
 import {findStartedDownload, isDownloadCommand} from "./browserDownloads";
 import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./browserLifecycle";
 import {adoptBrowserTab, allowedBrowserUrl, closeAgentRunTabs, closePreview, getPreviewState, markAgentTab, noteAgentRun, noteBrowserShown, openBrowser, reconcileAgentTabs, selectPreview} from "./previewStore";
-import {isWorkbenchPaneVisible,revealPreviewPane,rightPanelsHidden} from "./workbenchStore";
+import {isWorkbenchPaneDetached,isWorkbenchPaneVisible,revealPreviewPane,rightPanelsHidden} from "./workbenchStore";
 import {browserKeyInput} from "./browserKeyboard";
 
 let context: RuntimeContext | null = null;
@@ -26,8 +26,12 @@ export function setBrowserHostConnection(status: string) {
 
 const agentTabs = new Map<string, string>();
 
+function dockHidden(tabId: string, owner: string): boolean {
+  return rightPanelsHidden(owner) && !isWorkbenchPaneDetached(`preview:${tabId}`);
+}
+
 function shownToOwner(tabId: string, owner: string): boolean {
-  return owner === (getSessionState().displayedSessionId || "") && !rightPanelsHidden(owner)
+  return owner === (getSessionState().displayedSessionId || "") && !dockHidden(tabId, owner)
     && isWorkbenchPaneVisible(`preview:${tabId}`);
 }
 
@@ -36,8 +40,8 @@ function showSurface(tabId: string, reason: "opening" | "activation"): boolean {
   if (!tab || tab.target.kind !== "url") return false;
   const owner = tab.ownerChatId || "";
   if (owner !== (getSessionState().displayedSessionId || "")) return false;
-  if (reason === "activation" && rightPanelsHidden(owner)) return false;
-  if (!revealPreviewPane(tabId, {dockedOnly: true})) return false;
+  if (reason === "activation" && dockHidden(tabId, owner)) return false;
+  if (!revealPreviewPane(tabId, {fromAgent: true})) return false;
   selectPreview(tabId);
   noteBrowserShown(tabId);
   return true;

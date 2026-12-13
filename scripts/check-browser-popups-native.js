@@ -151,4 +151,50 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
   } finally {
     server.close();
   }
+
+  // A detached browser still belongs to its chat. New agent tabs should join it
+  // without showing the main window's other panels or replacing the old guests.
+  const group = id => evaluate('window.e01.group('+JSON.stringify(id)+')');
+  const guestHost = async id => views.getGuest((await state(id)).guestId)?.host;
+  await open('video',true);
+  await open('login',true);
+  const firstGuest = (await state('video')).guestId;
+  const detached = await evaluate('window.e01.detach("login")');
+  const popout = await until(async () => {
+    const host = await guestHost('login');
+    return host && host !== win && (await state('login')).visible && host;
+  },'detached browser window');
+  await toggle();
+  assert.equal(await hidden(),true);
+  for (const id of ['third','fourth']) {
+    const opened = await open(id,id === 'fourth');
+    assert.equal(await group(id),detached,'new tabs join the same detached browser');
+    assert.equal(opened.shown,true);
+    assert.equal(await hidden(),true,'the docked side stays hidden');
+    await until(async () => (await state(id)).visible && (await guestHost(id)) === popout, 'new page in the original popout');
+  }
+  await send('read','video');
+  assert.equal((await state('video')).guestId,firstGuest);
+  assert.equal((await state('fourth')).visible,true,'a read leaves the selected tab alone');
+  assert.equal((await send('activate_page','login',{visible:true})).shown,true);
+  await until(async () => (await state('login')).visible,'detached tab activation');
+  const placeholder = await send('new_page','silent',{internal:true,run_id:'test-popup'});
+  assert.equal(placeholder.shown,false);
+  assert.equal((await state('login')).visible,true);
+  await send('navigate','silent',{url:base+'/visible',run_id:'test-popup'});
+  await until(async () => (await state('silent')).visible && (await guestHost('silent')) === popout,'first real navigation');
+  assert.equal(await hidden(),true);
+  const other = await command({action:'new_page',tab_id:'foreign',owner_chat_id:'other',url:base+'/foreign'});
+  assert.equal(other.shown,false);
+  assert.notEqual(await group('foreign'),detached);
+  assert.equal(await evaluate('window.e01.displayedChat()'),owner);
+  assert.deepEqual((await send('cleanup_run',undefined,{run_id:'test-popup'})).closed,[]);
+  assert.equal((await tabs()).filter(tab => tab.kept === 'shown').length,5);
+  await evaluate('window.e01.dock()');
+  await until(() => popout.isDestroyed(),'return to the Deck');
+  assert.equal((await open('docked',true)).shown,true);
+  await until(async () => (await guestHost('docked')) === win && (await state('docked')).visible,'new page after docking');
+  for (const {id} of await tabs()) await send('close_page',id);
+  await command({action:'close_page',tab_id:'foreign',owner_chat_id:'other'});
+  console.log('Native detached browser passed: new foreground, background and implicit tabs, same chat, cleanup and return to dock.');
 };

@@ -18,7 +18,7 @@ export type BrowserChatState = Readonly<{
   selection_source: "default" | "chat"; revision: number; browser_session_id?: string;
   pending_operation_id?: string; actions: readonly string[];
 }>;
-type Pending = Readonly<{id: string; reply: string; chatId?: string; operationId?: string}>;
+type Pending = Readonly<{id: string; reply: string; chatId?: string; operationId?: string; stateRevision?: number}>;
 type BrowserSettingsState = Readonly<{
   connected: boolean; catalog: BrowserCatalog | null; chats: Readonly<Record<string, BrowserChatState>>;
   pending: Readonly<Record<string, Pending>>; errors: Readonly<Record<string, string>>;
@@ -54,9 +54,14 @@ function selectionFrom(value: unknown): BrowserSelection | null {
 const revisionFrom = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : -1;
 
 function finish(key: string, error = ""): void {
-  const pending = {...store.getState().pending};
+  const {pending: requests, chats, errors} = store.getState();
+  const pending = {...requests};
   clearTimeout(timers.get(key)); timers.delete(key); delete pending[key];
-  store.setState({pending, errors: {...store.getState().errors, [key]: error}});
+  // A broadcast may already have confirmed a newer browser state while this
+  // read was pending. A late failure must not cover that state with a warning.
+  const read = requests[key];
+  if (read?.chatId && read.stateRevision !== undefined && (chats[read.chatId]?.revision ?? -1) > read.stateRevision) error = "";
+  store.setState({pending, errors: {...errors, [key]: error}});
 }
 
 function request(key: string, reply: string, payload: Record<string, unknown> & {type: string}, chatId?: string, operationId?: string): boolean {
@@ -64,7 +69,8 @@ function request(key: string, reply: string, payload: Record<string, unknown> & 
   if (state.pending[key]) return false;
   if (!state.connected) { store.setState({errors: {...state.errors, [key]: "Backend disconnected. Reconnect before changing the browser."}}); return false; }
   const id = requestId(key);
-  store.setState({pending: {...state.pending, [key]: {id, reply, chatId, operationId}}, errors: {...state.errors, [key]: ""}});
+  const stateRevision = reply === "browser:state" && chatId ? state.chats[chatId]?.revision ?? -1 : undefined;
+  store.setState({pending: {...state.pending, [key]: {id, reply, chatId, operationId, stateRevision}}, errors: {...state.errors, [key]: ""}});
   timers.set(key, setTimeout(() => {
     if (store.getState().pending[key]?.id === id) finish(key, "No acknowledgement received. Refresh the browser state before trying again.");
   }, 15000));

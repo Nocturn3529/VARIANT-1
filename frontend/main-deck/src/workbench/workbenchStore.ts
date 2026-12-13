@@ -408,7 +408,7 @@ export function selectPane(groupId: string, paneId: string): void {
     layout: setActivePane(state.layout, groupId, paneId),
     hidden: {...state.hidden, [paneId]: false},
     activeGroupId: groupId,
-    ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {}),
+    ...(paneUsesDrawer(paneId, state) && !hasNativeWindow(nativePaneKey(groupId)) ? {overlayPaneId: paneId} : {}),
   });
   if (paneId.startsWith("preview:")) selectPreview(paneId.slice("preview:".length));
 }
@@ -452,28 +452,42 @@ export function revealPane(
     ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {})});
 }
 
-function previewStackAnchor(tabId: string, dockedOnly = false): string | undefined {
+function previewStackAnchor(tabId: string, fromAgent = false): string | undefined {
   const tabs = getPreviewState().tabs;
   const tab = tabs.find(item => item.id === tabId);
   if (!tab) return undefined;
-  const layout = store.getState().layout;
+  const {layout, activeGroupId} = store.getState();
   if (tab.openerId && findGroupOfPane(layout, `preview:${tab.openerId}`)) return `preview:${tab.openerId}`;
-  const candidates = tabs.filter(item => {
-    if (item.id === tabId || item.ownerChatId !== tab.ownerChatId) return false;
-    const group = findGroupOfPane(layout, `preview:${item.id}`);
-    return group && (!dockedOnly || !hasNativeWindow(nativePaneKey(group.id)));
-  });
-  const anchor = candidates.find(item => item.target.kind === tab.target.kind) || candidates[0];
-  const files=chatPaneId("files",tab.ownerChatId || "");
-  return tab.target.kind === "directory" && findGroupOfPane(layout,files) ? files : anchor ? `preview:${anchor.id}` : undefined;
+  const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId
+    && findGroupOfPane(layout, `preview:${item.id}`));
+  if (tab.target.kind === "url") {
+    // A browser popout is the chat's browser surface, even while the dock is hidden.
+    const detached = candidates.filter(item => item.target.kind === "url" && isWorkbenchPaneDetached(`preview:${item.id}`));
+    const preferred = detached.find(item => findGroupOfPane(layout, `preview:${item.id}`)?.id === activeGroupId) || detached[0];
+    if (preferred) return `preview:${preferred.id}`;
+  }
+  const anchor = candidates.find(item => item.target.kind === tab.target.kind)
+    || candidates.find(item => !fromAgent || !isWorkbenchPaneDetached(`preview:${item.id}`));
+  const files = chatPaneId("files", tab.ownerChatId || "");
+  return tab.target.kind === "directory" && findGroupOfPane(layout, files) ? files : anchor ? `preview:${anchor.id}` : undefined;
 }
 
-export function revealPreviewPane(tabId: string, {dockedOnly = false} = {}): boolean {
+export function revealPreviewPane(tabId: string, {fromAgent = false} = {}): boolean {
   if (!getPreviewState().tabs.some(item => item.id === tabId)) return false;
   const pane = `preview:${tabId}`;
-  const group = findGroupOfPane(store.getState().layout, pane);
-  if (dockedOnly && group && hasNativeWindow(nativePaneKey(group.id))) return false;
-  revealPane(pane, "right", previewStackAnchor(tabId, dockedOnly));
+  const state = store.getState();
+  const existing = findGroupOfPane(state.layout, pane);
+  const stack = existing ? undefined : previewStackAnchor(tabId, fromAgent);
+  const group = existing || (stack && findGroupOfPane(state.layout, stack));
+  if (fromAgent && group && hasNativeWindow(nativePaneKey(group.id))) {
+    // Switch tabs in place. Do not raise the window or reopen the main sidebar.
+    const layout = existing ? setActivePane(state.layout, group.id, pane)
+      : insertAtGroup(state.layout, group.id, pane, "center");
+    if (!layout) return false;
+    replace({layout, hidden: {...state.hidden, [pane]: false}});
+  } else {
+    revealPane(pane, "right", stack);
+  }
   return isWorkbenchPaneVisible(pane);
 }
 

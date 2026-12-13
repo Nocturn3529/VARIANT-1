@@ -1,3 +1,4 @@
+import {ChatNotice} from "./ChatNotice";
 import {Icon, type IconName} from "../ui/Icon";
 import {Tip} from "../ui/Tip";
 import {
@@ -6,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
   type CSSProperties,
   type RefObject,
 } from "react";
@@ -219,36 +221,23 @@ function ContextMeter({
   </div>;
 }
 
-function SettingNotice({label, error, onChoose, onDismiss}: {label: string; error: string; onChoose: () => void; onDismiss: () => void}) {
-  const title = label ? `Couldn't switch to ${label}.` : "Couldn't apply that change.";
-  return <div className="composer-setting-notice deck-pop" role="alert">
-    <Icon name="error"/>
-    <p className="composer-setting-notice__text" title={`${title} ${error}`}><strong>{title}</strong> {error}</p>
-    <button type="button" className="composer-setting-notice__choose" onClick={onChoose}>Choose another model</button>
-    <button type="button" className="composer-setting-notice__close" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}><Icon name="close"/></button>
-  </div>;
-}
-
 type DeliveryNotice = {ticket: string; label: string; failed?: boolean};
 
 function DeliveryRecovery({sessionId, notices}: {sessionId: string | null; notices: DeliveryNotice[]}) {
   if (!notices.length) return null;
-  return <div className="composer-delivery-recovery">
-    {notices.map(({ticket, label, failed}) => (
-      <div className="composer-status" role="group" aria-label={label} key={ticket}>
-        <span role="status"><strong>{label}</strong> · {failed
-          ? "Delivery is unconfirmed. Sending a copy may duplicate work."
-          : "Checking delivery…"}</span>
-        {failed && <>
-          <button type="button" onClick={() => retryDeliveryCheck(sessionId, ticket)}>Check delivery</button>
-          <button type="button" onClick={() => keepUnsentCopy(sessionId, ticket)}>Keep unsent copy</button>
-        </>}
-      </div>
-    ))}
-  </div>;
+  return <>{notices.map(({ticket, label, failed}) => (
+    <ChatNotice key={ticket} icon="send" title={failed ? "Delivery unconfirmed" : "Checking delivery…"}
+      className="composer-delivery-recovery" label={label} tone={failed ? "warning" : "neutral"}
+      detail={failed ? `Sending a copy may duplicate work. ${label === "Message" ? "" : label}`.trim() : label}>
+      {failed && <>
+        <button type="button" onClick={() => retryDeliveryCheck(sessionId, ticket)}>Check delivery</button>
+        <button type="button" onClick={() => keepUnsentCopy(sessionId, ticket)}>Keep unsent copy</button>
+      </>}
+    </ChatNotice>
+  ))}</>;
 }
 
-export function ChatComposer() {
+export function ChatComposer({children}: {children?: ReactNode} = {}) {
   const navigating = !!useSessionState().pendingAction;
   const {
     draft, turnActive, connected, attachments, references, attachmentsPreparing, deliveryMode, stopPending, queuedFollowUps, sessionId, messages, pendingActiveInputs, runtime, inputQueue,
@@ -526,20 +515,28 @@ export function ChatComposer() {
     <ActivityDock queueTarget={turnActive && !goalComposing ? queueTarget : null}/>
     <ComposerGoalStatus/>
     <GoalReplaceDialog/>
+    <div className="chat-notices" aria-label="Chat notices" role="group">
+      {children}
+      {composerContext.settingsError && !modelMenuOpen && <ChatNotice icon="layers" tone="error"
+        className="composer-setting-notice" title={composerContext.settingsErrorLabel
+          ? `Couldn't switch to ${composerContext.settingsErrorLabel}.` : "Couldn't apply that change."}
+        detail={composerContext.settingsError} dismissLabel="Dismiss" onDismiss={() => dismissSettingsError(sessionId || "")}>
+        <button type="button" onClick={() => {
+          dismissSettingsError(sessionId || ""); setContextMenuOpen(false); setModelMenuOpen(true);
+        }}>Choose another model</button>
+      </ChatNotice>}
+      {micPhase === "error" && micError && <ChatNotice key={micError} icon="mic" tone="error" className="composer-mic-error"
+        title={micError} label="Microphone error" dismissLabel="Dismiss microphone error"/>}
+      <DeliveryRecovery sessionId={sessionId} notices={deliveryNotices}/>
+      {composerStatus && <ChatNotice id="composer-status" icon={connected ? "clock" : "error"}
+        tone={connected ? "neutral" : "warning"} title={composerStatus}/>}
+    </div>
     <div className="composer" id="composer" data-expanded={expanded} data-running={turnActive} data-state={!connected ? "offline" : stopPending ? "stopping" : turnActive ? "working" : "ready"} data-mutation={runtime?.mutationEffectiveEnabled ? "on" : undefined}>
-      {composerContext.settingsError && !modelMenuOpen ? <SettingNotice
-        label={composerContext.settingsErrorLabel}
-        error={composerContext.settingsError}
-        onChoose={() => { dismissSettingsError(sessionId || ""); setContextMenuOpen(false); setModelMenuOpen(true); }}
-        onDismiss={() => dismissSettingsError(sessionId || "")}
-      /> : null}
       <div className="composer__supplements">
         {goalComposing ? <div className="composer-goal-chip" role="group" aria-label="Goal mode">
           <Icon name="goal"/><span>Goal</span>
           <button type="button" aria-label="Leave goal mode" title="Send as a normal message instead" onClick={() => {setGoalComposing(false,sessionId);textareaRef.current?.focus();}}><Icon name="close"/></button>
         </div> : null}
-        {composerStatus ? <p className="composer-status" id="composer-status" role="status">{composerStatus}</p> : null}
-        <DeliveryRecovery sessionId={sessionId} notices={deliveryNotices}/>
         <ComposerChips attachments={attachments} references={references} disabled={turnActive} />
         {attachmentsPreparing>0 ? <div className="composer-preparation" role="status"><i className="composer-spinner" aria-hidden="true"/><span>Preparing {attachmentsPreparing} {attachmentsPreparing===1 ? "attachment" : "attachments"}…</span><button type="button" onClick={invalidatePendingChatAttachments}>Cancel</button></div> : null}
         {!inputQueue.snapshot && (queued.length || queuedFollowUps) && turnActive ? <details className="composer-input-queue">
@@ -549,7 +546,6 @@ export function ChatComposer() {
           </div>)}
         </details> : null}
         {!["idle", "error"].includes(micPhase) ? <div className="composer-mic-status" role="status"><Icon name="mic"/><strong>{micPhase === "recording" ? "Recording" : micPhase === "requesting" ? "Opening microphone" : micPhase === "transcribing" ? "Transcribing" : "Preparing audio"}</strong><span>{micChat || "Current chat"}</span><div className="composer-mic-status__actions">{micPhase==="recording" ? <button type="button" onClick={toggleMic}>Finish recording</button> : null}<button type="button" onClick={cancelMic} disabled={micPhase==="encoding"}>{micPhase==="recording" ? "Discard" : "Cancel"}</button></div></div> : null}
-        {micPhase === "error" && micError ? <p className="composer-mic-error" role="alert">{micError}</p> : null}
       </div>
       {turnActive && !goalComposing ? <div className="composer-delivery">
         <div className="composer-delivery-choice" role="group" aria-label="Active task delivery">

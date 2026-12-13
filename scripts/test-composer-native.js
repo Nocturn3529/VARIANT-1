@@ -66,6 +66,60 @@ async function native(){
       await check("document.querySelectorAll('.window-actions button').length===3",'custom window controls remain available');
     }
     await check(footerFits,'cache, Mutation, and the version fit inside the 24px footer');
+    const fitsNotice = `(()=>{
+      const box=document.querySelector('.chat-browser-status'), rail=box.parentElement;
+      const n=box.getBoundingClientRect(), c=document.getElementById('composer').getBoundingClientRect();
+      return rail.classList.contains('chat-notices') && !document.querySelector('.messages-frame .chat-notice')
+        && n.left>=c.left-1 && n.right<=c.right+1 && n.bottom<=c.top && c.top-n.bottom<=10
+        && rail.scrollWidth<=rail.clientWidth && box.scrollWidth<=box.clientWidth;
+    })()`;
+    await run('window.composerFixture.notice("login_required",1)');
+    await until('!!document.querySelector(".chat-browser-status")','sign-in notice');await delay(220);
+    await check(fitsNotice,'browser notice sits directly above the composer');
+    await check(`document.querySelector('.chat-browser-status').offsetHeight<=36`,'short browser notice uses one compact row');
+    await capture('notice-browser',true);
+    const wideSize=win.getContentSize();
+    win.setContentSize(465,610);
+    await run('window.composerFixture.notice("connection_failed",2,"The connection ended before the selected browser profile finished opening. Check your browser settings and try again.")');
+    await until(`!!document.querySelector('.chat-browser-status [aria-label="Show details"]')`,'narrow notice details');
+    await delay(210);
+    await check(fitsNotice,'narrow notice fits the chat column without covering the draft');
+    await capture('notice-narrow',true);
+    await click('.chat-browser-status [aria-label="Show details"]');
+    await check(`document.querySelector('.chat-notice__copy').scrollWidth <= document.querySelector('.chat-notice__copy').clientWidth`,'long diagnostics can be expanded');
+    await click('.chat-browser-status [aria-label="Collapse details"]');
+    await run('window.composerFixture.notice("connection_failed",3,"Choose another profile or retry the connection.",true)');
+    await until(`document.querySelectorAll('.chat-browser-status .browser-state-actions button').length===4`,'all browser recovery actions');
+    await delay(150);
+    await check(`${fitsNotice} && (()=>{
+      const text=document.querySelector('.chat-browser-status .chat-notice__copy');
+      return text.clientWidth >= text.querySelector('strong').offsetWidth;
+    })()`,'browser recovery actions leave room for the full warning');
+    await capture('notice-actions',true);
+    win.setContentSize(360,550);await delay(220);
+    await check(fitsNotice,'browser actions wrap within a very narrow chat');
+    await click('[aria-label="Dismiss browser notice"]');
+    await until('!document.querySelector(".chat-browser-status")','browser notice dismissed');
+    win.setContentSize(...wideSize);await delay(180);
+    await run('window.composerFixture.notice("ready",4);window.composerFixture.toast()');
+    await until('!!document.querySelector("#toast.visible")','receipt visible');await delay(220);
+    await check(`(()=>{
+      const t=document.querySelector('#toast').getBoundingClientRect(), c=document.querySelector('#composer').getBoundingClientRect();
+      return Math.abs(t.left+t.width/2-c.left-c.width/2)<2 && c.top-t.bottom>=4 && c.top-t.bottom<=12;
+    })()`,'short receipts follow the composer in the chat column');
+    await until('!document.querySelector("#toast.visible")','receipt faded');
+    await run('window.composerFixture.interrupted()');
+    await until(`!!document.querySelector('.chat-notices .chat-turn-error') && !!document.querySelector('.chat-notices .chat-recovery-banner')`,'task notices');
+    await delay(200);
+    await check(`(()=>{
+      const rail=document.querySelector('.chat-notices'), rect=rail.getBoundingClientRect();
+      return rail.scrollWidth<=rail.clientWidth && rect.height <= 82 && rect.bottom<=document.querySelector('#composer').getBoundingClientRect().top;
+    })()`,'recovery and task errors share one bounded area');
+    await capture('notice-recovery',true);
+    await click('[aria-label="Dismiss task error"]');
+    await click('[aria-label="Dismiss recovery notice"]');
+    await until('!document.querySelector(".chat-notice")','all notices dismissed');
+    await run('window.composerFixture.seed(false)');await delay(100);
     const pressKey = keyCode => {
       for (const type of ['keyDown','keyUp']) win.webContents.sendInputEvent({type,keyCode});
     };

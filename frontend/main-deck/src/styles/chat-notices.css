@@ -1,0 +1,109 @@
+.chat-notices {
+  anchor-name: --chat-notices;
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  max-height: min(24vh, 164px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+}
+.chat-notices:not(:empty) { margin-bottom: 7px; }
+.chat-notice {
+  --notice-accent: var(--deck-text-secondary);
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  gap: 4px;
+  padding: 3px 5px 3px 10px;
+  border: 1px solid var(--deck-line-strong);
+  border-radius: var(--deck-radius-lg);
+  background: var(--deck-surface-panel);
+  color: var(--deck-text-secondary);
+  font: var(--deck-label-text)/1.45 var(--font-ui);
+}
+.chat-notice[data-tone="warning"] { --notice-accent: var(--deck-warning); }
+.chat-notice[data-tone="error"] { --notice-accent: var(--deck-danger); }
+.chat-notice > .deck-icon { flex: none; width: 14px; height: 14px; color: var(--notice-accent); }
+.chat-notice__copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-inline: 3px 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chat-notice__copy strong { color: var(--deck-text-primary); font-weight: 520; }
+.chat-notice__copy span::before { content: "·"; padding-inline: 1px 4px; color: var(--deck-text-muted); }
+.chat-notice[data-expanded] .chat-notice__copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-notice__actions, .chat-notice .browser-state-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
+  min-width: 0;
+  flex: none;
+}
+.chat-notice .browser-state-actions:empty { display: none; }
+.app-shell .chat-notice .deck-button { min-height: 24px; }
+.chat-notice button {
+  flex: none;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 24px;
+  height: auto;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--deck-radius-md);
+  background: var(--deck-surface-strong);
+  color: var(--deck-text-primary);
+  font: 520 var(--deck-text-xs)/1.3 var(--font-ui);
+  cursor: pointer;
+}
+.chat-notice .chat-notice__icon {
+  width: 24px;
+  padding: 0;
+  color: var(--deck-text-muted);
+  background: transparent;
+}
+.chat-notice__icon .deck-icon { width: 14px; height: 14px; }
+.chat-notice button:hover:not(:disabled) { color: var(--deck-text-primary); background: var(--deck-line-strong); }
+.chat-notice button:focus-visible { outline: 2px solid var(--deck-text-primary); outline-offset: -2px; }
+.chat-notice button:disabled { opacity: .6; cursor: default; }
+/* Let a pending browser request show all recovery actions without squeezing the title. */
+@container composer (max-width: 570px) {
+  .chat-notice:has(.browser-state-actions > button:nth-child(2)) { flex-wrap: wrap; }
+  .chat-notice__actions:has(.browser-state-actions > button:nth-child(2)) { order: 1; flex-basis: 100%; justify-content: flex-end; }
+}
+@container composer (max-width: 410px) {
+  .chat-notice { flex-wrap: wrap; }
+  .chat-notice__copy { flex-basis: calc(100% - 84px); }
+  .chat-notice__actions { order: 1; flex-basis: 100%; justify-content: flex-end; }
+  .chat-notice .browser-state-actions { flex: 1; justify-content: flex-end; }
+}
+.chat-notice__icon[aria-busy="true"] .deck-icon { animation: chat-notice-spin 1s linear infinite; }
+.chat-notice { animation: chat-notice-in var(--deck-motion-panel) var(--deck-ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .chat-notice, .chat-notice__icon[aria-busy="true"] .deck-icon { animation: none; }
+}
+@keyframes chat-notice-spin { to { transform: rotate(360deg); } }
+@keyframes chat-notice-in {
+  from { transform: translateY(4px); opacity: 0; }
+}
+
+/* Brief receipts follow the chat column through splits and resizes. Dialogs
+   and native tool windows retain their own local feedback. */
+.app-shell > .toast {
+  position-anchor: --chat-notices;
+  left: anchor(center, 50%);
+  bottom: calc(anchor(top, 15px) + 7px);
+  width: max-content;
+  max-width: anchor-size(width, calc(100% - 32px));
+  padding: 6px 12px;
+  border-radius: var(--deck-radius-lg);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}

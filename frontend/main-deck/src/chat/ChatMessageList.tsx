@@ -738,7 +738,6 @@ export function ChatMessageList() {
     viewport={scrollRef} reveal={revealMatch}/></LazySurface> : null}
   <CompletionAnnouncement key={`completion-${sessionId || ""}`} active={liveStreaming || liveTurnActive} runId={liveRunId}
     admissionId={bound ? snapshot.admissionId : ""} optimisticId={activeTurnId} messages={liveMessages} error={liveError}/>
-  {lastError ? <div className="chat-turn-error" role="alert">{lastError}</div> : null}
   <div className="messages-scroll scroll-fade-y" id="messages-scroll" ref={scrollRef}>
     <div className="message-column" id="message-column" ref={columnRef}>
       {empty ? <div className="runtime-chat-empty" data-writing={!!draft || undefined}>

@@ -172,13 +172,6 @@
   0% { opacity: .8; transform: scale(1); }
   100% { opacity: 0; transform: scale(.55); }
 }
-.composer-status { margin: 0; padding: 0 6px; color: var(--deck-text-muted); font: var(--deck-label-text)/1.4 var(--font-ui); }
-.composer-delivery-recovery { max-height: min(10rem, 24vh); overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
-.composer-delivery-recovery .composer-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.composer-delivery-recovery span { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; }
-.composer-delivery-recovery strong { color: var(--deck-text-primary); font-weight: 500; }
-.composer-delivery-recovery button { min-height: 28px; padding: 4px 8px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-sm); color: var(--deck-text-primary); background: var(--deck-surface-raised); font: inherit; cursor: pointer; }
-.composer-delivery-recovery button:hover { background: var(--deck-surface-strong); border-color: var(--deck-text-muted); }
 .composer-length { text-align: right; font: var(--deck-text-xs)/1 var(--font-mono); font-variant-numeric: tabular-nums; color: var(--deck-text-muted); }
 .composer__context { position: relative; flex: none; margin-right: auto; margin-left: 1px; }
 .context-meter-button { display: flex; align-items: center; justify-content: center; gap: 6px; height: 31px; min-width: 31px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--deck-radius-lg); color: var(--writer-label); background: transparent; font: 450 var(--writer-meter-size)/1 var(--font-ui); font-variant-numeric: tabular-nums; cursor: pointer; }
@@ -237,16 +230,6 @@
 .composer-preparation > button { margin-left: auto; }
 .composer-preparation button, .composer-mic-status button { min-height: 26px; padding: 3px 6px; border: 0; border-radius: var(--deck-radius-sm); color: var(--deck-text-secondary); background: transparent; font: inherit; cursor: pointer; }
 .composer-preparation button:hover, .composer-mic-status button:hover:not(:disabled) { background: var(--deck-surface-raised); }
-.composer-mic-error { padding: 9px 13px 0; margin: 0; color: var(--deck-text-secondary); font: var(--deck-label-text)/1.5 var(--font-ui); }
-.composer .composer-setting-notice { position: absolute; z-index: 8; right: 0; bottom: calc(100% + 8px); left: 0; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-lg); background: var(--deck-surface-raised); box-shadow: var(--deck-shadow); transform-origin: bottom center; }
-.composer-setting-notice > .deck-icon { flex: none; color: var(--deck-warning); }
-.composer-setting-notice__text { display: -webkit-box; min-width: 0; flex: 1; margin: 0; overflow: hidden; color: var(--deck-text-secondary); font: var(--deck-label-text)/1.45 var(--font-ui); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.composer-setting-notice__text strong { color: var(--deck-text-primary); font-weight: 600; }
-.composer-setting-notice__choose { flex: none; padding: 4px 9px; border: 1px solid var(--deck-line-strong); border-radius: var(--deck-radius-sm); color: var(--deck-text-primary); background: transparent; font: 500 var(--deck-text-xs)/1.3 var(--font-ui); white-space: nowrap; cursor: pointer; }
-.composer-setting-notice__choose:hover { background: var(--deck-surface-strong); }
-.composer-setting-notice__close { width: 24px; height: 24px; display: grid; flex: none; place-items: center; padding: 0; border: 0; border-radius: var(--deck-radius-sm); color: var(--deck-text-muted); background: transparent; cursor: pointer; }
-.composer-setting-notice__close:hover { color: var(--deck-text-primary); background: var(--deck-surface-subtle); }
-.composer-setting-notice__close .deck-icon { width: 14px; height: 14px; }
 .composer-zone--drag .composer { outline: 1px dashed var(--deck-text-primary); outline-offset: -1px; }
 .composer-drop-hint { position: absolute; z-index: 10; inset: 12px 16px 10px; display: grid; place-content: center; pointer-events: none; border: 1px dashed var(--deck-text-secondary); border-radius: 9px; background: var(--deck-surface-panel); color: var(--deck-text-primary); font-size: var(--deck-chat-text); }
 .composer-command-menu {
@@ -319,7 +302,6 @@
   .composer .model-spark { display: none; }
   .composer .model-button { font-size: var(--writer-meter-size); }
   .composer .composer-delivery-send:not(.composer-stop), .composer #send-button[data-goal="true"] { padding-inline: 8px; font-size: var(--deck-text-xs); }
-  .composer-status { font-size: var(--deck-text-xs); }
   .composer-input-queue { margin: 0; }
   .composer-input-queue summary { padding: 5px 8px; }
   .composer-input-queue__item { flex-wrap: wrap; gap: 4px; padding: 6px 8px; }

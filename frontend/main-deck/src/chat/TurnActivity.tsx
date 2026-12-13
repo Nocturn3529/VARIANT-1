@@ -11,9 +11,7 @@ import {useElapsed} from "./elapsedClock";
 import {PEER_DELIVERY} from "../peers/peerModels";
 import {peerRequestKey, requestPeer, usePeers} from "../peers/peerStore";
 import {disclosureChoice, disclosureKey, useTraceDisclosure} from "./disclosures";
-import {navigateTo} from "../state/appStore";
 import {useRunQuestion} from "../state/clarificationStore";
-import {chooseContextChat,captureContext,getExternalContextSettings} from "../externalContextSettingsStore";
 
 function timeMs(value?: number) {
   const number = Number(value) || 0;
@@ -263,9 +261,6 @@ export function TurnActivity({steps, live, streamText, turnStartedAt,ownerLabel=
   const showStatus = live && !suppressStatus && !needsAnswer && (suspended || (!active && !streamText));
   if (!blocks.length && !showStatus) return null;
   return <div className={`turn-timeline turn-activity-stack${live && !suspended ? " is-live" : ""}`}>
-    {steps.some(step=>step.omittedBefore) ? <button type="button" className="message-action" disabled={!chat.connected || !chat.sessionId}
-      onClick={()=>{if(!chat.sessionId)return;chooseContextChat(chat.sessionId);navigateTo("memory");if(getExternalContextSettings().chatId===chat.sessionId)captureContext();}}
-      aria-label="View earlier session evidence">View earlier evidence</button> : null}
     {ownerLabel ? <strong className="execution-trace__owner">{ownerLabel}</strong> : null}
     {blocks.map(block => {
       if (block.kind === "thought") return <TraceEntry key={disclosureKey(rowScope[0], rowScope[1], block.row.step.id)} row={block.row} live={live} current={block.row.step === active} scope={rowScope} suspended={suspended} mutation={mutation} waiting={false}/>;

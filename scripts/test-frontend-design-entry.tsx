@@ -123,6 +123,9 @@ export async function run() {
       {...measured, id:"unobserved", callId:"pending", rawStatus:"running", cellAction:undefined, resultPreview:"partial output"},
     ]}/>));
     assert.equal(host.querySelector(".message-results summary")?.textContent,"2 retained tool results · 1 skipped");
+    await act(async () => root.render(<TurnActivity steps={[{...measured, omittedBefore:2}]} live={false} streamText="" turnStartedAt={0}/>));
+    assert.ok(host.querySelector(".trace-entry"), "the retained activity stays visible");
+    assert.doesNotMatch(host.textContent || "", /View earlier evidence/);
     assert.equal(traceActionLabel({...browserCell, status: 'ok'}, false), 'Opened browser page');
     assert.equal(traceActionLabel({...browserCell, status: 'error'}, false), 'Browser navigation failed');
     assert.equal(traceActionLabel({...browserCell, argsPreview: JSON.stringify({code: 'print("browser.navigate()")'})}, true), 'Running Python');

@@ -1,3 +1,5 @@
+import {ingestBrowserSettings, setBrowserSettingsConnection, setBrowserSettingsContext} from "../frontend/main-deck/src/browserSettingsStore";
+import {notifyToast} from "../frontend/main-deck/src/state/toastStore";
 import {createRoot} from "react-dom/client";
 import {MicGlyph} from "../frontend/main-deck/src/chat/ComposerMotion";
 import {DeckApp} from "../frontend/main-deck/src/DeckApp";
@@ -61,6 +63,20 @@ function seed(active=false) {
   root.render(<><AppearanceBindings/><DeckApp key={++version} api={{nativeWindowControls:window.variant1Deck?.nativeWindowControls}}/></>);
 }
 const fixture={commands,seed,
+  notice(state:string, revision:number, message="", pending=false) {
+    setBrowserSettingsContext(context);
+    setBrowserSettingsConnection("connected");
+    const read = commands.findLast(item=>item.type === "browser:state:get");
+    const snapshot = {type:"browser:state",chat_id:"A",revision,state,message,selection:{mode:"embedded"},
+      ...(pending ? {pending_operation_id:"request", actions:["select_profile","retry","cancel"]} : {actions:[]})};
+    if (read) ingestBrowserSettings({...snapshot,request_id:read.request_id});
+    ingestBrowserSettings(snapshot);
+  },
+  toast() { notifyToast("Copied to clipboard"); },
+  interrupted() {
+    setChatState({...getChatState(), lastError:"Task stopped before the last step finished.",
+      orphanedTask:{task_id:"checkpoint",session_id:"A",goal:"Continue the review",updated_at:1}});
+  },
   largeCatalog() {
     const route = {mode:"cloud",provider:"opencode-go",model:"kimi-k3.1-pro"};
     const levels = {reasoning_efforts:["low","high","max"],default_reasoning_effort:"max"};
