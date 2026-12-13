@@ -652,7 +652,16 @@ async function testOwnedCompletionsProtectWorkButOrdinaryOutputDoesNot(tempDir) 
     assert.ok(await result.manager.getInfo(),'fresh completed work survives an expired health grace interval');
     assert.deepEqual(killed,[]);
     assert.ok(result.logs.some(line=>line.includes('owned work still completing')));
+    const {watchdog} = require('./fixtures/desktop-host.json');
+    for (const line of watchdog.completed) {
+      clock += 21;
+      const bytes = Buffer.from(line + ' chat_id=fixture\n');
+      child.stdout.emit('data', bytes.subarray(0, 26));
+      child.stdout.emit('data', bytes.subarray(26));
+      assert.ok(await result.manager.getInfo(), 'progress on the current launch should defer retirement: ' + line);
+    }
     clock+=21;
+    child.stderr.emit('data', watchdog.insufficient.join('\n') + '\n');
     child.stdout.emit('data','ordinary output\n'+start+'\n');
     assert.equal(await result.manager.getInfo(),null,'expired progress retains bounded hung-backend recovery');
     assert.deepEqual(killed,[child.pid]);
