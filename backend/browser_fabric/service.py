@@ -390,6 +390,7 @@ class BrowserFabric:
         persistent_profile: bool = True,
         headless: bool = True,
         initial_url: str = "",
+        resume_url: str = "",
         scope: WorkScope | Mapping[str, Any] | None = None,
         metadata: Mapping[str, Any] | None = None,
         _shared_lock_held: bool = False,
@@ -469,6 +470,7 @@ class BrowserFabric:
                     persistent_profile=persistent_profile,
                     headless=False,
                     initial_url=initial_url,
+                    resume_url=resume_url,
                     scope=resolved,
                     metadata={**dict(metadata or {}), "owner_kind": "chat" if resolved.chat_id else "host",
                               "owner_id": resolved.chat_id, "shared_embedded": not bool(resolved.chat_id)},
@@ -482,9 +484,12 @@ class BrowserFabric:
             metadata=metadata,
         )
         target_id = new_id("page")
+        # Restoring a URL is silent and must never overwrite a live Deck tab.
+        # An explicit first navigation starts from a blank or an adopted tab.
+        launch_url = "" if clean_kind == "embedded" and initial_url else initial_url or resume_url
         target = self.store.create_target(
             target_id=target_id, session_id=session_id, backend_target_id=target_id,
-            url=str(initial_url or ""), state="opening",
+            url=str(launch_url or ""), state="opening",
         )
         session = self.store.update_session(session_id, current_target_id=target_id)
         self._event(session, "session.opening", {
@@ -497,7 +502,12 @@ class BrowserFabric:
                 await self._own_adapter(session_id, adapter)
                 live_targets = await adapter.launch((target,))
                 if initial_url and clean_kind == "embedded":
-                    await adapter.perform(target.backend_target_id, "navigate", {"url": initial_url})
+                    # The Deck may already have pages owned by this chat. A
+                    # placeholder ID does not identify an adopted page.
+                    candidates = [page for page in live_targets if page.active] or live_targets
+                    if len(candidates) != 1:
+                        raise BrowserUnavailable("cannot identify the current embedded tab")
+                    await adapter.perform(candidates[0].backend_target_id, "navigate", {"url": initial_url})
                     live_targets = await adapter.targets()
                 async with self._lifecycle_lock:
                     if self._shutting_down:
@@ -1370,7 +1380,12 @@ class BrowserFabric:
             )
             self.store.transition_operation(operation.operation_id, "dispatched")
             try:
-                live = await adapter.new_page(target.backend_target_id, url)
+                if _only_if_empty and isinstance(adapter, EmbeddedBrowserAdapter):
+                    # A missing inventory can be repaired by an implicit read.
+                    # Preserve the user's panel choice until a real navigation.
+                    live = await adapter.new_page(target.backend_target_id, url, internal=True)
+                else:
+                    live = await adapter.new_page(target.backend_target_id, url)
                 target = self.store.update_target(
                     target_id, state="active", title=live.title, url=live.url,
                     navigated=bool(url),
@@ -1451,10 +1466,7 @@ class BrowserFabric:
     async def mark_page(
         self, page: PageRef, mark: str, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Keep a tab this run opened: ``deliverable`` or ``handoff``.
-
-        Only visible Deck tabs close with their run, so only they take marks.
-        """
+        """Protect an agent tab from run cleanup, including a background handoff."""
 
         clean = str(mark or "").strip().lower()
         if clean not in {"deliverable", "handoff"}:
@@ -1465,7 +1477,7 @@ class BrowserFabric:
         marker = getattr(adapter, "mark_page", None)
         if not callable(marker):
             return {"target_id": target.target_id, "mark": clean, "applied": False,
-                    "reason": "only visible Deck tabs close when a run ends"}
+                    "reason": "only built-in browser tabs support task marks"}
         result = await marker(target.backend_target_id, clean)
         applied = not isinstance(result, Mapping) or bool(result.get("marked", True))
         return {"target_id": target.target_id, "mark": clean, "applied": applied}
@@ -1473,7 +1485,7 @@ class BrowserFabric:
     async def show_page(
         self, page: PageRef, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Show one Deck tab to the user. Agent browsing stays hidden otherwise."""
+        """Ask the Deck to show an existing tab and report the result."""
 
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)

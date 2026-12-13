@@ -1,7 +1,7 @@
 """Deck browser tabs and their runs: run-end cleanup and fail-closed mentions.
 
-Tabs the model opens belong to the run that opened them. When the run ends,
-the Deck closes the unmarked ones (they stay in its reopen history). A tab
+The Deck retains tabs presented to the user. When the run ends, the Deck
+closes temporary unmarked tabs (they stay in its reopen history). A tab
 the user mentions in a message resolves only to that exact tab; if it closed
 or changed, the model is told it is unavailable and never given another tab.
 """
@@ -28,7 +28,7 @@ def _request() -> Request:
 
 
 async def cleanup_run_tabs(owner_chat_id: str, run_id: str, *, request: Request | None = None) -> None:
-    """Ask the Deck to close this run's unmarked agent tabs.
+    """Ask the Deck to close this run's remaining temporary agent tabs.
 
     A closed or missing Deck is fine: it reconciles against the active runs
     it receives when it registers again.
@@ -37,10 +37,13 @@ async def cleanup_run_tabs(owner_chat_id: str, run_id: str, *, request: Request 
     if not owner_chat_id or not run_id:
         return
     try:
-        await (request or _request())(
+        result = await (request or _request())(
             {"action": "cleanup_run", "owner_chat_id": owner_chat_id, "run_id": run_id},
             timeout=10.0,
         )
+        closed = result.get("closed") if isinstance(result, Mapping) else None
+        if isinstance(closed, list) and closed:
+            _LOG.info("Deck run %s closed %d temporary browser tab(s) at cleanup", run_id, len(closed))
     except Exception as exc:
         _LOG.debug("Deck tab cleanup for run %s deferred: %s", run_id, type(exc).__name__)
 

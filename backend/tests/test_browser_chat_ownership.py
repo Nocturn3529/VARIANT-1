@@ -73,6 +73,141 @@ def chat_context(fabric, binding):
 
 
 @pytest.mark.asyncio
+async def test_implicit_page_creation_is_distinct_from_model_opening_a_tab(tmp_path):
+    deck = Deck()
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(fabric, binding):
+            await tools.browser_navigate({"url": "https://video.test/", "kind": "embedded"})
+            sid = binding.fabric_session_id
+            await fabric.new_page(sid, url="https://login.test/", scope=binding.scope)
+            await fabric.new_page(sid, scope=binding.scope)
+            pages = [c for c in deck.commands if c["action"] == "new_page"]
+            assert [(c["url"], c.get("internal")) for c in pages] == [
+                ("about:blank", True),
+                ("https://login.test/", None),
+                ("about:blank", None),
+            ]
+            assert all(c["owner_chat_id"] == "chat-a" and c["run_id"] for c in pages)
+            navigation, = [c for c in deck.commands if c["action"] == "navigate"]
+            assert navigation["tab_id"] == pages[0]["tab_id"]
+            assert navigation["url"] == "https://video.test/" and "internal" not in navigation
+            # Plain reads and inventory reconciliation must not select a tab.
+            start = len(deck.commands)
+            await tools.browser_read({})
+            assert not any(c["action"] in {"new_page", "activate_page", "navigate"}
+                           for c in deck.commands[start:])
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adopt", [False, True])
+async def test_embedded_initial_url_navigates_once_on_the_actual_page(tmp_path, adopt):
+    deck = Deck()
+    deck.add("chat-b", "foreign")
+    if adopt:
+        deck.add("chat-a", "other", active=False)
+        deck.add("chat-a", "user-blank", "about:blank")
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(fabric, binding):
+            session = await fabric.open_session(
+                kind="embedded", initial_url="https://start.test/", scope=binding.scope,
+            )
+            opened = [c for c in deck.commands if c["action"] == "new_page"]
+            if adopt:
+                assert not opened
+                expected = "user-blank"
+            else:
+                blank, = opened
+                assert blank["internal"] is True and blank["url"] == "about:blank"
+                expected = blank["tab_id"]
+            nav, = [c for c in deck.commands if c["action"] == "navigate"]
+            assert nav["tab_id"] == expected and nav["owner_chat_id"] == "chat-a"
+            assert nav["url"] == "https://start.test/" and "internal" not in nav
+            assert fabric.store.get_target(session.current_target_id).backend_target_id == expected
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_embedded_initial_url_does_not_guess_between_inactive_tabs(tmp_path):
+    deck = Deck()
+    deck.add("chat-a", "first", active=False)
+    deck.add("chat-a", "second", active=False)
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with pytest.raises(BrowserUnavailable, match="current embedded tab"):
+            await fabric.open_session(
+                kind="embedded", initial_url="https://start.test/", scope=binding.scope,
+            )
+        assert not any(c["action"] in {"new_page", "navigate", "activate_page"} for c in deck.commands)
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adopt", [False, True])
+async def test_embedded_resume_does_not_present_or_overwrite_a_live_page(tmp_path, adopt):
+    deck = Deck()
+    if adopt:
+        deck.add("chat-a", "user", "https://user.test/")
+    fabric, binding = setup(tmp_path, deck)
+    binding.resume_url = "https://saved.test/"
+    try:
+        with chat_context(fabric, binding):
+            await tools.browser_read({"kind": "embedded"})
+            opened = [c for c in deck.commands if c["action"] == "new_page"]
+            if adopt:
+                assert not opened and deck.tabs["user"]["url"] == "https://user.test/"
+            else:
+                restored, = opened
+                assert restored["internal"] is True and restored["url"] == "https://saved.test/"
+            assert not any(c["action"] in {"navigate", "activate_page"} for c in deck.commands)
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_recovered_saved_targets_are_silent(tmp_path):
+    deck = Deck()
+    first, binding = setup(tmp_path, deck)
+    try:
+        session = await first.open_session(
+            kind="embedded", initial_url="https://saved.test/", scope=binding.scope,
+        )
+    finally:
+        await first.shutdown()
+    deck.tabs.clear()
+    deck.commands.clear()
+    second, _ = setup(tmp_path, deck)
+    try:
+        await second.acquire_session(session.session_id, scope=binding.scope)
+        restored, = [c for c in deck.commands if c["action"] == "new_page"]
+        assert restored["internal"] is True and restored["url"] == "https://saved.test/"
+        assert not any(c["action"] in {"navigate", "activate_page"} for c in deck.commands)
+    finally:
+        await second.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_embedded_fill_distinguishes_selectors_from_stale_references(tmp_path):
+    deck = Deck()
+    fabric, binding = setup(tmp_path, deck)
+    try:
+        with chat_context(fabric, binding):
+            await tools.browser_read({"kind": "embedded"})
+            with pytest.raises(tools.ToolError, match=r"element handle from browser.read.*CSS"):
+                await tools.browser_fill({"target": 'input[name="search_query"]', "text": "demo"})
+            with pytest.raises(tools.ToolError, match="element reference is stale"):
+                await tools.browser_fill({"target": "[b1-99]", "text": "demo"})
+            assert not any(c["action"] == "fill" for c in deck.commands)
+    finally:
+        await fabric.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_missing_current_rebinds_owned_visible_tab_without_duplicate(tmp_path):
     deck = Deck()
     fabric, binding = setup(tmp_path, deck)
@@ -109,7 +244,8 @@ async def test_empty_owned_inventory_creates_one_fresh_page_and_does_not_adopt_f
         deck.add("chat-b", "foreign")
         start = len(deck.commands)
         await asyncio.gather(*(fabric.reconcile_current_page(session.session_id, scope=scope) for _ in range(2)))
-        assert sum(c["action"] == "new_page" for c in deck.commands[start:]) == 1
+        replacement, = [c for c in deck.commands[start:] if c["action"] == "new_page"]
+        assert replacement["internal"] is True and replacement["url"] == "about:blank"
         assert len([t for t in deck.tabs.values() if t["owner_chat_id"] == "chat-a"]) == 1
         assert "foreign" in deck.tabs
         assert fabric.page_ref(session.session_id).target_id != old.target_id

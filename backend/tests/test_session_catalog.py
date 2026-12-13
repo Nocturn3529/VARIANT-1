@@ -833,7 +833,10 @@ def test_explore_mount_advertises_one_compact_browser_object(catalog_stack):
     document, refs = service.namespace_document(chat_id)
     aliases = {row["alias"] for row in document["capabilities"]}
     assert aliases == {"web_search"}
-    assert "result.session.pages()" in document["mount_card"]
+    assert "result.session.pages()['items']" in document["mount_card"]
+    assert "page.mark('handoff')" in document["mount_card"]
+    assert "page.show()['shown']" in document["mount_card"]
+    assert "stay open after the turn" in document["mount_card"]
     assert "navigates the current tab" in document['mount_card']
     assert "result.session.new_page(url) opens another tab" in document['mount_card']
     assert "result.session.history('downloads'" in document["mount_card"]

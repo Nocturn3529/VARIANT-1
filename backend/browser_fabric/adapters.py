@@ -1073,7 +1073,7 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
         return await self._call("mark_page", tab_id=str(backend_target_id), mark=str(mark))
 
     async def show_page(self, backend_target_id: str) -> dict[str, Any]:
-        """Bring a tab into view for the user; agent browsing is otherwise hidden."""
+        """Request presentation of an existing tab and return the host's visibility result."""
 
         return await self._call("activate_page", tab_id=str(backend_target_id), visible=True)
 
@@ -1132,12 +1132,9 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
             return live
         for target in targets:
             target_id = str(target.backend_target_id)
-            await self._call(
-                "new_page", tab_id=target_id,
-                url=str(target.url or "about:blank"),
-            )
-            self._target_ids.add(target_id)
-            self._active_id = target_id
+            # Bootstrapping or restoring a session must not open a panel just
+            # because a read, screenshot or reconnect needed an adapter.
+            await self.new_page(target_id, target.url, internal=True)
             if getattr(target, 'viewport', {}).get('mode') in {'fixed', 'explicit'}:
                 await self._call('set_viewport', tab_id=target_id, **viewport_request(target.viewport))
         return await self.targets()
@@ -1180,10 +1177,15 @@ class EmbeddedBrowserAdapter(BrowserAdapter):
             viewport=dict(self._states.get(target_id, {}).get('viewport') or {}),
         ) for target_id in self._target_ids)
 
-    async def new_page(self, backend_target_id: str, url: str = "") -> AdapterTarget:
+    async def new_page(
+        self, backend_target_id: str, url: str = "", *, internal: bool = False,
+    ) -> AdapterTarget:
         target_id = str(backend_target_id)
+        # Explicit new_page() can also be about:blank. The URL cannot tell
+        # the Deck whether a person should see the new tab.
         result = await self._call(
-            "new_page", tab_id=target_id, url=str(url or "about:blank")
+            "new_page", tab_id=target_id, url=str(url or "about:blank"),
+            **({"internal": True} if internal else {}),
         )
         self._target_ids.add(target_id)
         self._active_id = target_id

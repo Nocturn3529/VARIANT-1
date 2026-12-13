@@ -667,6 +667,16 @@ attribution, split view, whitespace toggle, or wrapping option. File-level Git
 actions retain sender, path, and recoverable-discard protections. Commit, push,
 and pull-request operations can be requested through the agent rather than a
 Review footer.
+
+When a model opens a new built-in browser tab in the displayed chat, the Deck
+opens the right panel and selects that tab even if the panel was hidden.
+The same rule applies to the first real navigation of an implicit blank tab.
+The backend tags bootstrap and recovery requests with `internal: true`. These
+requests, reads, screenshots and work in another chat leave the panel alone.
+A saved URL is only used to restore an empty browser. The Deck keeps tabs
+shown to the user through panel toggles and end-of-turn cleanup. Unseen
+temporary tabs can still be cleaned up unless marked for handoff or delivery.
+
 Native browser moves retain their live pages rather than reloading them.
 Passive readiness updates do not change the browser-selection CAS revision;
 default adoption uses the observed selection epoch, including older state-only

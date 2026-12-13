@@ -66,7 +66,7 @@ def _wait_method(adapter_kind: str) -> dict[str, Any]:
 _SESSION_METHODS = [
     _method(
         "pages",
-        "Return this session's current page and bounded page-handle list.",
+        "Return a mapping. Use pages()['current'] for the selected page and pages()['items'] for the list of page handles.",
     ),
     _method("new_page", "Open a tab and return a BrowserPage handle. Call page.observe()/navigate() directly; page.page is the same handle and page.session is its parent session.", [{
         "name": "url", "type": "str", "required": False, "default": "",
@@ -110,8 +110,8 @@ _PAGE_METHODS = [
         _INCLUDE_SCREENSHOT,
     ], variadic_kwargs=True),
     _method("close", "Close this page."),
-    _method("show", "Show this tab to the user in the Deck. Browsing otherwise stays in the background; show a page when the user wants to see it or watch."),
-    _method("mark", "Keep this tab after the task ends. Tabs you open close when the task ends unless marked: deliverable (the user should see it) or handoff (continue in a later turn). Marks last for this task only.", [
+    _method("show", "Request visibility for this tab in the Deck. Check the returned shown flag before reporting that it is visible."),
+    _method("mark", "Keep a temporary tab when this task ends. Use deliverable for a result or handoff to continue later. Check the returned applied flag. The Deck also keeps tabs it presented to the user.", [
         {"name": "kind", "type": "str", "required": True},
     ]),
 ]

@@ -77,6 +77,18 @@ async def test_run_cleanup_asks_the_deck_and_tolerates_a_closed_deck():
 
 
 @pytest.mark.asyncio
+async def test_cleanup_logs_only_the_count_of_closed_tabs(caplog):
+    request = AsyncMock(return_value={
+        "ok": True, "closed": ["private-tab-one", "private-tab-two"],
+        "tabs": [{"title": "private-title", "url": "https://private.test/"}],
+    })
+    with caplog.at_level("INFO", logger="browser_fabric.deck_tabs"):
+        await cleanup_run_tabs("chat-a", "run-1", request=request)
+    assert "run-1 closed 2 temporary browser" in caplog.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_host_commands_name_their_run_and_marks_reach_the_deck():
     sent = []
 

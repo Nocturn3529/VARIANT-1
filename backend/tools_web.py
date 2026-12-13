@@ -718,8 +718,6 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
     if not open_if_needed:
         raise ToolError("no browser session is open")
     initial_url = str(args.get("initial_url") or "")
-    if not initial_url:
-        initial_url = str(binding.resume_url or "")
     metadata = (
         dict(args.get("metadata") or {})
         if isinstance(args.get("metadata"), dict)
@@ -749,6 +747,7 @@ async def _ensure_session(args: dict, *, open_if_needed: bool = True):
         persistent_profile=bool(args.get("persistent_profile", True)),
         headless=bool(args.get("headless", True)),
         initial_url=initial_url,
+        resume_url=str(binding.resume_url or ""),
         scope=scope,
         metadata=metadata,
     )
@@ -787,6 +786,17 @@ def _element_from_target(fabric, session, target: str):
         if qualified_target != page.target_id or not qualified_backend_ref:
             raise ToolError("element reference is stale; run browser.read again")
         backend_ref = qualified_backend_ref
+    if session.kind == "embedded":
+        from browser_fabric.adapters import normalize_embedded_target
+        from browser_fabric.models import BrowserValidationError
+
+        try:
+            normalize_embedded_target(backend_ref)
+        except BrowserValidationError:
+            raise ToolError(
+                "Invalid element target. Use a current element handle from browser.read() "
+                "for click or fill. CSS selectors are supported for element waits."
+            ) from None
     try:
         return observation.element(backend_ref)
     except Exception as exc:
