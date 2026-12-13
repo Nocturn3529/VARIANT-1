@@ -229,7 +229,11 @@ moduleResult.exports.registerDeckIpc({app: {}, appRoot: root,
       fs.unlinkSync(subdir);
     }
     await mutate('revert', fresh, await revision(fresh));
-    assert.deepEqual(trashed, [path.join(fs.realpathSync(repo), fresh)]);
+    assert.equal(trashed.length, 1);
+    const [trashedPath] = trashed;
+    assert.ok(path.isAbsolute(trashedPath));
+    assert.equal(path.basename(trashedPath), fresh);
+    assert.equal(fs.realpathSync.native(path.dirname(trashedPath)), fs.realpathSync.native(repo));
     fs.unlinkSync(path.join(repo, fresh));
     fs.writeFileSync(path.join(repo, oldPath), 'staged version\n');
     git('add', '--', oldPath);
