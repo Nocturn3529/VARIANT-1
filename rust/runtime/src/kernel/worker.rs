@@ -88,6 +88,47 @@ fn inherited() -> BTreeMap<String, String> {
         .collect()
 }
 
+fn worker_environment(config: &KernelConfig) -> Result<BTreeMap<String, String>> {
+    let mut env = inherited();
+    if let [worker] = config.command.as_slice() {
+        let base = Path::new(worker)
+            .parent()
+            .context("missing worker directory")?;
+        let mut paths = vec![base.to_owned()];
+        #[cfg(windows)]
+        {
+            let root = env
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("SystemRoot"))
+                .map_or_else(|| Path::new(r"C:\Windows"), |(_, v)| Path::new(v));
+            ensure!(root.is_absolute(), "invalid Windows system root");
+            paths.push(root.join("System32"));
+            paths.push(root.to_owned());
+            env.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
+        }
+        #[cfg(not(windows))]
+        if let Some(path) = env.get("PATH") {
+            paths.extend(std::env::split_paths(path));
+        }
+        let value = std::env::join_paths(paths)?
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("invalid worker PATH"))?;
+        env.insert("PATH".into(), value);
+        env.insert("PYINSTALLER_RESET_ENVIRONMENT".into(), "1".into());
+    }
+    Ok(env)
+}
+
+fn interpreter_live(child: &Process, pid: u32) -> bool {
+    pid > 1
+        && matches!(child.try_wait(), Ok(None))
+        && (pid == child.pid()
+            || (cfg!(windows)
+                && child
+                    .active_process_ids()
+                    .is_ok_and(|ids| ids.contains(&pid))))
+}
+
 pub(super) fn profile(name: &str) -> Result<Value> {
     let mut packages = json!({"psutil":"6.1.1"});
     match name {
@@ -194,6 +235,9 @@ async fn receive_loop(
 
 pub(super) struct Worker {
     pub context: super::capsules::CapsuleContext,
+    pub(super) python_version: String,
+    pub(super) implicit_environment: bool,
+    pub capsule_timeout: Duration,
     pub pending_control: bool,
     pub monitor: Arc<Monitor>,
     child: Arc<Process>,
@@ -216,6 +260,8 @@ impl Worker {
     pub async fn start(config: &KernelConfig, req: &CellRequest, binding: String) -> Result<Self> {
         let profile = profile(&config.profile)?;
         let document = namespace(req, &profile)?;
+        let document_hash = digest(&document)?;
+        let context = req.capsule_context(config)?;
         let secret = random::<32>()?;
         let nonce = URL_SAFE.encode(random::<24>()?);
         let token = URL_SAFE.encode(random::<32>()?);
@@ -236,7 +282,7 @@ impl Worker {
         let descriptors = directory.path().join("capabilities.json");
         let gate = directory.path().join("parent-owned.gate");
         write_private(&descriptors, &serde_json::to_vec(&document)?)?;
-        let mut env = inherited();
+        let mut env = worker_environment(config)?;
         for (key, value) in [
             (
                 "VARIANT1_KERNEL_GATE_FILE",
@@ -341,7 +387,18 @@ impl Worker {
             }
         });
         let mut worker = Self {
-            context: req.capsule_context(config)?,
+            context,
+            python_version: String::new(),
+            implicit_environment: req.namespace["session"]["environment_digest"]
+                .as_str()
+                .is_none_or(str::is_empty),
+            capsule_timeout: if config.cell_timeout.is_zero() {
+                Duration::from_secs(60)
+            } else {
+                config
+                    .cell_timeout
+                    .clamp(Duration::from_secs(2), Duration::from_secs(60))
+            },
             pending_control: false,
             monitor,
             child,
@@ -353,29 +410,43 @@ impl Worker {
             binding,
             diagnostics,
             profile,
-            document_hash: digest(&document)?,
+            document_hash,
             permit: None,
             #[cfg(target_os = "macos")]
             fonts,
             _directory: directory,
         };
         let ready = worker.receive().await?;
+        let interpreter = ready["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .context("invalid interpreter PID")?;
+        let version = ready["python_version"]
+            .as_str()
+            .context("missing interpreter version")?;
+        let (major_minor, patch) = version
+            .rsplit_once('.')
+            .context("invalid interpreter version")?;
         ensure!(
             ready["type"] == "ready"
-                && ready["pid"] == pid
+                && interpreter_live(&worker.child, interpreter)
+                && major_minor == worker.profile["python_major_minor"]
+                && patch.parse::<u16>().is_ok_and(|n| n.to_string() == patch)
                 && ready["generation"] == req.generation
                 && ready["nonce"] == nonce
                 && ready["runtime_profile_digest"] == worker.profile["digest"]
                 && worker.bridge.handshaken(),
             "worker readiness identity or handshake failed"
         );
+        worker.pid = interpreter;
+        worker.python_version = version.to_owned();
         Ok(worker)
     }
 
     pub fn live(&self) -> bool {
         !self.pending_control
             && !self.reader.is_finished()
-            && matches!(self.child.try_wait(), Ok(None))
+            && interpreter_live(&self.child, self.pid)
     }
 
     pub async fn receive(&mut self) -> Result<Value> {
@@ -392,7 +463,17 @@ impl Worker {
         }
     }
 
-    pub async fn send(&self, id: &str, kind: &str, mut fields: Value) -> Result<()> {
+    pub async fn send(&self, id: &str, kind: &str, fields: Value) -> Result<()> {
+        self.send_tracked(id, kind, fields, &mut false).await
+    }
+
+    pub(super) async fn send_tracked(
+        &self,
+        id: &str,
+        kind: &str,
+        mut fields: Value,
+        submitted: &mut bool,
+    ) -> Result<()> {
         ensure!(fields.is_object(), "invalid kernel frame fields");
         fields["schema"] = json!(PROTOCOL);
         fields["type"] = json!(kind);
@@ -405,7 +486,10 @@ impl Worker {
             let part = &remaining[..remaining.len().min(65536)];
             match self.child.write(part) {
                 Ok(0) => bail!("kernel input pipe closed"),
-                Ok(n) => remaining = &remaining[n..],
+                Ok(n) => {
+                    *submitted = true;
+                    remaining = &remaining[n..];
+                }
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                     sleep(Duration::from_millis(1)).await;
                 }

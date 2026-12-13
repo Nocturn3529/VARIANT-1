@@ -2,7 +2,7 @@ use super::receipts::Totals;
 use super::{Admission, Native};
 use anyhow::{ensure, Context, Result};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -16,13 +16,12 @@ pub(super) struct Messaging {
 }
 
 impl Messaging {
-    pub(super) fn open(profile: &Path) -> Result<Self> {
+    pub(super) fn open(profile: &Path, key: Option<&Path>) -> Result<Self> {
         let mut gateway = Gateway::open(profile)?;
-        let credentials = if let Some(key) = std::env::var_os("VARIANT1_RUST_SERVICE_CREDENTIALS") {
-            let path = PathBuf::from(key);
+        let credentials = if let Some(path) = key {
             ensure!(path.is_absolute(), "service key path must be absolute");
             let store =
-                MessagingCredentials::open(profile, Arc::new(CredentialStore::open(&path)?))?;
+                MessagingCredentials::open(profile, Arc::new(CredentialStore::open(path)?))?;
             gateway = gateway.with_credentials(store.operator())?;
             Some(store)
         } else {

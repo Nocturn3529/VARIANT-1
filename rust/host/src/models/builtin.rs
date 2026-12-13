@@ -332,6 +332,20 @@ impl ChatProfile {
         PROVIDERS.iter().map(|row| row.id)
     }
 
+    pub fn builtin_name(provider: &str) -> Option<&'static str> {
+        PROVIDERS
+            .iter()
+            .find(|row| row.id == provider)
+            .map(|row| row.name)
+    }
+
+    pub fn builtin_base(provider: &str) -> Option<&'static str> {
+        PROVIDERS
+            .iter()
+            .find(|row| row.id == provider)
+            .map(|row| row.base)
+    }
+
     pub fn builtin(provider: &str, model: &str) -> Result<Self, ResponseError> {
         Self::resolve_builtin(provider, model, None)
     }

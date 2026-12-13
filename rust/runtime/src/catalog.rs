@@ -1,4 +1,7 @@
 mod authoring;
+mod capsules;
+mod channels;
+mod evidence;
 mod inspection;
 mod overlays;
 use crate::mutation::{contract::MUTATION_HANDLER, storage::Storage};
@@ -6,14 +9,17 @@ use std::collections::HashSet;
 mod layout;
 mod legacy;
 mod lifecycle;
+mod operator;
 mod peek;
 mod prompt;
 mod releases;
+mod replay;
 mod search;
 mod state;
 
 use anyhow::{bail, ensure, Context, Result};
 use layout::{category_id, Binding, Layout};
+pub use operator::CatalogReleases;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use state::{Selection, Store};
@@ -188,6 +194,9 @@ impl Catalog {
             }
         }
         retained.sort_unstable();
+        let child_outcome_available = apis["session"]["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m["operation"] == "report_outcome"));
         let hidden = reference(DISPATCH);
         grants.insert(hidden.clone(), None);
         let dispatch = json!({
@@ -206,7 +215,7 @@ impl Catalog {
             "catalog_index":layout.index,"top_k":[],"mount_card":layout.card(&state.selected, revision),
             "mount_history":state.history,
             "session":{
-                "chat_id":chat,"kernel_generation":generation,"continuation_state":"ready","child_outcome_available":false,
+                "chat_id":chat,"kernel_generation":generation,"continuation_state":"ready","child_outcome_available":child_outcome_available,
                 "action_surface":PROFILE,"trust_profile":PROFILE,"overlay_revision":0,
                 "mutation_write_enabled":false,"mutation_authority_revision":0,
             },
@@ -359,14 +368,32 @@ impl Mount {
     }
 
     pub fn session(&self, args: &Value) -> Result<Value> {
+        self.session_status(args, &json!({}))
+    }
+
+    pub fn session_status(&self, args: &Value, host: &Value) -> Result<Value> {
         ensure!(args["operation"] == "status", "unknown session operation");
         check_args(args, &[])?;
-        Ok(json!({
+        ensure!(host.is_object(), "invalid host session status");
+        let continuation = host
+            .get("continuation_state")
+            .unwrap_or(&self.document["session"]["continuation_state"]);
+        ensure!(
+            continuation.as_str().is_some_and(|s| !s.trim().is_empty()),
+            "invalid continuation state"
+        );
+        let mut status = json!({
             "chat_id":self.chat, "action_surface":PROFILE, "catalog_release_id":self.catalog.0.layout.release,
             "mount_revision":self.revision,"selected_category_id":(!self.selected.is_empty()).then_some(&self.selected),
-            "overlay_revision":self.document["session"]["overlay_revision"],"kernel_generation":self.generation,"continuation_state":"ready",
+            "overlay_revision":self.document["session"]["overlay_revision"],"kernel_generation":self.generation,"continuation_state":continuation,
             "work_scope":self.document.get("work_scope").cloned().unwrap_or_else(|| json!({})),
-        }))
+        });
+        for field in ["kernel", "budget_limits", "budget_used"] {
+            let value = host.get(field).cloned().unwrap_or_else(|| json!({}));
+            ensure!(value.is_object(), "invalid session status field {field}");
+            status[field] = value;
+        }
+        Ok(status)
     }
 }
 

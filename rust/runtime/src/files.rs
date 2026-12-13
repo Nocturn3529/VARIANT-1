@@ -203,6 +203,7 @@ fn expanded(path: &str) -> PathBuf {
                     .skip(1)
                     .flatten()
                     .next()
+                    .filter(|key| variant1_execution_hosts::child_variable(key.as_str()))
                     .and_then(|key| std::env::var(key.as_str()).ok())
                     .unwrap_or_else(|| caps[0].to_owned())
             })

@@ -10,6 +10,16 @@ pub(crate) struct Manager {
     pub targets: std::collections::HashMap<String, Pos2>,
 }
 
+impl Manager {
+    pub(super) fn watch(&mut self, _name: &str, _response: &Response) {
+        #[cfg(feature = "smoke")]
+        if _response.enabled() && _response.interact_rect.contains(_response.rect.center()) {
+            self.targets
+                .insert(_name.to_owned(), _response.rect.center());
+        }
+    }
+}
+
 impl Desktop {
     pub(super) fn history(&mut self, ui: &mut Ui, r: Rect) {
         let p = ui.painter().clone();
@@ -65,7 +75,7 @@ impl Desktop {
             .clicked()
         {
             self.menu = false;
-            self.settings = false;
+            self.settings = Default::default();
             self.tasks.open();
             ui.ctx().request_repaint();
         }

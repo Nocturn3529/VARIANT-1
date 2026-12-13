@@ -197,10 +197,9 @@ impl Monitor {
     }
 
     fn describe(&self, result: &mut Value, memory_limit: u64) {
-        let live = self
-            .child
-            .upgrade()
-            .and_then(|child| process::measure(&child));
+        let live = self.child.upgrade().and_then(|child| {
+            process::measure(&child, u32::try_from(result["pid"].as_u64()?).ok()?)
+        });
         let state = self.state();
         let snapshot = &state.snapshot;
         let mut measurement = snapshot

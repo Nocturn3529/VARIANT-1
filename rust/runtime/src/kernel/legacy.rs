@@ -28,6 +28,37 @@ pub(super) fn database(root: &Path, name: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn legacy_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
+    runtime_record(root, chat, false)
+}
+
+pub(super) fn session_runtime(root: &Path, chat: &str) -> Result<Value> {
+    Ok(runtime_record(root, chat, true)?.unwrap_or_else(|| json!({})))
+}
+
+fn budget(row: &rusqlite::Row<'_>, column: &str) -> Result<Value> {
+    let Ok(index) = row.as_ref().column_index(column) else {
+        return Ok(json!({}));
+    };
+    let text = row.get_ref(index)?.as_str()?;
+    ensure!(text.len() <= 65536, "runtime budget too large");
+    let budget = variant1_kernel_supervisor::bridge::parse_payload(text.as_bytes())
+        .context("invalid runtime budget")?;
+    let fields = budget.as_object().context("invalid runtime budget")?;
+    ensure!(
+        fields.len() <= 256
+            && fields.iter().all(|(name, value)| {
+                !name.is_empty()
+                    && name.trim() == name
+                    && name.len() <= 128
+                    && !name.chars().any(char::is_control)
+                    && value.as_f64().is_some_and(f64::is_finite)
+            }),
+        "invalid runtime budget"
+    );
+    Ok(budget)
+}
+
+fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value>> {
     ensure!(
         !chat.is_empty() && chat == chat.trim() && !chat.chars().any(char::is_control),
         "invalid kernel chat"
@@ -120,6 +151,10 @@ pub fn legacy_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
             record[name] = stamp.into();
         }
     }
+    if session {
+        record["budget_limits"] = budget(row, "budget_limits_json")?;
+        record["budget_used"] = budget(row, "budget_used_json")?;
+    }
     ensure!(
         rows.next()?.is_none() && record["chat_id"] == chat,
         "legacy runtime identity mismatch"
@@ -138,7 +173,25 @@ pub fn legacy_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
         record["action_surface"] == SURFACE && record["trust_profile"] == SURFACE,
         "incompatible chat runtime profile"
     );
-    Ok(Some(record))
+    if session {
+        let mut result = json!({
+            "budget_limits":record["budget_limits"].take(),
+            "budget_used":record["budget_used"].take()
+        });
+        if let Some(state) = record["continuation_state"]
+            .as_str()
+            .filter(|v| !v.is_empty())
+        {
+            ensure!(
+                state.len() <= 256 && !state.chars().any(char::is_control),
+                "invalid continuation state"
+            );
+            result["continuation_state"] = state.into();
+        }
+        Ok(Some(result))
+    } else {
+        Ok(Some(record))
+    }
 }
 
 pub(super) fn generation(root: &Path, chat: &str) -> Result<u64> {

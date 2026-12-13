@@ -95,13 +95,25 @@ pub(super) fn resolve(
     Ok((root, host))
 }
 
-pub(super) fn configure(command: &mut Command, names: impl Iterator<Item = OsString>) {
-    for name in names {
+pub(super) fn configure(command: &mut Command, vars: impl Iterator<Item = (OsString, OsString)>) {
+    let mut disable_driver = false;
+    for (name, value) in vars {
         let upper = name.to_ascii_uppercase();
+        if upper == "VARIANT1_CUA_DRIVER"
+            && matches!(
+                value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+                "0" | "disabled" | "false" | "off"
+            )
+        {
+            disable_driver = true;
+        }
         if upper.as_encoded_bytes().starts_with(b"VARIANT1_") && upper != "VARIANT1_SECRETSTORE_KEY"
         {
             command.env_remove(name);
         }
+    }
+    if disable_driver {
+        command.env("VARIANT1_CUA_DRIVER", "disabled");
     }
     command
         .env("VARIANT1_RUST_HOST_MODE", "native")

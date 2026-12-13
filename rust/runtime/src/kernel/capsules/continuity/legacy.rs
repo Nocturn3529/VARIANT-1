@@ -2,6 +2,31 @@ use super::*;
 use crate::kernel::legacy::legacy_runtime;
 use std::path::Path;
 
+fn legacy_environment(runtime: &Value, ctx: &mut CapsuleContext, version: &str) -> Result<()> {
+    let release = &ctx.catalog_release_id;
+    if release.is_empty() || runtime["catalog_release_id"] != *release {
+        return Ok(());
+    }
+    let package: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../package.json"
+    )))?;
+    let app = required(&package, "version")?;
+    let (system, machine) = codec::native_platform();
+    let python = version.replace('.', ", ");
+    for payload in [
+        format!("{system}\0{machine}\0({python})\0{app}"),
+        format!("{app}\0{release}\0worker.ipython.v2"),
+    ] {
+        let expected = format!("{:x}", Sha256::digest(payload.as_bytes()));
+        if runtime["environment_digest"] == expected {
+            ctx.environment_digest = expected;
+            break;
+        }
+    }
+    Ok(())
+}
+
 impl CapsuleStore<'_> {
     fn scoped_receipt(&self, chat: &str, role: &str) -> Result<Option<Value>> {
         let Some(item) = self.artifacts.list_scope(chat, 1, role)?.pop() else {
@@ -44,11 +69,20 @@ impl CapsuleStore<'_> {
         );
         if let Some(ctx) = target {
             ensure!(
-                manifest["catalog_release_id"] == ctx.catalog_release_id
-                    && manifest["environment_digest"] == ctx.environment_digest
-                    && manifest["runtime_profile_id"] == ctx.profile_id
-                    && manifest["workspace_digest"] == ctx.workspace_digest,
-                "legacy_checkpoint_target_mismatch"
+                manifest["catalog_release_id"] == ctx.catalog_release_id,
+                "legacy_checkpoint_catalog_mismatch"
+            );
+            ensure!(
+                manifest["environment_digest"] == ctx.environment_digest,
+                "legacy_checkpoint_environment_mismatch"
+            );
+            ensure!(
+                manifest["runtime_profile_id"] == ctx.profile_id,
+                "legacy_checkpoint_profile_mismatch"
+            );
+            ensure!(
+                manifest["workspace_digest"] == ctx.workspace_digest,
+                "legacy_checkpoint_workspace_mismatch"
             );
         }
         let db = self.connection()?;
@@ -149,7 +183,7 @@ impl CapsuleStore<'_> {
         root: &Path,
         chat: &str,
         checkpoint: &Value,
-        target: Option<&CapsuleContext>,
+        target: Option<(&mut CapsuleContext, Option<&str>)>,
     ) -> Result<Option<Value>> {
         let runtime = legacy_runtime(root, chat)?.unwrap_or_default();
         let generation = runtime["kernel_generation"].as_u64().unwrap_or_default();
@@ -159,13 +193,32 @@ impl CapsuleStore<'_> {
             if previous > generation && self.signed_checkpoint(chat, checkpoint)? {
                 return Ok(None);
             }
-            if self
-                .check_legacy_capsule(&runtime, checkpoint, target, false)
-                .is_ok()
-            {
-                return Ok(None);
+            let context = if let Some((ctx, version)) = target {
+                if let Some(version) = version {
+                    legacy_environment(&runtime, ctx, version)?;
+                }
+                Some(&*ctx)
+            } else {
+                None
+            };
+            match self.check_legacy_capsule(&runtime, checkpoint, context, false) {
+                Ok(()) => return Ok(None),
+                Err(error) => error
+                    .downcast_ref::<&'static str>()
+                    .copied()
+                    .filter(|reason| {
+                        matches!(
+                            *reason,
+                            "legacy_checkpoint_catalog_mismatch"
+                                | "legacy_checkpoint_environment_mismatch"
+                                | "legacy_checkpoint_profile_mismatch"
+                                | "legacy_checkpoint_workspace_mismatch"
+                                | "legacy_checkpoint_cursor_mismatch"
+                                | "legacy_checkpoint_cursor_stale"
+                        )
+                    })
+                    .unwrap_or("legacy_checkpoint_identity_unverified"),
             }
-            "legacy_checkpoint_identity_unverified"
         } else if generation == 0 {
             return Ok(None);
         } else {

@@ -532,3 +532,234 @@ assert children.wait()["items"] == []
     tools.shutdown()?;
     test
 }
+
+#[test]
+fn child_report_is_bound_to_a_live_lease_and_preserved_on_completion() -> Result<()> {
+    let work = Work::memory()?;
+    let child = work.apply(&submission(PARENT, "report"))?;
+    let job = work.claim(&child)?;
+    let assignment = work.apply(&json!({"action":"begin","job":job}))?;
+    let run = "child-run";
+    let bind = json!({"action":"bind_run","job":job,"run_id":run});
+    let report = json!({"action":"report_outcome","child_chat_id":child["child_chat_id"],"run_id":run,
+        "kernel_generation":4,"scope":assignment["work_scope"],"status":"blocked","summary":" stopped Δ ","evidence_refs":["fixture:receipt"]});
+    assert!(work.apply(&report).is_err());
+    assert_eq!(work.apply(&bind)?, work.apply(&bind)?);
+    assert!(work
+        .apply(&json!({"action":"bind_run","job":job,"run_id":"other"}))
+        .is_err());
+    for (path, value) in [
+        ("/child_chat_id", json!(PARENT)),
+        ("/run_id", json!("other")),
+        ("/scope/goal_id", json!("changed")),
+        ("/kernel_generation", json!(5)),
+        ("/scope/workspace_id", json!("another")),
+        ("/status", json!("done")),
+        ("/summary", json!("  ")),
+        ("/evidence_refs", json!([""])),
+        ("/evidence_refs", json!(vec!["ref"; 33])),
+        ("/evidence_refs", json!(vec!["😀".repeat(2000); 32])),
+        ("/summary", json!("😀".repeat(4001))),
+    ] {
+        let mut invalid = report.clone();
+        *invalid.pointer_mut(path).unwrap() = value;
+        assert!(work.apply(&invalid).is_err(), "{path}");
+    }
+    let saved = work.apply(&report)?;
+    assert_eq!(saved["summary"], "stopped Δ");
+    assert_eq!(saved["independently_verified"], false);
+    assert_eq!(saved, work.apply(&report)?);
+    let mut different = report.clone();
+    different["status"] = "completed".into();
+    assert!(work.apply(&different).is_err());
+    assert!(work
+        .complete(&job, &json!({"status":"completed","run_id":"another"}))
+        .is_err());
+    let completion = json!({"status":"completed","run_id":run,"result_text":"finished","outcome":{"status":"fabricated"}});
+    work.complete(&job, &completion)?;
+    assert_eq!(work.apply(&target(&child, "inspect"))?["outcome"], saved);
+    assert!(work.apply(&report).is_err());
+    let latest = work.apply(&target(&child, "restart"))?;
+    let other = work.claim(&latest)?;
+    work.apply(&json!({"action":"begin","job":other}))?;
+    assert!(work
+        .apply(&json!({"action":"bind_run","job":other,"run_id":run}))
+        .is_err());
+    work.apply(&json!({"action":"bind_run","job":other,"run_id":"next"}))?;
+    assert!(work.apply(&report).is_err());
+    let mut next = report.clone();
+    next["run_id"] = "next".into();
+    work.apply(&target(&latest, "cancel"))?;
+    assert!(work.apply(&next).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_goals_and_child_reports_are_exposed_only_to_their_own_interpreters() -> Result<()>
+{
+    use variant1_runtime::goals;
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()?;
+    if !app
+        .join(if cfg!(windows) {
+            "backend/.venv/Scripts/python.exe"
+        } else {
+            "backend/.venv/bin/python"
+        })
+        .is_file()
+    {
+        return Ok(());
+    }
+    let root = tempfile::tempdir()?;
+    let work = Work::open(&root.path().join("work.sqlite3"))?;
+    let mut registry = ToolRegistry::default();
+    let children = work.clone();
+    children::register(&mut registry, Arc::new(move |req| children.apply(req)))?;
+    let goals = work.clone();
+    let binding = Mutex::new(json!({"goal_id":"","objective_revision":0}));
+    goals::register(
+        &mut registry,
+        Arc::new(move |request| {
+            ensure!(
+                request["chat_id"] == PARENT
+                    && request["run_id"] == "interactive"
+                    && request["generation"] == 1
+            );
+            ensure!(
+                request["origin"]["nested_call_id"].is_string()
+                    && request["origin"]["outer_tool_call_id"].is_string()
+            );
+            let mut active = binding.lock().unwrap();
+            let mut req = request.clone();
+            req["binding"] = active.clone();
+            let result = goals.transaction(|db| goals::apply(db, &req))?;
+            if req["action"] == "create_goal" {
+                *active = json!({"goal_id":result["goal"]["goal_id"],"objective_revision":1});
+            }
+            Ok(result)
+        }),
+    )?;
+    let manager = KernelManager::open(KernelConfig::source(&app, root.path(), "role-fixture")?)?;
+    let tools = ToolRuntime::with_registry(root.path(), "role-fixture", &manager, registry)?;
+    let task = work.apply(&submission(PARENT, "cell-child"))?;
+    let job = work.claim(&task)?;
+    let assignment = work.apply(&json!({"action":"begin","job":job}))?;
+    let chat = task["child_chat_id"].as_str().unwrap();
+    work.apply(&json!({"action":"bind_run","job":job,"run_id":"bound"}))?;
+    let execute =
+        async |id: &str, owner: &str, run: &str, role: &str, key: &str, code: &str| -> Result<()> {
+            let mut ns = json!({});
+            if role == "child" {
+                ns["work_scope"] = assignment["work_scope"].clone();
+                ns["work_scope"]["kernel_generation"] = 0.into();
+                ns["work_scope"]["catalog_release_id"] = "".into();
+            }
+            let mut request = CellRequest {
+                chat_id: owner.into(),
+                run_id: run.into(),
+                generation: manager.generation(owner)?,
+                outer_tool_call_id: format!("outer-{id}"),
+                execution_id: id.into(),
+                code: code.into(),
+                cwd: root.path().to_path_buf(),
+                namespace: ns,
+                timeout: Some(Duration::from_secs(10)),
+            };
+            let handler = if role.is_empty() {
+                tools.prepare(&mut request, "build")?
+            } else {
+                tools.prepare_worker(&mut request, "build", role, key)?
+            };
+            let (_keep, rx) = watch::channel(false);
+            let (progress, _events) = mpsc::channel(32);
+            let result = tokio::time::timeout(
+                Duration::from_secs(20),
+                manager.execute(request, handler, rx, progress),
+            )
+            .await??;
+            ensure!(result.status == "ok", "{}", result.to_dict());
+            Ok(())
+        };
+    let trial = async {
+        execute(
+            "parent",
+            PARENT,
+            "interactive",
+            "",
+            "",
+            r#"
+assert not hasattr(session,'report_outcome')
+state=session.status()
+assert state['kernel']['generation']==state['kernel_generation']==1
+assert state['kernel']['state']=='busy' and state['budget_limits']=={}
+assert session.get_goal()=={'goal':None}
+goal=session.create_goal(objective='check Δ',token_budget=20)['goal']
+assert goal['objective']=='check Δ' and goal['token_budget']==20
+assert session.get_goal()['remaining_tokens']==20
+try:
+    session.update_goal(status='active')
+except Exception:
+    pass
+else:
+    raise AssertionError('model changed its own authority')
+assert session.update_goal(status='complete')['goal']['status']=='complete'
+"#,
+        )
+        .await?;
+        execute(
+            "automation",
+            "worker:automation:fixture",
+            "auto",
+            "automation",
+            "fixture",
+            r#"
+assert not hasattr(session,'report_outcome') and not hasattr(session,'get_goal')
+"#,
+        )
+        .await?;
+        execute(
+            "report",
+            chat,
+            "bound",
+            "child",
+            chat,
+            r#"
+assert not hasattr(session,'get_goal') and not hasattr(session,'create_goal')
+assert 'children' not in globals()
+outcome=session.report_outcome(status='completed',summary='child fixture',evidence_refs=['fixture'])
+assert outcome['status']=='completed' and not outcome['independently_verified']
+assert session.report_outcome('completed','child fixture',['fixture'])==outcome
+"#,
+        )
+        .await?;
+        execute(
+            "stale",
+            chat,
+            "different",
+            "child",
+            chat,
+            r#"
+try:
+    session.report_outcome(status='completed',summary='child fixture',evidence_refs=['fixture'])
+except Exception:
+    pass
+else:
+    raise AssertionError('unexpected report reuse')
+"#,
+        )
+        .await?;
+        work.complete(
+            &job,
+            &json!({"status":"completed","run_id":"bound","result_text":"ok"}),
+        )?;
+        let row = work.apply(&target(&task, "inspect"))?;
+        assert_eq!(row["outcome"]["summary"], "child fixture");
+        assert_eq!(row["outcome"]["independently_verified"], false);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    manager.shutdown().await?;
+    tools.shutdown()?;
+    trial
+}

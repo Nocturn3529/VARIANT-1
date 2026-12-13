@@ -14,6 +14,9 @@ use tokio::time::timeout;
 use variant1_host::credentials::CredentialStore;
 use variant1_host::models::{ChatOptions, PreparedChatRequest, ResponseError};
 
+#[path = "refresh.rs"]
+mod refresh;
+
 const FIRST: &str = "fixture-first-only";
 const SECOND: &str = "fixture-second-only";
 const PROVIDER: &str = "opencode-go";

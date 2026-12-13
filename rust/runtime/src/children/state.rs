@@ -304,6 +304,9 @@ fn job_action(db: &Connection, action: &str, req: &Value) -> Result<Value> {
         data["work_scope"] = row["work_scope"].clone();
         return Ok(data);
     }
+    if action == "bind_run" {
+        return super::outcomes::bind(db, req, &row, now()?);
+    }
     if action == "messages" {
         return messages(db, id, generation, false);
     }
@@ -346,11 +349,7 @@ pub fn complete(db: &Connection, job: &Value, result: &Value) -> Result<Value> {
         serde_json::to_vec(&usage)?.len() <= 64 * 1024,
         "child usage too large"
     );
-    let mut outcome = result
-        .get("outcome")
-        .filter(|v| v.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({"status":"unreported","basis":null}));
+    let mut outcome = super::outcomes::completion(db, &row, job, result, run)?;
     outcome["schema"] = "variant1.child-outcome.v1".into();
     outcome["independently_verified"] = false.into();
     ensure!(
@@ -390,7 +389,10 @@ pub fn apply(
 ) -> Result<Value> {
     schema(db)?;
     let action = required(req, "action", 64)?;
-    if matches!(action, "begin" | "messages" | "ack") {
+    if action == "report_outcome" {
+        return super::outcomes::report(db, req, now()?);
+    }
+    if matches!(action, "begin" | "messages" | "ack" | "bind_run") {
         return job_action(db, action, req);
     }
     if action == "capacity" {

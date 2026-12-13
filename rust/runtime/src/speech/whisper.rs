@@ -243,7 +243,8 @@ fn serve(
     while !stopped() {
         if let Some(proc) = &process {
             if let Some(code) = proc.try_wait()? {
-                bail!("whisper-server exited (code {code})")
+                ensure!(ready || stopped(), "whisper-server exited (code {code})");
+                break;
             }
             for stream in [Stream::Stdout, Stream::Stderr] {
                 for _ in 0..8 {

@@ -13,7 +13,7 @@ const scenarios = ['amber', 'indigo'].map(color => ({
 const defaultModel = 'restart-default';
 const models = [defaultModel, ...scenarios.map(chat => chat.model)];
 
-async function startChatFixture(dataDir, {completionFor} = {}) {
+async function startChatFixture(dataDir, {completionFor, usageFor} = {}) {
   // Use the normal custom endpoint and support configuration in a disposable install.
   // The deliberately different default makes losing either saved selection observable.
   const server = http.createServer(async (req, res) => {
@@ -33,13 +33,14 @@ async function startChatFixture(dataDir, {completionFor} = {}) {
 
       const chat = scenarios.find(item => item.model === body.model);
       const reply = completionFor?.(body) || {content: chat?.answer || 'Ready.'};
+      const usage = usageFor?.(body);
       const common = {id: 'chatcmpl-restart', model: body.model, created: Math.floor(Date.now() / 1000)};
       const finish_reason = reply.tool_calls ? 'tool_calls' : 'stop';
       if (!body.stream) {
-        return json(200, {...common, object: 'chat.completion',
+        return json(200, {...common, object: 'chat.completion', usage,
           choices: [{index: 0, message: {role: 'assistant', ...reply}, finish_reason}]});
       }
-      const chunk = (delta, finish) => 'data: ' + JSON.stringify({...common, object: 'chat.completion.chunk',
+      const chunk = (delta, finish) => 'data: ' + JSON.stringify({...common, object: 'chat.completion.chunk', usage: finish ? usage : undefined,
         choices: [{index: 0, delta, finish_reason: finish}]}) + '\n\n';
       const delta = {role: 'assistant', ...reply};
       if (reply.tool_calls) delta.tool_calls = reply.tool_calls.map((tool, index) => ({...tool, index}));

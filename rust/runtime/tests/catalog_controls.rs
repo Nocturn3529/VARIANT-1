@@ -486,7 +486,8 @@ fn release_status_exposes_only_bounded_public_history_and_leaves_legacy_tables_u
     .enumerate()
     {
         let body = json!({"schema":"variant1.astb.foundry-evidence.v1","chat_id":chat,"draft_id":draft,
-            "level":"E3","evidence_id":format!("e{i}"),"public":{"case_count":5},"payload_ref":"private"});
+            "level":"E3","evidence_id":format!("e{i}"),"public":{"case_count":5,"source":"private",
+                "compatibility":{"profile":"allowed","models":["public",{"source":"private"}],"approval_note":"private"}},"payload_ref":"private"});
         db.execute(
             "INSERT INTO catalog_release_evidence VALUES(?1,?2,?3,?4,'private')",
             params![chat, draft, body.to_string(), i],
@@ -549,5 +550,69 @@ fn legacy_retention_stops_at_blank_categories_and_changed_releases_regardless_of
         assert_eq!(state["mount_history"].as_array().unwrap().len(), 4);
     }
     assert_eq!(std::fs::read(&path)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn native_prompts_only_project_registered_controls_and_current_peer_semantics() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let read_only = catalog(dir.path())?;
+    let query = "coordinate a peer goal";
+    let projection = read_only.runtime_prompt_projection("scoped", 1, query, false)?;
+    let turn = projection["turn"].as_str().unwrap();
+    assert!(turn.contains("peers.inspect_message("));
+    for unavailable in [
+        "peers.list(",
+        "peers.reply(",
+        "peers.send(",
+        "session.context(",
+        "session.get_goal(",
+    ] {
+        assert!(!turn.contains(unavailable), "{turn}");
+    }
+    let registry = vec![
+        json!({"category_id":"operate","alias":"peers","methods":[
+            {"name":"list"},{"name":"send"},{"name":"inbox"},{"name":"inspect_message"},{"name":"reply"},{"name":"inspect_request"}
+        ]}),
+        json!({"category_id":"base","alias":"session","methods":[
+            {"name":"context"},{"name":"get_goal"},{"name":"create_goal"},{"name":"update_goal"}
+        ]}),
+        json!({"category_id":"build","alias":"run_command"}),
+        json!({"category_id":"explore","alias":"computer","methods":[{"name":"observe"}]}),
+        json!({"category_id":"explore","alias":"browser","methods":[{"name":"navigate"},{"name":"read"},{"name":"screenshot"},{"name":"tabs"}]}),
+    ];
+    let delivery = Catalog::open(dir.path(), registry)?;
+    assert!(delivery
+        .runtime_prompt_projection("scoped", 1, query, false)
+        .is_err());
+    let projection = delivery.runtime_prompt_projection("authorized", 1, query, false)?;
+    let turn = projection["turn"].as_str().unwrap();
+    for available in [
+        "peers.reply(message_id=",
+        "peers.send(target_peer_id=",
+        "peers.inspect_request(",
+        "['messages']",
+        "session.get_goal(",
+        "session.context(",
+        "history.refresh(",
+    ] {
+        assert!(turn.contains(available), "{turn}");
+    }
+    for unsupported in [
+        "session.report_outcome(",
+        ").reply(",
+        "peers.get(",
+        "peer handles",
+        "wake an idle",
+    ] {
+        assert!(!turn.contains(unsupported), "{turn}");
+    }
+    let _ = delivery.select("authorized", "explore")?;
+    let projection =
+        delivery.runtime_prompt_projection("authorized", 1, "launch a process", false)?;
+    let turn = projection["turn"].as_str().unwrap();
+    assert!(!turn.contains("computer.list_windows("));
+    assert!(turn.contains("browser.tabs()"));
+    assert!(!turn.contains("download history"));
     Ok(())
 }

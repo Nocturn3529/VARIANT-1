@@ -1,5 +1,6 @@
 mod automations;
 mod picker;
+mod settings;
 mod sidebar;
 use crate::{
     art::*,
@@ -11,6 +12,14 @@ use crate::{
 use eframe::egui::*;
 use serde_json::Value;
 use std::time::Duration;
+
+fn token_count(n: u64) -> String {
+    let mut text = n.to_string();
+    for i in (1..text.len()).rev().skip(2).step_by(3) {
+        text.insert(i, ',');
+    }
+    text
+}
 
 #[derive(Clone, Copy, Debug)]
 struct Columns {
@@ -66,7 +75,7 @@ pub struct Desktop {
     #[cfg(target_os = "macos")]
     pub browser: crate::browser::Browser,
     pub menu: bool,
-    settings: bool,
+    pub(crate) settings: settings::Settings,
     pub(super) models: picker::Picker,
     pub(super) manager: sidebar::Manager,
     pub(super) tasks: crate::automations::Automations,
@@ -109,7 +118,7 @@ impl Desktop {
             list_only: false,
             inspector: false,
             menu: false,
-            settings: false,
+            settings: settings::Settings::default(),
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
             animate: true,
@@ -129,6 +138,7 @@ impl Desktop {
                 .link
                 .as_ref()
                 .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
+            && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
         {
             self.deck.failed_send(&value)
@@ -175,6 +185,9 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(value) => {
+                    if self.settings.receive(&value) {
+                        continue;
+                    }
                     if matches!(
                         value["type"].as_str(),
                         Some(
@@ -213,6 +226,7 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
@@ -220,6 +234,7 @@ impl Desktop {
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
                     self.browser.disconnect();
@@ -244,6 +259,7 @@ impl Desktop {
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
             || self.deck.questions.waiting()
+            || self.deck.chats.values().any(|chat| chat.mutation.waiting())
         {
             let command = self.deck.expire();
             self.post(command);
@@ -257,6 +273,14 @@ impl Desktop {
         if self.deck.library.edit.is_some() || self.tasks.open {
             return;
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.settings.toggle();
+            self.menu = false;
+            return;
+        }
+        if self.settings.open {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.change(None)
         }
@@ -266,14 +290,9 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
             self.toggle_list(width, false)
         }
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
-            self.settings = !self.settings
-        }
 
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-            if self.settings {
-                self.settings = false
-            } else if self.menu {
+            if self.menu {
                 self.menu = self.models.back()
             } else if !self.deck.library.query.is_empty() {
                 self.deck.library.query.clear()
@@ -331,17 +350,7 @@ impl Desktop {
         )
         .clicked()
         {
-            self.inspector = !self.inspector;
-            if self.inspector {
-                let request = self.deck.inventory();
-                self.post(request);
-            }
-            self.list_only = false;
-            self.menu = false;
-            #[cfg(target_os = "macos")]
-            if self.inspector {
-                self.browser.open = false;
-            }
+            self.toggle_details();
         }
         if tool(ui, "Search conversations", button(2.), Icon::Search, false).clicked() {
             self.toggle_list(r.width(), true)
@@ -349,8 +358,11 @@ impl Desktop {
         let right = |i: f32| {
             Rect::from_center_size(r.right_center() - vec2(22. + i * 34., 0.), vec2(29., 26.))
         };
-        if tool(ui, "Settings", right(0.), Icon::Gear, self.settings).clicked() {
-            self.settings = !self.settings
+        let preferences = tool(ui, "Settings", right(0.), Icon::Gear, self.settings.open);
+        self.manager.watch("Settings", &preferences);
+        if preferences.clicked() {
+            self.settings.toggle();
+            self.menu = false;
         }
         if tool(ui, "New chat", right(1.), Icon::Plus, false).clicked() {
             self.change(None)
@@ -406,13 +418,99 @@ impl Desktop {
                 if status == "Working" { GREEN } else { MUTED },
             );
         }
-        p.text(
-            r.right_center() - vec2(12., 0.),
-            Align2::RIGHT_CENTER,
-            "VARIANT-1    /    Native",
-            FontId::proportional(11.),
-            MUTED,
-        );
+        let wide = r.width() >= 505.;
+        if wide {
+            p.text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                "VARIANT-1    /    Native",
+                FontId::proportional(11.),
+                MUTED,
+            );
+        }
+        if let Some(chat) = self.deck.current()
+            && chat.mutation.visible()
+        {
+            let state = &chat.mutation;
+            let enabled = self.deck.can_toggle_mutation();
+            let right = r.right() - if wide { 143. } else { 7. };
+            let toggle = Rect::from_min_max(
+                pos2(right - 143., r.top() + 1.),
+                pos2(right, r.bottom() - 1.),
+            );
+            let label = state.label();
+            let hit = ui
+                .interact(
+                    toggle,
+                    Id::unique(("mutation", &self.deck.active)),
+                    if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                )
+                .on_hover_text(state.hint(chat.pending.is_some()));
+            hit.widget_info(|| {
+                WidgetInfo::selected(Role::Switch, enabled, state.enabled(), "Mutation")
+            });
+            let color = if !enabled {
+                MUTED
+            } else if state.enabled() {
+                GREEN
+            } else {
+                PAPER
+            };
+            if enabled && (hit.hovered() || hit.has_focus()) {
+                p.rect_filled(toggle, 5., Color32::from_gray(32));
+            }
+            let text = p.text(
+                toggle.right_center() - vec2(7., 0.),
+                Align2::RIGHT_CENTER,
+                label,
+                FontId::proportional(11.5),
+                color,
+            );
+            let track = Rect::from_center_size(text.left_center() - vec2(18., 0.), vec2(22., 12.));
+            p.rect_filled(
+                track,
+                6.,
+                if state.enabled() && enabled {
+                    GREEN
+                } else {
+                    Color32::from_gray(64)
+                },
+            );
+            p.circle_filled(
+                track.center() + vec2(if state.enabled() { 5. } else { -5. }, 0.),
+                4.,
+                if state.enabled() && enabled {
+                    INK
+                } else {
+                    PAPER
+                },
+            );
+            if enabled {
+                self.manager.watch("Mutation", &hit);
+                if hit.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    let cmd = self.deck.toggle_mutation();
+                    self.post(cmd);
+                }
+            }
+        }
+    }
+
+    fn toggle_details(&mut self) {
+        self.inspector = !self.inspector;
+        self.list_only = false;
+        self.menu = false;
+        if self.inspector {
+            #[cfg(target_os = "macos")]
+            {
+                self.browser.open = false;
+            }
+            let request = self.deck.inventory();
+            self.post(request);
+        }
     }
 
     fn details(&mut self, ui: &mut Ui, r: Rect) {
@@ -425,6 +523,13 @@ impl Desktop {
                 }
             })
         });
+        ScrollArea::vertical()
+            .id_salt(("session-details", &self.deck.active))
+            .auto_shrink([false, false])
+            .show(&mut detail, |ui| self.session_details(ui));
+    }
+
+    fn session_details(&mut self, detail: &mut Ui) {
         detail.add_space(6.);
         detail.heading(self.deck.title());
         if let Some(item) = self.deck.sessions.iter().find(|s| s.id == self.deck.active)
@@ -441,28 +546,67 @@ impl Desktop {
                 detail.weak(name);
             }
             detail.add_space(10.);
-            detail.weak("Last request");
-            if let Some((used, limit)) = chat.context {
-                detail.label(format!("{used} of {limit} tokens"));
-                detail.add(
-                    ProgressBar::new((used as f32 / limit as f32).min(1.))
-                        .fill(GREEN)
-                        .desired_height(4.),
-                );
+            let usage = &chat.usage;
+            detail.weak(if usage.previous {
+                "Last known input"
             } else {
-                detail.label("No usage reported yet.");
+                "Latest request input"
+            });
+            if let Some(input) = &usage.latest {
+                let estimate = if input.estimated { "Estimated · " } else { "" };
+                if let (Some(limit), Some(fraction), Some(remaining)) =
+                    (input.limit, input.fraction(), input.remaining())
+                {
+                    detail.label(format!(
+                        "{estimate}{} of {} tokens",
+                        token_count(input.tokens),
+                        token_count(limit)
+                    ));
+                    detail.add(ProgressBar::new(fraction).fill(GREEN).desired_height(4.));
+                    detail.weak(format!("{} tokens remaining", token_count(remaining)));
+                } else {
+                    detail.label(format!(
+                        "{estimate}{} input tokens",
+                        token_count(input.tokens)
+                    ));
+                }
+                if let Some(cached) = input.cached {
+                    detail.weak(format!("{} cached input tokens", token_count(cached)));
+                }
+                detail.weak("Each model request can include different tool results. Usage can drop between turns.");
+            } else {
+                detail.label("No input usage reported yet.");
+            }
+            if let Some(projected) = usage.projection {
+                detail.add_space(6.);
+                detail.weak("Estimated next request");
+                detail.label(format!("{} tokens", token_count(projected)));
+            }
+            if chat.mutation.visible() {
+                detail.add_space(14.);
+                detail.strong(chat.mutation.label());
+                detail.weak(chat.mutation.hint(chat.pending.is_some()));
             }
             detail.add_space(14.);
             detail.weak("Session");
             detail.label(format!("{} messages", chat.lines.len()));
             if let Some((pid, generation)) = self.deck.workers.get(&self.deck.active) {
                 detail.label(format!("Python process {pid} · generation {generation}"));
-            } else if let Some(generation) = chat.runtime["kernel_generation"].as_u64() {
+            } else if let Some(generation) = chat.generation {
                 detail.label(format!("Python kernel · generation {generation}"));
             }
-            if detail.small_button("Refresh processes").clicked() {
+            if detail
+                .add_enabled(
+                    self.deck.ready() && !chat.mutation.waiting(),
+                    Button::new("Refresh details").small(),
+                )
+                .clicked()
+            {
                 let request = self.deck.inventory();
                 self.post(request);
+                for cmd in self.deck.refresh_runtime() {
+                    self.post(Some(cmd));
+                }
             }
         }
     }
@@ -480,6 +624,11 @@ impl Desktop {
                 self.deck
                     .current()
                     .and_then(|c| (!c.notice.is_empty()).then_some(c.notice.as_str()))
+            })
+            .or_else(|| {
+                self.deck
+                    .current()
+                    .and_then(|c| (!c.mutation.notice.is_empty()).then_some(c.mutation.notice))
             })
             .or_else(|| (self.deck.epoch == 0).then_some("Connecting to the local host…"));
         let mut top = box_rect.top() - 10.;
@@ -513,6 +662,7 @@ impl Desktop {
                     self.deck.notice.clear();
                     if let Some(c) = self.deck.chats.get_mut(&active) {
                         c.notice.clear();
+                        c.mutation.notice = "";
                     }
                 }
             }
@@ -602,7 +752,7 @@ impl Desktop {
             && !self.tasks.open
             && self.deck.library.edit.is_none()
             && !self.menu
-            && !self.settings
+            && !self.settings.open
             && !waiting
             && send_enabled
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
@@ -679,10 +829,9 @@ impl Desktop {
         if self.send.left() - self.model.right() > 90. {
             let usage =
                 Rect::from_center_size(self.model.right_center() + vec2(46., 0.), vec2(86., 28.));
-            let fraction = self
-                .deck
-                .current()
-                .and_then(|c| c.context.map(|(u, l)| u as f32 / l as f32));
+            let snapshot = self.deck.current().map(|c| &c.usage);
+            let latest = snapshot.and_then(|u| u.latest.as_ref());
+            let fraction = latest.and_then(|u| u.fraction());
             let dot = usage.left_center() + vec2(15., 0.);
             p.circle_stroke(dot, 5.6, Stroke::new(2.5, Color32::from_gray(68)));
             if let Some(amount) = fraction {
@@ -697,17 +846,29 @@ impl Desktop {
             }
             let text = fraction.map_or_else(|| "Context".into(), |f| format!("{:.1}%", 100. * f));
             label(&p, dot + vec2(13., 0.), &text, 11.5, MUTED);
-            if ui
+            let meter = ui
                 .interact(usage, Id::unique("usage"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text("Context used on the last model request")
-                .clicked()
-            {
-                self.inspector = !self.inspector;
-                #[cfg(target_os = "macos")]
-                if self.inspector {
-                    self.browser.open = false;
-                }
+                .on_hover_ui(|ui| {
+                    if let Some(input) = latest {
+                        let label = if snapshot.is_some_and(|s| s.previous) {
+                            "Last known input"
+                        } else {
+                            "Latest request input"
+                        };
+                        let estimate = if input.estimated { "estimated " } else { "" };
+                        ui.label(format!(
+                            "{label} · {} {estimate}tokens",
+                            token_count(input.tokens)
+                        ));
+                        ui.weak("Each request can use a different amount.");
+                    } else {
+                        ui.label("View conversation details");
+                    }
+                });
+            self.manager.watch("Context", &meter);
+            if meter.clicked() {
+                self.toggle_details();
             }
         }
         let hit = ui
@@ -892,7 +1053,7 @@ impl eframe::App for Desktop {
                     bounds,
                     &self.deck.active,
                     self.deck.title(),
-                    self.settings
+                    self.settings.open
                         || self.tasks.open
                         || self.menu
                         || self.deck.switching.is_some()
@@ -907,27 +1068,7 @@ impl eframe::App for Desktop {
         }
         self.manage_chat(&ctx);
         self.automations(&ctx);
-        if self.settings {
-            Window::new("Settings")
-                .open(&mut self.settings)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-                .min_width(320.)
-                .show(&ctx, |ui| {
-                    ui.heading("Appearance");
-                    ui.checkbox(&mut self.animate, "Animate the welcome screen");
-                    ui.separator();
-                    ui.heading("Desktop");
-                    ui.label(self.config.runtime.label());
-                    ui.weak("Native profile");
-                    ui.label(self.config.data.display().to_string());
-                    #[cfg(target_os = "macos")]
-                    ui.weak("Each chat keeps its own tabs. Website sign-ins end at Quit.");
-                    ui.separator();
-                    ui.label("Enter to send    ·    Shift + Enter for a new line");
-                });
-        }
+        self.preferences(&ctx);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);
@@ -939,6 +1080,15 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::Columns;
+
+    #[test]
+    fn token_counts_are_grouped_from_the_right() {
+        assert_eq!(super::token_count(0), "0");
+        assert_eq!(super::token_count(999), "999");
+        assert_eq!(super::token_count(1_000), "1,000");
+        assert_eq!(super::token_count(62_368), "62,368");
+        assert_eq!(super::token_count(1_048_576), "1,048,576");
+    }
 
     #[test]
     fn panels_never_overlap_or_leave_an_unusable_chat() {

@@ -17,6 +17,16 @@ CREATE TABLE IF NOT EXISTS runtime_child (
     FOREIGN KEY(job_id) REFERENCES work_job(job_id)
 );
 CREATE INDEX IF NOT EXISTS runtime_child_parent ON runtime_child(parent_chat_id,created_at DESC);
+CREATE TABLE IF NOT EXISTS runtime_child_run (
+    child_id TEXT NOT NULL REFERENCES runtime_child(child_id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL CHECK(generation>0),
+    run_id TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    lease_epoch INTEGER NOT NULL,
+    lease_owner TEXT NOT NULL,
+    PRIMARY KEY(child_id,generation),
+    UNIQUE(child_id,run_id)
+);
 CREATE TABLE IF NOT EXISTS runtime_child_message (
     message_id TEXT PRIMARY KEY,
     child_id TEXT NOT NULL REFERENCES runtime_child(child_id) ON DELETE CASCADE,

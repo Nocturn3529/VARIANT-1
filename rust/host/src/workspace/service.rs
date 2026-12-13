@@ -112,6 +112,10 @@ impl WorkService {
         })
     }
 
+    pub fn goal(&self, request: &Value) -> Result<Value> {
+        self.write(|db| variant1_runtime::goals::apply(db, request))
+    }
+
     pub fn child(&self, request: &Value) -> Result<Value> {
         self.write(|db| {
             variant1_runtime::children::apply(

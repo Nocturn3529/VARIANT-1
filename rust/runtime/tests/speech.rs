@@ -826,6 +826,7 @@ assert args.host=="127.0.0.1" and args.t=="2"
 assert pathlib.Path(args.m).read_bytes()==b"fixture"
 assert not any(k.upper().startswith("VARIANT1_") for k in os.environ)
 with open("launches","a") as f: f.write(str(args.port)+"\n")
+if pathlib.Path("fail-before-ready").exists(): raise SystemExit(23)
 while not pathlib.Path("start").exists(): time.sleep(0.01)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -889,21 +890,31 @@ async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_re
     assert_eq!(simultaneous.await??, "en");
     assert_eq!(fs::read_to_string(&launches)?.lines().count(), 1);
     assert_eq!(speech.state()["stt"]["local_ready"], true);
-    fs::write(root.join("retire"), [])?;
-    assert_eq!(
-        speech
-            .transcribe_audio(WAV.to_vec(), Some("detect"))
-            .await?,
-        "auto"
-    );
-    wait_until(|| speech.state()["stt"]["local_ready"] == false).await?;
-    fs::remove_file(root.join("retire"))?;
-    assert_eq!(
-        timeout(WAIT, speech.transcribe_audio(WAV.to_vec(), None)).await??,
-        "es"
-    );
+    for generation in 1..=3 {
+        fs::write(root.join("retire"), [])?;
+        assert_eq!(
+            speech
+                .transcribe_audio(WAV.to_vec(), Some("detect"))
+                .await?,
+            "auto"
+        );
+        wait_until(|| speech.state()["stt"]["local_ready"] == false).await?;
+        fs::remove_file(root.join("retire"))?;
+        let (first, second) = timeout(WAIT, async {
+            tokio::try_join!(
+                speech.transcribe_audio(WAV.to_vec(), None),
+                speech.transcribe_audio(WAV.to_vec(), Some("fr")),
+            )
+        })
+        .await??;
+        assert_eq!((first.as_str(), second.as_str()), ("es", "fr"));
+        assert_eq!(
+            fs::read_to_string(&launches)?.lines().count(),
+            generation + 1
+        );
+    }
     let ports = fs::read_to_string(&launches)?;
-    assert_eq!(ports.lines().count(), 2);
+    assert_eq!(ports.lines().count(), 4);
     timeout(WAIT, speech.shutdown()).await??;
     assert_eq!(speech.state()["stt"]["local_ready"], false);
     for port in ports.lines() {
@@ -912,6 +923,28 @@ async fn whisper_coalesces_startup_survives_cancelled_waiter_and_reaps_before_re
             .is_err());
     }
     assert!(speech.transcribe_audio(WAV.to_vec(), None).await.is_err());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn whisper_exit_before_ready_fails_once_without_sending_audio() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let Some(speech) = whisper(root).await? else {
+        return Ok(());
+    };
+    fs::write(root.join("fail-before-ready"), [])?;
+    let error = timeout(WAIT, speech.transcribe_audio(WAV.to_vec(), None))
+        .await?
+        .unwrap_err();
+    assert!(error.to_string().contains("exited (code 23)"), "{error}");
+    assert!(!speech.state()["stt"]["local_ready"].as_bool().unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join("launches"))?.lines().count(),
+        1
+    );
+    timeout(WAIT, speech.shutdown()).await??;
     Ok(())
 }
 

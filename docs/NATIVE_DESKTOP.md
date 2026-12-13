@@ -24,14 +24,16 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--capabilities` | Includes the tool checks. Chat A reads a Unicode file in two ranges across turns. B awaits a command using `/usr/bin/printf`. The test compares hashes, worker generations and inventory IDs. |
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
+| `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
+| `--desktop-status` | With the native Rust host, open Desktop control in Settings, check the disabled driver state, refresh, close and continue with both chats. The harness disables the driver and never requests system permissions. |
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
-| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
+| `--captures DIRECTORY` | Write welcome, model picker and conversation images from the native renderer. The question scenario adds a form image. The runtime scenario adds the input breakdown in conversation details. Chat management adds dialog and search images. The catalog scenario adds favorites and new-chat selection images. WebKit draws separately, so its page content is absent from renderer captures. The browser tests check the live web views and local server visits. |
 | `VARIANT1_NATIVE_BINARY` | Use an absolute path to a smoke-enabled desktop binary when using a different Cargo target directory or release build. |
 
 To test the interactive paths with the native service, run each scenario separately. Add `--abrupt` to force an exit before the relaunch.
@@ -51,7 +53,11 @@ node scripts/test-rust-desktop.js --manage --catalog --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
-node scripts/test-rust-desktop.js --automations --relaunch
+node scripts/test-rust-desktop.js --desktop-status --automations --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --runtime --relaunch
 ```
 
 For comparison, exercise the Python host and the Rust host with its private Python adapter. Both commands run the same desktop. Start with both host selectors unset.
@@ -76,6 +82,7 @@ cargo run --locked --manifest-path rust/desktop/Cargo.toml
 The Rust host in native mode runs its own API and store. Python cells still execute in per-chat CPython workers. Omitting `VARIANT1_RUST_HOST_MODE` selects the Rust host with its private Python service adapter. Omitting both host variables selects the existing Python server. Settings shows which combination was launched. The app locks its profile, verifies its own port record and checks loopback health before connecting. If the directory already contains a backend record it refuses to adopt it. Use a fresh directory for a separate instance.
 
 - Use **Cmd+N** for a new chat, **Cmd+K** to search, **Cmd+B** to toggle the list and **Cmd+,** for settings.
+- **Settings → Desktop control** reads the driver’s installation status. On macOS the permission indicators show the last check for this installation. **Unknown** means the app has no result yet. Only **Request permissions… → Continue** asks macOS about Accessibility and Screen Recording. Refresh and reconnect read status only. Set `VARIANT1_CUA_DRIVER=disabled` to keep the driver off for the entire launch, including in a staged build.
 - **Automations** lists schedules across chats in this profile. A new schedule starts paused unless you enable it. It keeps the current chat's model. Choose daily, weekdays, a day of the week, an interval of at least 60 seconds or a cron expression. Times are local. Existing webhook triggers are read-only.
 - Confirm **Run now** to run once, even while paused. The host can use tools with your account permissions. An accepted run can still fail. Open **Run history** and choose **Refresh** for the latest results. Pausing or deleting a schedule also requests cancellation of pending work.
 - Search matches chat titles, project names and saved message text. Press Escape to clear the query. Pinned chats appear first. Expand **Archived** to see archived chats.
@@ -84,7 +91,9 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - Open the model picker above the composer. Search by model or provider, then use the arrow keys and Enter or click a row. Select the star to save a favorite. The desktop keeps favorites and the last ten confirmed model choices in this profile.
 - Use the reasoning control beside a model to choose an effort level or turn reasoning on or off if the provider supports it. **Managed** and **Always on** indicate models without an adjustable control.
 - Select **Change** next to **New chats** or **Automatic** to set the default for future chats. Existing chats keep their model. A local default requires a loaded local model.
-- Enter sends a message. Shift+Enter inserts a newline. The stop control targets the active chat's run. Conversation details shows the current model, token usage when available and a process refresh action.
+- Enter sends a message. Shift+Enter inserts a newline. The stop control targets the active chat's run.
+- Select **Context** or its percentage beside the model to see the latest request’s input. The percentage uses the model's known context limit. Different requests can include different tool results, so usage may fall even when all messages remain. Conversation details lists cached tokens and a separate estimate for the next request when available.
+- Use **Mutation** in the footer to let the agent create and update tools for the current chat. The host must allow authoring and confirm that the chat is idle. Turning it off keeps activated tools available. If a change is unconfirmed, open **Conversation details** and choose **Refresh details** to check the setting, token usage and Python process.
 - When an agent needs an answer, the chat shows a question above its composer. Choose an option, type a custom answer, or skip. A question mark identifies other chats waiting for input. The desktop checks outstanding questions on reconnect and never resends an answer automatically.
 - In the macOS browser, **+** opens another tab for this chat. Each chat has an in-memory WebKit data store for the lifetime of the app. Hiding the panel leaves pages alive. The profile remembers tab order, selection and eligible HTTP(S) addresses. URL fragments are removed and credentials and common authentication queries are excluded. Other paths and query strings can contain private information. Reopening the panel restores addresses without loading pages. Press **Go** to revisit one. Logins end on Quit.
 - An agent opening a new page in the displayed chat reveals the browser. Reading an existing hidden tab leaves the panel hidden. Tabs shown to the user and pages marked for handoff or delivery survive run cleanup. Unshown temporary tabs are eligible for cleanup. Agents can list, open, navigate, select, read text from and close tabs in their own chat.
@@ -93,6 +102,8 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 ## Stage a private native build
 
 The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker's adjacent `_internal` directory. Keep the output private. Signing, installers and updates still use the existing release process.
+
+The default staging command leaves the desktop driver out. To include a driver already installed by the project setup, add `--driver "$PWD/bin/cua-driver"` to `stage-native-desktop.js`. This copies only the pinned version stamp and platform binary or app. It checks the macOS signature and publisher before and after copying. Staging performs no driver downloads or launches. The smoke harness keeps desktop control disabled even when the package includes the driver.
 
 For the macOS smoke test, set `WORKER` to the absolute path of a matching frozen `variant1-worker`. Use a host built with packaged support. From the checkout root, with Cargo's default target directories, run
 
@@ -105,7 +116,7 @@ node scripts/stage-native-desktop.js \
   --desktop "$PWD/rust/desktop/target/release/variant1-desktop" \
   --host "$PWD/target/release/variant1-host" --worker "$WORKER" --out "$app"
 VARIANT1_NATIVE_BINARY="$app/Contents/MacOS/variant1-desktop" \
-  node scripts/test-rust-desktop.js --bundled --capabilities --browser --relaunch
+  node scripts/test-rust-desktop.js --bundled --desktop-status --capabilities --browser --relaunch
 ```
 
 This check starts outside the installation with deliberately invalid development overrides. It compares the live host and worker executables against the staged files, checks that the worker is frozen and verifies that the host selectors and secret store key stay out of Python cells. Build with `--features bundled` alone to omit the test driver.
@@ -120,7 +131,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, appearance and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, browser element interactions, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, browser element interactions, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

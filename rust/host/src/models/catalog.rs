@@ -72,18 +72,22 @@ pub(super) fn rules(settings: &Value) -> Result<Vec<Rule>> {
 }
 
 pub(super) fn qualified(rules: &[Rule], provider: &str, model: &str, adapter: &str) -> bool {
+    qualification(rules, provider, model, adapter) == Some(true)
+}
+
+fn qualification(rules: &[Rule], provider: &str, model: &str, adapter: &str) -> Option<bool> {
     let provider = normalized(provider);
     let model = normalized(model);
-    let mut found = false;
+    let mut found = None;
     for rule in rules {
         if rule.provider.matches(&provider)
             && rule.model.matches(&model)
             && rule.adapter.matches(adapter)
         {
             if !rule.accepted {
-                return false;
+                return Some(false);
             }
-            found = true;
+            found = Some(true);
         }
     }
     found
@@ -103,6 +107,11 @@ pub(super) fn configured_model<'a>(cloud: &'a Value, id: &str) -> Option<&'a str
 fn positive(value: &Value) -> Option<u64> {
     value
         .as_u64()
+        .or_else(|| {
+            let number = value.as_number()?;
+            let n = number.as_f64()?;
+            (number.is_f64() && n >= 1.0 && n < u64::MAX as f64).then_some(n as u64)
+        })
         .or_else(|| value.as_str()?.trim().parse().ok())
         .filter(|n| *n > 0)
 }
@@ -183,9 +192,15 @@ impl Group {
         source: &Value,
     ) {
         let name = profile.model();
+        let native_key = profile.needs_credential()
+            && match (id, profile.adapter()) {
+                ("anthropic", "anthropic.messages") => normalized(name).starts_with("claude-"),
+                ("gemini", "gemini.generate_content") => normalized(name).starts_with("gemini-"),
+                _ => false,
+            };
         if self.entries.contains_key(name)
             || (!profile.is_loopback() && !profile.needs_credential())
-            || !qualified(rules, id, name, profile.adapter())
+            || !qualification(rules, id, name, profile.adapter()).unwrap_or(native_key)
         {
             return;
         }
@@ -295,11 +310,11 @@ impl Group {
         let configured = ["keys", "credential_pools", "oauth"]
             .iter()
             .any(|key| cloud[key].get(id).is_some());
-        if access.is_some()
-            && (options.get("enabled").is_some_and(|v| v != true)
-                || cloud["provider_options"][id]
-                    .get("enabled")
-                    .is_some_and(|v| v != true))
+        if (configured && access.is_none())
+            || options.get("enabled").is_some_and(|v| v != true)
+            || cloud["provider_options"][id]
+                .get("enabled")
+                .is_some_and(|v| v != true)
         {
             return group;
         }

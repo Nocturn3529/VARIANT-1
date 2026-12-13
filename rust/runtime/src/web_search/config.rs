@@ -16,6 +16,7 @@ static PROVIDERS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     ]
 });
 
+#[derive(Clone)]
 pub(super) struct Settings {
     pub provider: &'static str,
     pub engines: Vec<&'static str>,
@@ -27,6 +28,12 @@ pub(super) struct Settings {
     pub mcp_session: String,
     pub ddg: Url,
     pub bing: Url,
+}
+
+pub(super) fn session_id() -> Result<String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("web search session unavailable"))?;
+    Ok(format!("{:032x}", u128::from_be_bytes(nonce)))
 }
 
 fn engines(value: &Value) -> Result<Vec<&'static str>> {
@@ -128,9 +135,6 @@ impl Settings {
             );
             Some(url)
         };
-        let mut nonce = [0u8; 16];
-        getrandom::fill(&mut nonce)
-            .map_err(|_| anyhow::anyhow!("web search session unavailable"))?;
         let searx = if provider == "searxng" {
             block
         } else {
@@ -149,7 +153,7 @@ impl Settings {
             searx_engines: option(searx, "engines", "")?.to_owned(),
             xai_model: option(xai, "model", "grok-4.6")?.to_owned(),
             xai_timeout: Duration::from_secs(xai["timeout"].as_u64().unwrap_or(90).clamp(1, 180)),
-            mcp_session: format!("{:032x}", u128::from_be_bytes(nonce)),
+            mcp_session: session_id()?,
             ddg: Url::parse("https://html.duckduckgo.com/html/")?,
             bing: Url::parse("https://www.bing.com/search")?,
         })

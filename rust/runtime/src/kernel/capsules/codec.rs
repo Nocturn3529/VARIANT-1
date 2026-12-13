@@ -99,7 +99,7 @@ pub(super) fn availability(registry: &Value) -> Result<(Vec<String>, Vec<String>
     Ok((supported, unsupported.into_iter().collect()))
 }
 
-fn native_platform() -> (&'static str, &'static str) {
+pub(super) fn native_platform() -> (&'static str, &'static str) {
     let system = match std::env::consts::OS {
         "macos" => "Darwin",
         "windows" => "Windows",

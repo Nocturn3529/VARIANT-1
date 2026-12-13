@@ -27,6 +27,8 @@ const {values} = parseArgs({
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
     automations: {type: 'boolean'},
+    'desktop-status': {type: 'boolean'},
+    runtime: {type: 'boolean'},
     catalog: {type: 'boolean'},
     captures: {type: 'string'},
   },
@@ -405,6 +407,11 @@ async function main() {
   assert.ok(!(values.automations && values.manage), 'Use one management scenario at a time');
   if (values.tools || values.capabilities || values.screenshots)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
+  if (values['desktop-status']) assert.ok(nativeService, 'Desktop status requires the native Rust service');
+  if (values.runtime) {
+    assert.ok(!values.tools && !values.capabilities && !values.questions && !agentBrowser &&
+      !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime separately');
+  }
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
   const out = path.join(profile.dataDir, 'native-smoke');
@@ -418,6 +425,7 @@ async function main() {
     XDG_CACHE_HOME: path.join(home, 'cache'),
     VARIANT1_NATIVE_SMOKE: '1',
     VARIANT1_NATIVE_DATA_DIR: profile.dataDir,
+    VARIANT1_CUA_DRIVER: 'disabled',
     PYTHONDONTWRITEBYTECODE: '1',
   };
   for (const key of [
@@ -476,6 +484,8 @@ async function main() {
     }
     await fs.mkdir(out, {recursive: true});
     if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
+    if (values['desktop-status']) env.VARIANT1_NATIVE_DESKTOP_STATUS = '1';
+    if (values.runtime) env.VARIANT1_NATIVE_RUNTIME = '1';
     if (values.manage) {
       const folder = path.join(out, 'Violet project');
       await fs.mkdir(folder);
@@ -499,6 +509,10 @@ async function main() {
             : '1';
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
+      usageFor: values.runtime ? () => {
+        const prompt = [62368, 4354, 14709][calls.length - 1];
+        return {prompt_tokens: prompt, completion_tokens: 12, total_tokens: prompt + 12};
+      } : undefined,
       completionFor(body) {
         if (tools) return tools.completionFor(body);
         const message = body.messages.findLast((row) => row.role === 'user');
@@ -506,9 +520,19 @@ async function main() {
           automationModels.push(body.model);
           return {content: 'Amber notes only. No open questions.'};
         }
-        if (scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
+        if (values.runtime && JSON.stringify(message?.content).includes('Count the notes again.')) {
+          calls.push(body.model);
+          return {content: 'One amber note.'};
+        }
+        if (values.runtime || scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
       },
     });
+    if (values.runtime) {
+      const file = path.join(profile.dataDir, 'config', 'llm_config.json');
+      const config = JSON.parse(await fs.readFile(file, 'utf8'));
+      config.cloud.context_windows = {[scenarios[0].model]: 1048576, [scenarios[1].model]: 32768};
+      await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
+    }
     if (values.catalog) {
       const file = path.join(profile.dataDir, 'config', 'llm_config.json');
       const config = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -587,8 +611,8 @@ async function main() {
       if (!tools)
         assert.deepEqual(
           calls,
-          scenarios.map((row) => row.model),
-          'Expected one prompt in each model route'
+          values.runtime ? [scenarios[0].model, scenarios[0].model, scenarios[1].model] : scenarios.map((row) => row.model),
+          'Expected only the requested prompts on each model route'
         );
       if (values.automations)
         assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
@@ -616,6 +640,8 @@ async function main() {
           ...(values.questions ? ['questions.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
+          ...(values['desktop-status'] ? ['desktop-status.png'] : []),
+          ...(values.runtime ? ['runtime.png'] : []),
           ...(values.catalog ? ['favorites.png', 'default.png'] : []),
         ]) {
           const capture = path.join(out, name);
@@ -664,10 +690,14 @@ async function main() {
         screenshots: !!values.screenshots,
         manage: !!values.manage,
         automations: !!values.automations,
+        desktopStatus: !!values['desktop-status'],
+        runtime: !!values.runtime,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: 3 + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) + (values.catalog ? 2 : 0),
+        captures:
+          3 + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

@@ -479,7 +479,9 @@ def test_native_agent_crash_after_effect_is_never_replayed(tmp_path, provider):
         with host.ws() as ws:
             assert native_session(ws) == sid
             submit(ws, sid, "exit", "write once")
-            frame(ws, "chat:rejected", ticket_id="exit")
+            prior = frame(ws, "chat:execution", ticket_id="exit")["submission"]
+            assert prior["status"] == "settled"
+            assert prior["settlement"]["receipt"]["terminal_reason"] == "unknown_effect"
             assert (tmp_path / "once").read_text() == "x" and len(provider.calls) == 1
         host.shutdown()
 
@@ -775,7 +777,9 @@ r = tools.ask_user(questions=[{"question": "Continue?", "header": "Check", "opti
             ws.send(json.dumps({"type": "clarification:response", "chat_id": sid, "id": request["id"], "skipped": True}))
             frame(ws, "clarification:response:ack", status="stale")
             submit(ws, sid, "ask", "interrupt")
-            frame(ws, "chat:rejected", ticket_id="ask")
+            prior = frame(ws, "chat:execution", ticket_id="ask")["submission"]
+            assert prior["status"] == "settled"
+            assert prior["settlement"]["receipt"]["status"] == "cancelled"
             assert len(provider.calls) == 1 and (tmp_path / "effect").read_text() == "x"
         host.shutdown()
 

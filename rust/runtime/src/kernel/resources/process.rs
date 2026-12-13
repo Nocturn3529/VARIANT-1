@@ -100,16 +100,19 @@ fn sample(pid: u32) -> io::Result<Value> {
     )
 }
 
-pub(super) fn measure(owner: &Process) -> Option<(Value, Value)> {
-    let pid = owner.pid();
+pub(super) fn measure(owner: &Process, pid: u32) -> Option<(Value, Value)> {
     if owner.try_wait().ok()?.is_some() {
+        return None;
+    }
+    let members = owner.active_process_ids();
+    if pid != owner.pid() && !members.as_ref().is_ok_and(|ids| ids.contains(&pid)) {
         return None;
     }
     let interpreter = sample(pid).ok()?;
     let mut sum = interpreter["rss_bytes"].as_u64()?;
     let mut count = 1;
     let mut complete = false;
-    if let Ok(ids) = owner.active_process_ids() {
+    if let Ok(ids) = members {
         if !ids.contains(&pid) {
             return None;
         }
@@ -125,7 +128,11 @@ pub(super) fn measure(owner: &Process) -> Option<(Value, Value)> {
                 complete = false;
             }
         }
-        complete &= owner.active_process_ids().is_ok_and(|latest| latest == ids);
+        let latest = owner.active_process_ids();
+        if pid != owner.pid() && !latest.as_ref().is_ok_and(|ids| ids.contains(&pid)) {
+            return None;
+        }
+        complete &= latest.is_ok_and(|latest| latest == ids);
     }
     if owner.try_wait().ok()?.is_some() {
         return None;

@@ -14,6 +14,7 @@ use tokio::{
     time::timeout,
 };
 use variant1_runtime::bridge::Cancellation;
+use variant1_runtime::broker::{ToolRegistry, ToolRuntime};
 use variant1_runtime::kernel::{
     legacy_runtime, CellRequest, CellResult, KernelConfig, KernelManager, KernelTarget,
 };
@@ -41,10 +42,35 @@ if mode in {"hold","contend"}:
     owner.close()
     sys.exit(0)
 repo=SessionRuntimeRepository(str(base/"astb.sqlite3"))
-registry=SessionRuntimeRegistry(repo,identity_factory=lambda chat,new:RuntimeIdentity(catalog_release_id="legacy-release",environment_digest="legacy-environment"))
 store=ContentAddressedArtifactStore(str(base/"artifacts"))
-catalog=SimpleNamespace(namespace_document=lambda chat,identity,query="":({"schema":"variant1.astb.namespace.v1","capabilities":[],"catalog_release_id":identity.catalog_release_id},{}))
-manager=KernelRuntimeManager(registry=registry,broker=SimpleNamespace(max_fanout=8),catalog_service=catalog,
+host=SimpleNamespace(version=json.loads((pathlib.Path(sys.argv[1]).parent/"package.json").read_text(encoding="utf8"))["version"])
+if mode=="real-host":
+    from runtime_profiles import identity_for_profile
+    from session_catalog.profiles import ACTION_SURFACE
+    from session_catalog.catalog import COVERED_BROKER_HANDLER_NAMES
+    from session_catalog.service import CatalogService
+    from session_catalog.mutation import MUTATION_HANDLER
+    from capability_broker import CapabilityBroker
+    from tools import ToolRegistry
+    tools=ToolRegistry()
+    registry=SessionRuntimeRegistry(repo,identity_factory=lambda chat,new:identity_for_profile(host,catalog,ACTION_SURFACE))
+    broker=CapabilityBroker(registry=tools,runtime_registry=registry,
+        enabled_resolver=lambda:{"read_file",MUTATION_HANDLER,"remote_handle_dispatch",*COVERED_BROKER_HANDLER_NAMES},
+        artifact_store=store)
+    catalog=CatalogService(database_path=str(base/"astb.sqlite3"),artifact_store=store,registry=tools,
+        broker=broker,runtime_registry=registry,enabled_resolver=broker.enabled_resolver,mutation_allowed=lambda:True)
+else:
+    environment="legacy-environment"
+    if mode=="interactive":
+        from runtime_profiles import environment_digest
+        environment=environment_digest(host)
+    elif mode=="rebased":
+        from session_catalog.service import environment_digest
+        environment=environment_digest(app_version=host.version,catalog_release_id="legacy-release")
+    registry=SessionRuntimeRegistry(repo,identity_factory=lambda chat,new:RuntimeIdentity(catalog_release_id="legacy-release",environment_digest=environment))
+    catalog=SimpleNamespace(namespace_document=lambda chat,identity,query="":({"schema":"variant1.astb.namespace.v1","capabilities":[],"catalog_release_id":identity.catalog_release_id},{}))
+    broker=SimpleNamespace(max_fanout=8)
+manager=KernelRuntimeManager(registry=registry,broker=broker,catalog_service=catalog,
         artifact_store=store,root=str(base/"kernels"),instance_id="python-"+mode,app_root=str(root))
 
 async def execute():
@@ -61,7 +87,7 @@ async def execute():
             assert manager.cell_ledger.generation_floor("chat")==12
             assert manager.cell_ledger.generation_floor("other")==20
             return
-        if mode=="seed":
+        if mode in {"seed","interactive","rebased","real-host"}:
             registry.ensure_runtime("other")
             registry.advance_kernel_generation("other",generation_floor=12)
             registry.advance_kernel_generation("chat",generation_floor=4)
@@ -298,6 +324,114 @@ async fn real_python_profile_roundtrip_fences_generations_and_preserves_history_
     manager.shutdown().await
 }
 
+#[tokio::test]
+async fn canonical_python_digests_require_the_exact_release_and_never_override_an_explicit_pin(
+) -> Result<()> {
+    for mode in ["interactive", "rebased"] {
+        let Some(f) = Fixture::new()? else {
+            return Ok(());
+        };
+        let seed = f.run_python(mode)?;
+        let manager = f.open()?;
+        assert_eq!(
+            seed["record"]["environment_digest"].as_str().unwrap().len(),
+            64
+        );
+        let bad = f.cell(7, "wrong-pin", "open('marker','a').write('bad')");
+        let error = run(&manager, bad).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("legacy_checkpoint_environment_mismatch"),
+            "{error:#}"
+        );
+        assert_eq!(
+            manager.history("chat", 0, 100, None, true)?,
+            seed["history"]
+        );
+        let mut request = f.cell(manager.generation("chat")?, "matched", "print(value['x'])");
+        request.namespace["session"] = json!({});
+        let first = run(&manager, request).await?;
+        assert_eq!(first.text.trim(), "41", "{}", first.to_dict());
+        manager.shutdown().await?;
+        let manager = f.open()?;
+        let mut request = f.cell(
+            manager.generation("chat")?,
+            "native-reopen",
+            "print(value['x'])",
+        );
+        request.namespace["session"] = json!({});
+        let reopened = run(&manager, request).await?;
+        assert_eq!(reopened.text.trim(), "41", "{}", reopened.to_dict());
+        assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+        manager.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn real_host_catalog_transition_requires_explicit_scoped_recovery_before_user_code(
+) -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    let seed = f.run_python("real-host")?;
+    let manager = f.open()?;
+    let tools = ToolRuntime::with_registry(&f.root, "rust", &manager, ToolRegistry::default())?;
+    tools.select("chat", "build")?;
+    let mut blocked = f.cell(7, "blocked", "open('marker','a').write('bad')");
+    let handler = tools.prepare(&mut blocked, "build")?;
+    assert_ne!(
+        blocked.namespace["catalog_release_id"],
+        seed["record"]["catalog_release_id"]
+    );
+    let (_hold, cancel) = watch::channel(false);
+    let (tx, _events) = mpsc::channel(64);
+    let error = timeout(
+        Duration::from_secs(45),
+        manager.execute(blocked, handler, cancel, tx),
+    )
+    .await?
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("legacy_checkpoint_catalog_mismatch"),
+        "{error:#}"
+    );
+    let state = manager.continuity_status("chat")?;
+    let outcome = &state["latest_auto_restore"];
+    assert_eq!(
+        outcome["checkpoint_evidence_ref"],
+        state["latest_checkpoint"]["evidence_ref"]
+    );
+    let candidate = &outcome["legacy_recovery"]["recovery_candidate"];
+    assert_eq!(
+        candidate["capsule_ref"], state["latest_checkpoint"]["capsule_ref"],
+        "{state}"
+    );
+    assert_eq!(
+        manager.history("chat", 0, 100, None, true)?,
+        seed["history"]
+    );
+    assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+    let target = tools.capsule_target("chat", &f.root, &json!({}))?;
+    let reference = candidate["capsule_ref"]
+        .as_str()
+        .context("missing recovery candidate")?;
+    let restored = manager.restore_capsule(target, reference, true).await?;
+    assert_eq!(restored["capsule_ref"], reference);
+    let mut resumed = f.cell(manager.generation("chat")?, "resumed", "print(value['x'])");
+    let handler = tools.prepare(&mut resumed, "build")?;
+    let (_hold, cancel) = watch::channel(false);
+    let (tx, _events) = mpsc::channel(64);
+    let result = timeout(
+        Duration::from_secs(45),
+        manager.execute(resumed, handler, cancel, tx),
+    )
+    .await??;
+    assert_eq!(result.text.trim(), "41", "{}", result.to_dict());
+    assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+    manager.shutdown().await?;
+    tools.shutdown()
+}
+
 async fn signed_profile(f: &Fixture) -> Result<Value> {
     f.run_python("seed")?;
     let manager = f.open()?;
@@ -463,6 +597,63 @@ fn runtime_identity_is_read_only_and_tolerates_sparse_but_not_ineligible_profile
 }
 
 #[tokio::test]
+async fn session_runtime_exposes_only_valid_budgets_and_nonempty_state() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let config = KernelConfig::packaged(&std::env::current_exe()?, temp.path(), "budget")?;
+    let manager = KernelManager::open(config.clone())?;
+    let path = config.root.join("astb.sqlite3");
+    assert_eq!(manager.session_runtime("chat")?, json!({}));
+    assert!(!path.exists());
+    let db = Connection::open(path)?;
+    db.execute_batch(
+        "CREATE TABLE astb_chat_runtime(
+            chat_id TEXT, lifecycle_state TEXT, action_surface TEXT, trust_profile TEXT,
+            continuation_state TEXT, mutation_authority_actor TEXT
+        );
+        INSERT INTO astb_chat_runtime VALUES
+         ('chat','active','trusted-local.v1','trusted-local.v1','','private');",
+    )?;
+    assert_eq!(
+        manager.session_runtime("chat")?,
+        json!({"budget_limits":{},"budget_used":{}})
+    );
+    db.execute_batch(
+        "ALTER TABLE astb_chat_runtime ADD COLUMN budget_limits_json TEXT NOT NULL DEFAULT '{}';
+         ALTER TABLE astb_chat_runtime ADD COLUMN budget_used_json TEXT NOT NULL DEFAULT '{}';
+         UPDATE astb_chat_runtime SET continuation_state='waiting', budget_used_json=json_object('calls',2),
+          budget_limits_json=json_object('time',32.5,'cost',0);"
+    )?;
+    assert_eq!(
+        manager.session_runtime("chat")?,
+        json!({
+            "continuation_state":"waiting", "budget_limits":{"time":32.5,"cost":0}, "budget_used":{"calls":2}
+        })
+    );
+    assert_eq!(manager.session_runtime("other")?, json!({}));
+    for input in [
+        "[]",
+        "null",
+        "{",
+        r#"{"calls":false}"#,
+        r#"{"calls":"42"}"#,
+        r#"{"calls":1e999}"#,
+        r#"{"":2}"#,
+        r#"{"bad\nkey":1}"#,
+        &json!({("x".repeat(129)): 1}).to_string(),
+    ] {
+        db.execute("UPDATE astb_chat_runtime SET budget_used_json=?1", [input])?;
+        assert!(manager.session_runtime("chat").is_err(), "{input}");
+        assert_eq!(manager.history_head("chat")?, 0);
+    }
+    db.execute(
+        "UPDATE astb_chat_runtime SET budget_used_json='{}',budget_limits_json='false'",
+        [],
+    )?;
+    assert!(manager.session_runtime("chat").is_err());
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn advancing_legacy_generation_between_selection_and_admission_fences_boot() -> Result<()> {
     let Some(f) = Fixture::new()? else {
         return Ok(());
@@ -588,5 +779,98 @@ async fn python_and_rust_cannot_acquire_the_same_kernel_storage_concurrently() -
     assert!(owner.wait()?.success());
     let manager = f.open()?;
     f.run_python("contend")?;
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn cold_history_is_scoped_to_committed_rows_and_pinned_to_the_requested_cursor() -> Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let config = KernelConfig::packaged(&std::env::current_exe()?, temp.path(), "read-only")?;
+    let cells = config.root.join("kernel-cells.sqlite3");
+    let manager = KernelManager::open(config.clone())?;
+    let db = Connection::open(cells)?;
+    let store = |chat: &str, id: &str, scope: &str, source: &str, hash: &str| -> Result<u64> {
+        db.execute(
+            "INSERT INTO kernel_cell_ledger(
+                execution_id,chat_id,run_id,outer_tool_call_id,kernel_generation,workspace_revision,
+                workspace_fingerprint,workspace_root_ids_json,work_scope_json,source_ref,source_sha256,
+                result_ref,result_sha256,status,execution_count,started_at,completed_at,duration_ms,error_code,created_at
+            ) VALUES (?1,?2,'run','outer',3,4,'workspace','[]',json_object('chat_id',?3),
+                       ?4,?5,'','','ok',1,1.0,2.0,1000.0,'',3.0)", rusqlite::params![id,chat,scope,source,hash])?;
+        Ok(db.last_insert_rowid() as u64)
+    };
+    let commit = |chat: &str, id: &str| store(chat, id, chat, "", "");
+    assert_eq!(manager.history_head("a")?, 0);
+    let first = commit("a", "a1")?;
+    let child = commit("childchat_test", "child")?;
+    let boundary = commit("a", "a2")?;
+    assert_eq!(manager.history_head("a")?, boundary);
+    assert_eq!(manager.history_head("childchat_test")?, child);
+    db.execute(
+        "INSERT INTO kernel_cell_admission VALUES ('pending','unverified',?1,4.0)",
+        [json!({"execution_id":"pending","chat_id":"a","kernel_generation":4}).to_string()],
+    )?;
+    manager.shutdown().await?;
+    let manager = KernelManager::open(config.clone())?;
+    assert_eq!(manager.history_head("a")?, boundary);
+    let page = manager.history_through("a", 0, 1, None, false, Some(boundary))?;
+    assert_eq!(page["next_sequence"], first);
+    assert_eq!(page["through_sequence"], boundary);
+    assert_eq!(page["items"][0]["execution_id"], "a1");
+    assert!(page["items"][0].get("label").is_none());
+    let later = commit("a", "a3")?;
+    let page = manager.history_through("a", first, 10, None, true, Some(boundary))?;
+    assert_eq!(page["next_sequence"], boundary);
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["execution_id"], "a2");
+    assert_eq!(page["items"][0]["label"], "");
+    assert_eq!(manager.history_head("a")?, later);
+    let default = manager.history("a", 0, 0, None, false)?;
+    assert_eq!(default["limit"], 100);
+    assert_eq!(default["items"].as_array().unwrap().len(), 3);
+    let empty = manager.history_through("a", boundary, 10, None, false, Some(boundary))?;
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["next_sequence"], boundary);
+    let tail = manager.history_through("a", later, 100, Some(1), false, Some(boundary))?;
+    assert_eq!(tail["items"][0]["execution_id"], "a2");
+    assert_eq!(
+        manager.history("a", boundary, 100, None, false)?["next_sequence"],
+        later
+    );
+    assert_eq!(
+        manager.history_through("a", u64::MAX, 1, None, false, Some(u64::MAX))?["items"],
+        json!([])
+    );
+    assert_eq!(manager.history_head("A")?, 0);
+    let source = manager
+        .artifacts()?
+        .put_text("first line", "kernel_cell_source", "a")?;
+    let hash = source.rsplit('/').next().unwrap();
+    store("a", "incorrect-digest", "a", &source, "wrong")?;
+    store("a", "correct-digest", "a", &source, hash)?;
+    store("b", "no-grant", "b", &source, hash)?;
+    store("c", "foreign-scope", "a", &source, hash)?;
+    let labels = manager.history("a", later, 50, None, true)?;
+    assert_eq!(labels["items"][0]["label"], "");
+    assert_eq!(labels["items"][1]["label"], "first line");
+    assert_eq!(
+        manager.history("b", 0, 10, None, true)?["items"][0]["label"],
+        ""
+    );
+    assert!(manager.history("c", 0, 10, None, false).is_err());
+    for invalid in ["", "a ", "childchat_", "childchat_bad/scope"] {
+        assert!(manager.history_head(invalid).is_err());
+        assert!(manager
+            .history_through(invalid, 0, 1, None, false, None)
+            .is_err());
+    }
+    assert!(!config.root.join("astb.sqlite3").exists());
+    let boots: i64 = db.query_row(
+        "SELECT COUNT(*) FROM kernel_generation_watermark",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(boots, 0);
     manager.shutdown().await
 }

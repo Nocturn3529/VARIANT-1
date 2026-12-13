@@ -75,14 +75,6 @@ fn history(ui: &mut Ui, tasks: &Automations) {
 }
 
 impl sidebar::Manager {
-    fn watch(&mut self, _name: &str, _response: &Response) {
-        #[cfg(feature = "smoke")]
-        if _response.enabled() && _response.interact_rect.contains(_response.rect.center()) {
-            self.targets
-                .insert(_name.to_owned(), _response.rect.center());
-        }
-    }
-
     fn editor(&mut self, ui: &mut Ui, editor: &mut Editor) {
         let f = &mut editor.fields;
         ui.label("Name");

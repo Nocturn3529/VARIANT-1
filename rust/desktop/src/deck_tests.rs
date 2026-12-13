@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "runtime_tests.rs"]
+mod runtime;
+
 fn session(id: &str) -> Value {
     json!({"type":"chat:session","session":{
         "id":id, "messages":[], "model_route":{"provider":"test","model":"small"},
@@ -212,10 +215,11 @@ fn model_and_context_state_match_the_request_and_session() {
     let mut context = json!({"type":"chat:context","session_id":"a","request_id":req[1]["request_id"],
         "used_tokens":39,"context_limit_tokens":4096});
     d.ingest(context.clone());
-    assert_eq!(d.chats["a"].context, None);
+    assert_eq!(d.chats["a"].usage.latest, None);
     context["request_id"] = refresh[1]["request_id"].clone();
     d.ingest(context);
-    assert_eq!(d.chats["a"].context, Some((39, 4096)));
+    let usage = d.chats["a"].usage.latest.as_ref().unwrap();
+    assert_eq!((usage.tokens, usage.limit), (39, Some(4096)));
 }
 
 #[test]

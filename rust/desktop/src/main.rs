@@ -3,10 +3,12 @@ mod art;
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser;
+mod context;
 mod deck;
 mod host;
 mod library;
 mod models;
+mod mutation;
 mod questions;
 #[cfg(feature = "smoke")]
 mod smoke;

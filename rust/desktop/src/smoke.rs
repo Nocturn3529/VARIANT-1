@@ -389,6 +389,113 @@ impl Smoke {
         eprintln!("Native smoke step {}", self.step);
     }
 
+    fn desktop_status(&mut self, app: &Desktop, ctx: &Context) {
+        assert_eq!(app.deck.active, self.first);
+        let action = match self.step {
+            120 => "Settings",
+            121 if app.settings.open => "Desktop control",
+            122 if app.settings.disabled() => "Refresh desktop status",
+            123 if app.settings.disabled() => {
+                self.snapshot(ctx, "desktop-status");
+                self.step += 1;
+                return;
+            }
+            124 if self.output.join("desktop-status.png").is_file() => "Close settings",
+            125 if !app.settings.open => {
+                if self.target.replace(app.model.center()) != Some(app.model.center()) {
+                    return;
+                }
+                self.target = None;
+                self.click(app.model.center());
+                self.step = 2;
+                eprintln!("Native smoke step {}", self.step);
+                return;
+            }
+            _ => return,
+        };
+        let Some(&center) = app.manager.targets.get(action) else {
+            return;
+        };
+        if self.target.replace(center) != Some(center) {
+            return;
+        }
+        self.click(center);
+        self.target = None;
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
+
+    fn runtime(&mut self, app: &mut Desktop, ctx: &Context) {
+        assert_eq!(app.deck.active, self.first);
+        let Some(chat) = app.deck.current() else {
+            return;
+        };
+        let last = chat.usage.latest.as_ref();
+        let again = "Count the notes again.";
+        let hit = match self.step {
+            130 if last.is_some() && app.deck.can_toggle_mutation() => {
+                assert_eq!(last.unwrap().tokens, 62368);
+                assert_eq!(last.unwrap().limit, Some(1048576));
+                assert!(!chat.mutation.enabled());
+                Some("Context")
+            }
+            131 => {
+                self.snapshot(ctx, "runtime");
+                None
+            }
+            132 if self.output.join("runtime.png").is_file() => Some("Context"),
+            133 => {
+                self.click(app.composer.left_top() + vec2(65., 23.));
+                None
+            }
+            134 => {
+                self.input.push(Event::Text(again.into()));
+                None
+            }
+            135 if chat.draft == again => {
+                self.click(app.send.center());
+                None
+            }
+            136 if chat.pending.is_none()
+                && chat.lines.len() == 4
+                && last.is_some_and(|v| v.tokens == 4354)
+                && app.deck.can_toggle_mutation() =>
+            {
+                assert_eq!(chat.lines[3].text, "One amber note.");
+                assert_eq!(last.unwrap().remaining(), Some(1044222));
+                assert!(!chat.mutation.enabled());
+                Some("Mutation")
+            }
+            137 if chat.mutation.enabled() && app.deck.can_toggle_mutation() => {
+                app.change(None);
+                self.step = 8;
+                return;
+            }
+            140 if app.deck.can_toggle_mutation() => {
+                assert!(chat.mutation.enabled());
+                assert_eq!(chat.lines[3].text, "One amber note.");
+                Some("Mutation")
+            }
+            141 if app.deck.can_toggle_mutation() && !chat.mutation.enabled() => {
+                self.step = 33;
+                return;
+            }
+            _ => return,
+        };
+        if let Some(action) = hit {
+            let Some(&center) = app.manager.targets.get(action) else {
+                return;
+            };
+            if self.target.replace(center) != Some(center) {
+                return;
+            }
+            self.target = None;
+            self.click(center);
+        }
+        self.step += 1;
+        eprintln!("Native smoke step {}", self.step);
+    }
+
     pub fn tick(&mut self, app: &mut Desktop, ctx: &Context) {
         if let Some(failure) = &app.failure {
             panic!("Smoke startup failed. {failure}")
@@ -403,6 +510,15 @@ impl Smoke {
             return;
         }
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
+        let runtime = env::var("VARIANT1_NATIVE_RUNTIME").as_deref() == Ok("1");
+        if self.step >= 130 {
+            self.runtime(app, ctx);
+            return;
+        }
+        if self.step >= 120 {
+            self.desktop_status(app, ctx);
+            return;
+        }
         if self.step >= 90 {
             self.automations(app, ctx);
             return;
@@ -470,7 +586,14 @@ impl Smoke {
                 self.first = app.deck.active.clone();
                 self.snapshot(ctx, "welcome");
             }
-            1 if self.output.join("welcome.png").is_file() => self.click(app.model.center()),
+            1 if self.output.join("welcome.png").is_file() => {
+                if env::var("VARIANT1_NATIVE_DESKTOP_STATUS").as_deref() == Ok("1") {
+                    assert_eq!(env::var("VARIANT1_CUA_DRIVER").unwrap(), "disabled");
+                    self.step = 120;
+                    return;
+                }
+                self.click(app.model.center());
+            }
             2 if app.menu => {
                 self.snapshot(ctx, "models");
                 if catalog {
@@ -538,6 +661,20 @@ impl Smoke {
                     ));
                     app.browser.open = false;
                 }
+                if runtime && !second {
+                    self.step = 130;
+                    eprintln!("Native smoke step {}", self.step);
+                    return;
+                }
+                if runtime {
+                    let c = chat.unwrap();
+                    if !app.deck.can_toggle_mutation() || c.usage.latest.is_none() {
+                        return;
+                    }
+                    assert!(!c.mutation.enabled());
+                    assert_eq!(c.usage.latest.as_ref().unwrap().tokens, 14709);
+                    assert_eq!(c.usage.latest.as_ref().unwrap().limit, Some(32768));
+                }
                 if second {
                     app.change(Some(&self.first))
                 } else if catalog {
@@ -550,7 +687,11 @@ impl Smoke {
             }
             13 if app.deck.ready() && app.deck.active == self.first => {
                 let a = app.deck.current().unwrap();
-                assert_eq!(a.lines.len(), 2);
+                assert_eq!(a.lines.len(), if runtime { 4 } else { 2 });
+                if runtime {
+                    assert!(a.mutation.enabled());
+                    assert_eq!(a.usage.latest.as_ref().unwrap().tokens, 4354);
+                }
                 assert_eq!(a.lines[1].text, "The amber notebook is here.");
                 assert_eq!(a.route["model"], "restart-amber");
                 assert_eq!(
@@ -706,6 +847,9 @@ impl Smoke {
             }
             31 if app.deck.ready() && app.deck.active == self.second => {
                 let c = chat.unwrap();
+                if runtime {
+                    assert!(!c.mutation.enabled());
+                }
                 if let Ok(folder) = env::var("VARIANT1_NATIVE_MANAGE") {
                     let item = app
                         .deck
@@ -736,6 +880,10 @@ impl Smoke {
                 let c = chat.unwrap();
                 assert_eq!(c.lines[1].text, "The amber notebook is here.");
                 assert_eq!(c.route["model"], "restart-amber");
+                if runtime {
+                    self.step = 140;
+                    return;
+                }
                 if env::var_os("VARIANT1_NATIVE_TOOL_PROBE").is_some() {
                     assert_eq!(c.lines[3].text, "The amber notebook has two entries.");
                     if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("capabilities") {

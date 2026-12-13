@@ -14,6 +14,7 @@ use variant1_runtime::artifacts::ArtifactStore;
 use variant1_runtime::commands::{error_code, run_command_descriptor, Commands};
 use variant1_runtime::execution::ExecutionService;
 use variant1_runtime::execution_store::ExecutionStore;
+use variant1_runtime::files::Files;
 
 const MODE: &str = "VARIANT1_COMMAND_FIXTURE";
 const KEY: &str = "$variant1_handle";
@@ -183,6 +184,56 @@ fn once_preserves_nonzero_result_and_reuses_receipt_across_check_changes() -> Re
         fs::read_to_string(host.project().join("launches"))?,
         "fail\n"
     );
+    Ok(())
+}
+
+#[test]
+fn host_only_variables_stay_literal_in_tool_paths() -> Result<()> {
+    const CHILD: &str = "VARIANT1_TEST_PATH_EXPANSION";
+    if env::var_os(CHILD).is_none() {
+        let root = tempfile::tempdir()?;
+        let mut child = Command::new(env::current_exe()?);
+        child
+            .args([
+                "--exact",
+                "host_only_variables_stay_literal_in_tool_paths",
+                "--nocapture",
+            ])
+            .current_dir(root.path())
+            .env_clear()
+            .env("TMPDIR", root.path())
+            .env("TEMP", root.path())
+            .env("TMP", root.path())
+            .env(CHILD, "visible")
+            .env("VARIANT1_SECRETSTORE_KEY", "private-marker")
+            .env("variant1_Rust_sample", "private-marker");
+        #[cfg(windows)]
+        child.env("SystemRoot", env::var_os("SystemRoot").unwrap());
+        assert!(child.status()?.success());
+        return Ok(());
+    }
+    let host = Host::open()?;
+    let artifacts = Arc::new(ArtifactStore::open(host.root.path().join("files"))?);
+    let files = Files::new(host.project(), artifacts, "a")?;
+    let cases = [
+        ("$VARIANT1_SECRETSTORE_KEY", "$VARIANT1_SECRETSTORE_KEY"),
+        ("${variant1_Rust_sample}", "${variant1_Rust_sample}"),
+        #[cfg(windows)]
+        ("%VARIANT1_SECRETSTORE_KEY%", "%VARIANT1_SECRETSTORE_KEY%"),
+        ("$VARIANT1_TEST_PATH_EXPANSION", "visible"),
+    ];
+    fs::write(host.project().join("private-marker"), b"private-marker")?;
+    for (expression, expected) in cases {
+        fs::write(host.project().join(expected), b"readable")?;
+        let reply = files.read_file(&json!({"path":expression}))?;
+        assert_eq!(reply["result"], "readable");
+        assert!(!reply.to_string().contains("private-marker"));
+        let error = host
+            .run(&json!({"cwd": expression, "command": "unused"}))
+            .unwrap_err();
+        assert!(error.to_string().contains(expected));
+        assert!(!format!("{error:#}").contains("private-marker"));
+    }
     Ok(())
 }
 

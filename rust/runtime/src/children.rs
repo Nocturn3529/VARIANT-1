@@ -1,4 +1,5 @@
 mod observe;
+mod outcomes;
 mod state;
 
 use crate::{
@@ -64,6 +65,7 @@ fn handle(row: &Value, dispatch: &Value) -> Result<Value> {
 }
 
 pub fn register(registry: &mut ToolRegistry, work: ChildWork) -> Result<()> {
+    outcomes::register(registry, work.clone())?;
     let service = work.clone();
     registry.register(descriptor(), move |call, cancel| {
         Box::pin(invoke(service.clone(), call, cancel))

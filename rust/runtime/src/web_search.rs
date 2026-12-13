@@ -1,9 +1,11 @@
+use crate::bridge::{Cancellation, InvokeFuture};
 use crate::broker::ToolRegistry;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 mod config;
 mod engines;
@@ -25,6 +27,70 @@ pub struct WebSearch {
     client: Client,
     credentials: CredentialLookup,
     state: Arc<State>,
+}
+
+#[derive(Clone)]
+pub struct WebSearchControl(watch::Sender<WebSearch>);
+
+impl WebSearchControl {
+    pub fn new(service: WebSearch) -> Self {
+        Self(watch::channel(service).0)
+    }
+
+    pub fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
+        let control = self.clone();
+        registry.register(descriptor(), move |call, cancel| {
+            control.invoke(call.args, cancel)
+        })
+    }
+
+    pub fn public_status(&self) -> Value {
+        let mut selected = self.0.subscribe();
+        loop {
+            let service = selected.borrow_and_update().clone();
+            let status = service.public_status();
+            if !selected.has_changed().unwrap_or_default() {
+                return status;
+            }
+        }
+    }
+
+    pub fn replace(&self, mut service: WebSearch) -> Result<()> {
+        service.state = Arc::default();
+        if service.settings.provider == "parallel" {
+            Arc::make_mut(&mut service.settings).mcp_session = config::session_id()?;
+        }
+        self.0.send_replace(service);
+        Ok(())
+    }
+
+    fn invoke(&self, args: Value, cancel: Cancellation) -> InvokeFuture {
+        let mut selected = self.0.subscribe();
+        let mut service = selected.borrow_and_update().clone();
+        let lookup = service.credentials;
+        let current = selected.clone();
+        let signal = cancel.clone();
+        service.credentials = Arc::new(move |provider| {
+            let valid = || !signal.is_cancelled() && !current.has_changed().unwrap_or(true);
+            ensure!(valid(), "web search cancelled");
+            let credential = lookup(provider)?;
+            ensure!(valid(), "web search cancelled");
+            Ok(credential)
+        });
+        Box::pin(async move {
+            let result = tokio::select! {
+                biased;
+                _=cancel.cancelled()=>bail!("web search cancelled"),
+                _=selected.changed()=>bail!("web search cancelled after settings changed"),
+                result=service.tool(&args)=>result,
+            };
+            ensure!(
+                !cancel.is_cancelled() && matches!(selected.has_changed(), Ok(false)),
+                "web search cancelled"
+            );
+            result
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -104,17 +170,7 @@ impl WebSearch {
     }
 
     pub fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
-        let service = self.clone();
-        registry.register(descriptor(), move |call, cancel| {
-            let service = service.clone();
-            Box::pin(async move {
-                tokio::select! {
-                    biased;
-                    _=cancel.cancelled()=>bail!("web search cancelled"),
-                    result=service.tool(&call.args)=>result,
-                }
-            })
-        })
+        WebSearchControl::new(self.clone()).register(registry)
     }
 
     fn credential(&self) -> Result<Option<String>> {

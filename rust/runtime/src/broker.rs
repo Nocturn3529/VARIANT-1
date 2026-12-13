@@ -79,6 +79,7 @@ pub struct ToolRegistry {
     worker: Option<crate::mutation_worker::MutationWorkerClient>,
     descriptors: Vec<Value>,
     handlers: HashMap<String, Handler>,
+    session_methods: std::collections::BTreeMap<String, session::Method>,
     remote: HashMap<String, (Handler, Approval)>,
     approve: Option<Approval>,
     artifact_work: Option<artifact_tools::ArtifactWork>,
@@ -156,6 +157,7 @@ struct Host {
     journal: PathBuf,
     catalog: Catalog,
     headless: Catalog,
+    child: Option<Catalog>,
     mutations: Option<mutations::Engine>,
     registry: ToolRegistry,
     receipts: Receipts,
@@ -244,9 +246,7 @@ impl ToolRuntime {
             artifact_tools::descriptor()
         });
         descriptors.append(&mut registry.descriptors);
-        if registry.artifact_jobs.is_some() {
-            session::extend(&mut descriptors)?;
-        }
+        session::extend(&mut descriptors, &registry, false)?;
         let storage = registry
             .worker
             .as_ref()
@@ -263,14 +263,18 @@ impl ToolRuntime {
             .map(|(worker, storage)| {
                 mutations::Engine::new(worker, storage, &catalog, artifacts.clone())
             });
-        let headless = Catalog::open(
-            &astb,
-            descriptors
-                .iter()
-                .filter(|d| headless::allowed(d))
-                .cloned()
-                .collect(),
-        )?;
+        let mut restricted: Vec<_> = descriptors
+            .iter()
+            .filter(|d| headless::allowed(d))
+            .cloned()
+            .collect();
+        let headless = Catalog::open(&astb, restricted.clone())?;
+        let child = if registry.session_methods.values().any(|method| method.child) {
+            session::extend(&mut restricted, &registry, true)?;
+            Some(Catalog::open(&astb, restricted)?)
+        } else {
+            None
+        };
         registry.descriptors = descriptors;
         let receipts = Receipts::open(&astb.join("kernel-tool-receipts.sqlite3"))?;
         let recovery = store.reconcile_stale_backends(instance_id)?;
@@ -288,6 +292,7 @@ impl ToolRuntime {
             journal,
             catalog,
             headless,
+            child,
             mutations,
             registry,
             receipts,
@@ -730,6 +735,8 @@ impl Grant {
                 let code = commands::error_code(&error);
                 let code = if error.is::<UnknownEffect>() {
                     "unknown_effect"
+                } else if let Some(code) = crate::goals::error_code(&error) {
+                    code
                 } else if mutation {
                     crate::mutation::lifecycle::error_code(&error)
                 } else if artifact {
@@ -787,7 +794,28 @@ impl Grant {
         if call.alias == "toolbelt" || call.alias == "session" && call.args["operation"] == "status"
         {
             let shared = self.mount.clone();
+            let manager = self.host.manager.clone();
             return spawn_blocking(move || {
+                let status = if call.alias == "session" {
+                    let mut status = manager.session_runtime(&call.chat_id)?;
+                    let mut kernel = manager.status(&call.chat_id)?;
+                    if let Some(fields) = kernel.as_object_mut() {
+                        fields.remove("background_output");
+                        fields.remove("latest_checkpoint");
+                        fields.remove("latest_recoverable_checkpoint");
+                        fields.remove("latest_capsule");
+                        fields.remove("latest_auto_restore");
+                        fields.remove("legacy_recovery");
+                    }
+                    ensure!(
+                        kernel["generation"] == call.generation,
+                        "stale session status"
+                    );
+                    status["kernel"] = kernel;
+                    Some(status)
+                } else {
+                    None
+                };
                 let mut mount = shared
                     .lock()
                     .map_err(|_| anyhow::anyhow!("category state unavailable"))?;
@@ -800,7 +828,10 @@ impl Grant {
                 let result = if call.alias == "toolbelt" {
                     mount.toolbelt(&call.args)?
                 } else {
-                    mount.session(&call.args)?
+                    mount.session_status(
+                        &call.args,
+                        status.as_ref().context("missing host session status")?,
+                    )?
                 };
                 let mut reply = json!({"ok":true,"result":result});
                 if call.alias == "toolbelt" && call.args["operation"] == "mount" {
@@ -815,6 +846,8 @@ impl Grant {
                 .as_str()
                 .context("missing handle service")?;
             self.host.registry.remote.get(service).map(|v| &v.0)
+        } else if call.alias == "session" {
+            self.host.registry.session_handler(&call)?
         } else {
             self.host.registry.handlers.get(&call.alias)
         };

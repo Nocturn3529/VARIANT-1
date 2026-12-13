@@ -187,6 +187,7 @@ fn expand(raw: &str) -> String {
             .skip(1)
             .flatten()
             .next()
+            .filter(|key| variant1_execution_hosts::child_variable(key.as_str()))
             .and_then(|key| env::var(key.as_str()).ok())
             .unwrap_or_else(|| groups[0].to_owned())
     })

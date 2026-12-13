@@ -253,7 +253,7 @@ impl Host {
             python
         };
         if cfg!(feature = "bundled") {
-            bundle::configure(&mut command, env::vars_os().map(|(name, _)| name));
+            bundle::configure(&mut command, env::vars_os());
         } else {
             command.env_remove("VARIANT1_RUST_PACKAGED");
             let node = config.root.join(if cfg!(windows) {
@@ -295,6 +295,8 @@ impl Host {
             .env_remove("VARIANT1_NATIVE_MANAGE")
             .env_remove("VARIANT1_NATIVE_CATALOG")
             .env_remove("VARIANT1_NATIVE_AUTOMATIONS")
+            .env_remove("VARIANT1_NATIVE_DESKTOP_STATUS")
+            .env_remove("VARIANT1_NATIVE_RUNTIME")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -28,10 +28,10 @@ function copyFile(input, output, executable = false) {
   fs.copyFileSync(input, output, fs.constants.COPYFILE_EXCL);
 }
 
-function copyRuntime(runtime, output) {
-  if (!fs.lstatSync(runtime).isDirectory()) throw new Error('Expected a real _internal directory');
-  const base = fs.realpathSync(runtime);
-  if (inside(base, fs.realpathSync(path.dirname(output)))) throw new Error('Cannot stage inside the runtime');
+function copyTree(input, output, label) {
+  if (!fs.lstatSync(input).isDirectory()) throw new Error('Expected a real ' + label + ' directory');
+  const base = fs.realpathSync(input);
+  if (inside(base, fs.realpathSync(path.dirname(output)))) throw new Error('Cannot stage inside the ' + label);
   fs.cpSync(base, output, {
     recursive: true,
     force: false,
@@ -45,9 +45,37 @@ function copyRuntime(runtime, output) {
         if (!path.isAbsolute(target) && inside(base, path.resolve(path.dirname(file), target))
             && inside(base, fs.realpathSync(file))) return true;
       }
-      throw new Error('Unsafe worker runtime entry ' + file);
+      throw new Error('Unsafe ' + label + ' entry ' + file);
     },
   });
+}
+
+function copyDriver(input, output, platform) {
+  const {VERSION, driverEntry, verifyMacApp} = require('./install-cua-driver');
+  if (!path.isAbsolute(input) || !fs.lstatSync(input).isDirectory())
+    throw new Error('Specify an absolute --driver directory');
+  const stamp = path.join(input, 'VERSION');
+  const info = fs.lstatSync(stamp);
+  if (!info.isFile() || info.size > 64 || fs.readFileSync(stamp, 'utf8').trim() !== VERSION)
+    throw new Error('Expected cua-driver ' + VERSION);
+  const name = driverEntry(platform);
+  const file = path.join(input, name);
+  const executable = fs.lstatSync(file);
+  if (!executable.isFile() || !executable.size || fs.realpathSync(file) !== path.join(fs.realpathSync(input), name))
+    throw new Error('Expected the installed desktop driver binary');
+  fs.accessSync(file, fs.constants.X_OK);
+  fs.mkdirSync(output);
+  if (platform === 'darwin') {
+    if (process.platform !== 'darwin') throw new Error('Use macOS to verify CuaDriver.app');
+    const app = path.join(input, 'CuaDriver.app');
+    const copy = path.join(output, 'CuaDriver.app');
+    verifyMacApp(app);
+    copyTree(app, copy, 'CuaDriver.app');
+    verifyMacApp(copy);
+  } else {
+    copyFile(file, path.join(output, name), true);
+  }
+  fs.writeFileSync(path.join(output, 'VERSION'), VERSION + '\n', {flag: 'wx'});
 }
 
 function plist(version) {
@@ -67,7 +95,7 @@ function plist(version) {
 `;
 }
 
-function stage({desktop, host, worker, out}, platform = process.platform) {
+function stage({desktop, host, worker, out, driver}, platform = process.platform) {
   if (![desktop, host, worker, out].every((p) => p && path.isAbsolute(p)))
     throw new Error('Specify absolute paths for --desktop, --host, --worker and --out');
   const mac = platform === 'darwin';
@@ -82,7 +110,8 @@ function stage({desktop, host, worker, out}, platform = process.platform) {
     copyFile(desktop, ui, true);
     copyFile(host, path.join(bin, 'variant1-host' + suffix), true);
     copyFile(worker, path.join(bin, 'variant1-worker' + suffix), true);
-    copyRuntime(path.join(path.dirname(worker), '_internal'), path.join(bin, '_internal'));
+    copyTree(path.join(path.dirname(worker), '_internal'), path.join(bin, '_internal'), 'worker runtime');
+    if (driver !== undefined) copyDriver(driver, path.join(bin, 'cua-driver'), platform);
     for (const name of defaults) copyFile(path.join(source, name), path.join(root, name));
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({version}) + '\n', {flag: 'wx'});
     if (mac) {
@@ -102,6 +131,7 @@ if (require.main === module) {
       desktop: {type: 'string'},
       host: {type: 'string'},
       worker: {type: 'string'},
+      driver: {type: 'string'},
       out: {type: 'string'},
     },
   });

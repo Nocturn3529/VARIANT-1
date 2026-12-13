@@ -416,9 +416,16 @@ impl KernelManager {
     }
 
     pub(crate) fn owns(&self, root: &Path, instance: &str) -> bool {
-        self.0.config.instance_id == instance
-            && self.0.config.root == root
-            && !*self.0.stop.borrow()
+        self.0.config.instance_id == instance && self.owns_root(root)
+    }
+
+    pub(crate) fn owns_root(&self, astb: &Path) -> bool {
+        self.0.config.root == astb && !*self.0.stop.borrow()
+    }
+
+    pub fn session_runtime(&self, chat: &str) -> Result<Value> {
+        ensure!(!*self.0.stop.borrow(), "kernel manager is closing");
+        legacy::session_runtime(&self.ledger()?.root, chat)
     }
 
     pub(crate) fn fanout(&self) -> usize {
@@ -654,7 +661,9 @@ impl KernelManager {
             progress: &progress,
             config,
             dropped: 0,
+            prepared: false,
             submitted: false,
+            intent: None,
         };
         let mut outcome = cell.run(active, handler).await;
         self.registry()?
@@ -663,6 +672,7 @@ impl KernelManager {
             .context("missing kernel chat")?
             .interrupt
             .take();
+        let reply_status = outcome.settle_intent(stop.requested());
         let settled = active
             .finish(&request.execution_id, config.interrupt_grace)
             .await;
@@ -690,7 +700,7 @@ impl KernelManager {
         details["execution_count"] = json!(outcome.terminal["execution_count"]
             .as_u64()
             .unwrap_or_default());
-        details["reply_status"] = json!(status);
+        details["reply_status"] = json!(reply_status);
         details["runtime_profile"] = profile;
         details["duration_ms"] = json!(start.elapsed().as_secs_f64() * 1000.0);
         details["dropped_progress"] = json!(outcome.dropped);
@@ -796,13 +806,44 @@ struct Cell<'a> {
     progress: &'a mpsc::Sender<Value>,
     config: &'a KernelConfig,
     dropped: usize,
+    prepared: bool,
     submitted: bool,
+    intent: Option<Intent>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Cancel,
+    Timeout,
 }
 
 struct Outcome {
     terminal: Value,
     retired: bool,
     dropped: usize,
+    intent: Option<Intent>,
+}
+
+impl Outcome {
+    fn settle_intent(&mut self, stopped: bool) -> String {
+        if self.terminal["type"] != "done" {
+            return String::new();
+        }
+        let reply = self.terminal["status"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if self.intent == Some(Intent::Timeout) {
+            self.terminal["status"] = json!("timeout");
+            self.terminal["error"] = json!({"code":"kernel_timeout",
+                "message":"Cell execution timed out. Partial effects may already exist."});
+        } else if stopped || self.intent == Some(Intent::Cancel) || reply == "cancelled" {
+            self.terminal["status"] = json!("cancelled");
+            self.terminal["error"] = json!({"code":"kernel_cell_cancelled",
+                "message":"Cell cancelled by the host. Partial effects may already exist."});
+        }
+        reply
+    }
 }
 
 impl Cell<'_> {
@@ -812,19 +853,23 @@ impl Cell<'_> {
                 terminal,
                 retired: false,
                 dropped: self.dropped,
+                intent: self.intent,
             },
             Err(error) => {
                 let (status, code) = if self.submitted {
                     ("unknown_effect", "kernel_execution_unconfirmed")
+                } else if self.intent == Some(Intent::Timeout) {
+                    ("timeout", "kernel_timeout")
                 } else if self.stop.requested() {
                     ("cancelled", "kernel_cell_cancelled")
                 } else {
-                    ("error", "kernel_dispatch_failed")
+                    ("error", "kernel_cell_not_submitted")
                 };
                 Outcome {
                     terminal: json!({"status":status,"error":{"code":code, "message":error.to_string()}}),
-                    retired: true,
+                    retired: self.submitted || !self.prepared,
                     dropped: self.dropped,
+                    intent: None,
                 }
             }
         }
@@ -844,6 +889,7 @@ impl Cell<'_> {
                 result.context("namespace synchronization deadline expired")??;
             }
         }
+        self.prepared = true;
         ensure!(!self.stop.requested(), "cell cancelled before dispatch");
         let fields = json!({
             "code":request.code, "admission":{
@@ -863,31 +909,35 @@ impl Cell<'_> {
                     .context("cell deadline out of range")
             })
             .transpose()?;
-        self.submitted = true;
         tokio::select! {
-            result=timeout(self.config.boot_timeout,worker.send(id,"execute",fields)) => {
+            biased;
+            _=self.stop.wait() => bail!("cancelled during cell delivery"),
+            _=due(deadline) => {
+                self.intent = Some(Intent::Timeout);
+                bail!("timed out during cell delivery")
+            },
+            result=timeout(self.config.boot_timeout,worker.send_tracked(id,"execute",fields, &mut self.submitted)) => {
                 result.context("cell delivery deadline expired")??;
             }
-            _=self.stop.wait() => bail!("cancelled during cell delivery"),
-            _=due(deadline) => bail!("timed out during cell delivery"),
         }
-        let mut cancelled = false;
         let mut steering = false;
-        let mut expired = false;
         let mut cutoff = deadline;
         loop {
             let event = tokio::select! {
                 biased;
-                _=self.stop.wait_for(if steering {2} else {1}),if !cancelled || steering => None,
+                _=self.stop.wait_for(if steering {2} else {1}),if self.intent.is_none() || steering => {
+                    self.intent = Some(Intent::Cancel);
+                    None
+                },
                 _=due(cutoff) => {
-                    ensure!(!cancelled, "worker did not confirm interruption");
-                    expired = true;
+                    ensure!(self.intent.is_none(), "worker did not confirm interruption");
+                    self.intent = Some(Intent::Timeout);
                     None
                 }
                 event=worker.receive() => Some(event?),
             };
             let Some(event) = event else {
-                cancelled = true;
+                let expired = self.intent == Some(Intent::Timeout);
                 let grace = self.config.interrupt_grace;
                 while !worker.finish(id, grace).await {
                     ensure!(
@@ -923,13 +973,7 @@ impl Cell<'_> {
                 self.dropped += 1;
             }
             if event["type"] == "done" {
-                let mut terminal = event;
-                if expired && terminal["status"] == "cancelled" {
-                    terminal["status"] = json!("timeout");
-                    terminal["error"] =
-                        json!({"code":"kernel_timeout","message":"Cell execution timed out."});
-                }
-                return Ok(terminal);
+                return Ok(event);
             }
             self.output.push(&event)?;
         }

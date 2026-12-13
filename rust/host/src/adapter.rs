@@ -94,6 +94,7 @@ impl Adapter {
             .env("VARIANT1_BACKEND_INSTANCE_ID", instance)
             .env_remove("VARIANT1_RUST_HOST")
             .env_remove("VARIANT1_RUST_HOST_MODE")
+            .env_remove("VARIANT1_RUST_PROVISION_CREDENTIALS")
             .env_remove("VARIANT1_RUST_MODEL_CREDENTIALS")
             .env_remove("VARIANT1_RUST_SERVICE_CREDENTIALS")
             .env_remove("VARIANT1_RUST_MESSAGING")

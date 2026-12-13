@@ -80,6 +80,28 @@ pub struct RestorePlan {
     fork: Option<Value>,
 }
 
+impl RestorePlan {
+    pub(super) fn require_identity(&self, version: &str) -> Result<()> {
+        let (system, machine) = codec::native_platform();
+        let manifest = &self.manifest;
+        ensure!(
+            manifest["python"]["implementation"] == "CPython"
+                && manifest["python"]["version"] == version
+                && manifest["platform"]["system"] == system
+                && manifest["platform"]["machine"] == machine,
+            "auto_restore_interpreter_mismatch"
+        );
+        ensure!(
+            manifest["runtime_profile_id"] == self.ctx.profile_id
+                && manifest["catalog_release_id"] == self.ctx.catalog_release_id
+                && manifest["environment_digest"] == self.ctx.environment_digest
+                && manifest["workspace_digest"] == self.ctx.workspace_digest,
+            "auto_restore_binding_mismatch"
+        );
+        Ok(())
+    }
+}
+
 pub struct CapsuleStore<'a> {
     artifacts: &'a ArtifactStore,
     db: &'a Mutex<Connection>,

@@ -394,3 +394,94 @@ assert [row["category_id"] for row in toolbelt.history()] == ["build","explore"]
     );
     Ok(())
 }
+
+#[test]
+fn status_projection_preserves_admitted_identity_and_rejects_worker_override() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = Catalog::open(dir.path(), descriptors())?;
+    let mut mount = catalog.mount("caller", "build", 13)?;
+    let args = json!({"operation":"status"});
+    mount.document["work_scope"] = json!({"work_id":"admitted"});
+    let host = json!({
+        "chat_id":"other","work_scope":{},"kernel_generation":21,"mount_revision":498,
+        "private":"host-only","kernel":{"state":"executing"},"budget_limits":{"tokens":400},
+        "budget_used":{"tokens":23},"continuation_state":"running"
+    });
+    let status = mount.session_status(&args, &host)?;
+    assert_eq!(status["chat_id"], "caller");
+    assert_eq!(status["work_scope"], json!({"work_id":"admitted"}));
+    assert_eq!(status["kernel_generation"], 13);
+    assert_eq!(status["mount_revision"], mount.document["mount_revision"]);
+    assert_eq!(status["selected_category_id"], "build");
+    for key in [
+        "kernel",
+        "budget_limits",
+        "budget_used",
+        "continuation_state",
+    ] {
+        assert_eq!(status[key], host[key]);
+    }
+    assert!(status.get("private").is_none());
+    assert_eq!(mount.session(&args)?["kernel"], json!({}));
+    assert!(mount
+        .session_status(&json!({"operation":"status","budget_used":{}}), &host)
+        .is_err());
+    assert!(mount
+        .session_status(&args, &json!({"kernel":"running"}))
+        .is_err());
+    assert!(mount
+        .session_status(&args, &json!({"continuation_state":""}))
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn child_only_outcomes_are_bound_to_the_restricted_catalog_and_never_auto_follow() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let regular = Catalog::open(dir.path(), vec![])?;
+    let restricted = Catalog::open(
+        dir.path(),
+        vec![json!({
+            "category_id":"base","alias":"session","methods":[{"name":"report_outcome","params":{
+                "status":{"type":"string","required":true},"summary":{"type":"string","required":true}
+            }}]
+        })],
+    )?;
+    let options = json!({"operation":"report_outcome","status":"completed","summary":"complete"});
+    let normal = regular.mount("regular", "", 1)?;
+    assert_eq!(normal.document["session"]["child_outcome_available"], false);
+    assert!(normal
+        .resolve(&invoke(
+            &normal.document["python_apis"]["session"]["methods"][0],
+            options.clone()
+        ))
+        .is_err());
+    let child = restricted.mount("child", "", 1)?;
+    assert_eq!(child.document["session"]["child_outcome_available"], true);
+    let request = invoke(
+        &child.document["python_apis"]["session"]["methods"][1],
+        options,
+    );
+    assert_eq!(child.resolve(&request)?, "session");
+    assert!(normal.resolve(&request).is_err());
+    assert!(restricted.mount("regular", "", 1).is_err());
+    assert!(regular.mount("child", "", 1).is_err());
+    assert_eq!(regular.peek("child")?["rebase_required"], true);
+    assert_eq!(
+        restricted.peek("regular")?["child_outcome_available"],
+        false
+    );
+    assert!(
+        !regular.runtime_prompt_projection("regular", 1, "", false)?["turn"]
+            .as_str()
+            .unwrap()
+            .contains("session.report_outcome")
+    );
+    assert!(
+        restricted.runtime_prompt_projection("child", 1, "", false)?["turn"]
+            .as_str()
+            .unwrap()
+            .contains("session.report_outcome")
+    );
+    Ok(())
+}

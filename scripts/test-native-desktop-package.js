@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {test} = require('node:test');
 const {stage} = require('./stage-native-desktop');
+const {VERSION, driverEntry} = require('./install-cua-driver');
 
 function fixture(t, name = 'VARIANT-1 Native 東京.app') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'variant1-stage-'));
@@ -22,6 +23,70 @@ function fixture(t, name = 'VARIANT-1 Native 東京.app') {
   const args = {desktop: binary('desktop'), host: binary('host'), worker: binary('worker'), out: path.join(dir, name)};
   return {dir, runtime, args};
 }
+
+function driverFixture(t, platform) {
+  const {dir, args} = fixture(t);
+  args.driver = path.join(dir, 'optional driver');
+  const executable = path.join(args.driver, driverEntry(platform));
+  fs.mkdirSync(path.dirname(executable), {recursive: true});
+  fs.writeFileSync(executable, 'inert driver', {mode: 0o755});
+  const stamp = path.join(args.driver, 'VERSION');
+  fs.writeFileSync(stamp, VERSION + '\n');
+  fs.writeFileSync(path.join(args.driver, 'private.log'), 'not part of the installation');
+  return {args, executable, stamp, dir};
+}
+
+for (const platform of ['linux', 'win32']) {
+  test('adds only the opted-in driver and its version on ' + platform, (t) => {
+    const {args} = driverFixture(t, platform);
+    const {root} = stage(args, platform);
+    const output = path.join(root, 'bin', 'cua-driver');
+    const binary = driverEntry(platform);
+    assert.deepEqual(fs.readdirSync(output).sort(), ['VERSION', binary]);
+    assert.equal(fs.readFileSync(path.join(output, 'VERSION'), 'utf8'), VERSION + '\n');
+    assert.equal(fs.readFileSync(path.join(output, binary), 'utf8'), 'inert driver');
+  });
+}
+
+test('refuses incomplete, mismatched and unsigned desktop driver inputs', (t) => {
+  const {args, executable, stamp} = driverFixture(t, 'linux');
+  assert.throws(() => stage({...args, driver: 'relative'}, 'linux'), /absolute --driver/);
+  for (const version of ['other', '9'.repeat(65), '']) {
+    fs.writeFileSync(stamp, version);
+    assert.throws(() => stage(args, 'linux'), /Expected cua-driver/);
+    assert.equal(fs.existsSync(args.out), false);
+  }
+  fs.writeFileSync(stamp, VERSION);
+  fs.writeFileSync(executable, '');
+  assert.throws(() => stage(args, 'linux'), /driver binary/);
+  fs.unlinkSync(executable);
+  assert.throws(() => stage(args, 'linux'), /ENOENT/);
+  assert.equal(fs.existsSync(args.out), false);
+  const mac = driverFixture(t, 'darwin');
+  assert.throws(() => stage(mac.args, 'darwin'), /codesign|Use macOS/);
+  assert.equal(fs.existsSync(mac.args.out), false);
+});
+
+test('refuses driver redirects before copying or verifying the app', {skip: process.platform === 'win32'}, (t) => {
+  const {args, executable, stamp, dir} = driverFixture(t, 'linux');
+  const original = path.join(dir, 'separate');
+  fs.renameSync(stamp, original);
+  fs.symlinkSync(original, stamp);
+  assert.throws(() => stage(args, 'linux'), /Expected cua-driver/);
+  fs.unlinkSync(stamp);
+  fs.renameSync(original, stamp);
+  fs.renameSync(executable, original);
+  fs.symlinkSync(original, executable);
+  assert.throws(() => stage(args, 'linux'), /driver binary/);
+  const mac = driverFixture(t, 'darwin');
+  const app = path.join(mac.args.driver, 'CuaDriver.app');
+  const redirected = path.join(mac.dir, 'outside');
+  fs.renameSync(app, redirected);
+  fs.symlinkSync(redirected, app);
+  assert.throws(() => stage(mac.args, 'darwin'), /driver binary/);
+  assert.equal(fs.existsSync(mac.args.out), false);
+  assert.equal(fs.readFileSync(original, 'utf8'), 'inert driver');
+});
 
 for (const platform of ['darwin', 'linux', 'win32']) {
   test('stages a relocatable native layout with only public defaults for ' + platform, (t) => {

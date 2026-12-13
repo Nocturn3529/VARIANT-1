@@ -133,6 +133,12 @@ impl Catalog {
             Vec::new()
         };
         if view.source == "legacy" {
+            if let Some(state) = view.legacy["continuation_state"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                mount.document["session"]["continuation_state"] = state.into();
+            }
             report["authority"]["write_enabled"] =
                 (view.legacy["mutation_write_enabled"] == true).into();
             report["authority"]["authority_revision"] = view.legacy["mutation_authority_revision"]
@@ -182,6 +188,7 @@ impl Catalog {
             status["catalog_content_sha256"] = Value::Null;
         }
         if view.rebase {
+            status["child_outcome_available"] = false.into();
             status["mount_card"] =
                 "Catalog release unavailable. An explicit rebase is required.".into();
             for row in status["catalog_index"].as_array_mut().unwrap() {

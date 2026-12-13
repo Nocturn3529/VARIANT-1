@@ -5,6 +5,29 @@ use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 
 impl KernelManager {
+    pub fn history_head(&self, chat_id: &str) -> Result<u64> {
+        self.ledger()?.history_head(chat_id)
+    }
+
+    pub fn history_through(
+        &self,
+        chat_id: &str,
+        after_sequence: u64,
+        limit: usize,
+        tail: Option<usize>,
+        labels: bool,
+        through_sequence: Option<u64>,
+    ) -> Result<Value> {
+        self.ledger()?.history_through(
+            chat_id,
+            after_sequence,
+            limit,
+            tail,
+            labels,
+            through_sequence,
+        )
+    }
+
     pub fn history(
         &self,
         chat_id: &str,
@@ -13,13 +36,7 @@ impl KernelManager {
         tail: Option<usize>,
         labels: bool,
     ) -> Result<Value> {
-        let storage = self
-            .registry()?
-            .ledger
-            .as_ref()
-            .context("kernel storage closed")?
-            .clone();
-        storage.history(chat_id, after_sequence, limit, tail, labels)
+        self.history_through(chat_id, after_sequence, limit, tail, labels, None)
     }
 
     pub fn interrupt(

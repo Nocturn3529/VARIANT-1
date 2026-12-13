@@ -26,24 +26,31 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo build --locked --release --workspace
 cargo test --locked --workspace
 cargo test --locked -p variant1-host -- --ignored --skip fixture_recipe
-cargo test --locked -p variant1-runtime -- --ignored --skip fixture
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
   node scripts/test-python.js tests/test_rust_host.py tests/test_rust_host_continuity.py \
     tests/test_rust_host_extensions.py tests/test_rust_host_media.py tests/test_rust_host_packaged.py \
     tests/test_rust_host_boundaries.py tests/test_rust_host_capabilities.py tests/test_rust_host_local.py \
     tests/test_rust_host_speech.py tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
+    tests/test_rust_host_onboarding.py tests/test_rust_host_credentials.py tests/test_rust_host_budget.py \
+    tests/test_rust_host_input.py tests/test_rust_host_goals.py tests/test_rust_host_context.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
-The ignored host checks need the local Python environment with SQLite FTS5 and Node. The final two Cargo commands run cross-language tests. Their filters skip helper entry points exercised by parent tests and packaged fixtures that require a frozen worker. The local inference tests compile a small simulator with rustc. They use disposable files and never download weights.
+The ignored host checks need the local Python environment with SQLite FTS5 and Node. Their filter skips a subprocess entry point exercised by its parent test. The local inference tests compile a small simulator with rustc. They use disposable files and never download weights.
 
 ### Test a relocated installation
 
 Build the [private CPython worker](NATIVE_WORKER.md) first. Set `WORKER` to its absolute executable path next to the matching `_internal` directory.
 
+The runtime interoperability tests switch between source and installed workers. The first filter excludes subprocess entry points exercised by parent tests and the packaged fixtures selected by the next two commands.
+
 ```sh
 VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
+  cargo test --locked -p variant1-runtime -- --ignored --skip fixture
+VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
   cargo test --locked -p variant1-runtime --test packaged_worker -- --ignored
+VARIANT1_RUST_TEST_WORKER="$WORKER" PIP_NO_INDEX=1 \
+  cargo test --locked -p variant1-runtime --test context packaged_context_fixture -- --ignored
 VARIANT1_RUST_TEST_WORKER="$WORKER" VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
   node scripts/test-python.js tests/test_rust_host_packaged.py -q
 ```
@@ -88,7 +95,9 @@ By default, native mode accepts qualified endpoints on explicit loopback address
 
 Changing the default applies to future chats. It leaves the model pinned to each existing chat alone. A model selection or default change sends no prompt. Run the native desktop fixture with `--catalog --manage --relaunch` to check search, favorites, recent models, the saved default and separate routes across a restart.
 
-To opt in to encrypted API keys, set `VARIANT1_RUST_MODEL_CREDENTIALS` to an absolute path. On Unix this must be an existing private Fernet key file owned by the current user, with a single link and a trusted directory chain. Use permissions `0600`. Windows uses current-user DPAPI. Keep this variable unset for the account-free tests. Its value is a path, never the API key.
+On first launch the native host creates missing model, tools and messaging configuration files. It preserves existing files and pinned routes. To opt in to encrypted API keys, set `VARIANT1_RUST_MODEL_CREDENTIALS` to an absolute key file path. On Unix use a private Fernet key owned by the current user with permissions `0600`, a single link and a trusted directory chain. Windows uses current-user DPAPI. Keep this variable unset for the account-free tests. Its value is a path, never the API key.
+
+To create a first key in a fresh profile, set the desired model or service credential selector to the absolute path `$VARIANT1_DATA_DIR/private/secretstore.key` and set `VARIANT1_RUST_PROVISION_CREDENTIALS=1` for that launch. Keep the selector for subsequent launches and remove the provisioning flag. Back up the key securely with the profile. Provisioning refuses to replace an issued key that went missing. Restore the original key to regain access. Use the authenticated main window to manage individual credentials. A change to a credential pool leaves the model choice for each chat intact.
 
 The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Each model must pass the profile support rules. A built-in remote provider uses its fixed HTTPS destination. A custom HTTPS endpoint or authenticated loopback endpoint requires an exact `base_url` binding on the credential. The host checks the route, account and credential again before dispatch. A stale or missing credential stops that request. There is no anonymous retry, redirect, proxy, plaintext key import or OAuth login flow. Restart the development host after changing the configured accounts. Local tests use synthetic encrypted keys and loopback servers. Remote HTTPS destinations were validated offline.
 
@@ -135,4 +144,11 @@ A project change disconnects the chat’s servers. No direct server reconnects a
 - Peer inbox reads and sends are scoped to the requesting chat. Receiving a note does not start a model turn. Scheduled and manual automations and child assignments use separate headless runtimes. Children inherit a pinned route and workspace, cannot spawn grandchildren and cannot interact with a desktop. Use a fresh explicit restart to rerun a child. Manual automation requests have durable receipts so a reconnect can check the job without another send.
 - Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.
 
-This is a development milestone. Account setup, queued and paused input, automatic speech output, the remaining capabilities, desktop parity and release packaging still need qualification. Active-turn input cannot start fresh work after settlement. New provider requests include the current workspace and mounted tools without archiving the temporary prompt in chat history. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.
+### Interactive turns and context
+
+- Reconnect with `chat:execution:get` using the original ticket, run and admission. The response includes the queue, active pause state, known tool outcomes and settlement. Do not send an uncertain tool call again. Pause applies at a safe boundary. Steering input precedes queued follow-ups. After cancellation a parked message needs explicit continuation with the current queue revision.
+- A submitted goal can continue after a successful, durable turn while its owner is connected. Stop pauses the goal. Usage is attributed at each model request. A completed or budget-limited goal cannot start another automatic turn. An assignment can submit an outcome in its own child interpreter. A child report records the source of the claim without certifying the result.
+- `session.context()` captures a scoped view of the transcript and kernel records. Use `view.search(query="fixture")` and `view.expand(source_id=...)` on that view. Refresh creates another view. The operator protocol `external-context:request` can export a selected view from the main window to a new file. It requires an explicit `user_initiated` action, the same absolute destination in `approved_path` and `path`, and a `view_id`. Choose `jsonl` or `markdown`. Existing files are preserved.
+- A model input that exceeds the configured budget stops before dispatch. The composer distinguishes the latest measured input from the estimate for a later request. The current workspace and tool information are rebuilt for each request and stay out of the saved transcript.
+
+This is a development milestone. Live account flows, automatic speech output, outstanding capabilities, desktop parity and release packaging still need qualification. File patch approval is withheld without a host policy. The platform integration checks above have been run on Apple Silicon macOS. Linux and Windows still require runtime testing.

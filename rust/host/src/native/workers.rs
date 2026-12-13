@@ -181,6 +181,10 @@ impl Native {
             !*stopping.borrow() && !ctx.cancellation_requested(),
             "worker cancelled before admission"
         );
+        if worker.source == "child" {
+            self.child_request(json!({"action":"bind_run","job":ctx.job(),"run_id":run}))
+                .await?;
+        }
         let cancel = Stop(watch::channel(false).0);
         worker.namespace["work_scope"]["chat_id"] = json!(sid);
         let start = Instant::now();

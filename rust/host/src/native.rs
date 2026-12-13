@@ -4,8 +4,10 @@ mod catalog;
 mod children;
 mod clarification;
 mod coding;
+mod context;
 mod continuity;
 mod controls;
+mod credentials;
 mod desktop;
 mod driver;
 mod execution;
@@ -16,6 +18,7 @@ mod local;
 mod mcp;
 mod messaging;
 mod mutation;
+mod onboarding;
 mod policy;
 mod prompt;
 mod receipts;
@@ -40,9 +43,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use turn::{Admission, Run};
-use variant1_host::models::ChatClient;
 use variant1_host::peers::PeerService;
-use variant1_host::sessions::SessionStore;
+use variant1_host::sessions::{interactive::Ledger, SessionStore};
 use variant1_host::workspace::{AutomationService, WorkService};
 use variant1_runtime::broker::{ToolRegistry, ToolRuntime};
 use variant1_runtime::kernel::{KernelConfig, KernelManager};
@@ -67,6 +69,7 @@ fn registry(
     integrations: &Integrations,
 ) -> Result<ToolRegistry> {
     let mut tools = ToolRegistry::default();
+    turn::goals::register(&mut tools, work.clone(), active.clone())?;
     children::register(&mut tools, work.clone(), active.clone())?;
     jobs::register(&mut tools, work)?;
     integrations.register(&mut tools)?;
@@ -99,6 +102,8 @@ pub struct Native {
     messaging: messaging::Messaging,
     coding: variant1_runtime::coding::CodingRuntime,
     store: SessionStore,
+    ledger: Ledger,
+    context: variant1_runtime::context::SessionContext,
     work: WorkService,
     policy: policy::Policy,
     automations: AutomationService,
@@ -111,16 +116,22 @@ pub struct Native {
     tools: ToolRuntime,
     waiters: Arc<tokio::sync::Semaphore>,
     home: PathBuf,
-    client: ChatClient,
     catalog: Catalog,
     active: ActiveRuns,
+    listeners: Mutex<HashMap<String, Listener>>,
     usage: Mutex<HashMap<String, (String, String, u64)>>,
     stopping: watch::Sender<bool>,
     drained: tokio::sync::Notify,
 }
 
+struct Listener {
+    pinned: Option<String>,
+    out: mpsc::Sender<Value>,
+}
+
 struct Peer {
     speech: speech::SpeechPeer,
+    origin: Arc<turn::input::Origin>,
     id: String,
     pinned: Option<String>,
     viewed: String,
@@ -166,6 +177,8 @@ impl Native {
         let runs = active.clone();
         let (
             store,
+            ledger,
+            context,
             catalog,
             kernels,
             work,
@@ -179,7 +192,8 @@ impl Native {
             coding,
             speech,
         ) = tokio::task::spawn_blocking(move || {
-            let catalog = Catalog::load_from(&profile, &app_root)?;
+            let credentials = onboarding::prepare(&profile)?;
+            let catalog = Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
             let interpreter = kernel
                 .command
                 .first()
@@ -196,16 +210,25 @@ impl Native {
                 &catalog,
                 &interpreter,
                 installed_worker.is_some(),
+                credentials.services.as_deref(),
             )?;
             let store = SessionStore::open(&profile)?;
+            let ledger = Ledger::open(&profile)?;
+            ledger.startup()?;
             let work = WorkService::open(&profile, &owner, 4)?;
+            work.goal(&json!({"action":"migrate"}))?;
             let integrations =
                 Integrations::open(&profile, &version, &interpreter, installed_worker.is_some())?;
             let kernels = KernelManager::open(kernel)?;
+            let context = variant1_runtime::context::SessionContext::open(
+                &profile.join("data"),
+                &kernels,
+                context::reader(store.clone(), work.clone(), runs.clone(), kernels.clone()),
+            )?;
             let browser = Browser::new(runs.clone(), kernels.artifacts()?);
             jobs::start(&work, &kernels)?;
             let peers = PeerService::open(&profile, &store)?;
-            let messaging = messaging::Messaging::open(&profile)?;
+            let messaging = messaging::Messaging::open(&profile, credentials.services.as_deref())?;
             let questions = Questions::new(work.clone(), runs.clone())?;
             let mut registry = registry(
                 peers.clone(),
@@ -215,6 +238,7 @@ impl Native {
                 &browser,
                 &integrations,
             )?;
+            context.register(&mut registry)?;
             use variant1_runtime::mutation_worker::MutationWorkerClient;
             let mutation = profile.join("data/astb/mutation-workers");
             registry.mutation_worker(match &installed_worker {
@@ -231,9 +255,11 @@ impl Native {
             tools.set_coding(coding.clone())?;
             coding::start(&work, &coding)?;
             tools.set_mutation_allowed(policy.mutation_allowed())?;
-            store.active_with_default(&catalog.default_route())?;
+            store.active_with_default(&catalog.new_chat_route())?;
             Ok::<_, anyhow::Error>((
                 store,
+                ledger,
+                context,
                 catalog,
                 kernels,
                 work,
@@ -256,6 +282,8 @@ impl Native {
             automations,
             workers: workers::Assignments::default(),
             store,
+            ledger,
+            context,
             work,
             peers,
             messaging,
@@ -268,9 +296,9 @@ impl Native {
             tools,
             waiters: Arc::new(tokio::sync::Semaphore::new(16)),
             home,
-            client: catalog.client()?,
             catalog,
             active,
+            listeners: Default::default(),
             usage: Mutex::default(),
             stopping: watch::channel(false).0,
             drained: tokio::sync::Notify::new(),
@@ -348,6 +376,14 @@ impl Native {
         drain
     }
 
+    pub fn execution_status(&self) -> Value {
+        self.tools.execution().capability_report()
+    }
+
+    pub fn engine_ready(&self) -> bool {
+        self.catalog.local.status()["ready"] == true
+    }
+
     pub fn work_status(&self) -> Value {
         let state = self.work.state();
         json!({"ready":state["started"],"scheduler_running":state["scheduler"]["running"]})
@@ -361,13 +397,27 @@ impl Native {
         }
     }
 
+    fn notify(&self, chat: &str, message: Value, except: Option<&str>) {
+        let listeners = self.listeners.lock().unwrap();
+        for (id, listener) in listeners.iter() {
+            if except != Some(id.as_str())
+                && listener.pinned.as_deref().is_none_or(|owner| owner == chat)
+            {
+                let _ = listener.out.try_send(message.clone());
+            }
+        }
+    }
+
     pub async fn connect(
         self: Arc<Self>,
         client: WebSocket,
         host: Arc<Host>,
         pinned: Option<String>,
     ) {
-        let Ok(id) = secret() else { return };
+        let Ok(origin) = turn::input::Origin::open(&self.ledger) else {
+            return;
+        };
+        let id = origin.id.clone();
         let (mut sink, mut source) = client.split();
         let (out, mut output) = mpsc::channel::<Value>(64);
         let viewed = match &pinned {
@@ -377,8 +427,16 @@ impl Native {
                 Err(_) => return,
             },
         };
+        self.listeners.lock().unwrap().insert(
+            id.clone(),
+            Listener {
+                pinned: pinned.clone(),
+                out: out.clone(),
+            },
+        );
         let mut peer = Peer {
             speech: self.speech.session(out.clone()),
+            origin,
             id,
             viewed,
             pinned,
@@ -394,7 +452,7 @@ impl Native {
         };
         let reader = async {
             let default = self.catalog.default_route();
-            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],
+            send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],"submission_origin":peer.id,
                 "provider":default["provider"],"cloud_model":default["model"],"model_ready":!default.is_null(),
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
@@ -417,6 +475,7 @@ impl Native {
             _=writer=>{},
             _=stop.wait_for(|v|*v)=>{},
         }
+        self.listeners.lock().unwrap().remove(&peer.id);
         peer.speech.close();
         self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
@@ -500,6 +559,23 @@ impl Native {
         }
         if matches!(kind, "browser:host:register" | "browser:host:result") {
             return self.browser.receive(peer, msg).await;
+        }
+        if kind.starts_with("cloud:credential:") {
+            return self.credentials(peer, msg).await;
+        }
+        if kind == "external-context:request" {
+            return self.context_request(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "chat:execution:get"
+                | "chat:queue:get"
+                | "chat:queue:continue"
+                | "chat:queue:remove"
+                | "chat:pause"
+                | "chat:resume"
+        ) {
+            return self.input_control(peer, msg).await;
         }
         if peer
             .speech
@@ -596,14 +672,35 @@ impl Native {
                 self.read_settings(peer, msg).await
             }
             "mode:set" => self.change_model(peer, msg).await,
+            "goal:submit" | "goal:current:get" | "goal:control" => {
+                self.goal_command(peer, msg).await
+            }
             "chat" => self.submit(peer, msg).await,
             "cancel" => {
-                let accepted = self.cancel(sid, msg);
+                let (accepted, pending) = self.cancel(sid, msg, out);
                 if accepted {
+                    if let Ok(view) = self
+                        .goal(json!({"action":"pause_for_stop","chat_id":sid}))
+                        .await
+                    {
+                        if view["status"] == "paused" {
+                            if let Ok(goal) =
+                                self.goal(json!({"action":"current","chat_id":sid})).await
+                            {
+                                self.notify(
+                                    sid,
+                                    json!({"type":"goal:updated","session_id":sid,"goal":goal}),
+                                    None,
+                                );
+                            }
+                        }
+                    }
                     self.speech.cancel(sid).await;
                 }
-                let reply = json!({"type":"cancelling","session_id":sid,"run_id":msg["run_id"],"accepted":accepted});
-                send(out, reply).await
+                if let Some(reply) = pending {
+                    send(out, reply).await?;
+                }
+                Ok(())
             }
             _ => {
                 send(
@@ -615,19 +712,20 @@ impl Native {
         }
     }
 
-    fn cancel(&self, sid: &str, msg: &Value) -> bool {
+    fn cancel(&self, sid: &str, msg: &Value, out: &mpsc::Sender<Value>) -> (bool, Option<Value>) {
         let active = self.active.lock().unwrap();
-        let Some(run) = active.get(sid) else {
-            return false;
-        };
-        if run.finalizing
-            || run.ticket.is_empty()
-            || run.id != msg["run_id"]
-            || run.admission != msg["admission_id"]
-        {
-            return false;
+        let current = active.get(sid).filter(|run| {
+            !run.finalizing
+                && !run.ticket.is_empty()
+                && run.id == msg["run_id"]
+                && run.admission == msg["admission_id"]
+        });
+        let reply = json!({"type":"cancelling","session_id":sid,"run_id":msg["run_id"],
+            "admission_id":msg["admission_id"],"request_id":msg["request_id"],"accepted":current.is_some()});
+        let pending = out.try_send(reply).err().map(|e| e.into_inner());
+        if let Some(run) = current {
+            run.cancel.send_replace(true);
         }
-        run.cancel.send_replace(true);
-        true
+        (current.is_some(), pending)
     }
 }

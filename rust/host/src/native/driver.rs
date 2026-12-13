@@ -9,7 +9,8 @@ use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use variant1_host::models::ToolCall;
 use variant1_host::models::{
-    AssistantTurn, ChatOptions, Disposition, ModelEvent, PreparedChatRequest, ResponseError,
+    AssistantTurn, ChatClient, Disposition, ModelEvent, PreparedChatRequest, RequestKind,
+    ResponseError,
 };
 use variant1_runtime::kernel::CellRequest;
 
@@ -34,14 +35,22 @@ struct ModelCall<'a> {
 }
 
 impl ModelCall<'_> {
-    async fn request(&self, request: PreparedChatRequest) -> Result<AssistantTurn, ResponseError> {
+    async fn request(
+        &self,
+        client: &ChatClient,
+        request: PreparedChatRequest,
+        usage: &mut variant1_runtime::goals::GoalRequestUsage,
+    ) -> Result<AssistantTurn, ResponseError> {
         let (tx, mut rx) = mpsc::channel(32);
         let mut cancel = self.cancel.subscribe();
-        let response = self.native.client.stream(request, tx, async move {
+        let response = client.stream(request, tx, async move {
             let _ = cancel.wait_for(|v| *v).await;
         });
         let report = async {
             while let Some(event) = rx.recv().await {
+                if let ModelEvent::Usage(sample) = &event {
+                    usage.observe_partial(&json!({"uncached_input_tokens":sample.input_tokens.map(|n|n.saturating_sub(sample.cached_tokens.unwrap_or(0))),"output_tokens":sample.output_tokens}));
+                }
                 if let ModelEvent::Text(token) = event {
                     let Some(chat) = self.chat else { continue };
                     let mut msg = chat.event("token");
@@ -63,7 +72,7 @@ impl ModelCall<'_> {
         route: &Value,
         history: &[Value],
         totals: &mut Totals,
-        options: &ChatOptions,
+        kind: RequestKind,
     ) -> Result<AssistantTurn> {
         ensure!(!*self.cancel.borrow(), "request cancelled");
         let lease = if route["mode"] == "local" {
@@ -76,19 +85,34 @@ impl ModelCall<'_> {
         } else {
             None
         };
+        let snapshot = self.native.catalog.snapshot();
+        let admitted = snapshot.preflight(kind, route, history, None)?;
+        let client = self.native.catalog.client()?;
         let profile = match &lease {
             Some(lease) => &lease.profile,
-            None => &self.native.catalog.request_profile(route, self.sid).await?,
+            None => &snapshot.request_profile(route, self.sid).await?,
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
         let request = profile
-            .prepare(history, options)
+            .prepare(history, &admitted.options)
             .map_err(|_| anyhow::anyhow!("invalid request"))?;
+        let goal = match self.chat {
+            Some(chat) => chat.chargeable_goal().await?,
+            None => String::new(),
+        };
+        ensure!(!*self.cancel.borrow(), "request cancelled");
         totals.attempts += 1;
         let tick = Instant::now();
-        let result = self.request(request).await;
+        let mut usage = variant1_runtime::goals::GoalRequestUsage::default();
+        let result = self.request(&client, request, &mut usage).await;
         drop(lease);
         totals.inference_time += tick.elapsed().as_secs_f64();
+        if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
+            let final_usage=result.as_ref().ok().map(|turn|json!({"input_tokens":turn.usage.input_tokens,
+                "cached_input_tokens":turn.usage.cached_tokens,"output_tokens":turn.usage.output_tokens}));
+            chat.charge(&goal, totals.attempts, usage.settle(final_usage.as_ref()))
+                .await?;
+        }
         let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
         totals.add(&response.usage);
         Ok(response)
@@ -110,11 +134,9 @@ impl Native {
             cancel,
             chat: None,
         };
-        let options = ChatOptions {
-            ipython: false,
-            ..ChatOptions::default()
-        };
-        let response = request.complete(route, history, totals, &options).await?;
+        let response = request
+            .complete(route, history, totals, RequestKind::Gateway)
+            .await?;
         ensure!(
             response.disposition == Disposition::Stop
                 && response.tool_calls.is_empty()
@@ -290,6 +312,30 @@ impl<'a> Driver<'a> {
         }
         self.activity("tool:start", call, &execution, "running")
             .await?;
+        let permit = if let Some(chat) = self.chat() {
+            let sid = self.sid.to_owned();
+            let run = chat.run.clone();
+            let name = call.id.clone();
+            let args = Value::Object(call.args.clone());
+            let cell = execution.clone();
+            Some(
+                self.native
+                    .record(move |ledger| {
+                        ledger.reserve_cell(
+                            &sid,
+                            &run.id,
+                            &run.admission,
+                            &name,
+                            "ipython",
+                            &args,
+                            &cell,
+                        )
+                    })
+                    .await?,
+            )
+        } else {
+            None
+        };
         let started = Instant::now();
         let result = self.run_tool(call, &execution).await;
         let image = images.and_then(|slot| slot.take(&execution));
@@ -300,6 +346,19 @@ impl<'a> Driver<'a> {
         };
         if status.is_empty() {
             status = "error";
+        }
+        if let Some(permit) = permit {
+            let state = match status {
+                "ok" | "completed" | "succeeded" => "succeeded",
+                "unknown_effect" => "unknown_effect",
+                _ if result.as_ref().is_ok_and(|v| v["hard_restarted"] == true) => "unknown_effect",
+                _ => "failed",
+            };
+            let label = status.to_owned();
+            let duration = started.elapsed().as_millis() as u64;
+            self.native
+                .record(move |ledger| ledger.finish_call(permit, state, &label, duration))
+                .await?;
         }
         let mut step = json!({"kind":"tool","tool":"ipython","call_id":execution,"status":status,
             "label":"Python","duration_ms":started.elapsed().as_millis() as u64});
@@ -354,20 +413,24 @@ impl<'a> Driver<'a> {
         totals: &mut Totals,
     ) -> Result<String> {
         let mut calls = HashSet::new();
-        let options = ChatOptions {
-            ipython: true,
-            ..ChatOptions::default()
+        let kind = match self.surface {
+            Surface::Chat(_) => RequestKind::Chat,
+            Surface::Worker(_) => RequestKind::Worker,
         };
         let _pin = self.native.kernels.pin_chat(self.sid)?;
         let mut incoming = self.child_messages(history).await?;
         for _ in 0..64 {
+            if let Some(chat) = self.chat() {
+                chat.boundary().await?;
+                chat.deliver(history, None).await?;
+            }
             let response = ModelCall {
                 native: self.native,
                 sid: self.sid,
                 cancel: self.cancel,
                 chat: self.chat(),
             }
-            .complete(route, history, totals, &options)
+            .complete(route, history, totals, kind)
             .await?;
             if let Surface::Worker(Worker { job: Some(job), .. }) = self.surface {
                 if !incoming.is_empty() {
@@ -391,6 +454,15 @@ impl<'a> Driver<'a> {
                 );
             }
             if response.disposition == Disposition::Stop && !response.text.trim().is_empty() {
+                if let Some(chat) = self.chat() {
+                    chat.boundary().await?;
+                    if chat
+                        .deliver(history, Some(response.assistant_message()))
+                        .await?
+                    {
+                        continue;
+                    }
+                }
                 if matches!(self.surface, Surface::Worker(Worker { job: Some(_), .. })) {
                     history.push(response.assistant_message());
                     incoming = self.child_messages(history).await?;
@@ -410,6 +482,9 @@ impl<'a> Driver<'a> {
             );
             history.push(response.assistant_message());
             for call in response.executable_calls() {
+                if let Some(chat) = self.chat() {
+                    chat.boundary().await?;
+                }
                 ensure!(!*self.cancel.borrow(), "request cancelled");
                 history.push(self.execute(call, steps).await?);
             }

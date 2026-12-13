@@ -19,7 +19,7 @@ impl Native {
         let new = kind == "chat:session:new";
         let key = request.to_string();
         let selected = id.to_owned();
-        let default = self.catalog.default_route();
+        let default = self.catalog.new_chat_route();
         let detached = pinned.is_some();
         let result = self
             .db(move |s| {
@@ -73,7 +73,8 @@ impl Native {
                 .await,
                 Err(error) => return Err(error),
             };
-        let model = self.catalog.resolve(&current);
+        let catalog = self.catalog.snapshot();
+        let model = catalog.resolve(&current);
         let response = match kind {
             "session:settings:get" => {
                 let pending = self
@@ -84,9 +85,12 @@ impl Native {
                     .is_some_and(|r| r.ticket.is_empty());
                 json!({"type":"session:settings:snapshot","session_id":id,"request_id":request,"pending":pending,"route":current})
             }
-            "model:options" => json!({"type":"model:options","schema":"variant1.model-options.v1",
-                "session_id":id,"request_id":request,"current":current,"default":self.catalog.default_route(),
-                "default_source":"configured","local_model":self.catalog.local.default_model(),"providers":self.catalog.providers_for(&current)}),
+            "model:options" => {
+                let (default, source) = catalog.new_chat();
+                json!({"type":"model:options","schema":"variant1.model-options.v1",
+                "session_id":id,"request_id":request,"current":current,"default":default,
+                "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current)})
+            }
             _ => {
                 let used = self
                     .usage
@@ -96,13 +100,10 @@ impl Native {
                     .filter(|(p, m, _)| current["provider"] == *p && current["model"] == *m)
                     .map(|(_, _, n)| *n);
                 let (limit, configured) = if current["mode"] == "local" {
-                    let selected = self.catalog.profile_for(&current).is_some();
-                    let limit = if selected {
-                        self.catalog.local.status()["effective_context"].clone()
-                    } else {
-                        Value::Null
-                    };
-                    (limit, selected)
+                    catalog
+                        .local_status(&current)
+                        .map(|status| (status["effective_context"].clone(), true))
+                        .unwrap_or((Value::Null, false))
                 } else {
                     (json!(model.and_then(|m| m.limit)), model.is_some())
                 };

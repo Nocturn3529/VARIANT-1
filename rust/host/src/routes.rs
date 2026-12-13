@@ -71,7 +71,8 @@ async fn health(State(host): State<Arc<Host>>) -> Response {
             return Json(json!({
                 "status":"ok","ready":true,"version":host.version,"instance_id":host.instance,
                 "host_runtime":"rust","service_runtime":"native","sessions":{"ready":true},
-                "startup_error":"","startup_failures":[],"engine_ready":false,
+                "startup_error":"","startup_failures":[],"engine_ready":native.engine_ready(),
+                "execution":native.execution_status(),
                 "work":native.work_status(),"coding":native.coding_status()
             }))
             .into_response();

@@ -412,6 +412,24 @@ fn sha(reference: &str) -> Result<&str> {
 }
 
 impl Ledger {
+    fn history_scope(&self, chat: &str) -> Result<()> {
+        legacy::legacy_runtime(&self.root, chat)?;
+        if chat.starts_with("childchat_") {
+            crate::broker::worker_runtime_id("child", chat)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn history_head(&self, chat: &str) -> Result<u64> {
+        self.history_scope(chat)?;
+        let db = self.connection()?;
+        Ok(db.query_row(
+            "SELECT COALESCE(MAX(sequence),0) FROM kernel_cell_ledger WHERE chat_id=? COLLATE BINARY",
+            [chat],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn history(
         &self,
         chat: &str,
@@ -420,8 +438,21 @@ impl Ledger {
         tail: Option<usize>,
         labels: bool,
     ) -> Result<Value> {
-        ensure!(!chat.trim().is_empty(), "missing chat identity");
-        let limit = limit.clamp(1, 500);
+        self.history_through(chat, after, limit, tail, labels, None)
+    }
+
+    pub(super) fn history_through(
+        &self,
+        chat: &str,
+        after: u64,
+        limit: usize,
+        tail: Option<usize>,
+        labels: bool,
+        through: Option<u64>,
+    ) -> Result<Value> {
+        self.history_scope(chat)?;
+        let upper = through.unwrap_or(u64::MAX).min(i64::MAX as u64);
+        let limit = if limit == 0 { 100 } else { limit.min(500) };
         let (cursor, count, order) = match tail {
             Some(n) => (0, n.clamp(1, 50), "DESC"),
             None => (after.min(i64::MAX as u64), limit, "ASC"),
@@ -430,9 +461,9 @@ impl Ledger {
         {
             let db = self.connection()?;
             let mut statement = db.prepare(&format!(
-                "SELECT * FROM kernel_cell_ledger WHERE chat_id=? AND sequence>? ORDER BY sequence {order} LIMIT ?"
+                "SELECT * FROM kernel_cell_ledger WHERE chat_id=? COLLATE BINARY AND sequence>? AND sequence<=? ORDER BY sequence {order} LIMIT ?"
             ))?;
-            let mut rows = statement.query(params![chat, cursor, count])?;
+            let mut rows = statement.query(params![chat, cursor, upper, count])?;
             while let Some(row) = rows.next()? {
                 let mut item = json!({"schema":"variant1.kernel-cell-ledger-entry.v2"});
                 for key in [
@@ -465,10 +496,24 @@ impl Ledger {
                     item["duration_ms"] = Value::Null;
                 }
                 item["code_sha256"] = item["source_sha256"].clone();
-                item["workspace_root_ids"] =
-                    serde_json::from_str(&row.get::<_, String>("workspace_root_ids_json")?)?;
-                item["work_scope"] =
-                    serde_json::from_str(&row.get::<_, String>("work_scope_json")?)?;
+                for (field, column) in [
+                    ("workspace_root_ids", "workspace_root_ids_json"),
+                    ("work_scope", "work_scope_json"),
+                ] {
+                    item[field] = variant1_kernel_supervisor::bridge::parse_payload(
+                        row.get_ref(column)?.as_str()?.as_bytes(),
+                    )?;
+                }
+                let scope = &item["work_scope"];
+                ensure!(
+                    item["chat_id"] == chat
+                        && scope.is_object()
+                        && (scope["chat_id"].is_null()
+                            || scope["chat_id"] == ""
+                            || scope["chat_id"] == chat)
+                        && item["workspace_root_ids"].is_array(),
+                    "cell history scope mismatch"
+                );
                 items.push(item);
             }
         }
@@ -478,6 +523,10 @@ impl Ledger {
         if labels {
             for item in &mut items {
                 let reference = item["source_ref"].as_str().unwrap_or_default();
+                if !sha(reference).is_ok_and(|value| value == item["source_sha256"]) {
+                    item["label"] = json!("");
+                    continue;
+                }
                 let bytes = self
                     .artifacts
                     .read_bytes_bounded(reference, chat, 64 * 1024 * 1024)
@@ -499,7 +548,7 @@ impl Ledger {
             .unwrap_or(after);
         Ok(json!({
             "schema":"variant1.kernel-cell-ledger.v1", "runtime_chat_id":chat, "items":items,
-            "after_sequence":after, "next_sequence":next, "limit":limit, "through_sequence":null,
+            "after_sequence":after, "next_sequence":next, "limit":limit, "through_sequence":through,
         }))
     }
 }

@@ -113,6 +113,189 @@ async fn retry_only_transient_responses_on_the_same_engine() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn one_registered_tool_reloads_providers_and_never_reuses_prior_cached_results() -> Result<()>
+{
+    use crate::{
+        broker::ToolRuntime,
+        kernel::{CellRequest, KernelConfig, KernelManager},
+    };
+    let root = tempfile::tempdir()?;
+    let manager = KernelManager::open(KernelConfig::packaged(
+        &std::env::current_exe()?,
+        root.path(),
+        "search",
+    )?)?;
+    let mut registry = ToolRegistry::default();
+    let control = WebSearchControl::new(WebSearch::new(&json!({}))?);
+    control.register(&mut registry)?;
+    assert!(control.register(&mut registry).is_err());
+    let runtime = ToolRuntime::with_registry(root.path(), "search", &manager, registry)?;
+    let mut cell = CellRequest {
+        chat_id: "demo".into(),
+        run_id: "run".into(),
+        outer_tool_call_id: "outer".into(),
+        execution_id: "cell".into(),
+        generation: manager.generation("demo")?,
+        cwd: root.path().to_owned(),
+        namespace: json!({}),
+        code: String::new(),
+        timeout: None,
+    };
+    let handler = runtime.prepare(&mut cell, "explore")?;
+    let mounted = cell.namespace["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["alias"] == "web_search")
+        .context("search missing")?;
+    let call = |id: &str| {
+        let mut request = mounted.clone();
+        request.as_object_mut().unwrap().extend(json!({
+            "op":"invoke","generation":cell.generation,"execution_id":"cell","outer_tool_call_id":"outer",
+            "request_id":id,"args":{"query":"fixture"}
+        }).as_object().unwrap().clone());
+        handler.invoke(request, Cancellation::default())
+    };
+    let (search, hits) = fixture(DDG, RSS).await?;
+    assert_eq!(control.public_status()["provider"], "disabled");
+    assert!(call("disabled").await?["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("disabled"));
+    let editor = control.clone();
+    editor.replace(search)?;
+    assert_eq!(control.public_status()["provider"], "variant1");
+    for id in ["first", "cached"] {
+        let result = call(id).await?;
+        assert_eq!(result["ok"], true, "{result}");
+        assert!(result["result"].as_str().unwrap().contains("A title"));
+    }
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+    assert_eq!(control.public_status()["variant1"]["cache_hit"], true);
+    let old = control.0.borrow().clone();
+    editor.replace(old)?;
+    assert_eq!(control.public_status()["variant1"]["checked"], false);
+    assert_eq!(call("fresh").await?["ok"], true);
+    assert_eq!(hits.load(Ordering::Relaxed), 4);
+    editor.replace(WebSearch::new(&Value::Null)?)?;
+    assert_eq!(call("again").await?["ok"], false);
+    assert_eq!(hits.load(Ordering::Relaxed), 4);
+    manager.shutdown().await?;
+    runtime.shutdown()
+}
+
+#[tokio::test]
+async fn replacement_cancels_queued_and_running_requests_before_returning_old_results() -> Result<()>
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    let control = WebSearchControl::new(WebSearch::new(&json!({
+        "provider":"searxng","searxng":{"base_url":endpoint}
+    }))?);
+    let request = || control.invoke(json!({"query":"fixture"}), Cancellation::default());
+    let waiting = request();
+    let running = tokio::spawn(request());
+    let limit = Duration::from_secs(3);
+    let (mut socket, _) = tokio::time::timeout(limit, listener.accept()).await??;
+    let mut byte = [0; 1];
+    tokio::time::timeout(limit, socket.read_exact(&mut byte)).await??;
+    control.clone().replace(WebSearch::new(&json!({}))?)?;
+    for result in [tokio::time::timeout(limit, running).await??, waiting.await] {
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+    }
+    let _ = tokio::time::timeout(limit, socket.read_to_end(&mut Vec::new())).await?;
+    assert!(request()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("disabled"));
+    let cancelled = Cancellation::default();
+    cancelled.cancel();
+    assert!(control
+        .invoke(json!({}), cancelled)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("cancelled"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replacement_refreshes_only_selected_credentials_without_exposing_sensitive_details(
+) -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}/private-path", listener.local_addr()?);
+    let control = WebSearchControl::new(WebSearch::new(&json!({}))?);
+    let hits = Arc::new(AtomicUsize::default());
+    let count = hits.clone();
+    let configured = WebSearch::new(&json!({
+        "provider":"tavily","tavily":{"base_url":endpoint}
+    }))?
+    .with_credentials(Arc::new(move |name| {
+        assert_eq!(format!("service-web-{name}"), "service-web-tavily");
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(Some("test-secret".into()))
+    }));
+    control.replace(configured)?;
+    let status = control.public_status();
+    assert_eq!(status["tavily"]["has_api_key"], true);
+    assert!(!status.to_string().contains("test-secret"));
+    let request = || control.invoke(json!({"query":"fixture"}), Cancellation::default());
+    let error = request().await.unwrap_err().to_string();
+    assert!(
+        error.contains("not authorized")
+            && !error.contains("test-secret")
+            && !error.contains("private-path")
+    );
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+    control.replace(
+        WebSearch::new(&json!({"provider":"brave"}))?.with_credentials(Arc::new(|name| {
+            assert_eq!(name, "brave-free");
+            bail!("look-up-secret")
+        })),
+    )?;
+    let status = control.public_status();
+    assert_eq!(status["tavily"]["has_api_key"], false);
+    assert_eq!(status["provider"], "brave-free");
+    assert!(!status.to_string().contains("look-up-secret"));
+    let error = request().await.unwrap_err();
+    assert!(!format!("{error:#}").contains("look-up-secret"));
+    assert_eq!(hits.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn changing_credentials_during_lookup_abandons_the_request_before_dispatch() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let (ready, mut started) = tokio::sync::mpsc::unbounded_channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(gate);
+    let service = WebSearch::new(&json!({"provider":"tavily","tavily":{"base_url":base}}))?
+        .with_credentials(Arc::new(move |_| {
+            ready.send(())?;
+            gate.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
+            Ok(None)
+        }));
+    let control = WebSearchControl::new(service);
+    let task = tokio::spawn(control.invoke(json!({"query":"fixture"}), Cancellation::default()));
+    let timeout = Duration::from_secs(2);
+    tokio::time::timeout(timeout, started.recv())
+        .await?
+        .context("lookup did not begin")?;
+    control.replace(WebSearch::new(&Value::Null)?)?;
+    let settled = tokio::time::timeout(timeout, task).await;
+    release.send(())?;
+    assert!(settled??.unwrap_err().to_string().contains("cancelled"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
 #[test]
 fn url_unwrapping_is_host_specific_and_xml_entities_cannot_expand_external_content() {
     let encoded = URL_SAFE_NO_PAD.encode("https://example.test/item?q=demo");

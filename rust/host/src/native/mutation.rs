@@ -57,6 +57,9 @@ impl Native {
         let runtime = self.kernels.status(sid).unwrap_or_default();
         let active = self.active.lock().unwrap();
         let turn = active.get(sid).filter(|r| !r.ticket.is_empty());
+        let pause = turn
+            .map(|r| r.pause.snapshot(sid, &r.id, &r.admission))
+            .unwrap_or_default();
         let reason = if !available {
             Some(UNAVAILABLE)
         } else if active.contains_key(sid)
@@ -67,6 +70,7 @@ impl Native {
             runtime_gate(authority, qualified, settled)
         };
         json!({"chat_id":sid,"kernel":runtime,"busy":turn.is_some(),"active_run_id":turn.map(|r|&r.id),
+            "pause_state":pause["state"].as_str().unwrap_or("idle"),"pause_revision":pause["pause_revision"].as_u64().unwrap_or_default(),
             "active_admission_id":turn.map(|r|&r.admission),"action_surface":"trusted-local.v1",
             "mutation_toggle_available":reason.is_none(),"mutation_toggle_locked":!available,
             "mutation_toggle_reason":reason.unwrap_or_default(),

@@ -119,6 +119,45 @@ async fn run(manager: &KernelManager, request: CellRequest) -> Result<CellResult
 }
 
 #[tokio::test]
+async fn interpreter_pid_must_match_launcher_or_windows_job_member() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let mut config = KernelConfig::source(Scratch::app(), scratch.0.path(), "redirector")?;
+    let mut command = vec![
+        config.command[0].clone(),
+        "-I".into(),
+        "-B".into(),
+        "-c".into(),
+        "import subprocess,sys;sys.exit(subprocess.call(sys.argv[1:]))".into(),
+    ];
+    command.append(&mut config.command);
+    config.command = command;
+    let manager = KernelManager::open(config)?;
+    let cell = scratch.cell(&manager, "chat", "pid", "import os\nprint(os.getpid())")?;
+    let attempt = run(&manager, cell).await;
+    if cfg!(windows) {
+        let result = attempt?;
+        let status = manager.status("chat")?;
+        assert_eq!(result.pid, result.text.trim().parse::<u32>()?);
+        assert_eq!(status["pid"], result.pid);
+        assert_eq!(status["resources"]["process"]["pid"], result.pid);
+        assert_eq!(
+            status["resources"]["measurement_source"],
+            "live_interpreter"
+        );
+    } else {
+        let error = attempt.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("worker readiness identity"),
+            "{error:#}"
+        );
+        assert_eq!(manager.history_head("chat")?, 0);
+    }
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn real_workers_keep_chat_state_separate_and_report_python_exceptions() -> Result<()> {
     let Some(scratch) = Scratch::create()? else {
         return Ok(());
@@ -553,5 +592,158 @@ async fn cancellation_settles_an_admitted_nested_call_before_chat_reuse() -> Res
     )
     .await?;
     assert_eq!(next.status, "ok", "{}", next.to_dict());
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn terminal_intent_survives_an_interpreter_that_catches_interrupts() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let manager = scratch.open("intents")?;
+    let mut timed = scratch.cell(
+        &manager,
+        "a",
+        "deadline",
+        r#"
+import asyncio
+caught = []
+try:
+    await asyncio.sleep(60)
+except (asyncio.CancelledError, KeyboardInterrupt):
+    caught.append('deadline')
+"#,
+    )?;
+    timed.timeout = Some(Duration::from_millis(350));
+    let timed = run(&manager, timed).await?;
+    assert_eq!(timed.status, "timeout", "{}", timed.to_dict());
+    assert_eq!(timed.to_dict()["reply_status"], "ok");
+    assert_eq!(timed.to_dict()["error"]["code"], "kernel_timeout");
+    assert!(!timed.retired);
+    let request = scratch.cell(
+        &manager,
+        "a",
+        "steer-stop",
+        r#"
+for intent in ('steer','stop'):
+    try:
+        print('waiting-' + intent, flush=True)
+        await asyncio.sleep(60)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        caught.append(intent)
+"#,
+    )?;
+    let (_keep, cancel) = watch::channel(false);
+    let (progress, mut events) = mpsc::channel::<Value>(32);
+    let control = async {
+        for intent in ["steer", "stop"] {
+            let expected = format!("waiting-{intent}");
+            loop {
+                let event = events.recv().await.context("no interrupt marker")?;
+                if event["type"] == "stdout"
+                    && event["text"]
+                        .as_str()
+                        .is_some_and(|s| s.contains(&expected))
+                {
+                    break;
+                }
+            }
+            let reply = manager.interrupt("a", Some(1), intent)?;
+            assert_eq!(reply["status"], "requested");
+            assert_eq!(reply["hard_kill_on_grace"], intent == "stop");
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+    let (cell, controls) = timeout(WAIT, async {
+        tokio::join!(
+            manager.execute(request, no_calls(), cancel, progress),
+            control
+        )
+    })
+    .await?;
+    controls?;
+    let cell = cell?;
+    assert_eq!(cell.status, "cancelled", "{}", cell.to_dict());
+    assert_eq!(cell.to_dict()["reply_status"], "ok");
+    assert_eq!(cell.to_dict()["error"]["code"], "kernel_cell_cancelled");
+    assert_eq!(cell.pid, timed.pid);
+    let rows = manager.history("a", 0, 10, None, false)?;
+    assert_eq!(rows["items"][0]["status"], "timeout");
+    assert_eq!(rows["items"][1]["status"], "cancelled");
+    let verify = run(
+        &manager,
+        scratch.cell(&manager, "a", "verify", "print(caught)")?,
+    )
+    .await?;
+    assert_eq!(verify.text.trim(), "['deadline', 'steer', 'stop']");
+    assert_eq!(verify.pid, cell.pid);
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn local_dispatch_rejection_keeps_state_and_distinguishes_never_submitted_cells() -> Result<()>
+{
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let manager = scratch.open("prewrite")?;
+    let seed = run(&manager, scratch.cell(&manager, "a", "seed", "value=41")?).await?;
+    let mut rejected = scratch.cell(&manager, "a", "bad", "value=0")?;
+    rejected.timeout = Some(Duration::MAX);
+    let result = run(&manager, rejected).await?;
+    assert_eq!(result.status, "error", "{}", result.to_dict());
+    assert_eq!(
+        result.to_dict()["error"]["code"],
+        "kernel_cell_not_submitted"
+    );
+    assert_eq!(result.to_dict()["reply_status"], "");
+    assert!(!result.retired);
+    let verify = run(
+        &manager,
+        scratch.cell(&manager, "a", "verify", "print(value)")?,
+    )
+    .await?;
+    assert_eq!(verify.text.trim(), "41");
+    assert_eq!(verify.pid, seed.pid);
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn dropped_caller_settles_owned_cell_before_next_dispatch() -> Result<()> {
+    let Some(scratch) = Scratch::create()? else {
+        return Ok(());
+    };
+    let manager = scratch.open("dropped")?;
+    let request = scratch.cell(
+        &manager,
+        "a",
+        "drop",
+        "import asyncio\nvalue=17\nprint('started',flush=True)\nawait asyncio.sleep(60)\nvalue=0",
+    )?;
+    let (_keep, cancel) = watch::channel(false);
+    let (tx, mut rx) = mpsc::channel(16);
+    let owner = manager.clone();
+    let task = tokio::spawn(async move { owner.execute(request, no_calls(), cancel, tx).await });
+    timeout(WAIT, async {
+        loop {
+            let event = rx.recv().await.context("worker finished before marker")?;
+            if event["type"] == "stdout" {
+                break;
+            }
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let next = run(
+        &manager,
+        scratch.cell(&manager, "a", "next", "print(value)")?,
+    )
+    .await?;
+    assert_eq!(next.text.trim(), "17");
+    let rows = manager.history("a", 0, 10, None, false)?;
+    assert_eq!(rows["items"][0]["status"], "cancelled");
+    assert_eq!(rows["items"][1]["status"], "ok");
     manager.shutdown().await
 }

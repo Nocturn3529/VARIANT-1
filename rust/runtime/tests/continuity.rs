@@ -295,6 +295,105 @@ async fn release_restart_and_reopen_restore_checkpoints_without_replaying_user_c
     reopened.shutdown().await
 }
 #[tokio::test]
+#[ignore = "requires the checkout CPython and VARIANT1_RUST_TEST_WORKER pointing to a packaged worker"]
+async fn source_packaged_source_preserves_pinned_state_and_never_replays_effects() -> Result<()> {
+    let fixture = Fixture::new()?.context("missing checkout CPython")?;
+    let path = PathBuf::from(
+        std::env::var_os("VARIANT1_RUST_TEST_WORKER").context("missing packaged worker")?,
+    );
+    let mut config = KernelConfig::packaged(&path, fixture.root.path(), "packaged")?;
+    config.boot_timeout = Duration::from_secs(40);
+    let manager = fixture.open()?;
+    enable(&manager, "a")?;
+    let code = format!("{SEED}\nwith open('effects','a') as marker: marker.write('s')");
+    fixture.run(&manager, "a", "seed", &code).await?;
+    manager.shutdown().await?;
+
+    let manager = KernelManager::open(config)?;
+    let code = format!(
+        "{CHECK}\n{}",
+        r#"
+import sys, os
+from pathlib import Path
+assert sys.frozen
+assert Path(os.environ['PATH'].split(os.pathsep)[0]).samefile(Path(sys.executable).parent)
+assert 'VARIANT1_RUST_TEST_WORKER' not in os.environ
+leaf['count'] += 1
+with open('effects','a') as marker: marker.write('p')"#
+    );
+    let packaged = fixture.run(&manager, "a", "packaged", &code).await?;
+    assert_eq!(packaged.text.trim(), "7");
+    assert_eq!(packaged.generation, 2);
+    assert_eq!(
+        manager.continuity_status("a")?["latest_auto_restore"]["status"],
+        "restored"
+    );
+    manager.shutdown().await?;
+
+    let manager = fixture.open()?;
+    let resumed = fixture
+        .run(
+            &manager,
+            "a",
+            "unpacked",
+            &format!("{CHECK}\nimport sys\nassert not getattr(sys,'frozen',False)"),
+        )
+        .await?;
+    assert_eq!(resumed.text.trim(), "8");
+    assert_eq!(resumed.generation, 3);
+    assert_eq!(
+        manager.continuity_status("a")?["latest_auto_restore"]["status"],
+        "restored"
+    );
+    assert_eq!(history(&manager, "a")?, ["seed", "packaged", "unpacked"]);
+    assert_eq!(fs::read(fixture.cwd.join("effects"))?, b"sp");
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn even_portable_values_require_matching_native_bindings_and_interpreter_for_automatic_restore(
+) -> Result<()> {
+    let Some(fixture) = Fixture::new()? else {
+        return Ok(());
+    };
+    let manager = fixture.open()?;
+    for (chat, source) in [
+        ("bound", "value=17"),
+        (
+            "version",
+            "import platform\nplatform.python_version = lambda: '3.13.999'\nvalue=17",
+        ),
+    ] {
+        enable(&manager, chat)?;
+        fixture
+            .run(&manager, chat, &format!("seed-{chat}"), source)
+            .await?;
+        manager.release_idle(chat, 1).await?;
+        let mut request = fixture.request(
+            chat,
+            2,
+            &format!("blocked-{chat}"),
+            "open('never','w').close()",
+        );
+        let reason = if chat == "bound" {
+            request.namespace["catalog_release_id"] = "different".into();
+            "auto_restore_binding_mismatch"
+        } else {
+            "auto_restore_interpreter_mismatch"
+        };
+        let error = execute(&manager, request).await.unwrap_err();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert_eq!(
+            manager.continuity_status(chat)?["latest_auto_restore"]["reason"],
+            reason
+        );
+        assert_eq!(history(&manager, chat)?, [format!("seed-{chat}")]);
+        assert!(!fixture.cwd.join("never").exists());
+    }
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn explicit_restore_wins_over_a_newer_configured_checkpoint() -> Result<()> {
     let Some(fixture) = Fixture::new()? else {
         return Ok(());

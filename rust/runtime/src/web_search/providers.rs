@@ -259,7 +259,10 @@ impl WebSearch {
 
     pub(super) async fn provider_search(&self, query: &str, n: usize) -> Result<Results> {
         let provider = self.settings.provider;
-        let secret = self.credential()?;
+        let service = self.clone();
+        let secret = tokio::task::spawn_blocking(move || service.credential())
+            .await
+            .map_err(|_| anyhow::anyhow!("web search credential lookup unavailable"))??;
         let key = secret.as_deref();
         let mut metadata = json!({"provider":provider});
         let post = |url: Url, seconds| self.client.post(url).timeout(Duration::from_secs(seconds));

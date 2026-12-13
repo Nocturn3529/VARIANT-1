@@ -1,0 +1,385 @@
+use super::*;
+use serde_json::json;
+use std::time::Instant;
+use uuid::Uuid;
+
+#[derive(Default)]
+pub(crate) struct Settings {
+    pub open: bool,
+    control: Option<Control>,
+}
+
+#[derive(Default)]
+struct Control {
+    report: Option<Report>,
+    pending: Option<(String, Instant)>,
+    poll: Option<Instant>,
+    confirm: bool,
+    error: Option<&'static str>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Driver {
+    Unavailable,
+    Stopped,
+    Running,
+    Waiting,
+    Error,
+}
+
+struct Report {
+    driver: Driver,
+    version: String,
+    disabled: bool,
+    mac: bool,
+    access: Option<bool>,
+    recording: Option<bool>,
+    can_request: bool,
+    linux: Option<&'static str>,
+}
+
+impl Report {
+    fn parse(value: &Value) -> Option<Self> {
+        if value["ok"] != true {
+            return None;
+        }
+        let device = &value["driver"];
+        let driver = match (device["state"].as_str()?, device["available"].as_bool()?) {
+            ("unavailable", false) => Driver::Unavailable,
+            ("stopped", true) => Driver::Stopped,
+            ("running", true) => Driver::Running,
+            ("waiting_permissions", true) => Driver::Waiting,
+            ("error", true) => Driver::Error,
+            _ => return None,
+        };
+        let version = device["version"]
+            .as_str()
+            .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            .unwrap_or_default()
+            .to_owned();
+        let mac = value["platform"] == "darwin";
+        let available = driver != Driver::Unavailable;
+        let linux =
+            (value["platform"] == "linux").then(|| match value["window_backend"].as_str() {
+                Some("xwayland") => "XWayland",
+                Some("wayland") => "Wayland",
+                Some("x11") => "X11",
+                _ => "Unavailable",
+            });
+        let permission = |key: &str| {
+            if mac && available {
+                value["permissions"][key].as_bool()
+            } else {
+                None
+            }
+        };
+        Some(Self {
+            disabled: !available && device["error"] == "Desktop control is disabled.",
+            can_request: mac
+                && available
+                && driver != Driver::Waiting
+                && value["can_request_permissions"] == true,
+            access: permission("accessibility"),
+            recording: permission("screen_recording"),
+            mac,
+            linux,
+            driver,
+            version,
+        })
+    }
+}
+
+impl Control {
+    fn query(&mut self, now: Instant, request: bool) -> Option<Value> {
+        if self.pending.is_some() || (request && !(self.confirm && self.can_ask())) {
+            return None;
+        }
+        self.confirm = false;
+        self.poll = None;
+        self.error = None;
+        let key = Uuid::new_v4().to_string();
+        let value = if request {
+            self.report = None;
+            json!({"type":"desktop:permissions:request","request_id":key,"user_initiated":true})
+        } else {
+            json!({"type":"desktop:status","request_id":key})
+        };
+        self.pending = Some((key, now + Duration::from_secs(10)));
+        Some(value)
+    }
+
+    fn can_ask(&self) -> bool {
+        self.pending.is_none() && self.report.as_ref().is_some_and(|r| r.can_request)
+    }
+
+    fn matches(&self, value: &Value) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(key, _)| value["request_id"] == *key)
+    }
+
+    fn fail(&mut self, message: &'static str) {
+        *self = Self {
+            error: Some(message),
+            ..Self::default()
+        };
+    }
+
+    fn receive(&mut self, value: &Value, now: Instant) {
+        if !self.matches(value) {
+            return;
+        }
+        let Some(report) = Report::parse(value) else {
+            self.fail("Couldn’t read desktop status. Refresh to check again.");
+            return;
+        };
+        self.pending = None;
+        self.poll = (report.driver == Driver::Waiting).then_some(now + Duration::from_secs(1));
+        self.report = Some(report);
+    }
+
+    fn tick(&mut self, now: Instant) -> Option<Value> {
+        if let Some((_, expires)) = self.pending.as_ref() {
+            if *expires <= now {
+                self.fail("No response from the host. Refresh to check the latest status.");
+            }
+            return None;
+        }
+        if self.error.is_none() && (self.report.is_none() || self.poll.is_some_and(|at| at <= now))
+        {
+            return self.query(now, false);
+        }
+        None
+    }
+}
+
+impl Settings {
+    pub(super) fn toggle(&mut self) {
+        *self = Self {
+            open: !self.open,
+            control: None,
+        };
+    }
+
+    pub(super) fn disconnect(&mut self) {
+        if let Some(c) = &mut self.control {
+            *c = Control::default();
+        }
+    }
+
+    pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if value["type"] == "desktop:status" {
+            if let Some(c) = &mut self.control {
+                c.receive(value, Instant::now());
+            }
+            return true;
+        }
+        value["type"] == "error" && self.failed(value)
+    }
+
+    pub(super) fn failed(&mut self, value: &Value) -> bool {
+        if let Some(c) = &mut self.control
+            && c.matches(value)
+        {
+            c.fail("Desktop status is unavailable. Refresh to check again.");
+            return true;
+        }
+        false
+    }
+
+    #[cfg(feature = "smoke")]
+    pub(crate) fn disabled(&self) -> bool {
+        self.control.as_ref().is_some_and(|c| {
+            c.pending.is_none()
+                && c.report.as_ref().is_some_and(|r| {
+                    r.disabled && !r.can_request && r.access.is_none() && r.recording.is_none()
+                })
+        })
+    }
+}
+
+fn grant(ui: &mut Ui, name: &str, value: Option<bool>) {
+    let (label, color) = match value {
+        Some(true) => ("Allowed", GREEN),
+        Some(false) => ("Not allowed", PAPER),
+        None => ("Unknown", MUTED),
+    };
+    ui.horizontal(|ui| {
+        ui.label(name);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.colored_label(color, label);
+        });
+    });
+}
+
+fn describe(ui: &mut Ui, info: &Report) {
+    let (label, color) = match info.driver {
+        Driver::Unavailable if info.disabled => ("Disabled", MUTED),
+        Driver::Unavailable => ("Unavailable", MUTED),
+        Driver::Running => ("Running", GREEN),
+        Driver::Stopped => ("Installed", PAPER),
+        Driver::Waiting => ("Waiting for permission", PAPER),
+        Driver::Error => ("Check failed", Color32::LIGHT_RED),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.strong("CuaDriver");
+        if !info.version.is_empty() {
+            ui.weak(&info.version);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.colored_label(color, label);
+        });
+    });
+    if info.driver == Driver::Unavailable {
+        ui.weak(if info.disabled {
+            "Desktop control is disabled for this launch."
+        } else {
+            "This installation has no usable desktop driver."
+        });
+        return;
+    }
+    if info.mac {
+        ui.add_space(7.);
+        grant(ui, "Accessibility", info.access);
+        grant(ui, "Screen Recording", info.recording);
+        ui.add_space(4.);
+        ui.weak(match info.driver {
+            Driver::Waiting => "Check the macOS prompts, then return here. Status refreshes automatically.",
+            Driver::Error => "Couldn’t verify permissions. Check CuaDriver in System Settings under Privacy & Security.",
+            _ => "These are the last permissions reported by CuaDriver. Refreshing status won’t start the driver.",
+        });
+    } else if let Some(backend) = info.linux {
+        ui.label(format!("Window system · {backend}"));
+    }
+}
+
+fn controls(
+    ui: &mut Ui,
+    c: &mut Control,
+    manager: &mut sidebar::Manager,
+    online: bool,
+) -> Option<Value> {
+    if !online {
+        ui.weak("Waiting for the host to reconnect…");
+        return None;
+    }
+    let now = Instant::now();
+    let mut next = c.tick(now);
+    if let Some(report) = c.report.as_ref() {
+        describe(ui, report);
+    } else if let Some(message) = c.error {
+        ui.colored_label(Color32::LIGHT_RED, message);
+    } else {
+        ui.weak("Checking driver status…");
+    }
+    ui.add_space(8.);
+    if c.confirm {
+        ui.strong("Request access for CuaDriver?");
+        ui.label("macOS may ask for Accessibility to interact with apps and Screen Recording to see their contents. You can change either permission in System Settings.");
+        ui.add_space(5.);
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Cancel").clicked() {
+                c.confirm = false;
+            }
+            if ui
+                .add(Button::new(RichText::new("Continue").color(INK).strong()).fill(PAPER))
+                .clicked()
+            {
+                next = c.query(now, true);
+            }
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            let refresh = ui.add_enabled(c.pending.is_none(), Button::new("Refresh status"));
+            manager.watch("Refresh desktop status", &refresh);
+            if refresh.clicked() {
+                next = c.query(now, false);
+            }
+            if c.can_ask() && ui.button("Request permissions…").clicked() {
+                c.confirm = true;
+            }
+        });
+    }
+    if c.pending.is_some() || c.poll.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+    next
+}
+
+impl Desktop {
+    pub(super) fn preferences(&mut self, ctx: &Context) {
+        if !self.settings.open {
+            return;
+        }
+        let mut close = false;
+        let mut command = None;
+        let modal = Modal::new(Id::unique("preferences"))
+            .frame(
+                Frame::new()
+                    .fill(PANEL)
+                    .corner_radius(12.)
+                    .inner_margin(20)
+                    .stroke((1., EDGE)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 456.));
+                ui.horizontal(|ui| {
+                    ui.heading("Settings");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let button = ui.add(Button::new("Close").frame(false));
+                        self.manager.watch("Close settings", &button);
+                        close = button.clicked();
+                    });
+                });
+                ui.add_space(6.);
+                let active = self.settings.control.is_some();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(!active, "General").clicked() {
+                        self.settings.control = None;
+                    }
+                    let control = ui.selectable_label(active, "Desktop control");
+                    self.manager.watch("Desktop control", &control);
+                    if !active && control.clicked() {
+                        self.settings.control = Some(Control::default());
+                    }
+                });
+                ui.separator();
+                ScrollArea::vertical()
+                    .id_salt(("preferences", self.settings.control.is_some()))
+                    .max_height((ctx.content_rect().height() - 170.).max(96.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_min_height(180.);
+                        ui.add_space(5.);
+                        if let Some(c) = self.settings.control.as_mut() {
+                            command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
+                        } else {
+                            ui.strong("Appearance");
+                            ui.checkbox(&mut self.animate, "Animate the welcome screen");
+                            ui.add_space(6.);
+                            ui.strong("Desktop");
+                            ui.label(self.config.runtime.label());
+                            ui.weak("Native profile");
+                            ui.add(
+                                Label::new(self.config.data.display().to_string())
+                                    .wrap()
+                                    .selectable(true),
+                            );
+                            #[cfg(target_os = "macos")]
+                            ui.weak("Each chat keeps its own tabs. Website sign-ins end at Quit.");
+                            ui.separator();
+                            ui.label("Enter to send    ·    Shift + Enter for a new line");
+                        }
+                    });
+            });
+        if close || modal.should_close() {
+            self.settings.toggle();
+        } else {
+            self.post(command);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_tests.rs"]
+mod tests;

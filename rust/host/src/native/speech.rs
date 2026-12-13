@@ -436,15 +436,15 @@ impl SpeechRuntime {
         catalog: &Catalog,
         interpreter: impl AsRef<Path>,
         packaged: bool,
+        key: Option<&Path>,
     ) -> Result<Self> {
-        let key = std::env::var_os("VARIANT1_RUST_SERVICE_CREDENTIALS").map(PathBuf::from);
         Self::with_key(
             app_root,
             profile,
             catalog.settings_writer(),
             interpreter.as_ref(),
             packaged,
-            key,
+            key.map(Path::to_owned),
         )
     }
 
@@ -484,6 +484,29 @@ impl SpeechRuntime {
             runtime = runtime.with_python(interpreter)?;
         }
         Ok(Self { runtime, host })
+    }
+
+    pub(super) fn refresh_credentials(&self) -> Result<()> {
+        let Some(key) = self.host.key.as_ref() else {
+            return Ok(());
+        };
+        let _guard = self
+            .host
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
+        let current = self.host.snapshot()?;
+        let next = document::inspect(&self.host.dir, |settings| {
+            current.validate(settings)?;
+            Access::load(key, settings)
+        });
+        let next = next.map(Arc::new);
+        self.host
+            .current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .access = next.as_ref().ok().cloned();
+        next.map(|_| ())
     }
 
     pub(super) fn session(&self, out: mpsc::Sender<Value>) -> SpeechPeer {

@@ -1,4 +1,4 @@
-use super::{catalog::Catalog, field, send, Native, Peer};
+use super::{catalog::Snapshot, field, send, Native, Peer};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -36,7 +36,7 @@ fn target(msg: &Value, peer: &Peer) -> Result<Option<String>, &'static str> {
     Ok(explicit.map(str::to_owned))
 }
 
-fn snapshot(catalog: &Catalog, route: &Value) -> Value {
+fn snapshot(catalog: &Snapshot<'_>, route: &Value) -> Value {
     let source = field(route, "mode");
     let provider = field(route, "provider");
     let mut result = json!({"type":"capabilities","model":field(route,"model"),
@@ -61,20 +61,13 @@ fn snapshot(catalog: &Catalog, route: &Value) -> Value {
             }
         }
         "local" => {
-            if let Some(selected) = catalog.normalized_route(route) {
-                let status = catalog.local.status();
-                if selected["model"] == status["model"] {
-                    result["model"] = selected["model"].clone();
-                    result["tools"] = true.into();
-                    result["vision"] = (!field(&status, "mmproj").is_empty()).into();
-                    result["thinking"] =
-                        (status["ready"] == true && status["supports_reasoning"] == true).into();
-                    if status["ready"] == true || status["effective_context_source"] == "configured"
-                    {
-                        result["ctx_size"] =
-                            status["effective_context"].as_u64().unwrap_or(0).into();
-                    }
-                }
+            if let Some(status) = catalog.local_status(route) {
+                result["model"] = status["model"].clone();
+                result["tools"] = true.into();
+                result["vision"] = (!field(&status, "mmproj").is_empty()).into();
+                result["thinking"] =
+                    (status["ready"] == true && status["supports_reasoning"] == true).into();
+                result["ctx_size"] = status["effective_context"].as_u64().unwrap_or(0).into();
             }
         }
         _ => (),
@@ -97,8 +90,9 @@ impl Native {
             Ok(target) => {
                 let host = self.clone();
                 self.db(move |store| {
+                    let catalog = host.catalog.snapshot();
                     let Some(id) = target else {
-                        return Ok(snapshot(&host.catalog, &host.catalog.default_route()));
+                        return Ok(snapshot(&catalog, &catalog.default_route()));
                     };
                     let Ok(saved) = store.model_route(&id) else {
                         return Ok(json!({
@@ -106,7 +100,7 @@ impl Native {
                         }));
                     };
                     let route = saved.unwrap_or(Value::Null);
-                    let mut row = snapshot(&host.catalog, &route);
+                    let mut row = snapshot(&catalog, &route);
                     row["session_id"] = id.into();
                     row["provider"] = field(&route, "provider").into();
                     Ok(row)

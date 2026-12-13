@@ -1,7 +1,7 @@
 use crate::models::{Change, Choice, ModelKey, Pick, catalog};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -117,20 +117,65 @@ pub struct PendingTurn {
     pub stopping: bool,
 }
 
+impl PendingTurn {
+    fn accepts(&self, msg: &Value) -> bool {
+        (self.ticket.is_empty()
+            || msg["ticket_id"]
+                .as_str()
+                .is_none_or(|id| id.is_empty() || id == self.ticket))
+            && (self.run.is_empty() || msg["run_id"].as_str().is_none_or(|id| id == self.run))
+            && (self.admission.is_empty()
+                || msg["admission_id"]
+                    .as_str()
+                    .is_none_or(|id| id == self.admission))
+    }
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub lines: Vec<Line>,
     pub pending: Option<PendingTurn>,
     pub draft: String,
     pub route: Value,
-    pub context: Option<(u64, u64)>,
+    pub usage: crate::context::Usage,
     pub notice: String,
-    pub runtime: Value,
+    pub mutation: crate::mutation::Mutation,
+    pub generation: Option<u64>,
     pub loaded: bool,
-    context_id: String,
+    completed: String,
+    settled: VecDeque<String>,
 }
 
 impl Chat {
+    fn set_route(&mut self, route: &Value) -> bool {
+        let changed = ["provider", "mode", "model"].iter().any(|key| {
+            let before = self.route[*key].as_str();
+            let after = route[*key].as_str();
+            before != after && (*key != "mode" || (before.is_some() && after.is_some()))
+        });
+        if changed {
+            self.usage = Default::default();
+        }
+        self.route = route.clone();
+        changed
+    }
+    fn runtime(&mut self, owner: &str, snapshot: &Value, key: Option<&str>) {
+        if snapshot.get("chat_id").is_some_and(|id| id != owner)
+            || snapshot["active_run_id"]
+                .as_str()
+                .is_some_and(|id| self.settled.iter().any(|run| run == id))
+        {
+            return;
+        }
+        self.mutation.observe(owner, snapshot, key);
+        if key.is_none() {
+            self.generation = snapshot["kernel"]["generation"]
+                .as_u64()
+                .or_else(|| snapshot["kernel_generation"].as_u64())
+                .filter(|n| *n > 0);
+        }
+    }
+
     pub fn model_label(&self) -> String {
         let model = string(&self.route["model"]);
         if model.is_empty() {
@@ -164,6 +209,13 @@ impl Chat {
     }
 
     fn hydrate(&mut self, s: &Value) {
+        let current = string(&s["runtime"]["active_run_id"]);
+        if !current.is_empty()
+            && (self.settled.contains(&current) || current == self.completed)
+            && self.loaded
+        {
+            return;
+        }
         let lines = list(&s["messages"])
             .filter(|row| matches!(row["role"].as_str(), Some("user" | "assistant")))
             .map(|row| {
@@ -180,7 +232,6 @@ impl Chat {
                 }
             })
             .collect();
-        let current = string(&s["runtime"]["active_run_id"]);
         if let Some(turn) = self.pending.as_mut() {
             let admitted = !turn.ticket.is_empty()
                 && list(&s["messages"])
@@ -191,9 +242,14 @@ impl Chat {
             if admitted {
                 turn.text.clear();
             }
-            if answered || (!self.loaded && admitted && current.is_empty()) {
+            let reconcile = !self.loaded || self.settled.contains(&turn.run);
+            if answered
+                || (reconcile
+                    && admitted
+                    && (current.is_empty() || self.settled.contains(&turn.run)))
+            {
                 self.pending = None;
-            } else if !self.loaded && !admitted && (current.is_empty() || turn.run != current) {
+            } else if reconcile && !admitted && (current.is_empty() || turn.run != current) {
                 self.recover(
                     "Delivery could not be confirmed. Check your draft before sending again.",
                 );
@@ -216,8 +272,8 @@ impl Chat {
         }
         self.lines = lines;
         self.loaded = true;
-        self.route = s["model_route"].clone();
-        self.runtime = s["runtime"].clone();
+        self.set_route(&s["model_route"]);
+        self.runtime(&string(&s["id"]), &s["runtime"], None);
     }
 }
 
@@ -258,7 +314,34 @@ impl Deck {
         self.epoch > 0
             && self.switching.is_none()
             && self.setting.is_none()
-            && self.current().is_some_and(|c| c.loaded)
+            && self
+                .current()
+                .is_some_and(|c| c.loaded && !c.mutation.writing())
+    }
+    pub fn can_toggle_mutation(&self) -> bool {
+        self.ready()
+            && !self.questions.pending(&self.active)
+            && self
+                .current()
+                .is_some_and(|c| c.pending.is_none() && c.mutation.can_toggle())
+    }
+    pub fn toggle_mutation(&mut self) -> Option<Value> {
+        if !self.can_toggle_mutation() {
+            return None;
+        }
+        self.chats
+            .get_mut(&self.active)?
+            .mutation
+            .toggle(&self.active, Instant::now())
+    }
+    pub fn refresh_runtime(&mut self) -> Vec<Value> {
+        if !self.ready() {
+            return Vec::new();
+        }
+        let chat = self.chats.get_mut(&self.active).unwrap();
+        let mut cmds = vec![chat.usage.refresh(&self.active)];
+        cmds.extend(chat.mutation.refresh(&self.active, Instant::now()));
+        cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
         self.epoch = epoch;
@@ -286,6 +369,13 @@ impl Deck {
         self.applied = None;
         for c in self.chats.values_mut() {
             c.loaded = false;
+            c.usage.disconnect();
+            if c.mutation.writing() {
+                c.notice =
+                    "Mutation update interrupted. Check the saved setting after reconnecting."
+                        .into();
+            }
+            c.mutation = Default::default();
         }
         self.clear_catalog();
         self.inventory_request = None;
@@ -379,6 +469,11 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if let Some(c) = cmd["id"].as_str().and_then(|id| self.chats.get_mut(id))
+            && c.mutation.failed(cmd)
+        {
+            return;
+        }
         if self.library.failed(cmd) {
             return;
         }
@@ -418,6 +513,12 @@ impl Deck {
         self.notice = "The connection is busy. Please retry.".into();
     }
     pub fn expire(&mut self) -> Option<Value> {
+        let now = Instant::now();
+        for (owner, c) in &mut self.chats {
+            if let Some(cmd) = c.mutation.expire(owner, now) {
+                return Some(cmd);
+            }
+        }
         if let Some(refresh) = self.questions.expire() {
             return Some(refresh);
         }
@@ -444,10 +545,9 @@ impl Deck {
     fn refresh(&mut self) -> Vec<Value> {
         self.catalog_id = nonce();
         let chat = self.chats.entry(self.active.clone()).or_default();
-        chat.context_id = nonce();
         let mut requests = vec![
             json!({"type":"model:options","id":self.active,"request_id":self.catalog_id}),
-            json!({"type":"chat:context","id":self.active,"request_id":chat.context_id}),
+            chat.usage.refresh(&self.active),
         ];
         requests.extend(self.questions.refresh(&self.active));
         requests
@@ -456,6 +556,30 @@ impl Deck {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
         match kind {
+            "chat:runtime"
+            | "chat:runtime:mutation:set:done"
+            | "chat:runtime:mutation:set:rejected" => {
+                let owner = msg["id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&id);
+                if self.epoch == 0
+                    || owner.is_empty()
+                    || (!id.is_empty() && owner != id)
+                    || msg.get("chat_id").is_some_and(|v| v != owner)
+                {
+                    return vec![];
+                }
+                if let Some(chat) = self.chats.get_mut(owner) {
+                    if kind == "chat:runtime" {
+                        let key = msg["request_id"].as_str().filter(|s| !s.is_empty());
+                        chat.runtime(owner, &msg["runtime"], key);
+                    } else {
+                        return chat
+                            .mutation
+                            .receipt(owner, &msg, Instant::now())
+                            .into_iter()
+                            .collect();
+                    }
+                }
+            }
             "error" if self.questions.list_unavailable(&msg) => {}
             "clarification:request"
             | "clarification:closed"
@@ -571,7 +695,10 @@ impl Deck {
                     self.default_model = msg["default"].clone();
                     self.automatic_default = msg["default_source"] == "fallback";
                     self.local_model = string(&msg["local_model"]);
-                    self.chats.entry(id).or_default().route = msg["current"].clone();
+                    let chat = self.chats.entry(id.clone()).or_default();
+                    if chat.set_route(&msg["current"]) {
+                        return vec![chat.usage.refresh(&id)];
+                    }
                 }
             }
             "session:settings:ack" | "mode:ack"
@@ -594,10 +721,7 @@ impl Deck {
                         self.automatic_default = false;
                     } else {
                         let chat = self.chats.entry(id).or_default();
-                        if !change.target.matches(&chat.route) {
-                            chat.context = None;
-                        }
-                        chat.route = msg["route"].clone();
+                        chat.set_route(&msg["route"]);
                         self.applied = Some(change.target);
                     }
                 } else {
@@ -613,18 +737,23 @@ impl Deck {
                     }
                     .into();
                 }
-                return self.refresh();
+                let mut refresh = self.refresh();
+                if !change.future
+                    && let Some(chat) = self.chats.get_mut(&self.active)
+                    && chat.mutation.visible()
+                {
+                    refresh.extend(chat.mutation.refresh(&self.active, Instant::now()));
+                }
+                return refresh;
             }
             "chat:context" if !id.is_empty() => {
-                if let Some(chat) = self.chats.get_mut(&id)
-                    && msg["request_id"] == chat.context_id
-                    && let (Some(used), Some(limit)) = (
-                        msg["used_tokens"].as_u64(),
-                        msg["context_limit_tokens"].as_u64(),
-                    )
-                    && limit > 0
+                if self.epoch != 0
+                    && ["id", "chat_id"]
+                        .iter()
+                        .all(|k| msg.get(*k).is_none_or(|v| v == &id))
+                    && let Some(chat) = self.chats.get_mut(&id)
                 {
-                    chat.context = Some((used, limit))
+                    chat.usage.receive(&msg, &chat.route);
                 }
             }
             "error" | "chat:session:error" if id.is_empty() => {
@@ -640,41 +769,40 @@ impl Deck {
                 let Some(chat) = self.chats.get_mut(&id) else {
                     return vec![];
                 };
+                if chat
+                    .pending
+                    .as_ref()
+                    .is_some_and(|turn| !turn.accepts(&msg))
+                {
+                    return vec![];
+                }
                 if kind == "run:settled" {
-                    if let Some(t) = &chat.pending
-                        && (t.run.is_empty() || msg["run_id"] != t.run)
+                    let run = string(&msg["run_id"]);
+                    if run.is_empty()
+                        || chat.settled.contains(&run)
+                        || chat.pending.as_ref().is_some_and(|t| t.run.is_empty())
+                        || (chat.pending.is_none()
+                            && !chat.completed.is_empty()
+                            && run != chat.completed)
                     {
                         return vec![];
                     }
+                    chat.settled.push_front(run);
+                    chat.settled.truncate(128);
+                    chat.completed.clear();
                     if id != self.active || self.switching.is_some() {
                         return vec![json!({"type":"chat:sessions"})];
                     }
-                    return vec![
+                    let mut requests = vec![
                         json!({"type":"chat:session:get","id":id}),
                         json!({"type":"chat:sessions"}),
                     ];
+                    requests.extend(chat.mutation.refresh(&id, Instant::now()));
+                    return requests;
                 }
                 let Some(turn) = chat.pending.as_mut() else {
                     return vec![];
                 };
-                if let Some(ticket) = msg["ticket_id"].as_str()
-                    && !ticket.is_empty()
-                    && !turn.ticket.is_empty()
-                    && ticket != turn.ticket
-                {
-                    return vec![];
-                }
-                if !turn.run.is_empty() && msg["run_id"].as_str().is_some_and(|run| run != turn.run)
-                {
-                    return vec![];
-                }
-                if !turn.admission.is_empty()
-                    && msg["admission_id"]
-                        .as_str()
-                        .is_some_and(|admission| admission != turn.admission)
-                {
-                    return vec![];
-                }
                 match kind {
                     "start" => {
                         turn.run = string(&msg["run_id"]);
@@ -713,6 +841,10 @@ impl Deck {
                                 text: reply.into(),
                                 steps: std::mem::take(&mut turn.steps),
                             });
+                        }
+                        if !chat.settled.contains(&turn.run) {
+                            chat.completed = string(&msg["run_id"]);
+                            chat.mutation.after_turn(Instant::now());
                         }
                         chat.pending = None;
                     }

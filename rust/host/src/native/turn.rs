@@ -1,15 +1,21 @@
+pub(super) mod goals;
+pub(super) mod input;
+
 use super::driver::Driver;
 use super::receipts::Totals;
 use super::{field, secret, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use variant1_host::sessions::SessionHead;
 
 #[derive(Clone)]
 pub(super) struct Run {
+    binding: goals::Binding,
+    pub pause: variant1_host::sessions::interactive::Pause,
+    inputs: Arc<tokio::sync::Mutex<()>>,
     pub images: super::browser::Images,
     pub id: String,
     pub admission: String,
@@ -22,6 +28,8 @@ pub(super) struct Run {
 }
 
 pub(super) struct Admission {
+    goal_launch: Value,
+    cursor: Mutex<Option<(SessionHead, String)>>,
     native: Arc<Native>,
     sid: String,
     pub(super) run: Run,
@@ -55,6 +63,9 @@ impl Admission {
     ) -> Result<Self> {
         ensure!(!sid.is_empty(), "session required");
         let run = Run {
+            binding: Default::default(),
+            pause: Default::default(),
+            inputs: Default::default(),
             images: Default::default(),
             id: secret()?,
             finalizing: false,
@@ -72,6 +83,8 @@ impl Admission {
         );
         active.insert(sid.to_owned(), run.clone());
         Ok(Self {
+            goal_launch: Value::Null,
+            cursor: Mutex::default(),
             native: native.clone(),
             sid: sid.into(),
             run,
@@ -89,6 +102,7 @@ impl Admission {
 
     async fn begin(&self, input: Prompt) -> Result<Start> {
         let sid = self.sid.clone();
+        let launch = self.goal_launch.clone();
         let ticket = self.run.ticket.clone();
         let run = self.run.clone();
         let tabs = if input
@@ -146,13 +160,17 @@ impl Admission {
                 if !prepared.attachments.is_empty() {
                     user["attachments"] = Value::Array(prepared.attachments);
                 }
-                let system =
+                let mut system =
                     native.chat_instructions(&s, &sid, &input.text, &mut prepared.content)?;
+                run.bind(&native.work, &sid, &launch, &mut user, &mut system)?;
                 history.insert(0, system);
                 let mut prompt = json!({"role":"user"});
                 prompt["content"] = prepared.content;
                 history.push(prompt);
                 let head = s.append(&head, &[user])?;
+                native
+                    .ledger
+                    .committed(&sid, &ticket, &run.id, &run.admission)?;
                 Ok(Start {
                     head,
                     route,
@@ -172,6 +190,17 @@ impl Admission {
         } = match self.begin(input).await {
             Ok(start) => start,
             Err(err) => {
+                self.goal_failed().await;
+                let sid = self.sid.clone();
+                let run = self.run.clone();
+                let _ = self
+                    .native
+                    .record(move |ledger| {
+                        ledger
+                            .reject(&sid, &run.ticket, &run.id, &run.admission, "launch_failed")
+                            .or_else(|_| ledger.interrupt(&sid, &run.id, &run.admission))
+                    })
+                    .await;
                 let mut rejected = self.event("chat:rejected");
                 if err.to_string() == "attachment_preparation_failed" {
                     rejected["error"] = "attachment_preparation_failed".into();
@@ -187,6 +216,7 @@ impl Admission {
                 return;
             }
         };
+        *self.cursor.lock().unwrap() = Some((head, self.run.ticket.clone()));
         let user_index = history.len() - 2;
         {
             let mut runs = self.native.active.lock().unwrap();
@@ -224,14 +254,23 @@ impl Admission {
             .is_some_and(|step| step["status"] == "unknown_effect")
         {
             ("The Python worker stopped before confirming the result. Check for changes before trying again.".to_owned(),"error")
-        } else if let Ok(answer) = result {
-            (answer, "ok")
         } else {
-            ("The model request did not complete.".to_owned(), "error")
+            match result {
+                Ok(answer) => (answer, "ok"),
+                Err(error) => (
+                    error
+                        .downcast_ref::<variant1_host::models::BudgetExceeded>()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| "The model request did not complete.".to_owned()),
+                    "error",
+                ),
+            }
         };
         let receipt = totals.receipt(&self.run.id, status, &route, start, &steps);
         let assistant = json!({"role":"assistant","text":text,"run_id":self.run.id,"steps":steps,"receipt":receipt});
-        let ticket = self.run.ticket.clone();
+        let Some((head, ticket)) = self.cursor.lock().unwrap().take() else {
+            return;
+        };
         let saved_receipt = receipt.clone();
         let complete = status == "ok"
             || (status == "cancelled"
@@ -263,7 +302,40 @@ impl Admission {
             })
             .await
             .is_ok();
+        let sid = self.sid.clone();
+        let run = self.run.clone();
+        let proof = receipt.clone();
+        let reply = text.clone();
+        let settled_ok = self
+            .native
+            .record(move |ledger| {
+                if durable
+                    && ledger
+                        .settle(&sid, &run.id, &run.admission, &proof, &reply)
+                        .is_ok()
+                {
+                    return Ok(true);
+                }
+                ledger.interrupt(&sid, &run.id, &run.admission)?;
+                Ok(false)
+            })
+            .await
+            .unwrap_or(false);
+        let durable = durable && settled_ok;
+        let goal = self
+            .finish_goal(&receipt, durable, text.trim().is_empty())
+            .await
+            .unwrap_or_default();
         let mut done = self.event("done");
+        if goal["completed_run_id"] == self.run.id {
+            if let Ok(event) = self
+                .native
+                .goal(json!({"action":"completion_event","run_id":self.run.id,"chat_id":self.sid}))
+                .await
+            {
+                done["goal_event"] = event;
+            }
+        }
         done["text"] = text.into();
         done["status"] = status.into();
         done["durable"] = durable.into();
@@ -275,9 +347,22 @@ impl Admission {
         eprintln!("[op] level=info source=run event=task:done status={status}");
         let _ = send(&self.out, done).await;
         let out = self.out.clone();
+        let continuation =
+            (durable && status == "ok" && goal["status"] == "active" && !*self.run.cancel.borrow())
+                .then(|| {
+                    (
+                        self.native.clone(),
+                        self.sid.clone(),
+                        self.run.owner.clone(),
+                    )
+                });
         drop(self);
         eprintln!("[op] level=info source=run event=run:settled status={status}");
-        let _ = send(&out, settled).await;
+        if send(&out, settled).await.is_ok() {
+            if let Some((native, sid, owner)) = continuation {
+                native.schedule_goal(&sid, &owner, &out, field(&goal, "goal_id"));
+            }
+        }
     }
 }
 
@@ -299,21 +384,7 @@ impl Native {
             "client_id":msg["client_id"],"ticket_id":ticket,"request_id":msg["request_id"],"error":error})
         };
         let bound = |key: &str| msg.get(key).is_some_and(|v| !v.is_null() && v != "");
-        if bound("admission_id") || bound("run_id") || bound("delivery") {
-            let matches = self.active.lock().unwrap().get(sid).is_some_and(|run| {
-                !run.finalizing
-                    && !run.ticket.is_empty()
-                    && (!bound("admission_id") || msg["admission_id"] == run.admission)
-                    && (!bound("run_id") || msg["run_id"] == run.id)
-            });
-            let error = if matches {
-                "active_input_unavailable"
-            } else {
-                "stale_run"
-            };
-            return send(&peer.out,json!({"type":"chat:queue_rejected","accepted":false,"error":error,
-                "session_id":sid,"client_id":msg["client_id"],"ticket_id":ticket,"request_id":msg["request_id"]})).await;
-        }
+        let explicit = bound("admission_id") || bound("run_id") || bound("delivery");
         if msg
             .get("resume")
             .is_some_and(|v| !v.is_null() && v != false)
@@ -339,14 +410,13 @@ impl Native {
             )
             .await;
         }
+        if self.submit_active(peer, sid, msg, explicit).await? {
+            return Ok(());
+        }
         let Ok(guard) = Admission::reserve(self, sid, peer, ticket) else {
             return send(&peer.out, rejection("Chat is busy.")).await;
         };
-        tokio::spawn(guard.run(Prompt {
-            text: text.to_owned(),
-            attachments: msg["attachments"].clone(),
-            references: msg["references"].clone(),
-        }));
+        tokio::spawn(guard.start_ticket(msg.clone(), peer.origin.clone())).await?;
         Ok(())
     }
 }

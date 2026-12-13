@@ -118,6 +118,7 @@ fn packaged_host_receives_native_mode_without_development_overrides() {
         "VARIANT1_RUST_KERNEL_SUPERVISOR",
         "VARIANT1_RUST_HOST_SERVICES",
         "VARIANT1_NATIVE_SMOKE",
+        "VARIANT1_CUA_DRIVER",
         "VARIANT1_NODE_EXECUTABLE",
         "VARIANT1_CONVERSATION_DB",
         "VARIANT1_CONFIG",
@@ -130,7 +131,10 @@ fn packaged_host_receives_native_mode_without_development_overrides() {
         "VARIANT1_RUST_HOST_MODE",
         "VARIANT1_RUST_PACKAGED",
     ]);
-    configure(&mut command, keys.map(OsString::from));
+    configure(
+        &mut command,
+        keys.map(|k| (OsString::from(k), OsString::from("dev-override"))),
+    );
     let changes: std::collections::BTreeMap<_, _> = command
         .get_envs()
         .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|s| s.to_str())))
@@ -141,4 +145,24 @@ fn packaged_host_receives_native_mode_without_development_overrides() {
     assert_eq!(changes["VARIANT1_RUST_HOST_MODE"], Some("native"));
     assert_eq!(changes["VARIANT1_RUST_PACKAGED"], Some("1"));
     assert!(!changes.contains_key("VARIANT1_SECRETSTORE_KEY"));
+}
+
+#[test]
+fn only_an_explicit_opt_out_survives_packaged_driver_configuration() {
+    for v in ["0", "Disabled", "OFF", "false", "true", "other-driver"] {
+        let mut cmd = Command::new("fixture");
+        configure(
+            &mut cmd,
+            std::iter::once(("VARIANT1_CUA_DRIVER".into(), v.into())),
+        );
+        let flag = cmd
+            .get_envs()
+            .find(|(name, _)| *name == "VARIANT1_CUA_DRIVER")
+            .unwrap()
+            .1;
+        assert_eq!(
+            flag.and_then(|s| s.to_str()),
+            (!matches!(v, "true" | "other-driver")).then_some("disabled")
+        );
+    }
 }

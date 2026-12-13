@@ -80,7 +80,11 @@ impl ToolRuntime {
             "worker does not own this runtime"
         );
         self.0.receipts.bind_worker(chat, source, key.trim())?;
-        Ok(&self.0.headless)
+        Ok(if source == "child" {
+            self.0.child.as_ref().unwrap_or(&self.0.headless)
+        } else {
+            &self.0.headless
+        })
     }
 
     pub fn select_worker(

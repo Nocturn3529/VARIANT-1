@@ -82,6 +82,7 @@ fn supported_account(cloud: &Value, provider: &str) -> bool {
 }
 
 pub struct ModelAccess {
+    retired: Arc<AtomicBool>,
     pools: CredentialPools,
     snapshots: HashMap<String, [u8; 32]>,
     identity: Arc<()>,
@@ -90,6 +91,7 @@ pub struct ModelAccess {
 
 #[derive(Clone)]
 pub(super) struct Grant {
+    retired: Arc<AtomicBool>,
     identity: Weak<()>,
     provider: Arc<str>,
     fixed: bool,
@@ -102,7 +104,8 @@ impl Grant {
     }
 
     pub(super) fn consume(&self, client: Option<&Weak<()>>) -> bool {
-        client.is_some_and(|value| value.ptr_eq(&self.identity))
+        !self.retired.load(Ordering::Acquire)
+            && client.is_some_and(|value| value.ptr_eq(&self.identity))
             && self.identity.upgrade().is_some()
             && self
                 .consumed
@@ -139,6 +142,7 @@ impl ModelAccess {
             }
         }
         Ok(Self {
+            retired: Arc::new(AtomicBool::new(false)),
             pools,
             snapshots,
             identity: Arc::new(()),
@@ -148,6 +152,10 @@ impl ModelAccess {
 
     pub fn client(&self) -> Result<ChatClient, ResponseError> {
         ChatClient::authorized(Arc::downgrade(&self.identity))
+    }
+
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
     }
 
     pub fn catalog(&self, settings: &Value) -> anyhow::Result<ModelCatalog> {
@@ -167,6 +175,7 @@ impl ModelAccess {
     ) -> Option<Grant> {
         self.validate(settings, provider, base, fixed, now().ok()?)?;
         Some(Grant {
+            retired: self.retired.clone(),
             identity: Arc::downgrade(&self.identity),
             provider: provider.into(),
             fixed,
@@ -183,7 +192,8 @@ impl ModelAccess {
         at: u64,
     ) -> Option<()> {
         let expected = self.snapshots.get(provider)?;
-        if !supported_account(&settings["cloud"], provider)
+        if self.retired.load(Ordering::Acquire)
+            || !supported_account(&settings["cloud"], provider)
             || snapshot(settings, provider).ok()? != *expected
             || Url::parse(base).ok()?.as_str().trim_end_matches('/') != base.trim_end_matches('/')
             || !self.pools.admits_model(provider, base, fixed, at).ok()?

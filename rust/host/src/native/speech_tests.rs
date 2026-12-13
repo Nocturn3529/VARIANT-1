@@ -234,6 +234,20 @@ async fn bound_shared_service_precedence_scope_and_revocation() -> Result<()> {
     data["cloud"]["keys"]["openai"] = f.seal("rotated")?.into();
     f.save(&data)?;
     check(&s, "tts", "openai", &url, "authorization", None)?;
+    s.refresh_credentials()?;
+    check(
+        &s,
+        "tts",
+        "openai",
+        &url,
+        "authorization",
+        Some("Bearer rotated"),
+    )?;
+    let mut removed = data.clone();
+    removed["cloud"]["keys"] = json!({});
+    f.save(&removed)?;
+    s.refresh_credentials()?;
+    check(&s, "tts", "openai", &url, "authorization", None)?;
     s.shutdown().await?;
     data["cloud"]["provider_options"] = json!({});
     f.save(&data)?;

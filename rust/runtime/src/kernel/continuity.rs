@@ -60,7 +60,7 @@ impl CellRequest {
 
 enum Restore {
     Explicit(bool),
-    Automatic(u64),
+    Automatic(u64, String),
     Fork(String, bool),
 }
 
@@ -69,7 +69,7 @@ impl Worker {
         ensure!(self.live(), "kernel_not_live");
         self.pending_control = true;
         let id = format!("capsule-{}", super::unique()?);
-        let response = timeout(Duration::from_secs(60), async {
+        let response = timeout(self.capsule_timeout, async {
             let mut fields = json!({});
             fields["payload"] = payload;
             self.send(&id, kind, fields).await?;
@@ -129,7 +129,8 @@ impl Worker {
             "namespace_worker_schema_unsupported"
         );
         let registry = namespace["serializer_registry"].take();
-        let ctx = self.context.clone();
+        let mut ctx = self.context.clone();
+        let version = self.python_version.clone();
         let mut plan = work(ledger, move |store| match mode {
             Restore::Fork(source, created) => {
                 store.prepare_fork(&source, &ctx, &reference, &registry, created)
@@ -137,7 +138,8 @@ impl Worker {
             Restore::Explicit(require) => {
                 store.prepare_restore(&ctx, &reference, &registry, require)
             }
-            Restore::Automatic(previous) => {
+            Restore::Automatic(previous, environment) => {
+                ctx.environment_digest = environment;
                 let plan = store.prepare_restore(&ctx, &reference, &registry, true)?;
                 ensure!(
                     previous > 0 && previous < ctx.generation && plan.origin_generation == previous,
@@ -147,6 +149,7 @@ impl Worker {
                     plan.compatibility["compatible"] == true,
                     "auto_restore_exact_compatibility_required"
                 );
+                plan.require_identity(&version)?;
                 Ok(plan)
             }
         })
@@ -170,29 +173,35 @@ impl Worker {
     pub(super) async fn auto_restore(&mut self, ledger: &Arc<Ledger>) -> Result<()> {
         let chat = self.context.chat_id.clone();
         let root = ledger.root.clone();
-        let ctx = self.context.clone();
-        let (enabled, checkpoint, recovery) = work(ledger, move |store| {
+        let mut ctx = self.context.clone();
+        let version = self
+            .implicit_environment
+            .then(|| self.python_version.clone());
+        let restore = work(ledger, move |store| {
             let policy = store.policy(&chat)?;
             let enabled = policy["effective"]["checkpoint_enabled"] == true
                 && policy["effective"]["restore_on_boot"] == true;
             if !enabled {
-                return Ok((false, None, None));
+                return Ok(None);
             }
             let checkpoint = store.latest_checkpoint(&chat)?;
             let recovery = store.legacy_recovery(
                 &root,
                 &chat,
                 checkpoint.as_ref().unwrap_or(&Value::Null),
-                Some(&ctx),
+                Some((&mut ctx, version.as_deref())),
             )?;
-            Ok((true, checkpoint, recovery))
+            Ok(Some((checkpoint, recovery, ctx.environment_digest)))
         })
         .await?;
-        if !enabled {
+        let Some((checkpoint, recovery, environment)) = restore else {
             return Ok(());
-        }
+        };
         let mut outcome = json!({"runtime_chat_id":self.context.chat_id,"kernel_generation":self.context.generation,
             "status":"skipped","reason":"checkpoint_absent","capsule_ref":null});
+        if let Some(item) = &checkpoint {
+            outcome["checkpoint_evidence_ref"] = item["evidence_ref"].clone();
+        }
         if let Some(recovery) = recovery {
             let reason = recovery["reason"].as_str().unwrap_or_default().to_owned();
             outcome["status"] = "failed".into();
@@ -202,7 +211,6 @@ impl Worker {
             anyhow::bail!("automatic restore failed before cell admission: {reason}. Inspect the checkpoint and restore explicitly");
         }
         if let Some(checkpoint) = checkpoint {
-            outcome["checkpoint_evidence_ref"] = checkpoint["evidence_ref"].clone();
             let status = checkpoint["status"].as_str().unwrap_or("invalid");
             if status != "captured" {
                 outcome["reason"] = format!("checkpoint_{status}").into();
@@ -218,7 +226,7 @@ impl Worker {
                     .as_u64()
                     .context("invalid_checkpoint")?;
                 match self
-                    .restore(ledger, reference, Restore::Automatic(previous))
+                    .restore(ledger, reference, Restore::Automatic(previous, environment))
                     .await
                 {
                     Err(error) => {
