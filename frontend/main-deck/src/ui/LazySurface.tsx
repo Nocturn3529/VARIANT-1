@@ -20,8 +20,6 @@ function SurfaceFailure({label,onDismiss}:{label:string;onDismiss?:()=>void}) {
   </Overlay>;
 }
 
-// An optional pane may fail to load after an update. Leave the conversation
-// and unsaved editor contents mounted, even if importing the chunk rejects.
 export class LazySurface extends Component<Props> {
   state = {failed: false};
 

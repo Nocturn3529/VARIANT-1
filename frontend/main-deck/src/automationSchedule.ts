@@ -32,8 +32,6 @@ export function draftTrigger(draft:AutomationDraft):AutomationTrigger {
   return {...originalTrigger};
 }
 
-// Preview calendar schedules using wall-clock dates, including local DST
-// transitions. The backend owns cron parsing and interval start times.
 export function nextCalendarTime(trigger:AutomationTrigger,now=new Date()):Date|null {
   if(!calendar.includes(trigger.type || "") || triggerError(trigger))return null;
   const [hour,minute]=trigger.time!.split(":").map(Number);

@@ -10,7 +10,7 @@ export function DesktopSettingsAction({category, children}: {category: SettingsC
   async function open() {
     try {
       if ((await window.variant1Deck?.openDeckSettings?.(category))?.ok) return;
-    } catch { /* Show the same recovery message for unavailable IPC. */ }
+    } catch {}
     notifyToast("Could not open settings in the main window.");
   }
   return <Button tone="quiet" onClick={open}>Open in main window</Button>;

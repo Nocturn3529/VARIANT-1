@@ -4,7 +4,6 @@ import {playSpeechPlayback} from "./runtime/SpeechPlayback";
 import type {
   CapabilitiesInfo,
   GeneralState,
-  LocalModelInfo,
   RuntimeContext,
   SpeechProviderInfo,
   VoiceOption,
@@ -21,9 +20,6 @@ const store = createModuleStore<GeneralState>({
     model: "",
     inferenceRuntime: "llamacpp",
     capabilities: null,
-    installedModels: [],
-    modelsFolder: "models\\user",
-    modelsScanning: false,
     modelsSwitching: false,
     sttProvider: "local",
     ttsProvider: "kokoro",
@@ -45,8 +41,6 @@ const store = createModuleStore<GeneralState>({
     speechPending: {},
   },
 });
-
-let modelScanGeneration = 0;
 
 export function setGeneralContext(next: RuntimeContext) {
   store.setContext(next);
@@ -85,7 +79,6 @@ function settleSpeech(requestId:string,error?:string) {
   if(error)notifyGeneral(error);
 }
 
-// Wait for the authoritative engine snapshot before changing saved controls.
 export function setSpeechOption(key:"tts_provider"|"stt_provider"|"auto_tts"|"voice"|"speed",value:string|boolean|number) {
   const {connected,speechPending}=store.getState();
   if(speechPending[key])return;
@@ -172,24 +165,8 @@ export function ingestGeneral(message: Record<string, unknown>) {
     return;
   }
   if (type === "models") {
-    modelScanGeneration += 1;
-    const items = Array.isArray(message.items) ? message.items : [];
     store.setState({
       connected: true,
-      installedModels: items.map(item => {
-        const row = (item || {}) as Record<string, unknown>;
-        return {
-          name: String(row.name || ""),
-          path: String(row.path || ""),
-          vision: !!row.vision,
-          mmproj: String(row.mmproj || ""),
-          sizeBytes: Number(row.size_bytes || 0),
-        } satisfies LocalModelInfo;
-      }).filter(item => item.path || item.name),
-      modelsFolder: String(
-        message.folder || store.getState().modelsFolder || "models\\user"
-      ),
-      modelsScanning: false,
       modelsLoaded: Array.isArray(message.items) && typeof message.current === "string",
       model: String(message.current || ""),
       modelsSwitching: !!message.switching,
@@ -205,8 +182,6 @@ export function ingestGeneral(message: Record<string, unknown>) {
       notifyGeneral(`Could not switch local model: ${String(message.error || "unknown error")}`);
       return;
     }
-    modelScanGeneration += 1;
-    store.setState({modelsScanning: false});
     notifyGeneral(`Could not scan models\\user: ${String(message.error || "unknown error")}`);
     return;
   }
@@ -285,39 +260,6 @@ export function refreshGeneral() {
   sendGeneral({type: "model:list"});
   sendGeneral({type: "tts:voices"});
   void loadLocalShellSettings();
-}
-
-export function isActiveModel(
-  model: {name?: string; path?: string},
-  currentModel: string,
-): boolean {
-  const normalize = (value: unknown) => String(value || "")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/\/{2,}/g, "/")
-    .replace(/\/$/, "")
-    .toLowerCase();
-  const current = normalize(currentModel);
-  if (!current || !current.includes("/")) return false;
-  return normalize(model.path) === current;
-}
-
-export function scanUserModels() {
-  const generation = ++modelScanGeneration;
-  store.setState({modelsScanning: true});
-  if (!sendGeneral({type: "model:list"})) {
-    store.setState({modelsScanning: false});
-    notifyGeneral("Backend offline — model folder was not scanned");
-    return false;
-  }
-  window.setTimeout(() => {
-    if (generation !== modelScanGeneration || !store.getState().modelsScanning) return;
-    modelScanGeneration += 1;
-    store.setState({modelsScanning: false});
-    notifyGeneral("Model scan timed out");
-  }, 20_000);
-  notifyGeneral("Scanning models\\user…");
-  return true;
 }
 
 export async function openUserModelFolder() {

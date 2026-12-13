@@ -46,8 +46,6 @@ export function ModelPickerControl(props: PickerProps) {
     if (open && sessionId) requestModelOptions(sessionId);
   }, [open, sessionId]);
   useEffect(() => {
-    // Dismissing the default editor must not turn the next ordinary model
-    // click into a global preference change.
     if (!open && newChat.editing && !newChat.pending) newChat.edit(false);
   }, [open, newChat.editing, newChat.pending]);
 

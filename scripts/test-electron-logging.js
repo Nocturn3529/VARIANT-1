@@ -48,13 +48,13 @@ function testClassificationAndPolicy() {
     includeInHistoryLog('[backend] [activity] event=perception:quality_metrics score=1'),
     false,
   );
-  assert.strictEqual(includeInHistoryLog('[renderer] animations.json loaded'), false);
+  assert.strictEqual(includeInHistoryLog('[renderer] [deck] ws offline no-backend-info attempt=0'), false);
   assert.strictEqual(
     includeInSessionLog('[backend] [op] level=info source=model event=request_start model=m'),
     true,
   );
   assert.strictEqual(includeInSessionLog('[backend:err] RuntimeError: failed'), true);
-  assert.strictEqual(includeInSessionLog('[renderer:deck] ws connected'), false);
+  assert.strictEqual(includeInSessionLog('[renderer] [deck] ws connected'), false);
 }
 
 function testFilesAndStreamAssembly() {
@@ -65,7 +65,7 @@ function testFilesAndStreamAssembly() {
     const events = [];
     logger.subscribeLog((line, sequence) => events.push({line, sequence}));
     logger.logToFile('[backend] [ws] out type=activity');
-    logger.logToFile('[renderer] Black Cat loaded');
+    logger.logToFile('[renderer] [deck] ws connecting port=4567 attempt=1');
     logger.logToFile('[backend] [op] level=info source=model event=request_start model=unit');
     logger.logToFile('[backend:err] RuntimeError: unit failure');
     logger.logBackendStream('[backend] ', '[op] level=info source=tool event=result tool=read');
@@ -77,7 +77,7 @@ function testFilesAndStreamAssembly() {
     const history = fs.readFileSync(path.join(logDir, LOG_HISTORY), 'utf8');
     for (const text of [session, history]) {
       assert.doesNotMatch(text, /out type=activity/);
-      assert.doesNotMatch(text, /Black Cat loaded/);
+      assert.doesNotMatch(text, /ws connecting/);
       assert.match(text, /\[INFO\] \[model\] request_start model=unit/);
       assert.match(text, /\[ERROR\] \[backend\.stderr\] RuntimeError: unit failure/);
       assert.match(text, /\[INFO\] \[tool\] result tool=read_file status=ok/);

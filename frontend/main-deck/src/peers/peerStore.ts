@@ -50,8 +50,6 @@ const confirmationMessage=(operation:PeerRequest["operation"])=>messageMutation(
 
 export function peerRequestKey(chatId:string,request:PeerRequest):string {
   const {operation,...fields}=request;
-  // Keep just the current directory and newest-first inbox request. Rapid
-  // search edits supersede the old request ID, so late results are ignored.
   if(operation==="list" || (request.operation==="inbox" && request.newest))return JSON.stringify([chatId,operation]);
   const target=request.operation==="grok:setup" ? "setup" : request.operation==="grok:permission" ? [request.binding_id,request.permission_id] : request.operation==="grok:launch" ? "launch" : "binding_id" in request ? request.binding_id : "peer_id" in request ? request.peer_id : request.operation==="inspect" && request.lookup_request_id
     ? {lookup_request_id:request.lookup_request_id} : "message_id" in request ? request.message_id : fields;
@@ -265,7 +263,6 @@ function applyResult(entry:PeerRequestState,result:Record<string,unknown>) {
       const next=Number(result.next_before);
       const hasPage=result.has_more && Number.isSafeInteger(next) && next>0 && (!entry.request.before || next<entry.request.before);
       const overlaps=!entry.request.before && (result.messages as unknown[]).some(row=>scope.messageIds.includes(String(record(row).message_id)));
-      // On a refresh preserve the oldest page already loaded when the ranges join.
       if(!overlaps || !hasPage || !scope.nextBefore || next<scope.nextBefore)scope.nextBefore=hasPage ? next : undefined;
     } else if(Number(result.cursor)>=scope.cursor && entry.request.operation==="inbox")scope.hasMore=(result.messages as unknown[]).length>=(entry.request.limit || 50);
     scope.cursor=Math.max(scope.cursor,Number(result.cursor)||0);scope.revision=Math.max(scope.revision,Number(result.revision)||0);

@@ -1,8 +1,6 @@
 import { pixels, smooth } from "./pixels";
 const { PI, sin, cos, round, max, abs } = Math, tau = PI * 2;
 
-// The moth's four wings rotate about separate joints. Branching veins and
-// the light patches on the wings follow the same projection as the membrane.
 export function moth(c: CanvasRenderingContext2D, t: number) {
   const cx = c.canvas.width / 2, base = c.canvas.height - 3;
   const pal = ['#092e21', '#16513a', '#177454', '#28a968', '#6ad754', '#aded4a', '#d9ff82', '#f1ffcd'];
@@ -70,7 +68,6 @@ export function moth(c: CanvasRenderingContext2D, t: number) {
       }
     }
   }
-  // A bright abdomen bends behind the thorax. The two feelers move independently.
   for (let j = 4; j >= 0; j--) {
     const u = round(.6 * sin(t * 3 - j * .7) - roll * j * .28);
     dot(u - 1, j + 2, j === 4 ? 6 : j % 2 ? 3 : 4, 3, 1);
@@ -99,8 +96,6 @@ export function moth(c: CanvasRenderingContext2D, t: number) {
   c.restore();
 }
 
-// A traveling compression wave drives the snail's foot. The shell rolls
-// slightly off phase with the head and the two eyes retract at rest.
 export function snail(c: CanvasRenderingContext2D, t: number) {
   const cx = c.canvas.width / 2, base = c.canvas.height - 3, phase = t * tau / 24;
   const { dot, line, oval } = pixels(c, ['#132d1a', '#25592d', '#378644', '#63ad39', '#91d436', '#b1ef43', '#d8fc7c', '#f1ffbe']);
@@ -110,7 +105,6 @@ export function snail(c: CanvasRenderingContext2D, t: number) {
   c.translate(round(x), round(base - 1));
   c.scale(dir, 1);
   const pull = smooth((.33 - pace) / .33), squish = pace * wiggle, turn = smooth(pace / .24);
-  // The mucus trail vanishes into individual cells.
   for (let i = 0; i < 9; i++) {
     const age = (t * .51 + i * .109) % 1;
     if (age > .86 || age > pace + .1)
@@ -139,7 +133,6 @@ export function snail(c: CanvasRenderingContext2D, t: number) {
   }
   dot(shellX - 4, shellY - 7, 6, 4);
   dot(shellX - 5, shellY - 6, 7, 2);
-  // Leaf bud on the shell opens into a tiny frond.
   const lean = 1.5 * sin(t * 1.8);
   line(-5, shellY - 7, -5 + lean, shellY - 10, 3);
   dot(-6 + lean, shellY - 11, 4, 3, 2);

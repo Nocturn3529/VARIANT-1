@@ -215,8 +215,6 @@ function parseSnapshot(message: Record<string, unknown>): SessionContextState | 
     settingsError: existing.settingsError,
     settingsErrorLabel: existing.settingsErrorLabel,
   };
-  // A refresh may have no measurement yet. An actual smaller input, including
-  // a new turn without the previous tool outputs, must still replace the old one.
   if (sameModel && existing.status === "ready" && snapshot.status === "empty") {
     return {...existing, lastKnown: true, connected: snapshot.connected, cachedInputTokensReported: false,
       modelConfigured: snapshot.modelConfigured, reasoningEffort: snapshot.reasoningEffort,
@@ -289,8 +287,6 @@ export function currentCatalogModel(context: SessionContextState): ComposerModel
   return provider?.models.find(model => pathKey(model.id) === pathKey(context.model));
 }
 
-// A cold local runtime can load on demand. Only an explicit catalog
-// refusal or an unconfigured cloud route prevents a new submission.
 export function modelBlockReason(context:SessionContextState):string {
   const selected=currentCatalogModel(context);
   if(selected?.selectable===false)return selected.detail || "Saved model unavailable. Choose a model to send.";
@@ -484,8 +480,6 @@ export function getSessionContextState(): SessionContextState {
 }
 
 export function acceptNewChatModel(model: NewChatModel): void {
-  // The default is global. An acknowledgement must never overwrite the
-  // current session's model or reset its context measurement.
   for (const [id, state] of cache) cache.set(id, {...state, newChatModel: model});
   store.setState({newChatModel: model});
 }

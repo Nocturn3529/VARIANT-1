@@ -581,8 +581,6 @@ export function ChatMessageList() {
     const end = scroll.scrollHeight - scroll.clientHeight;
     const top = scroll.scrollTop;
     if (end - top >= 1) {
-      // A token may render after a trackpad movement but before its scroll
-      // event. Do not undo that movement while waiting for the event.
       if (top < lastFollowTop.current) {
         stickToBottomRef.current = false;
         return;
@@ -598,8 +596,6 @@ export function ChatMessageList() {
     const scroll = scrollRef.current;
     if (!scroll) return;
     const onScroll = () => {
-      // Even a small trackpad movement releases follow. Allow only fractional
-      // rounding between scrollTop and the integer viewport measurements.
       stickToBottomRef.current = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 1;
       if (stickToBottomRef.current) lastFollowTop.current = scroll.scrollTop;
       recompute();

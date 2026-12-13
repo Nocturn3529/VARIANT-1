@@ -381,8 +381,6 @@ function createBeforeQuitHandler({
   };
 }
 
-// Use the same cancellable path as the application menu and tray. In particular,
-// don't exit synchronously while there is an unsaved editor or a backend to stop.
 function registerQuitSignals(app, source) {
   const signals = source.platform === 'win32'
     ? ['SIGINT', 'SIGTERM', 'SIGBREAK']
@@ -408,8 +406,7 @@ function registerQuitSignals(app, source) {
  * @param {(view?: string) => import('electron').BrowserWindow|null} deps.openDeckWindow
  * @param {() => void} deps.installTray
   * @param {() => void} deps.startBackend
-  * @param {() => Promise<boolean>} deps.stopBackend
-  * @param {NodeJS.Process} [deps.signalSource]
+  * @param {() => void|Promise<void>} deps.stopBackend
  * @param {() => void} [deps.startUpdates]  checks at start and every 24 h; never installs
  * @param {() => import('electron').BrowserWindow|null} deps.getDeckWindow
  * @param {(v: boolean) => void} deps.setQuitting
@@ -497,7 +494,6 @@ function registerAppLifecycle(deps) {
     });
   });
 
-  // A window close leaves the tray available. Quit owns process teardown.
   app.on('window-all-closed', () => {});
 
   app.on('before-quit', createBeforeQuitHandler({

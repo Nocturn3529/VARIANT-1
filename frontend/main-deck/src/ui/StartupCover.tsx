@@ -74,7 +74,7 @@ export function StartupCover({onReady}: {onReady?: (ready: true) => void} = {}) 
     setActionError("");
     try {
       if ((await action?.())?.ok) return;
-    } catch { /* Keep errors visible above the startup cover. */ }
+    } catch {}
     setActionError(message);
   }
 

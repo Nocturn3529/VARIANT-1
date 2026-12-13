@@ -75,7 +75,6 @@ export function retainChatDraft(id:string,text:string,title="New chat"):void {
   else {sessions.set(id,{...current,draft});revisions.set(id,(revisions.get(id)||0)+1);}
 }
 
-// A moved composer can arrive before this renderer has opened the chat.
 export type ChatDraft = Pick<ChatState, "draft" | "attachments" | "references"> & {composing: boolean};
 
 export function restoreChatDraft(id: string, input: ChatDraft): void {

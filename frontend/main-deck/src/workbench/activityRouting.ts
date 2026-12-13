@@ -25,8 +25,6 @@ export function syncPaneFromActivity(input: {
   const event = String(input.event || "");
   const active = event === "tool:start" || event === "tool:activity" || event === "tool:result";
   if (!pane || !active || input.chatId !== (getSessionState().displayedSessionId || "")) return;
-  // Browser progress also fires on reads and screenshots. The browser host
-  // handles presentation when a real page opens.
   if (pane === "review") revealPane(chatPaneId(PANE.review, input.chatId), "right");
 }
 

@@ -98,8 +98,6 @@ function persistedTabs(): PreviewTab[] {
   }
 }
 
-// A restored tab has one identity even if an old snapshot lists it twice.
-// Distinct browser tabs may of course have the same URL.
 const restored = [...new Map(persistedTabs().map(tab => [tab.id, tab])).values()];
 const store = createExternalStore<PreviewState>({
   tabs: restored,
@@ -249,8 +247,6 @@ export function markAgentTab(id: string, kind: "deliverable" | "handoff", runId:
   return true;
 }
 
-// Presentation lasts for the tab's lifetime. An explicit mark describes only
-// the current run, so a later read must not undo a previous reveal.
 export function noteBrowserShown(id: string): void {
   backgroundPlacements.delete(id);
   const {tabs} = store.getState();
@@ -287,8 +283,6 @@ export function setBrowserViewport(id: string, viewport: ViewportSize | null): v
   patch({tabs: tabs.map(item => item.id === id ? {...item, viewport: viewport || undefined} : item)});
 }
 
-// Script-opened tabs belong to a live opener. A restored URL would be
-// disconnected from that document and could replay a one-time callback.
 export function adoptBrowserPopup(id: string, openerId: string, raw: unknown, background: boolean): boolean {
   const state = store.getState();
   const opener = state.tabs.find(tab => tab.id === openerId && tab.target.kind === "url");
@@ -386,7 +380,6 @@ function closeTabs(ids: readonly string[],confirmed=false): boolean {
   if(!confirmed && !canClosePreviewTabs(ids))return false;
   const state=store.getState();
   const removed = new Set(ids);
-  // Children are appended after their opener, including nested popups.
   for (const tab of state.tabs) if (tab.openerId && removed.has(tab.openerId)) removed.add(tab.id);
   const closing = state.tabs.filter(tab => removed.has(tab.id));
   const tabs = state.tabs.filter(tab => !removed.has(tab.id));

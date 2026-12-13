@@ -72,8 +72,6 @@ export async function loadFileDocument(
     const mtimeMs = Number(result.mtimeMs || 0);
     const editable = !result.binary && result.editable !== false && typeof result.text === "string";
     const kind = editable ? "text" : "binary";
-    // Cancel can require a fresh read. Keep the draft until that succeeds
-    // and never discard keystrokes that arrived after the user clicked.
     if (state.editing && (!discard || state.text !== initial.text)) {
       owner.store.setState({loading: false, kind, editable,
         conflict: !editable || mtimeMs !== state.mtimeMs || result.revision !== state.revision || text !== state.original,

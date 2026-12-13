@@ -45,7 +45,6 @@ function registerBrowserDownloads({getDataDir, getDeckWindow, isTrustedIpcSender
     }
   }
   async function waitForFinalizers() {
-    // A second download may finish while the first digest is still running.
     while (finalizers.size) await Promise.all([...finalizers]);
     if (metadataDirty) persist();
     if (metadataDirty) throw new Error('Could not save browser downloads before restarting.');

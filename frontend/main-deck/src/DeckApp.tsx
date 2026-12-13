@@ -37,8 +37,6 @@ const UpdatesOverlay = lazy(() => import("./deferred/settings").then(module => (
 const ModelSetup = lazy(() => import("./deferred/settings").then(module => ({default: module.ModelSetup})));
 const closeUtility = () => navigateTo("chat");
 
-// Do not fetch the settings chunk on an already configured launch. Once the
-// flow starts, keep it mounted across pauses, reconnects and model changes.
 function ModelSetupGate() {
   const {configLoaded, config} = usePlatformState();
   const {modelsLoaded, model, modelsSwitching} = useGeneralState();

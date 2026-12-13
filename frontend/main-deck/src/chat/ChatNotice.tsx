@@ -15,8 +15,6 @@ type NoticeProps = {
   children?: ReactNode;
 };
 
-// Keep short receipts on one line. Longer diagnostics can be read in place
-// without a hover, a modal or a second visit to Settings.
 export function ChatNotice({icon, title, detail, foldDetail, tone = "neutral", className = "", label, id,
   dismissLabel, onDismiss, children}: NoticeProps) {
   const copy = useRef<HTMLDivElement>(null);

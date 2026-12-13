@@ -57,8 +57,6 @@ function finish(key: string, error = ""): void {
   const {pending: requests, chats, errors} = store.getState();
   const pending = {...requests};
   clearTimeout(timers.get(key)); timers.delete(key); delete pending[key];
-  // A broadcast may already have confirmed a newer browser state while this
-  // read was pending. A late failure must not cover that state with a warning.
   const read = requests[key];
   if (read?.chatId && read.stateRevision !== undefined && (chats[read.chatId]?.revision ?? -1) > read.stateRevision) error = "";
   store.setState({pending, errors: {...errors, [key]: error}});

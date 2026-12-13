@@ -1,7 +1,6 @@
 import type {WorkbenchWebview} from "./browserBridge";
 import {BrowserCommandError, browserDeadline, checkBrowserRequest} from "./browserLifecycle";
 
-// These predicates run in the guest, both when listing actions and just before input.
 export const canFill = `element => !element.matches(':disabled,[aria-disabled="true"],[aria-readonly="true"]')
   && !element.readOnly && (
     element instanceof HTMLTextAreaElement ||
@@ -15,7 +14,6 @@ const prepare = `
   element.focus();
   if (!element.isConnected || document.activeElement !== element || !editable(element)) return false;
   if (!element.isContentEditable) return 'field';
-  // Limit replacement to this editing host, including all of its nested blocks.
   document.getSelection().selectAllChildren(element);
   return 'editor';
 `;
@@ -34,7 +32,6 @@ const selectionIntact = `${ready}
 function setField(value: string) {
   return `${ready}
     if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)) return false;
-    // Keep the native setter so frameworks can detect the change on input.
     const field = element instanceof HTMLInputElement ? HTMLInputElement : HTMLTextAreaElement;
     const descriptor = Object.getOwnPropertyDescriptor(field['proto' + 'type'], 'value');
     descriptor.set.call(element, ${JSON.stringify(value)});
@@ -45,14 +42,12 @@ function setField(value: string) {
 }
 
 function matches(value: string, editor: boolean) {
-  // Only the comparison result crosses IPC. Never return field contents, even on failure.
   if (!editor) return `return element.value === ${JSON.stringify(value)};`;
   return `
     if (!element.isContentEditable) return false;
     const actual = element.innerText.replaceAll('\\u00a0', ' ');
     const expected = ${JSON.stringify(value.replaceAll("\u00a0", " "))};
     if (actual === expected) return true;
-    // Chromium can add a placeholder <br> for the caret on the last empty line.
     let last = element;
     while (last.lastChild) last = last.lastChild;
     return last.nodeName === 'BR' && actual === expected + '\\n';
@@ -72,13 +67,10 @@ export async function fillBrowserElement(
   checkBrowserRequest(signal);
   try {
     if (editor) {
-      // One trusted insertion lets a controlled editor own beforeinput, undo and rendering.
-      // Empty text clears the selection. Never send Enter or retry an uncertain edit.
       await browserDeadline(guest.insertText!(value), 5000, "fill", signal);
     } else if (!await executeElement(ref, setField(value))) {
       throw refused();
     }
-    // Wait for a controlled re-render and require two stable observations of this exact node.
     const verify = matches(value, editor);
     let matched = false;
     for (let i = 0; i < 4; i++) {

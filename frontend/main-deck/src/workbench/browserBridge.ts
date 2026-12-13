@@ -623,8 +623,6 @@ async function executeCommand(handle: BrowserHandle, command: Record<string, unk
     if (!expression) throw new Error("Browser evaluate needs an expression");
     let value: unknown;
     try {
-      // A missing argument leaves arbitrary JS intact. Parse JSON as data so even
-      // objects with an own "__proto__" key round-trip without literal semantics.
       const source = Object.hasOwn(command, "arg")
         ? `(\n${expression}\n)(JSON.parse(${JSON.stringify(JSON.stringify(command.arg))}))`
         : expression;

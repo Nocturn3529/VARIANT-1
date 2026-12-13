@@ -17,7 +17,6 @@
   display: block;
   image-rendering: pixelated;
 }
-/* Keep the welcome illustration as the only moving subject during setup. */
 .app-shell:has(.model-setup[open]) .chat-garden .garden-mascot { display: none; }
 .app-shell:has(.model-setup[open]) .runtime-chat-empty .chat-brand { visibility: hidden; }
 .chat-garden .garden-scene {

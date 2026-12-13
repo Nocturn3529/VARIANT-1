@@ -181,7 +181,6 @@ async function workbenchGitStatus(startPath) {
  * @param {(s: object) => void} deps.writeSettings
  * @param {(msg: string) => void} deps.log
  * @param {() => string[]} [deps.getLogBuffer]
- * @param {() => {lines: string[], sequence: number}} [deps.getLogSnapshot]
  * @param {() => string[]} [deps.clearLogBuffer]
  * @param {ReturnType<typeof import('./electron-updates').createUpdateService>} deps.updates
  */

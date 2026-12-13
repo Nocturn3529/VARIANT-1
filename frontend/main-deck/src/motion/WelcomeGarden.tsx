@@ -3,8 +3,6 @@ import {useAppearance, useReducedMotion, type ChatScene} from "../state/appearan
 import {useSurfaceDocument} from "../ui/SurfaceDocument";
 import {kernelSeed} from "./kernelField";
 
-// New chats have random IDs. A stable draw keeps the same visitor across
-// rerenders, window handoffs, and returning from Settings.
 export function mascotForChat(id: string | null) {
   const roll = id ? kernelSeed(id) % 10 : 0;
   return roll === 9 ? "snail" : roll === 8 ? "moth" : "sprout";
@@ -24,7 +22,7 @@ function Garden({scene, sessionId = null}: {scene: ChatScene | "welcome"; sessio
     let stop: (() => void) | undefined;
     void import("./garden/paint").then(({paintGarden}) => {
       if (!disposed) stop = paintGarden(actor, background, species, scene, reduced);
-    }).catch(() => { /* A failed illustration must leave the wordmark and chat usable. */ });
+    }).catch(() => {});
     return () => { disposed = true; stop?.(); };
   }, [species, scene, reduced]);
   return <div className={welcome ? "welcome-garden" : "chat-garden"} aria-hidden="true">

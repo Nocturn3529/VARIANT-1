@@ -3,8 +3,6 @@ import {detachedChatId, isDockedChat} from "../runtime/viewIdentity";
 import {getSessionState} from "../state/sessionStore";
 import type {RuntimeApi} from "../types";
 
-// Blob URLs die with their originating view. Only the prepared attachment
-// payload can travel between renderers.
 function portable(attachments: ChatDraft["attachments"]) {
   return attachments.map(({previewUrl: _url, ...file}) => file.kind === "image" && file.data
     ? {...file, previewUrl: `data:${file.mime};base64,${file.data}`} : file);
@@ -21,8 +19,6 @@ const channel = "variant1:tile-composer";
 type Handoff = {input?: ChatDraft; update?: Partial<ChatDraft>};
 
 export function installDraftOwner(api: RuntimeApi | null) {
-  // Same-origin tile requests are synchronous so a drag immediately after an
-  // edit can detach the tile without destroying the last edit.
   function tile(event: Event) {
     const frame = event.target;
     if (!(frame instanceof HTMLIFrameElement) || !frame.matches(".workbench-chat-frame")) return;
@@ -37,7 +33,6 @@ export function installDraftOwner(api: RuntimeApi | null) {
   }
   document.addEventListener(channel, tile);
   const stop = api?.onReturnChatDraft?.((id, draft) => {
-    // A deletion can close the window after its chat cache was cleared.
     const sessions = getSessionState();
     if (getCachedChatState(id) || sessions.items.some(item => item.id === id)) restoreChatDraft(id, draft);
   });
@@ -66,7 +61,6 @@ export async function bindChatDraft(api: RuntimeApi | null) {
     const changed = last && (state.draft !== last.draft || composing !== !!last.goal.composing ||
       state.attachments !== last.attachments || state.references !== last.references);
     if (changed || (!last && (state.draft || composing || state.attachments.length || state.references.length))) {
-      // Large attachments need to cross the bridge only when they change.
       void exchange({draft: state.draft, composing,
         ...(last?.attachments === state.attachments ? {} : {attachments: portable(state.attachments)}),
         ...(last?.references === state.references ? {} : {references: state.references})});

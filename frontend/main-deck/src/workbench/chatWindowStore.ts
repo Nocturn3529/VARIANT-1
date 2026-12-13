@@ -15,8 +15,6 @@ export function focusDetachedChat(id: string): boolean {
   return true;
 }
 
-// Keep the Deck slot unavailable until Electron confirms that the owner closed.
-// An accepted close request alone does not mean the window is gone.
 export function dockChat(id: string, onDock?: () => void): void {
   if (!chatIsDetached(id)) { onDock?.(); return; }
   const api = window.variant1Deck;

@@ -9,7 +9,6 @@ import {isSettledTurnEvent} from "../state/turnStore";
 const pending = new Map<string,{requestId:string;runId:string;admissionId:string;sentAt:number}>();
 let timer:ReturnType<typeof setInterval>|null=null;
 
-// A reconnected viewer may discover a different admission while its old turn is still on screen.
 export function adoptBusyTurn(admissionId = "", runId = ""): void {
   const turn = turnApi(), prior = turn.snapshot();
   if (isSettledTurnEvent({admission_id: admissionId, run_id: runId})) return;
@@ -111,7 +110,6 @@ export function keepUnsentCopy(sessionId: string | null, ticket: string): void {
   if (!sessionId || state.sessionId !== sessionId) return;
   const detail = "Delivery is unconfirmed. Sending the saved copy may duplicate work.";
   if (state.initialSubmission?.id === ticket && state.initialSubmission.checkFailed) {
-    // Release only an optimistic send. A real turn requires execution evidence.
     const turn = turnApi().snapshot();
     if (turn.active && (turn.admissionId || turn.runId)) return;
     if (turn.active) turnApi().end({status: "unconfirmed"});

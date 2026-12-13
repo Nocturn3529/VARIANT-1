@@ -7,7 +7,7 @@ import {runWorkbenchBrowserCommand, waitForWorkbenchBrowser} from "../frontend/m
 import {closePreview, getPreviewState, openBrowser, openFilePreview, openPreview, requestBrowserNavigation, setBrowserViewport} from "../frontend/main-deck/src/workbench/previewStore";
 import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
 import {syncPaneFromActivity} from "../frontend/main-deck/src/workbench/activityRouting";
-import {chatPaneId, detachWorkbenchPane, getWorkbenchState, isWorkbenchPaneVisible, moveWorkbenchPane, noteHoveredGroup, reorderWorkbenchPane, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {chatPaneId, detachWorkbenchPane, getWorkbenchState, isWorkbenchPaneVisible, moveWorkbenchPane, noteHoveredGroup, revealPane, revealPreviewPane, setWorkbenchEditMode} from "../frontend/main-deck/src/workbench/workbenchStore";
 import {dockAllNativeWindows} from "../frontend/main-deck/src/workbench/nativeWindowStore";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -140,7 +140,7 @@ async function checkPreviewOrder(chatId:string, root:string) {
   const mount=await until(()=>button(other)?.closest(".native-surface-mount"),"other preview group");
   detachWorkbenchPane(pane(other));
   await until(()=>mount.ownerDocument!==document,"second preview window");
-  reorderWorkbenchPane(group.id,pane(c),pane(a));
+  moveWorkbenchPane(pane(c),group.id,"center",pane(a));
   const first=await until(()=>button(a),"reordered preview");
   first.click();
   first.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowLeft",bubbles:true,cancelable:true}));

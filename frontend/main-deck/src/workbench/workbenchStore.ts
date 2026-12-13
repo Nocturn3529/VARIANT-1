@@ -275,8 +275,6 @@ const store = createExternalStore<WorkbenchState>({
   overlayPaneId: null,
 });
 
-// Native windows are never restored automatically. Fold any visible popout
-// back into its owner's dock, including when the user hid the dock separately.
 function saveDockedLayout() {
   if (detachedChatId()) return;
   const state = store.getState();
@@ -491,7 +489,6 @@ function previewStackAnchor(tabId: string, fromAgent = false): string | undefine
   const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId
     && findGroupOfPane(layout, `preview:${item.id}`));
   if (tab.target.kind === "url") {
-    // A browser popout is the chat's browser surface, even while the dock is hidden.
     const detached = candidates.filter(item => item.target.kind === "url" && isWorkbenchPaneDetached(`preview:${item.id}`));
     const preferred = detached.find(item => findGroupOfPane(layout, `preview:${item.id}`)?.id === activeGroupId) || detached[0];
     if (preferred) return `preview:${preferred.id}`;
@@ -519,7 +516,6 @@ export function revealPreviewPane(tabId: string, {fromAgent = false} = {}): bool
   const stack = existing ? undefined : previewStackAnchor(tabId, fromAgent);
   const group = existing || (stack && findGroupOfPane(state.layout, stack));
   if (fromAgent && group && hasNativeWindow(nativePaneKey(group.id))) {
-    // Switch tabs in place. Do not raise the window or reopen the main sidebar.
     const layout = existing ? setActivePane(state.layout, group.id, pane)
       : insertAtGroup(state.layout, group.id, pane, "center");
     if (!layout) return false;
@@ -629,8 +625,6 @@ export function reopenLastClosed(owner = getSessionState().displayedSessionId ||
   return paneId;
 }
 
-// Preview and commit must reject the same destinations and move the same
-// pane. In particular, never create a second chat from a history drag.
 export function planWorkbenchMove(
   rawId: string, groupId: string, requested: DropPosition, before?: string | null,
 ) {
@@ -657,7 +651,6 @@ export function planWorkbenchMove(
   const destination = findGroupOfPane(layout, paneId);
   if (!destination) return null;
   if (position === "center" && source?.id === groupId) {
-    // Reordering an inactive or collapsed tab must not also open it.
     layout = reorderPane(state.layout, groupId, paneId, before ?? null);
   } else if (destination.minimized || destination.tabStrip === "never") {
     layout = setActivePane(setGroupTabStrip(layout, destination.id, undefined), destination.id, paneId);
@@ -681,12 +674,6 @@ export function moveWorkbenchPane(
   replace({layout, hidden: {...state.hidden, [paneId]: false}, activeGroupId: destination,
     overlayPaneId: null, hoveredGroupId: ""});
   if (paneId.startsWith("preview:") && (plan.position !== "center" || source?.id !== groupId)) selectPreview(paneId.slice(8));
-}
-
-export function reorderWorkbenchPane(groupId: string, paneId: string, before: string | null): void {
-  const state = store.getState();
-  if(findGroupOfPane(state.layout,paneId)?.id!==groupId){moveWorkbenchPane(paneId,groupId,"center",before);return;}
-  replace({layout: reorderPane(state.layout, groupId, paneId, before)});
 }
 
 let layoutSaveTimer:ReturnType<typeof setTimeout>|null=null;
@@ -752,8 +739,6 @@ export function resetWorkbenchLayout(): void {
 
 export function adoptWorkbenchOwner(owner: string): void {
   if (!owner) return;
-  // Old layouts can have a pinned copy of the primary chat. Remove only
-  // the redundant slot, never the session, draft or its owned tools.
   const alias = `chatview:${owner}`;
   if (findGroupOfPane(store.getState().layout, alias)) forgetPane(alias);
   const current = store.getState().layout;
@@ -796,7 +781,6 @@ function keyboardPanes(group: NonNullable<ReturnType<typeof findGroupOfPane>>, s
   });
 }
 
-// Fallback focus and hover can belong to a different native window.
 function shortcutGroup(state: WorkbenchState, focused?: string, nativeGroup?: string) {
   const id = nativeGroup || focused || state.hoveredGroupId || state.activeGroupId;
   if (hasNativeWindow(nativePaneKey(id)) !== !!nativeGroup) return null;

@@ -10,15 +10,11 @@ export function dropEdge(rect: Bounds, point: Point, canStack = true): DropPosit
   const y = (point.clientY - rect.top) / Math.max(1, rect.height);
   const dx = Math.min(x, 1 - x), dy = Math.min(y, 1 - y);
   if (canStack && Math.min(dx, dy) >= .25) return "center";
-  // A chat is always a tile. Use the whole target for the four split
-  // directions, with the exact midpoint retaining the usual right split.
   if (!canStack && Math.min(dx, dy) > .49) return "right";
   if (dx < dy) return x < .5 ? "left" : "right";
   return y < .5 ? "top" : "bottom";
 }
 
-// Moving the last tab out of a group can collapse a whole branch. Project
-// from the root of the resulting tree, not a percentage of the hover target.
 export function dropBounds(
   node: LayoutNode, destination: string, context: TrackContext, rect: Bounds,
   scroll: (id: string, horizontal: boolean) => number = () => 0,
@@ -50,7 +46,6 @@ function tabInsertion(group: HTMLElement, strip: Element, point: Point) {
     return vertical ? point.clientY < r.top + r.height / 2 : point.clientX < r.left + r.width / 2;
   });
   const anchor = (tabs[index] || tabs[tabs.length - 1]).getBoundingClientRect();
-  // The visible part of a scrolled tab can end under the strip controls.
   const clip = strip.getBoundingClientRect();
   const caret = (value: number, start: number, end: number) => Math.max(start, Math.min(end - 2, value - 1));
   const line = vertical

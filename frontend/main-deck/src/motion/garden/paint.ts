@@ -14,7 +14,6 @@ function scenery(canvas: HTMLCanvasElement, scene: ChatScene | "welcome") {
   if (scene === "welcome") return welcomeField(ctx);
   if (scene === "mascot" || scene === "logo") return;
 
-  // Two CSS pixels per dot, with a fixed memory ceiling on large displays.
   const scale = Math.max(2, canvas.clientWidth / 1024, canvas.clientHeight / 640);
   const w = Math.round(canvas.clientWidth / scale), h = Math.round(canvas.clientHeight / scale);
   if (!w || !h) return;
@@ -40,8 +39,6 @@ export function paintGarden(actor: HTMLCanvasElement, background: HTMLCanvasElem
   let disposed = false;
   let visible = true;
   let frame = 0;
-  // ResizeObserver delivers the initial size as well as subsequent resizes.
-  // Let it allocate the backdrop once, after layout and outside the clock.
   let paintScene: ReturnType<typeof scenery>;
   const dynamic = scene !== "welcome" && scene !== "mascot" && scene !== "logo";
   if (!dynamic) scenery(background, scene);
@@ -50,8 +47,6 @@ export function paintGarden(actor: HTMLCanvasElement, background: HTMLCanvasElem
     draw[species](ctx, frame / fps, scene === "welcome");
     paintScene?.(frame / fps);
   };
-  // No animation loop in the background or with reduced motion. Keep a still
-  // frame even when the app opens behind another window.
   const sync = () => {
     view.clearInterval(timer);
     if (!disposed && !reduced && visible && !owner.hidden && owner.hasFocus()) {

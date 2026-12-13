@@ -5,9 +5,6 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {COMMAND_BYTES} = require('./electron-workbench-diff');
 
-// The live review list is cached. Never use that list to decide whether to
-// restore a path or send it to the trash. Porcelain v2 also gives us the exact
-// mode and object ID that would be restored from the index.
 async function discardSnapshot(readGit, root, {relative, absolute}) {
   const {stdout} = await readGit(['--no-pager', '--literal-pathspecs', 'status', '--porcelain=v2', '-z',
     '--branch', '--no-renames', '--untracked-files=all', '--', relative], {cwd:root});
@@ -17,16 +14,12 @@ async function discardSnapshot(readGit, root, {relative, absolute}) {
   const [record] = files;
   const untracked = record === '? ' + relative;
   if (!untracked) {
-    // Only a single ordinary changed path. Exclude conflicts, submodules,
-    // intent-to-add entries, and a directory in place of a reviewed file.
     const fields = record.split(' ');
     if (fields[0] !== '1' || !/^[.AMT][MDT]$/.test(fields[1]) || fields[2] !== 'N...'
         || !['100644', '100755', '120000'].includes(fields[4]) || fields.slice(8).join(' ') !== relative) return null;
   }
   const realRoot = await fs.realpath(root);
   let parent = path.dirname(absolute);
-  // A tracked deletion can include its parent directories. Check the closest
-  // existing ancestor and refuse any redirection through a symlink or junction.
   while (parent !== root) {
     try {
       const realParent = await fs.realpath(parent);
@@ -56,8 +49,6 @@ async function discardSnapshot(readGit, root, {relative, absolute}) {
     if (info.isSymbolicLink()) {
       hash.update(await fs.readlink(absolute, {encoding:'buffer'}));
     } else if (info.isFile()) {
-      // Keep large-file review bounded even for a multi-gigabyte untracked
-      // binary. We can display its metadata without offering a blind discard.
       if (info.size > COMMAND_BYTES) return null;
       const handle = await fs.open(absolute, 'r');
       try {

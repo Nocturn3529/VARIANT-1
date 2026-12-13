@@ -121,6 +121,7 @@ function managerFor(portFile, overrides = {}) {
     runFile: async (_command, args) => {
       const check = args.indexOf('--check-backend-owner');
       assert.ok(check >= 0 && args[check + 2] === '1234.5', 'fixture authorizes only its own simulated process');
+      return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
     },
     killVariant1EngineProcesses: () => {},
     requestGracefulShutdown: async () => false,
@@ -356,6 +357,7 @@ async function testStaleRecordNeedsIndependentOwnership(tempDir) {
         assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(process.pid), '111', 'stale', portFile]);
         checks++;
         if (kind !== 'owned') throw new Error('OS identity mismatch');
+        return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
       },
       createInstanceId: () => 'fresh',
       spawnProcess: () => {
@@ -411,6 +413,7 @@ async function testPriorVersionHandoff(tempDir) {
       runFile: async (_command, args) => {
         assert.deepEqual(args.slice(-5), ['--check-backend-owner', String(previous.pid), '1234.5', previous.instance_id, portFile]);
         if (mode !== 'owned') throw new Error('OS ownership unavailable');
+        return {stdout: JSON.stringify({ui_pid: process.pid, ui_alive: true})};
       },
       killProcessTree: (pid, signal) => {
         signals.push([pid, signal]);
@@ -881,11 +884,11 @@ async function testMacEngineSweepFiltersBeforeIdentity() {
   assert.equal(mainLoopTurn, true);
 }
 
-async function testOverlayReceivesOnlyScopedActivityStatus(tempDir) {
-  const instanceId = 'scoped-overlay-status';
+async function testDeckReceivesOnlyRequiredBackendInfo(tempDir) {
+  const instanceId = 'scoped-deck-status';
   const server = healthServer(instanceId);
   const port = await listen(server);
-  const portFile = path.join(tempDir, 'scoped-overlay-status.json');
+  const portFile = path.join(tempDir, 'scoped-deck-status.json');
   writeRecord(portFile, {
     port,
     token: 'main-deck-secret',
@@ -913,16 +916,11 @@ async function testOverlayReceivesOnlyScopedActivityStatus(tempDir) {
       info: {
         port,
         token: 'main-deck-secret',
-        activityToken: 'presence-only-secret',
         pid: 41501,
       },
     }]);
-    assert.deepStrictEqual(overlayMessages.at(-1), ['activity:status', {
-      status: 'ready',
-      info: {port, activityToken: 'presence-only-secret'},
-    }]);
-    assert.doesNotMatch(JSON.stringify(overlayMessages), /main-deck-secret/,
-      'the Main Deck bearer token must never cross the overlay IPC channel');
+    assert.deepStrictEqual(overlayMessages, [], 'the retired overlay channel is not used');
+    assert.doesNotMatch(JSON.stringify([deckMessages, await result.manager.getInfo()]), /presence-only-secret/);
   } finally {
     await result.manager.stopBackend();
     await closeServer(server);
@@ -1482,7 +1480,7 @@ async function main() {
     await testMacEngineSweepFiltersBeforeIdentity();
     await testPackagedEngineCleanupUsesOwnedRoots(tempDir);
     await testProfileSearchCleanup(tempDir);
-    await testOverlayReceivesOnlyScopedActivityStatus(tempDir);
+    await testDeckReceivesOnlyRequiredBackendInfo(tempDir);
     await testReplacementWaitsForAChildIgnoringTerm(tempDir);
     await testReadinessFailureSchedulesOnlyOneRestart(tempDir);
     await testReadinessRestartWaitsForTreeTermination(tempDir);

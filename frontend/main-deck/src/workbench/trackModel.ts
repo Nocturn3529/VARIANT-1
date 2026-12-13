@@ -108,7 +108,6 @@ export function allocateTracks(tracks: readonly Track[], available: number, weig
   return sizes;
 }
 
-/** Use the same widths, heights and one-pixel sashes for the deck and its drop preview. */
 export function splitTracks(node: SplitNode, context: TrackContext, available: number) {
   const items = childTracks(node, node.orientation, context);
   const sashes = Math.max(0, items.filter(item => item.track.max > 0).length - 1);

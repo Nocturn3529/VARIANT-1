@@ -1,6 +1,6 @@
 import DECK_ROUTES from "../../../../deck-routes.json";
 import {SETTINGS_PAGES} from "./settingsCatalog";
-import {closeCompactPane, hidePane, PANE, revealPane} from "../workbench/workbenchStore";
+import {closeCompactPane, PANE, revealPane} from "../workbench/workbenchStore";
 import {getDeckRuntime} from "../runtime/runtimeBridge";
 import {createExternalStore} from "./createModuleStore";
 import {focusNativeWindow, nativeUtilityKey} from "../workbench/nativeWindowStore";
@@ -98,10 +98,6 @@ export function selectSettingsCategory(category: SettingsCategory): void {
   if (state.settingsCategory === category) return;
   store.setState({settingsCategory: category});
   getDeckRuntime()?.setSettingsCategory(category);
-}
-
-export function collapseHistory(): void {
-  hidePane(PANE.history);
 }
 
 export function revealHistory(): void {

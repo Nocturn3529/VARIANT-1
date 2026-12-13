@@ -42,7 +42,6 @@ export function ConfirmModel({choice, back, finish}: Pick<PathProps, "back" | "f
   function save() {
     if (!available || pending || request.current) return;
     setError("");
-    // Loading a local GGUF through the picker also persists its path.
     if (defaultSaved || (local && config.mode === "local")) { applyToChat(); return; }
     request.current = requestId("default");
     setPending("default");

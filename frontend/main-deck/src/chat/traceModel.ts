@@ -3,9 +3,6 @@ import {currentStepLabel, stepFailed} from "./activityModel";
 import {completedAction} from "./traceLabels";
 import type {ChatTurnStep} from "./types";
 
-// Older streams can echo a whole thought under another ID on the other
-// provider channel. Keep the first ID for disclosure state and leave the
-// source records intact so a later revision can still make them distinct.
 function visibleTraceSteps(steps: readonly ChatTurnStep[]) {
   let prior: ChatTurnStep | undefined;
   return steps.filter(step => {
@@ -51,8 +48,6 @@ export function traceRows(steps: readonly ChatTurnStep[]) {
     const headline = presentation.python
       ? firstLine.replace(/^#\s*/, "") || "Execute Python"
       : currentStepLabel(step, step.status === "running", presentation);
-    // Repeated headings can mask genuinely different steps. Preview the
-    // next nonempty line on subsequent occurrences, keeping the full body.
     let preview = "";
     if (step.kind === "thinking") {
       const detail = (step.detail || "").trimStart();

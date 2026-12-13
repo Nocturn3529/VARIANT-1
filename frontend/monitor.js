@@ -344,7 +344,6 @@
     } catch (_) {  }
   });
 
-  // Subscribe first. A snapshot includes every line up to and including its sequence.
   api.onLogLine?.(receiveLine);
   loadSnapshot(false);
 })();

@@ -16,7 +16,6 @@ function createSettingsStore({ configPath, log }) {
   const record = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 
   function readSettings() {
-    // Recover in memory. Keep the original file untouched during startup.
     let settings = {};
     try {
       settings = record(JSON.parse(fs.readFileSync(cfg(), 'utf-8')));

@@ -7,8 +7,6 @@ const shortcuts = [
 ] as const;
 type EventKeys = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey" | "isComposing">;
 
-// These shortcuts use Control on macOS too. Shift changes the printable
-// character on the backquote key, so prefer its physical key code.
 export function terminalShortcut(event: EventKeys) {
   if (!event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
   const key = event.code === "Backquote" || event.key === "~" ? "`"

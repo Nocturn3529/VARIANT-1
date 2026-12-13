@@ -48,8 +48,6 @@ export function AnchoredPopover({anchor, children, className, id, label, onClose
     target?.focus({preventScroll:true});
   },[document,focusSelector]);
 
-  // Unsubscribe before a replacement dialog takes focus in its layout
-  // effect. Otherwise that focus event dismisses the new dialog too.
   useLayoutEffect(() => {
     const view = document.defaultView;
     if (!view) return;

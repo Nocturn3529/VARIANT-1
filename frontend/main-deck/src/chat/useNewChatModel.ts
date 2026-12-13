@@ -1,13 +1,11 @@
 import {useEffect, useRef, useState} from "react";
-import {acceptNewChatModel} from "../sessionContextStore";
+import {acceptNewChatModel, getSessionContextState, requestModelOptions} from "../sessionContextStore";
 import {createRequestIdFactory} from "../state/storePrimitives";
 import {onDefaultModelResult, send} from "../store";
 import {readModelRoute, type ModelRoute} from "./modelCatalog";
 
 const requestId = createRequestIdFactory("picker-default");
 
-// The default write has its own acknowledgement. Never apply its result as
-// a session switch, even when the user navigates while the save is in flight.
 export function useNewChatModel(connected: boolean) {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -38,13 +36,16 @@ export function useNewChatModel(connected: boolean) {
     const {id, choice} = request.current;
     const verify = message.type === "config" && pending === "verify";
     if (!verify && (message.type !== "mode:ack" || message.request_id !== id)) return;
-    const route = readModelRoute(verify ? {...message, model: message.cloud_model} : message.route);
+    const route = readModelRoute(verify ? {...message, model: message.mode === "cloud" ? message.cloud_model : ""} : message.route);
     if ((!verify && message.status !== "applied") || route?.mode !== choice.mode ||
         (choice.mode === "cloud" && (route.provider !== choice.provider || route.model !== choice.model))) {
       finish(String(message.error || "Could not confirm the default. Try again."));
       return;
     }
-    acceptNewChatModel({...choice, automatic: false});
+    acceptNewChatModel({...route, automatic: false});
+    if (route.mode === "local" && route.model !== choice.model) {
+      requestModelOptions(getSessionContextState().sessionId);
+    }
     finish("");
   }), [pending]);
 

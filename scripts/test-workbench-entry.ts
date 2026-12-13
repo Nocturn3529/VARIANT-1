@@ -6,13 +6,13 @@ import {allocateTracks, childTracks, COLLAPSED_TRACK, paneInGrid, paneSide, trac
 import {
   __resetWorkbenchForTests, applyWorkbenchPreset, closePane, getWorkbenchState,
   isWorkbenchPaneVisible, revealPane, revealPreviewPane, setWorkbenchCompact,
-  planWorkbenchMove, selectPane, closeFocusedPane, reopenLastClosed, cycleFocusedGroup, activateFocusedSlot, reorderWorkbenchPane, moveWorkbenchPane,
+  planWorkbenchMove, selectPane, closeFocusedPane, reopenLastClosed, cycleFocusedGroup, activateFocusedSlot, moveWorkbenchPane,
   canCloseWorkbenchGroup,closeWorkbenchGroup,setWorkbenchSplitWeights,flushWorkbenchLayout,
   saveWorkbenchPreset,
   resetWorkbenchLayout,
   adoptWorkbenchOwner, revealInitialProjectPane, chatPaneId, hidePane,
 } from "../frontend/main-deck/src/workbench/workbenchStore";
-import {collapseHistory, navigateTo, revealHistory} from "../frontend/main-deck/src/state/appStore";
+import {navigateTo, revealHistory} from "../frontend/main-deck/src/state/appStore";
 import {
   beginFileEdit, cancelFileEdit, forgetFileDocument, getFileDocument, isFileDocumentDirty,
   loadFileDocument, saveFileDocument, updateFileDraft,
@@ -125,7 +125,7 @@ function testSizingAndCompactNavigation() {
   assert.equal(paneSide(getWorkbenchState().layout, "history"), "left");
   for (const preset of ["default", "focus", "terminal-deck", "quad"]) {
     applyWorkbenchPreset(preset);
-    collapseHistory();
+    hidePane("history");
     revealHistory();
     const compact = getWorkbenchState();
     const compactContext = {...context, compact: true, hidden: compact.hidden};
@@ -308,7 +308,7 @@ async function testPreviewGroup() {
   const current=()=>findGroupOfPane(getWorkbenchState().layout,pane(a))!;
   moveWorkbenchPane(pane(other),current().id,"right");
   assert.notEqual(current().id,findGroupOfPane(getWorkbenchState().layout,pane(other))!.id);
-  reorderWorkbenchPane(current().id,pane(c),pane(a));
+  moveWorkbenchPane(pane(c),current().id,"center",pane(a));
   const visible=current().panes.filter(id=>id.startsWith("preview:")).map(id=>id.slice(8));
   assert.deepEqual(visible,[c,a,b]);
   const candidates=previewCloseCandidates(a,visible);

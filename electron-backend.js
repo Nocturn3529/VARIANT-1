@@ -145,12 +145,10 @@ function requestBackendShutdown(info, timeoutMs = 1500) {
  * @param {(prefix: string, chunk: Buffer|string) => void} deps.logStream
  * @param {() => void} [deps.flushLogStreams]
  * @param {() => import('electron').BrowserWindow[]} deps.getStatusWindows
- * @param {() => import('electron').BrowserWindow[]} [deps.getActivityWindows]
  */
 function createBackendManager(deps) {
   const {
     app, appRoot, getDataDir, log, logStream, getStatusWindows,
-    getActivityWindows = () => [],
     flushLogStreams = () => {},
   } = deps;
   const expectedVersion = typeof app.getVersion === 'function' ? String(app.getVersion() || '') : '';
@@ -208,7 +206,6 @@ function createBackendManager(deps) {
         if (backendHealthProbe === probe) backendHealthProbe = null;
       }
     }
-    // Only startup may publish a launch while its ownership check is pending.
     if (backendStartPromise || backendProc || latestStatus.terminal) return null;
     const data = readPortFile();
     if (!data) return null;
@@ -317,18 +314,8 @@ function createBackendManager(deps) {
     const token = info.token != null ? String(info.token) : '';
     if (!Number.isFinite(port) || !token) return null;
     const out = {port, token};
-    const activityToken = info.activity_token != null
-      ? String(info.activity_token)
-      : (info.activityToken != null ? String(info.activityToken) : '');
-    if (activityToken) out.activityToken = activityToken;
     if (info.pid != null && Number.isFinite(Number(info.pid))) out.pid = Number(info.pid);
     return out;
-  }
-
-  function plainActivityInfo(info) {
-    const full = plainInfo(info);
-    if (!full || !full.activityToken) return null;
-    return {port: full.port, activityToken: full.activityToken};
   }
 
   function infoMatchesRecord(info, record) {
@@ -351,7 +338,6 @@ function createBackendManager(deps) {
 
   function setBackendStatus(status, extra, terminal = false) {
     log('[backend] status: ' + status + (extra ? ' ' + extra : ''));
-    // Keep the last status available to windows created after a launch failure.
     latestStatus = {status};
     if (terminal) latestStatus.terminal = true;
     if (extra != null && (typeof extra === 'string' || typeof extra === 'number' || typeof extra === 'boolean')) {
@@ -361,13 +347,6 @@ function createBackendManager(deps) {
     for (const win of getStatusWindows() || []) {
       if (win && !win.isDestroyed()) {
         try { win.webContents.send('backend:status', payload); } catch (_) {}
-      }
-    }
-    const activityPayload = {status, info: plainActivityInfo(backendInfo)};
-    if (payload.detail != null) activityPayload.detail = payload.detail;
-    for (const win of getActivityWindows() || []) {
-      if (win && !win.isDestroyed()) {
-        try { win.webContents.send('activity:status', activityPayload); } catch (_) {}
       }
     }
   }
@@ -384,8 +363,11 @@ function createBackendManager(deps) {
       const {command, args} = resolveBackendCommand(['--check-backend-owner', String(pid),
         String(record.process_started_at), record.instance_id, portFile]);
       const result = await runFile(command, args, {windowsHide: true, timeout: timings.forceKillTimeoutMs});
-      // Older helpers verified the process without reporting the parent UI.
-      return result?.stdout?.trim() ? JSON.parse(result.stdout) : {};
+      const owner = JSON.parse(result.stdout);
+      if (owner?.ui_pid === null && owner.ui_alive === null) return owner;
+      if (!Number.isSafeInteger(owner?.ui_pid) || owner.ui_pid <= 1 ||
+          (owner.ui_alive !== null && typeof owner.ui_alive !== 'boolean')) return null;
+      return owner;
     } catch { return null; }
   }
 
@@ -393,17 +375,14 @@ function createBackendManager(deps) {
     if (!record || (launchId && record.instance_id === launchId)) return 'reuse';
     const alive = processIsAlive(record.pid);
     const owner = alive ? await checkBackendProcess(record) : null;
-    const ui = owner?.ui_pid ?? record.ui_pid;
+    if (alive && !owner && validPortRecord(record, expectedVersion)) return 'unverified';
+    const ui = owner ? owner.ui_pid : record.ui_pid;
     if (ui == null) {
       if (owner?.ui_pid === null) return 'independent';
-      // A standalone server can generate its own nonce, absent from the OS
-      // environment. Never attach to an unverified live desktop endpoint.
-      if (alive && !owner && validPortRecord(record, expectedVersion)) return 'unverified';
       return 'reuse';
     }
     if (!Number.isSafeInteger(ui) || ui <= 1) return 'protected';
     if (!alive) return 'retire';
-    // The helper compares birth times too, so a recycled UI PID isn't an owner.
     if (owner?.ui_alive === false || (owner?.ui_alive == null && !processIsAlive(ui))) return 'retire';
     return ui === process.pid && owner?.ui_alive === true ? 'reuse' : 'protected';
   }
@@ -417,7 +396,7 @@ function createBackendManager(deps) {
     const pid = Number(record?.pid);
     if (!Number.isSafeInteger(pid) || pid <= 1 || pid === proc?.pid) return signaled;
     const owner = await checkBackendProcess(record);
-    if (owner && (owner.ui_pid === undefined || owner.ui_pid === process.pid || owner.ui_alive === false)) {
+    if (owner && (owner.ui_pid === process.pid || owner.ui_alive === false)) {
       await terminateProcessTree(pid, signal);
       signaled.push(pid);
     } else {
@@ -452,9 +431,6 @@ function createBackendManager(deps) {
     catch (error) { return error.code === 'EPERM'; }
   }
 
-  // A successful shutdown or TERM can reap the group leader while a child
-  // continues running. Only follow a real detached child from this manager.
-  // Recheck the session, group and inherited launch identity before each signal.
   async function drainExitedGroups() {
     for (const [pgid, instanceId] of ownedGroups) {
       for (const signal of ['SIGTERM', 'SIGKILL']) {
@@ -676,7 +652,6 @@ function createBackendManager(deps) {
     backendInfo = {
       port: data.port,
       token: data.token,
-      activity_token: data.activity_token,
       pid: data.pid,
       ui_pid: data.ui_pid,
       process_started_at: data.process_started_at,
@@ -845,7 +820,6 @@ function createBackendManager(deps) {
     if (backendStopping) return;
     await cleanupOrphanedSearch(null, existing);
     if (backendStopping) return;
-    // Another UI may have published a backend during asynchronous cleanup.
     if (readPortFile('')) return startBackendOnce(controller);
 
     let launch;
@@ -1106,15 +1080,13 @@ function createBackendManager(deps) {
 }
 
 /**
- * Register backend IPC for renderers. Lives next to the backend manager so
+ * Register backend:getInfo for renderers. Lives next to the backend manager so
  * main.js does not hold IPC bodies for the Python hub.
  *
  * @param {object} opts
  * @param {import('electron').IpcMain} opts.ipcMain
  * @param {(event: any) => boolean} opts.isTrustedIpcSender  Bound to the owning Deck window.
  * @param {() => object|null} opts.getInfo
- * @param {() => object} [opts.getStatus]
- * @param {() => Promise<{ok:boolean}>} [opts.retryBackend]
  */
 function registerBackendIpc({ ipcMain, isTrustedIpcSender, getInfo, getStatus, retryBackend }) {
   ipcMain.handle('backend:getStatus', event => isTrustedIpcSender(event) ? getStatus?.() ?? null : null);

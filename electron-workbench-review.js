@@ -406,8 +406,6 @@ function createGitReviewReader({readGit, gitRoot, repositoryFile, workbenchGitSt
           diff:sections.length===1?sections[0].diff:'',binary:row.binary,truncated:!!omittedSections || sections.some(row=>row.truncated),
           originalBytes:sections.reduce((sum,row)=>sum+row.originalBytes,0),originalBytesExact:!omittedSections && sections.every(row=>row.originalBytesExact)};
       }
-      // Bind the card to the same index and working file on both sides of
-      // reading its diff. A combined diff can hide a staged edit it cancels.
       const canDiscard = row.unstaged && (value.scope === 'unstaged' || (value.scope === 'uncommitted' && !row.staged));
       const snapshot = () => discardSnapshot(readGit, root, repositoryFile(root, selected)).catch(() => null);
       const before = canDiscard ? await snapshot() : null;

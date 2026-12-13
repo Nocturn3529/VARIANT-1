@@ -430,7 +430,6 @@ export function ChatComposer({children}: {children?: ReactNode} = {}) {
       if (!toolsOpen || slashQuery) setChatDraft("", sessionId);
       setDismissedCommand("");
     } else if (toolsOpen && !slashQuery) {
-      // The explicit command runs separately so the open draft and its attachments survive.
       if (resumeSetup) openModelSetup();
       else submitUserInput({source:"command", sessionId, text:name});
     } else {

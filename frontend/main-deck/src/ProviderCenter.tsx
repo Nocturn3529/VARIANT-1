@@ -563,7 +563,6 @@ function humanBytes(value: number): string {
 
 
 const BACKEND_LABEL: Record<string, string> = {cuda: "NVIDIA CUDA", vulkan: "Vulkan", metal: "Apple Metal", cpu: "CPU"};
-const LEGACY_BACKENDS = ["cuda", "vulkan", "cpu"];
 
 function backendLabel(value: string): string {
   return BACKEND_LABEL[value] || value;
@@ -657,7 +656,7 @@ export function LocalRuntimePanel() {
 
   const known = !!platform.local_runtime;
   const supported = status.supported !== false;
-  const backends = Array.isArray(status.available_backends) ? status.available_backends : LEGACY_BACKENDS;
+  const backends = Array.isArray(status.available_backends) ? status.available_backends : [];
   const choice = backend === "auto" || backends.includes(backend) ? backend : "auto";
   const installed = !!status.installed;
   const managedInstalled = !!status.managed_installed;

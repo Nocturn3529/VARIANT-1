@@ -87,7 +87,6 @@ function ownsInitialReply(message:{request_id?:string;ticket_id?:string;id?:stri
 }
 
 export function ingestChat(message: ChatWsMessage) {
-  // A Stop reply may arrive after the turn has ended, or for a chat outside the local cache.
   if ((message.type === "cancelling" || (message.type === "chat:runtime:action:done" && message.action === "stop_cell"))
     && message.goal_pause?.status === "failed") {
     const id = message.type === "cancelling" ? message.session_id : message.id;
@@ -133,7 +132,6 @@ function ingestOwnedChat(message: ChatWsMessage) {
     if (message.client_id && message.client_id !== state.clientId) return;
     const id = message.type === "chat:queue_rejected" ? message.id : undefined;
     const ticket = message.ticket_id || id || message.request_id;
-    // A full request queue and an active-turn rejection are two replies to the same send.
     if (ticket && state.pendingActiveInputs.some(item => item.optimisticTurnId === ticket)) {
       if ((message.request_id && message.request_id !== ticket) || (id && id !== ticket)) return;
       const rejected = rejectActiveInput(ticket);

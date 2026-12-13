@@ -2,7 +2,6 @@ import {useEffect} from "react";
 import {peerRequestKey, requestPeer, usePeers} from "../peers/peerStore";
 import type {ChatAttachment} from "./types";
 
-// The directory is read only after an explicit @ or menu action. Inboxes stay in the Peers dialog.
 export function useComposerPeers(chatId: string | null, search: string | undefined, attachments: ChatAttachment[]) {
   const state = usePeers();
   const scope = state.scopes[chatId || ""];

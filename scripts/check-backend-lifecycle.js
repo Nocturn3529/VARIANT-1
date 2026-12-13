@@ -12,9 +12,9 @@ const exec = promisify(execFile);
 module.exports = async function checkBackendLifecycle({tempDir, managerFor, writeRecord, listen, closeServer, healthServer, VERSION}) {
   // Deliberately healthy, same-version endpoints: health alone cannot tell
   // whether a legacy desktop's log reader and owner are still present.
-  for (const kind of ['orphan', 'legacy-orphan', 'recycled', 'live', 'legacy-live', 'independent', 'unknown', 'legacy-unknown']) {
+  for (const kind of ['orphan', 'legacy-orphan', 'recycled', 'live', 'legacy-live', 'independent', 'unknown', 'legacy-unknown', 'legacy-empty', 'legacy-malformed', 'invalid']) {
     const file = path.join(tempDir, kind+'-owner.json');
-    const protectedOwner = ['live','legacy-live','independent','unknown','legacy-unknown'].includes(kind);
+    const protectedOwner = ['live','legacy-live','independent','unknown','legacy-unknown', 'legacy-empty', 'legacy-malformed', 'invalid'].includes(kind);
     const ui = kind === 'independent' ? null : kind === 'recycled' ? process.pid : 49201;
     const checks = [], shutdowns = [], signals = [];
     let instance = 'previous', running = true, launches = 0, sweeps = 0;
@@ -32,6 +32,9 @@ module.exports = async function checkBackendLifecycle({tempDir, managerFor, writ
         checks.push(args.at(-3));
         assert.equal(args.at(-5),'--check-backend-owner');
         if (kind.endsWith('unknown')) throw Error('fixture verification unavailable');
+        if (kind === 'legacy-empty') return {stdout: ''};
+        if (kind === 'legacy-malformed') return {stdout: '{}'};
+        if (kind === 'invalid') return {stdout: '{"ui_pid":0,"ui_alive":false}'};
         return {stdout:JSON.stringify({ui_pid:ui,ui_alive:ui ? protectedOwner : null})};
       },
       requestGracefulShutdown: async record => {shutdowns.push(record.instance_id);running = false;return true;},

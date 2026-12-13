@@ -321,7 +321,6 @@ export function ingestActivityMessage(message: StreamActivityMessage) {
   }
 }
 
-// Late results may repair missing evidence, but must not replay live UI actions or revive a turn.
 export function enrichToolResult(message: StreamActivityMessage, unobservedOnly = false): void {
   const {call_id: callId, run_id: runId, admission_id: admissionId} = message;
   if (!callId || !runId || message.event !== "tool:result") return;

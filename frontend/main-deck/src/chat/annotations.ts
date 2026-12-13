@@ -53,7 +53,6 @@ export function persistTrace(command: ChatSessionAnnotateCommand): void {
 
 export function persistTraceCorrection(id: string, message: ChatMessage): void {
   const runId = message.runId;
-  // An optimistic row without a commit must still wait for chat:appended before annotating it.
   if (!runId || (message.tracePersistence !== "saved" && !pending.has(key(id, runId)))) return;
   persistTrace({type: "chat:session:annotate", id, run_id: runId, steps: message.steps || [], receipt: message.receipt});
 }

@@ -246,14 +246,6 @@ export type AgentToolsState = {
   } | null;
 };
 
-export type LocalModelInfo = {
-  name: string;
-  path: string;
-  vision?: boolean;
-  mmproj?: string;
-  sizeBytes?: number;
-};
-
 export type RuntimeTarget = {
   id: string;
   kind: string;
@@ -413,9 +405,6 @@ export type GeneralState = {
   model: string;
   inferenceRuntime: string;
   capabilities: CapabilitiesInfo | null;
-  installedModels: LocalModelInfo[];
-  modelsFolder: string;
-  modelsScanning: boolean;
   modelsLoaded?: boolean;
   modelsSwitching: boolean;
   sttProvider: string;

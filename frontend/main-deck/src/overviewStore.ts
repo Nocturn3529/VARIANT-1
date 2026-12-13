@@ -649,8 +649,6 @@ function observe(stream:Stream,data:Record<string,unknown>) {
   const state=store.getState();
   const now=Date.now();
   const second=Math.floor(now/1000);
-  // Retain the last actual observation per second. Missing seconds have
-  // no bar, even if a window is hidden or receives a burst on wake.
   const history=stream==="hardware"
     ? [...state.history.filter(frame=>frame.second>second-60 && frame.second<second),{second,data}]
     : state.history;

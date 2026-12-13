@@ -23,11 +23,10 @@ function readPreference() {
 }
 function remember(value: "later" | "done") {
   try { window.localStorage.setItem(preference, value); }
-  catch { /* This window still remembers the choice. */ }
+  catch {}
 }
 
 function hasAccount(config: ConfigState) {
-  // Optional local desktop services appear as configured even on a clean install.
   return config.providers?.some(provider => provider.api_key_configured || provider.credential_count > 0
     || (provider.configured && provider.auth_style !== "optional" && !provider.auth_methods?.includes("external")) || provider.custom)
     || config.custom_endpoints?.length || config.oauth?.openai_codex || config.oauth?.xai

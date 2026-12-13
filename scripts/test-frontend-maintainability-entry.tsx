@@ -447,6 +447,8 @@ export async function run() {
     assert.equal(host.querySelector('select'),null,'a single backend needs no choice');assert.ok([...host.querySelectorAll('button')].some(node=>node.textContent==='Install the local engine'));
     await act(async()=>ingest({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{...fresh,recommended_backend:'cuda',available_backends:['cuda','vulkan','cpu']}}));
     assert.deepEqual([...host.querySelectorAll('option')].map(node=>node.textContent),['Auto (NVIDIA CUDA)','NVIDIA CUDA','Vulkan','CPU']);
+    await act(async()=>ingest({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{...fresh,available_backends:undefined}}));
+    assert.equal(host.querySelector('select'), null, 'no compute choices are invented when the runtime omits the list');
     await act(async()=>ingest({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{...fresh,installed:true,install_source:'bundled',bundled_active:true}}));
     assert.equal(host.querySelector('.platform-badge')?.textContent,'Checkout build');assert.ok(!/Bundled|Packaged|Replace with managed/.test(host.textContent!));
     await act(async()=>ingest({type:'inference:platform',targets:[],install_jobs:[],local_runtime:{...fresh,supported:false,available_backends:[]}}));

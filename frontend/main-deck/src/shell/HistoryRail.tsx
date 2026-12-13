@@ -65,7 +65,6 @@ function SessionMenu({
     const menu = menuRef.current;
     if (!menu) return;
     const place = () => {
-      // Use layout dimensions so the opening scale animation cannot eat the edge gutter.
       const rect = menu.getBoundingClientRect();
       const width = Math.max(menu.offsetWidth, rect.width);
       const height = Math.max(menu.offsetHeight, rect.height);
@@ -190,8 +189,6 @@ function SessionMenu({
 }
 
 function SessionActivity({id}: {id: string}) {
-  // Background turns can pause while another conversation is displayed.
-  // Subscribe only to the small status shown here, never to the token stream.
   const label = useSyncExternalStore(subscribe, () => {
     if (!getDisplayedChatState().connected) return "Reconnecting";
     const chat = getCachedChatState(id);

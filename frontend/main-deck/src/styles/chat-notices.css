@@ -73,7 +73,6 @@
 .chat-notice button:hover:not(:disabled) { color: var(--deck-text-primary); background: var(--deck-line-strong); }
 .chat-notice button:focus-visible { outline: 2px solid var(--deck-text-primary); outline-offset: -2px; }
 .chat-notice button:disabled { opacity: .6; cursor: default; }
-/* Let a pending browser request show all recovery actions without squeezing the title. */
 @container composer (max-width: 570px) {
   .chat-notice:has(.browser-state-actions > button:nth-child(2)) { flex-wrap: wrap; }
   .chat-notice__actions:has(.browser-state-actions > button:nth-child(2)) { order: 1; flex-basis: 100%; justify-content: flex-end; }
@@ -94,8 +93,6 @@
   from { transform: translateY(4px); opacity: 0; }
 }
 
-/* Brief receipts follow the chat column through splits and resizes. Dialogs
-   and native tool windows retain their own local feedback. */
 .app-shell > .toast {
   position-anchor: --chat-notices;
   left: anchor(center, 50%);

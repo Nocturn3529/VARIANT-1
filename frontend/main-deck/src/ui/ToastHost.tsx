@@ -11,8 +11,6 @@ export function ToastHost({surface = "main"}: {surface?: string}) {
   const visible = toast.visible && destination === surface;
   const owner = useSurfaceDocument();
   const [modal, setModal] = useState<HTMLDialogElement | null>(null);
-  // A native modal makes every sibling inert, regardless of z-index. Follow
-  // the focused dialog, including confirmations stacked above Settings.
   useLayoutEffect(() => {
     if (!visible) { setModal(null); return; }
     const target = () => setModal(owner.activeElement?.closest<HTMLDialogElement>("dialog[open]")

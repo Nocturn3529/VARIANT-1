@@ -229,7 +229,9 @@ module.exports = async function testNativePopouts({client, browser, waitFor, web
     const beforeNew = await client.evaluate(`document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length`);
     await waitFor(client, `!document.querySelector('[aria-label="New terminal"]').disabled`, 'terminal creation enabled');
     await click(client, 'New terminal');
-    try { await waitFor(client, `document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length === ${beforeNew + 1}`, 'second deliberate terminal', 60000); }
+    try { await waitFor(client, `document.querySelectorAll('.workbench-terminal-rail [data-terminal-id]').length === ${beforeNew + 1}
+      && !document.querySelector('[aria-label="New terminal"]').disabled
+      && document.querySelector('.workbench-terminal-rail [data-terminal-id][aria-pressed="true"]:not([data-terminal-id="${originalTerminal}"])')`, 'second deliberate terminal selected and acknowledged', 60000); }
     catch (error) { throw new Error(error.message + '\n' + await client.evaluate(`document.querySelector('.workbench-terminal-pane').innerText`) + '\n' + websocketFrames.filter(frame => /terminal:|execution:/.test(frame)).slice(-12).join('\n')); }
     const secondTerminal = await client.evaluate(`document.querySelector('.workbench-terminal-rail [data-terminal-id][aria-pressed="true"]').dataset.terminalId`);
     const opensBeforeSwitch = websocketFrames.filter(frame => frame.includes('>') && frame.includes('"type":"terminal:open"')).length;

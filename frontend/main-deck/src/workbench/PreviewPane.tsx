@@ -442,7 +442,6 @@ function renderMarkdownBlocks(blocks: MdBlock[], key = "md"): ReactNode[] {
 function RichTextPreview({path, text, line}: {path: string; text: string; line?:number}) {
   const selected=useRef<HTMLSpanElement>(null);
   useEffect(()=>{selected.current?.scrollIntoView?.({block:"center"});},[line,text]);
-  // Highlighting a whole large file can mount tens of thousands of spans.
   const windowed=!!line || text.length>64*1024;
   const lines=useMemo(()=>windowed?text.split(/\r?\n/):[],[text,windowed]);
   const target=line ? Math.min(line,Math.max(1,lines.length)) : 0;

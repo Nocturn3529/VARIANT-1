@@ -61,8 +61,6 @@ svg {
 
 .titlebar__name { color: var(--deck-text-secondary); font-size: var(--deck-text-sm); font-weight: 600; }
 
-/* Equal side tracks center the layout controls. When updates or window
-   buttons need extra room, only the right track grows. */
 .titlebar:has(> .titlebar__end) {
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content minmax(max-content, 1fr);

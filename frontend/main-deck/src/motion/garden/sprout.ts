@@ -9,7 +9,6 @@ function hash(x: number, y: number) {
   return ((k ^ (k >>> 13)) >>> 0) / 4294967296;
 }
 
-// Dotted contours behind Sprout in the welcome panel.
 export function welcomeField(ctx: CanvasRenderingContext2D) {
   const { width: w, height: h } = ctx.canvas, { dot } = pixels(ctx, colors);
   const ridge = (x: number, i: number) => 34 + i * 5.5 + 6 * sin(.032 * x + i * .93) + 2.6 * sin(.089 * x - .4 * i) + 4 * cos(.018 * x + i * .5);
@@ -27,7 +26,6 @@ export function welcomeField(ctx: CanvasRenderingContext2D) {
     }
   }
   ctx.globalAlpha = 1;
-  // Small branching spores rise from the nearest ridge.
   for (const [x, n, flip] of [[14, 4, 1], [32, 6, -1], [54, 3, 1], [111, 4, -1], [127, 8, 1], [136, 3, -1], [198, 5, -1], [212, 10, 1], [223, 6, 1]]) {
     const y = round(ridge(x, 1));
     for (let k = 0; k < n; k++) {
@@ -60,7 +58,6 @@ export function sprout(ctx: CanvasRenderingContext2D, t: number, hero = false) {
   const reach = sin(Math.PI * smooth((phase - 3.8) / 3.1)) + sin(Math.PI * smooth((phase - 11.3) / 3.6));
   const look = hero ? -.8 : cos(phase * tau / 21 - .38);
   const side = look > .28 ? 1 : look < -.28 ? -1 : 0;
-  // A clutch of released cells drifts, branches, and decays, then goes quiet.
   for (let i = 0; i < 7; i++) {
     const age = ((t + i * .4 + 2.4) % 6.6) / 3.5;
     if (age >= 1)
@@ -74,7 +71,6 @@ export function sprout(ctx: CanvasRenderingContext2D, t: number, hero = false) {
   }
   ctx.save();
   ctx.translate(x0, ground);
-  // Paired growths bend in opposite directions as the body travels.
   const lean = vel * 1.5 + side * .6, top = -13 + stretch - reach;
   for (const dir of [-1, 1]) {
     const long = dir === -1, swing = 1.2 * sin(t * 2.1 + dir) + dir * reach * 1.7;
@@ -92,7 +88,6 @@ export function sprout(ctx: CanvasRenderingContext2D, t: number, hero = false) {
       p(tx - 2, ty - 1, 3, 1, 2);
     }
   }
-  // Root pads hold the baseline as neighboring body cells lift and settle.
   for (let j = 0; j < 4; j++) {
     const u = j * 4.65 - 7 + sin(walk * .95 + j * 2) * abs(vel);
     const lift = round(max(0, abs(vel) * 1.65 * sin(walk * 1.18 + j * Math.PI) + .45 * sin(t * 2.8 + j)));
@@ -100,7 +95,6 @@ export function sprout(ctx: CanvasRenderingContext2D, t: number, hero = false) {
     p(u - 1, -2 - lift, 3, 3, 2);
     p(u - 2, -1 - lift, 2, 4, 1);
   }
-  // Union of a few live cell clusters. A discrete edge preserves the pixel silhouette.
   const lobes = [
     [lean, -7.7 + stretch * .45, 8.2 - reach * .5, 6.6 - stretch * .42 + reach * .8],
     [-6.2 + lean * .36, -5.7 + sin(t * 2.8) * .54, 4.05, 3.76],
@@ -132,7 +126,6 @@ export function sprout(ctx: CanvasRenderingContext2D, t: number, hero = false) {
         color += hash(x, y + 1) > .52 ? 1 : -1;
       p(x, y, max(1, min(5, color)));
     }
-  // The eyes follow moving spores. Short, asynchronous blinks break the cycle.
   const faceX = round(lean * .7 + look * 1.8), faceY = round(-9 + stretch * .45 - reach);
   const blink = (t + 1.4) % 5.4 < .21 || (t + 1) % 8.12 < .15;
   for (const d of [-1, 1]) {

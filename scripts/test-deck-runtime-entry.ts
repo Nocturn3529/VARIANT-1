@@ -70,7 +70,6 @@ import {
   parseChatWsMessage,
 } from "../frontend/main-deck/src/protocol";
 import {getGeneralState, ingestGeneral} from "../frontend/main-deck/src/generalStore";
-import {isActiveModel} from "../frontend/main-deck/src/generalStore";
 import {
   beginTurnReceipt,
   noteReceiptTool,
@@ -105,6 +104,7 @@ import {
 } from "../frontend/main-deck/src/chat/stateCore";
 import {
   __resetSessionContextStoreForTests,
+  currentCatalogModel,
   getSessionContextState,
   ingestSessionContext,
   requestSessionContext,
@@ -2004,14 +2004,22 @@ async function testAttachmentCommitIsolation(): Promise<void> {
 function testCanonicalLocalModelIdentity(): void {
   const first = "C:\\VARIANT-1\\models\\user\\repo-a\\model.gguf";
   const second = "C:\\VARIANT-1\\models\\user\\repo-b\\model.gguf";
-  assert.equal(isActiveModel({path: first}, "c:/variant-1/models/user/repo-a/model.gguf"), true,
-    "full local-model identities should normalize slash and case differences");
-  assert.equal(isActiveModel({name: "model.gguf", path: first}, "model.gguf"), false,
-    "a basename must not activate one of multiple same-named repository models");
-  assert.equal(isActiveModel({name: "model.gguf", path: second}, "model.gguf"), false,
-    "ambiguous basenames must leave every candidate inactive");
-  assert.equal(isActiveModel({name: "repo-a/model.gguf", path: first}, "repo-a/model.gguf"), false,
-    "relative display names must not bypass canonical full-path identity");
+  const choose = (model: string) => currentCatalogModel({
+    ...getSessionContextState(), route: "local", model,
+    modelProviders: [{
+      id: "local", mode: "local", name: "Local", description: "", supportsReasoning: false,
+      supportsVision: false, discovery: "", warning: "",
+      models: [first, second, "/models/Case.gguf"].map(id => ({
+        id, label: "model.gguf", detail: "", selectable: true, vision: false, reasoningEfforts: [],
+      })),
+    }],
+  })?.id;
+  assert.equal(choose("c:/variant-1/models/user/repo-a/model.gguf"), first,
+    "full Windows paths normalize slash and case differences");
+  assert.equal(choose(second), second, "a different folder with the same filename stays distinct");
+  assert.equal(choose("model.gguf"), undefined, "a basename cannot select either model");
+  assert.equal(choose("repo-a/model.gguf"), undefined, "relative names cannot bypass canonical identity");
+  assert.equal(choose("/models/case.gguf"), undefined, "POSIX case remains significant");
 
   ingestGeneral({
     type: "models",

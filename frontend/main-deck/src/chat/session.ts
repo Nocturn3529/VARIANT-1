@@ -84,7 +84,6 @@ function parseRuntime(value: unknown): ChatRuntimeState | null {
     mutationToggleLocked: Boolean(row.mutation_toggle_locked),
     mutationToggleReason: String(row.mutation_toggle_reason || ""),
   };
-  // A delayed session snapshot can arrive after the direct acknowledgement.
   const previous = getChatState().runtime;
   const pending = getChatState().mutationTogglePending;
   if (previous && (runtime.mutationAuthorityRevision < previous.mutationAuthorityRevision

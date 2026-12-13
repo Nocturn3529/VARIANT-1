@@ -27,9 +27,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     try { row.owner.send('workbench:browser:event', {tabId:row.tabId, guestId:row.view.webContents.id, event, details, state:state(row)}); }
     catch (error) { log('[browser-view] event: ' + error.message); }
   }
-  // A fully clipped guest reports a zero viewport on macOS. Paint it in a
-  // never-shown native host for the duration of background work. Keep row.host
-  // as the logical attachment so capture ownership and transfer checks still apply.
   function mount(row, host) {
     if (row.mounted === host) return;
     row.clip.setVisible(false);
@@ -93,16 +90,10 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     hardenGuestContents(wc);
     wc.setWindowOpenHandler(({url, disposition}) => {
       if (!isAllowedGuestUrl(url) || !alive(owner)) return {action:'deny'};
-      // A URL replay loses the opener, the initial about:blank document and
-      // form submissions. Keep Chromium's child in the same sandboxed tab host.
       return {
-        // The workbench closes transient children with their opener. Electron's
-        // blanket teardown would also destroy independent noopener links.
         action:'allow', outlivesOpener:true,
         overrideBrowserWindowOptions:{webPreferences:{...guestPreferences, partition}},
         createWindow(options) {
-          // A regular noopener link is independent and can be reopened like
-          // any normal tab. Only a live popup depends on its opener.
           const transient = !!options.webContents.opener || disposition === 'new-window' || url === 'about:blank';
           const id = (transient ? 'popup:' : 'url:') + randomUUID();
           const child = create(owner, id, partition, options.webContents);
@@ -131,7 +122,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
       publish(row,'console-message',{level:event.level,message:event.message,line:event.lineNumber,sourceId:event.sourceId});
     });
     wc.once('destroyed', () => {
-      // The opener can disappear before the renderer has adopted its child.
       for (const child of dependents) destroy(child);
       clearTimeout(row.leaseTimer);
       if (tabs.get(key(owner, tabId)) !== row) return;
@@ -163,9 +153,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     row.visible = visible !== false && clipped.width > 0 && clipped.height > 0;
     present(row, row.visible ? clipped : null);
   }
-  // On macOS an oversized native Chromium surface paints outside its parent
-  // View. A borderless child of the same window supplies a real clipping edge.
-  // Keep input and screenshots in the original, unscaled page coordinates.
   function clippedHost(row, clip, guest) {
     const parent = row.host;
     if (process.platform !== 'darwin' || !clip || !parent.isVisible() || parent.isMinimized()
@@ -265,8 +252,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
         if (!row && input.tabId.startsWith('popup:')) return {ok:false,code:'GUEST_REPLACED',error:'popup_closed'};
         if (!row && !isAllowedGuestUrl(input.url)) throw new Error('invalid_browser_url');
         const created = !row;
-        // In-memory only. The owner stays fixed across attach, Dock and
-        // child windows. Never open the historical shared persistent profile.
         const chat = input.ownerChatId;
         if (typeof chat !== 'string' || chat.length > 512) throw new Error('invalid_browser_owner');
         const partition = chat ? 'variant1-preview-chat-' + Buffer.from(chat, 'utf8').toString('hex') : 'variant1-preview-unowned';
@@ -304,7 +289,6 @@ function createBrowserViewManager({getDeckWindow, getNativeWindow, isTrustedIpcS
     }
   }
   ipcMain.handle('workbench:browser:view',command);
-  // Native guest clicks need not update the Deck document's activeElement.
   function focusedBrowser(window) {
     if (!window) return;
     for (const row of tabs.values()) {

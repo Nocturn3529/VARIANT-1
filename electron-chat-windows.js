@@ -22,9 +22,6 @@ function createChatWindows({appRoot,getDeckWindow,openDeckWindow,getBackendInfo,
       && event.senderFrame === win.webContents.mainFrame && event.senderFrame.url === target(id))return win;
     return null;
   }
-  // Unsaved input belongs to this window only. Never put it in the shared
-  // window list, a URL or persistent storage. Bind both directions to the
-  // registered webContents, without accepting a chat ID from the child.
   const drafts = new WeakMap();
   ipcMain.handle('chat-window:draft', (event, update) => {
     const win = owned(event);

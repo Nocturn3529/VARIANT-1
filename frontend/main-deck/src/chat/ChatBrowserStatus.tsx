@@ -48,8 +48,6 @@ export function ChatBrowserStatus() {
   const chat = chatId ? settings.chats[chatId] : undefined;
   const readError = settings.errors[`state:${chatId}`];
   const error = readError || (chat?.pending_operation_id && settings.errors[`resolve:${chatId}`]);
-  // Brief startup and reconnection are routine. A repeated snapshot of the
-  // same launch must neither restart the grace period nor start a polling loop.
   const connecting = settings.connected && chat?.state === "connecting" && !chat.pending_operation_id
     ? JSON.stringify([chatId, chat.browser_session_id, chat.selection.mode]) : "";
   const [slow, setSlow] = useState("");

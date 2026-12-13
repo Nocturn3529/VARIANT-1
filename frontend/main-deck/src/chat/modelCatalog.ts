@@ -33,13 +33,13 @@ export function readModelPreferences(): ModelPreferences {
     const keys = (list: unknown): string[] => Array.isArray(list)
       ? [...new Set(list.filter((item): item is string => typeof item === "string"))] : [];
     memory = {favorites: keys(data.favorites), recent: keys(data.recent).slice(0, recentLimit)};
-  } catch { /* Storage may be unavailable in a private window. */ }
+  } catch {}
   return memory;
 }
 
 function save(data: ModelPreferences): ModelPreferences {
   memory = data;
-  try { window.localStorage.setItem(storageKey, JSON.stringify(data)); } catch { /* Session only. */ }
+  try { window.localStorage.setItem(storageKey, JSON.stringify(data)); } catch {}
   return data;
 }
 
@@ -48,7 +48,6 @@ export function toggleFavorite(key: string): ModelPreferences {
   return save({recent, favorites: favorites.includes(key) ? favorites.filter(item => item !== key) : [key, ...favorites]});
 }
 
-// Add a recent choice only when the server has confirmed the switch.
 export function rememberModel(route: ModelRoute): void {
   const key = routeKey(route);
   const {favorites, recent} = readModelPreferences();
@@ -92,8 +91,6 @@ export function filterCatalog(catalog: ModelEntry[], query: string, filter: Mode
     if (filter.startsWith("provider:") && providerKey(entry.provider) !== filter) return false;
     return terms.every(term => entry.words.includes(term));
   });
-  // Exact model IDs win over partial matches. Keep the catalog's order for
-  // ties and for provider browsing, where rows shouldn't move on starring.
   const rank = (entry: ModelEntry) => {
     if (match) return entry.id === match || entry.name === match ? 0
       : entry.name.startsWith(match) || entry.id.startsWith(match) ? 1 : 2;

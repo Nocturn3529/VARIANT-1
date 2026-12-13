@@ -8,7 +8,6 @@ export type Scene = {
   land?: HTMLCanvasElement;
 };
 
-// Cache the ridges. Only the grasses and airborne seeds change each frame.
 export function meadow(s: Scene, t: number) {
   const { w, h, ctx } = s;
   const tones = ['#102019', '#182e20', '#244429', '#386032', '#63933c', '#99c44a', '#d1ef77'];
@@ -79,7 +78,6 @@ export function meadow(s: Scene, t: number) {
     else
       dot(last, leaf, 3);
   }
-  // Seed motes drift up and fade out before they reach the letters.
   for (let i = 0; i < 62; i++) {
     const u = (rand(i, 16) + t * (.022 + rand(i, 95) * .048)) % 1;
     const x = rand(i, 87) * w + 8 * sin(i + t * .64) + u * 9;
@@ -95,8 +93,6 @@ export function meadow(s: Scene, t: number) {
   ctx.globalAlpha = 1;
 }
 
-// Fireflies share a pair of moving attractors. Slightly different lags and
-// phases split and reunite the two streams around the clear central area.
 export function fireflies({ w, h, ctx }: Scene, t: number) {
   const { dot } = pixels(ctx, ['#4c8d56', '#7fcb42', '#d6ff7a']);
   for (let i = 0; i < 94; i++) {

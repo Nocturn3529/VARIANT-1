@@ -48,7 +48,6 @@ function sourceAlias(value) {
   const aliases = {
     'backend.variant1-backend': 'backend.lifecycle',
     'backend.ws': 'transport.ws',
-    'backend.ws:activity': 'transport.presence',
     'backend.activity': 'activity',
     'backend.snapshot': 'snapshot',
     'renderer.deck': 'renderer.connection',
@@ -108,10 +107,8 @@ function noiseReason(record) {
   const source = record.source;
   const body = record.message;
   if (source === 'transport.ws' && /\b(?:in|out) type=/.test(body)) return 'wire_success';
-  if (source === 'transport.presence' && /^(?:open|close)\b/.test(body)) return 'presence_wire';
   if (source === 'activity' && /event=(?:perception:quality_metrics|perception:capture_scope|agent_(?:graph|runtime):)/.test(body)) return 'duplicated_trace';
   if (source === 'snapshot' && /\b(?:result=(?:none|no_snapshot)|reason="?no snapshot|event=(?:save|restore_messages))/.test(body)) return 'normal_snapshot_miss';
-  if (source === 'renderer' && /^(?:animations\.json loaded|Black Cat loaded|Engine (?:ready|unavailable)|Config:|Dim (?:on|off)|Mic recording)/i.test(body)) return 'renderer_state_chatter';
   if (source === 'renderer.connection' && /ws (?:connecting|connected)|ws offline no-backend-info attempt=[01]\b/.test(body)) return 'normal_connection';
   if (source === 'backend.event_sources' && /sense loop started/.test(body)) return 'worker_started';
   if (source === 'backend.automation' && /scheduler started/.test(body)) return 'worker_started';

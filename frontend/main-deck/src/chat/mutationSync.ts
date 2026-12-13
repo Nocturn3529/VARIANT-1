@@ -16,8 +16,6 @@ registerChatProjectionCleanup(id => {
   settleTimers.delete(id);
 });
 
-// Tool activity reads runtime while the server still holds the turn lock.
-// Refresh after release. Older servers may send only the terminal stream event.
 export function refreshAfterTurn(settled: boolean): void {
   const {sessionId: id, runtime} = getChatState();
   if (!id || sharedTurnActive()) return;
@@ -34,7 +32,6 @@ export function refreshAfterTurn(settled: boolean): void {
   }
 }
 
-// Never replay a write. A lost acknowledgement gets a correlated read first.
 export function watchMutationChange(id: string, requestId: string): void {
   cancelMutationCheck(id);
   if (getChatState().mutationTogglePending?.requestId !== requestId) return;

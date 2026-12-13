@@ -60,8 +60,6 @@ async function start() {
   const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGUSR2', 'SIGHUP'];
   for (const signal of signals) {
     process.on(signal, () => {
-      // Windows console events already reach the child. Forwarding them with
-      // child.kill would forcibly terminate Electron in the middle of teardown.
       if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) child.kill(signal);
     });
   }

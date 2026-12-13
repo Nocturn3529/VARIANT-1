@@ -34,8 +34,6 @@ export function unregisterChatView(id:string):void {
   const next=store.getState().filter(row=>row.id!==id);
   store.replaceState(next);try{window.localStorage.setItem(KEY,JSON.stringify(next));}catch{ }
 }
-// The main workspace is a moving alias for one session. Never allocate a
-// second tile for that session, including when it is dragged from history.
 export function resolveChatPane(pane: string) {
   const id = getSessionState().displayedSessionId;
   return id && pane === chatViewId(id) ? PANE.workspace : pane;

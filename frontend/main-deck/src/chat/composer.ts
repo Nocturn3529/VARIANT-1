@@ -158,7 +158,6 @@ export function markActiveInputDelivered(ticketId: string): boolean {
   return true;
 }
 
-// Normal message drafts and Goal objectives must never share the same recovery target.
 function recoverInstruction(text: string) {
   const held = getChatState().recoveredInput;
   return {
@@ -403,7 +402,6 @@ export function submitUserInput(input: UserInputBundle, delivery: "steer" | "fol
     ts: now,
     localId: `u-${now}`,
     optimisticTurnId: turnId,
-    // A toolbar command runs independently of the user’s draft, including on rejection.
     optimisticDraft: input.source === "command" ? "" : input.text,
     optimisticOwnsComposer: ownsComposer,
     optimisticAttachmentRetry: pending.map(item => ({...item})),

@@ -518,11 +518,11 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
   const go = {mode:"cloud",provider:"opencode-go",model:id};
   const defaults = {mode:"cloud",provider:"hermes",model:active};
   const goButton = '[data-provider="opencode-go"][data-model-option="kimi-k3.1-pro"]';
-  const open = async () => {
-    await click("#model-button");
+  const respondWithCatalog = async (route = defaults) => {
     const request = commands.filter(cmd => cmd.type === "model:options").at(-1)!;
     await act(async () => ingestSessionContext({type:"model:options",session_id:"A",request_id:request.request_id,
-      default:defaults,default_source:"fallback",local_model:"/loaded.gguf",providers:[
+      default:route,default_source:route === defaults ? "fallback" : "configured",
+      local_model:route.mode === "local" ? route.model : "/loaded.gguf",providers:[
         {id:"hermes",name:"Nous Portal",mode:"cloud",models:[{id:active,reasoning_efforts:["low","high"]},
           ...Array.from({length:350},(_,i)=>({id:"model-"+i}))]},
         {id:"openrouter",name:"OpenRouter",mode:"cloud",models:[{id,reasoning_toggle:true},
@@ -533,6 +533,10 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
           {id:"no-reasoning",reasoning_supported:false,reasoning_efforts:["low"]},{id:"disable",selectable:false}]},
         {id:"local",name:"Local",mode:"local",models:["/loaded.gguf","/other.gguf"]},
       ]}));
+  };
+  const open = async () => {
+    await click("#model-button");
+    await respondWithCatalog();
   };
   await open();
   assert.ok(rows().length > 5 && rows().length <= 40,"bound initial DOM across 709 choices");
@@ -603,8 +607,22 @@ async function checkCatalog(host: Element, commands: Array<Record<string,unknown
   await act(async()=>setSessionContextConnection("offline"));
   await act(async()=>setSessionContextConnection("connected"));
   assert.ok(commands.some(cmd=>cmd.type==="config:get"));
-  await act(async()=>platformMessage({type:"config",mode:"local"}));
-  assert.equal(getContextForSession("A").newChatModel?.model,"/loaded.gguf");
+  const optionsCount = () => commands.filter(cmd=>cmd.type==="model:options").length;
+  const beforeCheck = optionsCount();
+  await act(async()=>platformMessage({type:"config",mode:"local",cloud_model:id}));
+  assert.equal(optionsCount(), beforeCheck+1);
+  assert.equal(getContextForSession("A").newChatModel?.model,"","a mode alone cannot verify a filename");
+  const localRoute = {mode:"local",provider:"local",model:"/other.gguf"};
+  await respondWithCatalog(localRoute);
+  assert.equal(getContextForSession("A").newChatModel?.model,"/other.gguf");
+  await click(".model-picker__default button");
+  await click('[data-filter="provider:local:local"]');
+  await click('[data-model-option="/other.gguf"]');
+  const changed = {...localRoute,model:"/loaded.gguf"};
+  await act(async()=>platformMessage({type:"mode:ack",status:"applied",request_id:lastDefault().request_id,route:changed}));
+  assert.equal(getContextForSession("A").newChatModel?.model,"/loaded.gguf","the file changed during save");
+  assert.equal(optionsCount(), beforeCheck+2);
+  await respondWithCatalog(changed);
   assert.equal(getContextForSession("A").model,active,"reconciling a lost ack keeps the existing chat pinned");
   await input(search(),"Go kimi");
   await click(".model-picker__options-trigger");

@@ -47,8 +47,6 @@ function showSurface(tabId: string, reason: "opening" | "activation"): boolean {
   return true;
 }
 
-// An internal blank can be created by a read or connection recovery. Only
-// its first real navigation counts as opening it for the person in this chat.
 function opensBlankTab(tabId: string, command: Record<string, unknown>): boolean {
   if (!command.owner_chat_id || command.internal === true || (command.action !== "navigate" && command.action !== "open")) return false;
   const {tabs, pages} = getPreviewState();
@@ -126,11 +124,7 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
     }
     if (action === "new_page") {
       const created = Date.now();
-      // Present a new page once, before waiting for any network activity.
-      // A later user hide must win even if the page is still loading.
       const displayed = ownerChatId === (getSessionState().displayedSessionId || "");
-      // The legacy webview host needs its first page on screen for native input.
-      // Unscoped retained guests still support explicit background capture.
       const unscoped = (command.visible === true || !owner.api?.workbenchBrowser) && !rightPanelsHidden(ownerChatId);
       const reveal = !existing && command.internal !== true && displayed && (!!ownerChatId || unscoped);
       const url = String(command.url || "about:blank");

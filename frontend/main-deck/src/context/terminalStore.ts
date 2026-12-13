@@ -92,6 +92,7 @@ function dismissTerminal(id: string): void {
 
 const patch = store.setState;
 let refreshId = "";
+let selectOnOpen = false;
 
 function terminalFrom(value: unknown): TerminalSummary | null {
   if (!value || typeof value !== "object") return null;
@@ -137,7 +138,7 @@ function terminalLive(terminal: TerminalSummary | undefined): boolean {
   return !!terminal && ["starting", "running", "terminating"].includes(terminal.state);
 }
 
-function upsertTerminal(terminal: TerminalSummary): void {
+function upsertTerminal(terminal: TerminalSummary, activate = false): void {
   if (closedTerminals.has(terminal.id)) return;
   if(!terminalLive(terminal) && [...pendingClose.values()].includes(terminal.id)) {
     for(const [request,id] of pendingClose)if(id===terminal.id)pendingClose.delete(request);
@@ -148,9 +149,10 @@ function upsertTerminal(terminal: TerminalSummary): void {
   const index = next.findIndex(item => item.id === terminal.id);
   if (index >= 0) next[index] = terminal;
   else next.unshift(terminal);
-  const activeId = state.activeId || terminal.id;
+  const activeId = activate ? terminal.id : state.activeId || terminal.id;
   patch({
     terminals: next,
+    ...(activate && {selectedProcessId: "", processOutput: ""}),
     activeId,
     running: terminalLive(next.find(item => item.id === activeId)),
     output: buffers.get(activeId) || "", outputStart:bufferStarts.get(activeId) || 0,
@@ -361,23 +363,22 @@ function ingestTerminal(message: Record<string, unknown>): void {
       if(terminal)upsertTerminal(terminal);
       flushResize(match[0]);return;
     }
-    const closeId = String(message.request_id || "");
-    if (operation === "close" && terminal && pendingClose.get(closeId) === terminal.id) {
-      if (!terminalLive(terminal)) { pendingClose.delete(closeId); dismissTerminal(terminal.id); return; }
+    const id = String(message.request_id || "");
+    if (operation === "close" && terminal && pendingClose.get(id) === terminal.id) {
+      if (!terminalLive(terminal)) { pendingClose.delete(id); dismissTerminal(terminal.id); return; }
     }
     if (terminal) {
       if (operation === "open") {
         buffers.set(terminal.id, buffers.get(terminal.id) || "");
         if(!cursors.has(terminal.id)){cursors.set(terminal.id,0);terminalDecoders.delete(terminal.id);}
-        patch({activeId: terminal.id, selectedProcessId: "", processOutput: "", output: buffers.get(terminal.id) || "",outputStart:bufferStarts.get(terminal.id) || 0});
       }
-      upsertTerminal(terminal);
+      upsertTerminal(terminal, operation === "open" && selectOnOpen && pendingOpen.has(id));
+      if (operation === "open" && refreshId) refreshExecution();
     }
     if(operation === "signal") {
       const receipt=(result as {signal_receipt?:{supported?:boolean;accepted?:boolean}}|undefined)?.signal_receipt;
       patch({notice:receipt?.accepted ? "Ctrl+C sent. The program may keep running; Close terminal ends the session." : "",error:receipt && (!receipt.supported || !receipt.accepted) ? "The terminal could not accept this interrupt." : ""});
     }
-    const id = String(message.request_id || "");
     const resolve = pendingOpen.get(id);
     if (resolve) { pendingOpen.delete(id); resolve(!!terminal); }
     schedulePoll(0);
@@ -429,6 +430,7 @@ function disposeTerminalRuntime() {
 function openBackendTerminal(cwd?: string): Promise<boolean> {
   if (!store.getContext()) return Promise.resolve(false);
   const id = requestId("terminal-open");
+  selectOnOpen = true;
   const promise = new Promise<boolean>(resolve => {
     pendingOpen.set(id, resolve);
     window.setTimeout(() => {
@@ -473,6 +475,7 @@ function selectTerminal(terminalId: string): void {
   const state = store.getState();
   const terminal = state.terminals.find(item => item.id === id);
   if (!terminal) return;
+  selectOnOpen = false;
   patch({
     activeId: id, selectedProcessId: "", processOutput: "",
     output: buffers.get(id) || "", outputStart:bufferStarts.get(id) || 0, running: terminalLive(terminal), error: "",
@@ -483,6 +486,7 @@ function selectTerminal(terminalId: string): void {
 function selectProcess(processId: string): void {
   const id = String(processId || "");
   if (!store.getState().processes.some(item => item.id === id)) return;
+  selectOnOpen = false;
   patch({selectedProcessId: id, processOutput: processBuffers.get(id) || "", error: ""});
   schedulePoll(0);
 }
@@ -557,8 +561,6 @@ function flushResize(id:string):boolean {
     if (pending.cols===size.cols && pending.rows===size.rows) resizeDesired.delete(id);
     return true;
   }
-  // Consume the request before sending. An unchanged acknowledgement or a
-  // timeout may flush a newer size, but must never retry the attempted size.
   resizeDesired.delete(id);
   if (terminal.cols===size.cols && terminal.rows===size.rows) return true;
   const key=requestId("terminal-resize");
@@ -577,7 +579,6 @@ function resizeTerminalFor(id:string,cols:number,rows:number):boolean {
   if(!Number.isInteger(cols)||!Number.isInteger(rows)||cols<2||rows<2)return false;
   resizeDesired.set(id,{cols,rows});return flushResize(id);
 }
-function resizeTerminal(cols:number,rows:number):boolean {return resizeTerminalFor(store.getState().activeId,cols,rows);}
 
 function dismissProcess(id=store.getState().selectedProcessId):boolean {
   const process=store.getState().processes.find(row=>row.id===id);
@@ -609,7 +610,7 @@ function useTerminalState(): TerminalState {
 }
 
 function observe(visible: boolean) { observing += visible ? 1 : -1; observing=Math.max(0,observing); if(observing)schedulePoll(0);else stopPolling(); }
-return {setTerminalContext,setTerminalConnection,ingestTerminal,disposeTerminalRuntime,openNewTerminal,clearTerminalOutput,selectTerminal,selectProcess,clearProcessSelection,interruptTerminal,killTerminal,writeTerminalInputFor,resizeTerminal,refreshExecution,activateTerminalSession,getTerminalSnapshot,useTerminalState,observe,resizeTerminalFor,dismissProcess,dismissExitedProcesses};
+return {setTerminalContext,setTerminalConnection,ingestTerminal,disposeTerminalRuntime,openNewTerminal,clearTerminalOutput,selectTerminal,selectProcess,clearProcessSelection,interruptTerminal,killTerminal,writeTerminalInputFor,refreshExecution,activateTerminalSession,getTerminalSnapshot,useTerminalState,observe,resizeTerminalFor,dismissProcess,dismissExitedProcesses};
 }
 
 let sharedContext: RuntimeContext | null = null;
@@ -650,7 +651,6 @@ export function clearProcessSelection(chatId?:string){runtime(chatId).clearProce
 export function interruptTerminal(chatId?:string){return runtime(chatId).interruptTerminal();}
 export function killTerminal(chatId?:string){return runtime(chatId).killTerminal();}
 export function writeTerminalInputFor(id:string,data:string,chatId?:string){return runtime(chatId).writeTerminalInputFor(id,data);}
-export function resizeTerminal(cols:number,rows:number,chatId?:string){return runtime(chatId).resizeTerminal(cols,rows);}
 export function refreshExecution(chatId?:string){return runtime(chatId).refreshExecution();}
 export function activateTerminalSession(){runtime().activateTerminalSession();}
 export function getTerminalSnapshot(chatId?:string){return runtime(chatId).getTerminalSnapshot();}

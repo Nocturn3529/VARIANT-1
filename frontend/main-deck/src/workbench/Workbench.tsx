@@ -9,7 +9,7 @@ import {primaryShortcut} from "../ui/keyboardShortcuts";
 import {terminalShortcut} from "./terminalShortcuts";
 import {chatPaneId,paneOwner} from "./workbenchStore";
 import {usePaneChatOwner} from "./usePaneChatOwner";
-import {openDirectoryPreview, previewPaneTitle, selectedBrowserId} from "./previewStore";
+import {openDirectoryPreview, previewPaneTitle} from "./previewStore";
 import {Icon, type IconName} from "../ui/Icon";
 import {
   Fragment,
@@ -436,7 +436,7 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   useEffect(() => {
     const current = new Set(preview.tabs.map(tab => previewPaneId(tab.id)));
     for (const paneId of current) {
-      if (!findPreviewPaneInLayout(paneId)) {
+      if (!findGroupOfPane(getWorkbenchState().layout, paneId)) {
         const tabId = previewTabId(paneId);
         if (takeBackgroundPlacement(tabId)) placePreviewPaneInBackground(tabId);
         else revealPreviewPane(tabId);
@@ -451,8 +451,8 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
   useEffect(() => {
     if (!preview.selectedId || preview.tabs.find(t=>t.id===preview.selectedId)?.ownerChatId !== chatId) return;
     const paneId = previewPaneId(preview.selectedId);
-    const group = findPreviewPaneInLayout(paneId);
-    if (group) selectPane(group, paneId);
+    const group = findGroupOfPane(getWorkbenchState().layout, paneId);
+    if (group) selectPane(group.id, paneId);
   }, [preview.selectedId]);
 
 
@@ -470,8 +470,6 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
         : paneOwner(nativePane) || getPreviewState().tabs.find(t=>previewPaneId(t.id)===nativePane)?.ownerChatId;
       if (actionChat === undefined) return;
       if (groupId) { noteHoveredGroup(""); noteActiveGroup(groupId); }
-      // A tab reached by keyboard owns tab shortcuts even when the pointer
-      // happens to be over a different pane. Preserve hover routing elsewhere.
       const strip = ownerDocument.activeElement?.closest("[data-pane-tab]")?.closest<HTMLElement>("[data-group-id]");
       const focusSelectedTab = (id: string | null) => {
         if (strip && id) strip.querySelector<HTMLElement>(`[data-pane-tab="${CSS.escape(id)}"] [role="tab"]`)?.focus();
@@ -608,8 +606,6 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
           setMenu({x:event.clientX, y:event.clientY, groupId, paneId, ownerDocument:event.currentTarget.ownerDocument,
             visiblePreviews:visible.map(previewTabId).filter(Boolean)});
         }}/>;
-    // A compact drawer can show Files while a browser from the same tab
-    // group stays in the grid. Only the grid owns the native window slot.
     if (drawer) return content;
     return <NativeSurface id={nativePaneKey(node.id)} title={descriptors.get(active)?.label || "Panel"} ownerChatId={owner}
       onBeforeClose={()=>canCloseWorkbenchGroup(node.id)} onClosed={dock => { if(!dock)closeWorkbenchGroup(node.id,true);else if(state.compact && isSidePane(node.active))revealPane(node.active); }}>
@@ -696,31 +692,4 @@ export function Workbench({api}: {api: RuntimeApi | null}) {
     {state.editMode ? <LazySurface label="Layout editor"><LayoutPresetEditor presetId={presetId} setPresetId={setPresetId}/></LazySurface> : null}
     {menu ? <LazySurface label="Panel menu" fallback={null}><PaneMenu menu={menu} close={() => setMenu(null)}/></LazySurface> : null}
   </div>;
-}
-
-function findPreviewPaneInLayout(paneId: string): string {
-  const root = getWorkbenchState().layout;
-  const search = (node: LayoutNode): string => {
-    if (node.type === "group") return node.panes.includes(paneId) ? node.id : "";
-    for (const child of node.children) {
-      const match = search(child);
-      if (match) return match;
-    }
-    return "";
-  };
-  return search(root);
-}
-
-export function toggleWorkbenchPane(id: "files" | "review" | "terminal" | "browser"): void {
-  if (id === "browser") {
-    const browser = selectedBrowserId(getPreviewTabs());
-    if (!browser) openBrowser();
-    else togglePane(previewPaneId(browser), "right");
-    return;
-  }
-  togglePane(id, id === "terminal" ? "bottom" : "right");
-}
-
-function getPreviewTabs() {
-  return getPreviewState().tabs.filter(t=>(t.ownerChatId || "") === (getSessionState().displayedSessionId || ""));
 }

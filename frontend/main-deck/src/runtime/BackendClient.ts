@@ -122,7 +122,6 @@ export class BackendClient {
       this.statusRevision++;
       this.updateLaunchStatus(status);
     });
-    // A live notification takes precedence over a delayed initial snapshot.
     void this.api?.getBackendStatus?.().then(status => {
       if (status && this.started && this.statusRevision === revision) this.updateLaunchStatus(status);
     }).catch(() => {});
