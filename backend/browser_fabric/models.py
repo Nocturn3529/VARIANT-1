@@ -76,7 +76,7 @@ class BrowserCommandError(BrowserFabricError):
 
 
 class BrowserInputRejected(BrowserCommandError):
-    """The host explicitly refused a key or fill before sending any input."""
+    pass
 
 
 class BrowserUnknownEffect(BrowserFabricError):

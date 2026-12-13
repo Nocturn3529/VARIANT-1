@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
 from core_invariants import cancellation_is_requested, canonical_digest
 from observability import context_lineage
@@ -26,7 +26,6 @@ def _arguments_sha256(raw_args: dict) -> str:
 
 
 def _cell_preview(text: str, limit: int, receipt: CapabilityReceipt | None) -> str:
-    """Give the next cell a read-only route to the gap in a retained result."""
     metadata = receipt.result_metadata if receipt is not None else {}
     offset = metadata.get("output_text_offset")
     execution_id = metadata.get("execution_id")

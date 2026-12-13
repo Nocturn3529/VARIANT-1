@@ -90,8 +90,6 @@ class Variant1CapabilityFailure:
         )
 
     def __repr__(self) -> str:
-        # Keep arguments available for explicit recovery without duplicating
-        # typed field values in the default display of toolbelt.last_failure().
         arguments = ("<hidden browser arguments>" if self.code in {
             "browser_input_rejected", "browser_unknown_effect",
         } else repr(self.arguments))
@@ -898,8 +896,6 @@ class Variant1ResourceHandle(Variant1RemoteHandle):
     families retain their existing API (including real methods named get).
     """
 
-    # Only fresh observation results supply these aliases. They are local
-    # references, never part of a handle's serialized identity or metadata.
     __slots__ = ("_browser_snapshot",)
 
     def __getattr__(self, name: str) -> Any:
@@ -1688,8 +1684,6 @@ def _decode_host_result(value: Any, bridge: Any, *, _unpacked: bool = False) -> 
             if isinstance(page, Variant1ResourceHandle) and (page.service, page.kind) == ("browser", "page"):
                 if isinstance(observation.get("text"), str):
                     object.__setattr__(page, "_browser_snapshot", {"text": observation["text"]})
-                # An observation of a background page must never claim that
-                # the user selected it. The live selection is session.pages().
                 if (isinstance(session, Variant1ResourceHandle)
                         and (session.service, session.kind) == ("browser", "session")
                         and session.id == page.metadata.get("session_id")
@@ -2059,7 +2053,6 @@ class KernelBridgeClient:
     def _finish_invocation(
         self, details: dict[str, Any], args: dict[str, Any], response: dict[str, Any],
     ) -> Any:
-        """Install a returned namespace before confirming a mount or recording an error."""
         refreshed = response.get("namespace")
         refresh_error = response.get("refresh_error")
         control = details.get("capability_id") == "toolbelt"
@@ -2140,9 +2133,9 @@ class KernelBridgeClient:
                 "Selection pending in this worker. Check the mount before use."
             )
         invocation = report.get("invocation")
-        if installed and isinstance(invocation, dict):
-            if invocation.get("category_id") in {"base", document.get("selected_category_id")}:
-                invocation["available"] = "this_cell"
+        if (installed and isinstance(invocation, dict)
+                and invocation.get("category_id") in {"base", document.get("selected_category_id")}):
+            invocation["available"] = "this_cell"
 
     async def _signal_cancellation(
         self,
@@ -2860,8 +2853,6 @@ def _promoted_helper_contract(
     ):
         argument.annotation = None
     prelude: list[ast.stmt] = []
-    # Each nested scope owns its global loads. Looking at co_names alone
-    # also captures unrelated attribute names and misses generator bodies.
     pending = [helper.__code__]
     names: set[str] = set()
     while pending:
@@ -3259,8 +3250,6 @@ class ToolbeltNamespace:
         short_slot = f"{category}/{position}"
         parent = short_slot
         if isinstance(target, (CapabilityProxy, Variant1CapabilityFailure)):
-            # An untouched method keeps its base invocation reference, while the
-            # editable object owning it can already have a newer version.
             version = descriptor.get("owner_version", descriptor.get("slot_version", 0))
             parent = f"{descriptor['slot_id']}@{int(version)}"
         payload = {
@@ -3496,7 +3485,6 @@ def install_document(
         raise RuntimeError("kernel capability descriptor document is invalid")
     namespace = context.namespace
     tools_namespace = ReadOnlyTools(descriptors, bridge, kernel_context=context)
-    # Validate all incoming descriptors before changing live bindings.
     mounts: dict[str, Any] = {"tools": tools_namespace}
     python_apis: dict[str, MountedPythonAPI] = {}
     mounted_objects: dict[str, MountedSeedObject] = {}
@@ -3553,8 +3541,6 @@ def install_document(
     previous = context.protected_globals
     displaced = getattr(context, "shadowed_globals", {})
     modules = getattr(context, "shadowed_modules", {})
-    # Only save a binding on entry. Reinstalling the same mount (including
-    # capsule restore) must never replace the saved object with a proxy.
     for name in mounts.keys() - previous.keys():
         if name in namespace:
             displaced[name] = namespace[name]
@@ -3580,24 +3566,10 @@ def install_document(
     namespace.update(context.protected_globals)
     for name, target in mounts.items():
         _install_import_shim(name, target)
-    context.python_api_names = tuple(sorted(python_apis))
-    context.mounted_object_names = tuple(sorted(mounted_objects))
-    context.mounted_namespace_names = tuple(sorted(python_apis.keys() | mounted_objects.keys()))
     capsule_runtime = getattr(context, "capsule_runtime", None)
     if capsule_runtime is not None:
         capsule_runtime.update_document(document)
     context.document = json.loads(json.dumps(document))
-
-
-def repair_worker_namespace(
-    context: Any,
-    bridge: KernelBridgeClient,
-) -> None:
-    # Repair the original identities, including the display functions defined
-    # by the REPL. Reconstructing a catalog cannot recreate those closures.
-    for name, value in context.protected_globals.items():
-        if context.namespace.get(name) is not value:
-            context.namespace[name] = value
 
 
 def install_worker_namespace(context: Any) -> KernelBridgeClient:

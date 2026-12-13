@@ -126,8 +126,6 @@ async def start_optional_services(h: Any) -> None:
         _record_worker_failure(h, "local-engine", exc, degrade=False)
     await optional("engine-status", broadcast_status)
 
-    # The listener registrations are idempotent. Retry just the failed service
-    # after the other startup work, without launching a second supervisor.
     retry = []
     for name in ("peers", "goals"):
         service = getattr(runtime, name, None)

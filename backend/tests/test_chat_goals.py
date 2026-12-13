@@ -206,7 +206,7 @@ async def test_user_input_and_running_turns_go_first(tmp_path):
 async def test_stop_pauses_and_resume_continues(tmp_path):
     host, service = _service(tmp_path)
     goal = await service.submit("chat", "req-1", "Objective")
-    service.pause_for_stop("chat")
+    await service.pause_for_stop_async("chat")
     assert service.current("chat")["status"] == "paused"
     await _finish(host, service, "chat", metadata={"_terminal_status": "cancelled"})
     assert len(host.launched) == 1

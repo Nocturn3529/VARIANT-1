@@ -591,8 +591,6 @@ def dispose_process_tree(
     if owner is None:
         return False
     termination_error: BaseException | None = None
-    # POSIX close already signals each group under the ownership lock.
-    # Signalling it again can race teardown after a successful killpg.
     close_signals_groups = isinstance(owner, OwnedProcessTree) and not owner._is_windows
     if terminate and not close_signals_groups:
         try:

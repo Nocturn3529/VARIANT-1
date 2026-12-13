@@ -9,12 +9,10 @@ from __future__ import annotations
 import asyncio
 import base64
 from collections.abc import Mapping
-from contextvars import ContextVar
 import html
-import json
 import re
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, unquote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -47,9 +45,6 @@ def _normal_http_url(url: str) -> str:
 
 MAX_FETCH_BYTES = 2_000_000
 MAX_REDIRECTS = 5
-_LAST_FETCH_METADATA: ContextVar[dict] = ContextVar(
-    "variant1_last_static_fetch_metadata", default={}
-)
 
 
 _WS_RE = re.compile(r"[ \t\r\f]+")
@@ -133,53 +128,6 @@ def html_to_text(raw: str) -> str:
     return _NL_RE.sub("\n\n", "\n".join(lines)).strip()
 
 
-def _clean(s: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", s or "")).strip()
-
-
-def normalize_result_url(link: str) -> str:
-    """Turn DDG redirect wrappers and protocol-relative links into direct URLs."""
-    link = html.unescape((link or "").strip())
-    if not link:
-        return ""
-    if link.startswith("//"):
-        link = "https:" + link
-    try:
-        parts = urlsplit(link)
-        host = (parts.netloc or "").lower()
-        if "duckduckgo.com" in host and ("/l/" in (parts.path or "") or parts.path in {"/l", "/l/"}):
-            qs = parse_qs(parts.query or "")
-            for key in ("uddg", "u"):
-                vals = qs.get(key) or []
-                if vals and vals[0]:
-                    return unquote(vals[0]).strip()
-        return link
-    except Exception:
-        return link
-
-
-def parse_ddg(body: str, n: int) -> list:
-    """Parse DuckDuckGo HTML results into (title, url, snippet) rows.
-    Order-independent: split on the result anchor class, then pull fields per block.
-    DDG redirect wrappers (``/l/?uddg=...``) are unwrapped to the destination URL.
-    """
-    rows = []
-    for block in re.split(r'class="result__a"', body)[1:]:
-        href_m = re.search(r'href="([^"]+)"', block)
-        title_m = re.search(r">(.*?)</a>", block, re.S)
-        snip_m = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', block, re.S)
-        if not href_m or not title_m:
-            continue
-        title = _clean(title_m.group(1))
-        link = normalize_result_url(href_m.group(1))
-        snip = _clean(snip_m.group(1)) if snip_m else ""
-        if title and link:
-            rows.append((title, link, snip))
-        if len(rows) >= n:
-            break
-    return rows
-
-
 def _untrusted_web_content(kind: str, body: str) -> str:
     return (
         f"--- BEGIN UNTRUSTED {kind} CONTENT ---\n"
@@ -192,36 +140,6 @@ def _untrusted_web_content(kind: str, body: str) -> str:
 
 async def _sleep_backoff(attempt: int) -> None:
     await asyncio.sleep(min(2.5, 0.35 * (2 ** attempt)))
-
-
-async def ddg_static_search(query: str, n: int) -> list:
-    """POST DuckDuckGo HTML with browser-like headers and transient retries.
-
-    Returns (title, url, snippet) rows (possibly empty) for ``web_search``.
-    """
-    n = max(1, min(10, int(n or 5)))
-    query = (query or "").strip()
-    if not query:
-        return []
-    url = "https://html.duckduckgo.com/html/"
-    last_status = None
-    for attempt in range(WEB_HTTP_ATTEMPTS):
-        try:
-            async with httpx.AsyncClient(timeout=20, follow_redirects=True, trust_env=False) as client:
-                r = await client.post(url, data={"q": query}, headers=DEFAULT_WEB_HEADERS)
-            last_status = r.status_code
-            if r.status_code in (429, 500, 502, 503, 504) and attempt + 1 < WEB_HTTP_ATTEMPTS:
-                await _sleep_backoff(attempt)
-                continue
-            if r.status_code != 200:
-                return []
-            return parse_ddg(r.text, n)
-        except (httpx.TimeoutException, httpx.TransportError, OSError):
-            if attempt + 1 < WEB_HTTP_ATTEMPTS:
-                await _sleep_backoff(attempt)
-                continue
-            return []
-    return []
 
 
 async def search_web(query: str, n: int = 5, *, config: dict, router=None) -> dict:
@@ -426,60 +344,10 @@ async def _static_fetch_result(url: str, max_chars: int) -> dict:
     raise ToolError("fetch failed")
 
 
-async def _static_fetch_text(url: str, max_chars: int) -> tuple[str, str]:
-    """Compatibility projection for callers that only need text and note."""
-    result = await _static_fetch_result(url, max_chars)
-    _LAST_FETCH_METADATA.set({
-        "final_url": str(result.get("final_url") or url),
-        "redirects": list(result.get("redirects") or [url]),
-    })
-    return str(result.get("text") or ""), str(result.get("note") or "")
-
-
 async def fetch_text_result(url: str, max_chars: int = 8000) -> dict:
     url = _normal_http_url(url)
     max_chars = max(500, min(100_000, int(max_chars or 8000)))
-    _LAST_FETCH_METADATA.set({"final_url": url, "redirects": [url]})
-    text, note = await _static_fetch_text(url, max_chars)
-    metadata = dict(_LAST_FETCH_METADATA.get() or {})
-    return {
-        "text": text,
-        "note": note,
-        "final_url": str(metadata.get("final_url") or url),
-        "redirects": list(metadata.get("redirects") or [url]),
-    }
-
-
-async def fetch_text(url: str, max_chars: int = 8000) -> str:
-    """Read one bounded HTTP(S) text URL for web workflows."""
-    url = _normal_http_url(url)
-    max_chars = int(max_chars or 8000)
-    max_chars = max(500, min(100_000, max_chars))
-
-    text, note = await _static_fetch_text(url, max_chars)
-
-    if note:
-        return note
-
-    if not (text or "").strip():
-        return ""
-
-    return text
-
-
-async def fetch_document(url: str, max_chars: int = 20_000) -> dict:
-    """Return the bounded static reader as a structured document value."""
-    target = _normal_http_url(url)
-    limit = max(500, min(100_000, int(max_chars or 20_000)))
-    text = await fetch_text(target, limit)
-    return {
-        "schema": "variant1.static-document.v1",
-        "url": target,
-        "text": text,
-        "media_type": "text/plain; charset=utf-8",
-        "characters": len(text),
-        "truncated": text.endswith("\n…(truncated)"),
-    }
+    return await _static_fetch_result(url, max_chars)
 
 
 def _default_browser_kind() -> str:
@@ -628,7 +496,7 @@ def _format_observation(observation, max_chars: int) -> str:
         text = text[:max_chars] + "\n...(truncated)"
     body = f"Title: {observation.title}\nURL: {observation.url}\n\n"
     if controls:
-        body += "Interactive elements:\n" + "\n".join(controls) + f"\n\nPage text:\n"
+        body += "Interactive elements:\n" + "\n".join(controls) + "\n\nPage text:\n"
     body += text
     return _untrusted_web_content("BROWSER_PAGE", body)
 
@@ -660,7 +528,6 @@ def _session_constraint_conflicts(fabric, session, args: dict) -> list[str]:
         if args.get("profile_name") and str(args["profile_name"]) != profile.name:
             conflicts.append("profile_name")
         if args.get("persistent_profile") is not None:
-            # The durable Deck routing record outlives its Electron site data.
             persistent = session.kind != "embedded" and profile.persistent
             if bool(args["persistent_profile"]) != bool(persistent):
                 conflicts.append("persistent_profile")

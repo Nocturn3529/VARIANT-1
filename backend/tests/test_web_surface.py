@@ -38,10 +38,13 @@ async def test_structured_search_and_seed_use_the_same_provider(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_structured_fetch_and_seed_use_the_same_static_reader(monkeypatch):
-    reader = AsyncMock(return_value=("Readable page text", ""))
-    monkeypatch.setattr(tools_web, "_static_fetch_text", reader)
+    reader = AsyncMock(return_value={
+        "text": "Readable page text", "note": "", "final_url": "https://example.com/",
+        "redirects": ["https://example.com/"],
+    })
+    monkeypatch.setattr(tools_web, "_static_fetch_result", reader)
 
-    document = await tools_web.fetch_document("https://example.com/", 4000)
+    document = await tools_web.fetch_text_result("https://example.com/", 4000)
     rendered = await tools_web.web_search(
         {"query": "https://example.com/"}, config={"provider": "variant1"}
     )
@@ -66,11 +69,12 @@ def test_static_html_prefers_article_and_keeps_noscript_fallback():
 
 @pytest.mark.asyncio
 async def test_non_text_fetch_diagnostic_is_preserved(monkeypatch):
-    reader = AsyncMock(return_value=("", "(skipped non-text content: application/pdf)"))
-    monkeypatch.setattr(tools_web, "_static_fetch_text", reader)
-    assert await tools_web.fetch_text("https://example.com/report.pdf") == (
-        "(skipped non-text content: application/pdf)"
-    )
+    url = "https://example.com/report.pdf"
+    note = "(skipped non-text content: application/pdf)"
+    reader = AsyncMock(return_value={"text": "", "note": note, "final_url": url, "redirects": [url]})
+    monkeypatch.setattr(tools_web, "_static_fetch_result", reader)
+    assert (await tools_web.fetch_text_result(url))["note"] == note
+    assert note in await tools_web.web_search({"url": url}, config={"provider": "variant1"})
 
 
 @pytest.mark.asyncio

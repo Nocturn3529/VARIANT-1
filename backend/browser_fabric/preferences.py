@@ -106,13 +106,10 @@ class BrowserPreferences:
                    or str(item.input_type).lower() == 'password') for item in observation.elements)
 
     def _live_state(self, session: Any, prior: dict) -> dict:
-        """Called after opening, acquiring or reconciling a live session."""
         status = {'browser_session_id': session.session_id, 'message': '', 'actions': []}
         target_id = session.current_target_id
         if not target_id:
             return {**status, 'state': 'idle', 'message': 'No browser tab is open for this chat.'}
-        # A tab inventory proves reachability even before a URL is available.
-        # It cannot dismiss a sign-in form observed in this same document.
         if prior.get('state') == 'login_required' and prior.get('browser_session_id') == session.session_id:
             target = self.store.get_target(target_id)
             observed = self.store.latest_observation(target_id)
@@ -143,9 +140,6 @@ class BrowserPreferences:
             )
         except BrowserUnavailable as exc:
             failure = exc
-        # A new selection, startup or prompt wins over an old host request.
-        # Another window's earlier check can change readiness under the same
-        # selection. The session lock orders those inventories, so use this one.
         current = self.effective(chat_id)
         if (chat_id in self._pending or chat_id in self._active
                 or current['revision'] != row['revision'] or current['selection'] != row['selection']):
@@ -279,8 +273,6 @@ class BrowserPreferences:
                                         adapter.capabilities = caps
                                 await self._state(chat_id, **self._live_state(session, saved))
                                 return session
-                            # A profile switch must not close the chat's live
-                            # Deck tabs, including pages mentioned by the user.
                             if session.kind != 'embedded':
                                 mismatched.append(session)
                         if not open_if_needed:

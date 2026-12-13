@@ -35,7 +35,7 @@ async def test_web_search_wraps_results_as_untrusted(monkeypatch):
 
     monkeypatch.setattr(tools_web.httpx, "AsyncClient", _Client)
 
-    out = await tools.web_search(
+    out = await tools_web.web_search(
         {"query": "example", "max_results": 1},
         config={"provider": "variant1"},
     )
@@ -77,7 +77,7 @@ async def test_web_search_url_read_wraps_page_text_as_untrusted(monkeypatch):
 
     monkeypatch.setattr(tools_web.httpx, "AsyncClient", _Client)
 
-    out = await tools.web_search(
+    out = await tools_web.web_search(
         {"query": "https://example.com/page"},
         config={"provider": "variant1"},
     )

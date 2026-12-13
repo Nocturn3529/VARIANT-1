@@ -25,7 +25,6 @@ from tools import ToolError
 from work_fabric.handles import remote_handle_envelope
 
 RESULT_SCHEMA = "variant1.session-context-result.v1"
-# A printed page must fit in a single tool result, including any mount notice.
 DEFAULT_EXPANSION_CHARS = 8_000
 
 
@@ -333,7 +332,6 @@ class SessionContextService:
             raw = self._artifact_text(ref, owner, expected)
             if part != 'text':
                 return raw
-            # Offsets in the model's preview refer to the decoded text, before JSON escaping.
             result = json.loads(raw)
             if not isinstance(result, dict) or not isinstance(result.get('text'), str):
                 raise ToolError('This cell has no retained output text', code='context_source_unavailable')

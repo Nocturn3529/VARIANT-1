@@ -350,8 +350,6 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
             "kernel_generation": int(result.generation),
             "ledger_sequence": int(result.ledger_sequence),
         }
-        # Only committed cell text can be recovered. Presentation notes aren't
-        # part of the stored output and must not shift its continuation offsets.
         if (result.result_ref and result.ledger_sequence and not result.ledger_error
                 and getattr(runtime, "session_context", None) is not None
                 and model_observation == programmatic["text"]):

@@ -89,13 +89,10 @@ def register_kernel_control_job_handlers(host: Any) -> None:
         scope = getattr(job, "scope", None)
         chat_id = str(scope.chat_id if scope is not None else manifest.get("runtime_chat_id") or "")
         generation = int(scope.kernel_generation) if scope is not None else 0
-        # The manager repeats both checks under its per-chat lifecycle lock.
         state = kernel_control.status(host, chat_id)
         if state.get("state") == "busy" and (scope is None or generation == state.get("generation")):
             raise RetryJob("kernel is still executing the admitting cell", delay_s=0.25)
         if scope is None and not restart:
-            # A legacy explicit capture can use the observed generation.
-            # Never allow an unscoped control job to retire a worker.
             generation = int(state.get("generation") or 0)
         if restart:
             result = await kernel_control.restart(

@@ -650,21 +650,11 @@ class ToolsConfig:
         self._commit(mutate)
 
 from tools_web import (  # noqa: E402 — after core types
-    DEFAULT_WEB_HEADERS,
-    DEFAULT_WEB_UA,
-    MAX_FETCH_BYTES,
-    MAX_REDIRECTS,
-    WEB_HTTP_ATTEMPTS,
-    _untrusted_web_content,
     browser_click,
     browser_fill,
     browser_navigate,
     browser_read,
     browser_screenshot,
-    ddg_static_search,
-    html_to_text,
-    normalize_result_url,
-    web_search,
 )
 
 _BROWSER_TARGET = {

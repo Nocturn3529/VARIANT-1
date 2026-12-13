@@ -1595,8 +1595,6 @@ class SessionRuntimeRegistry:
             with self._chat_deletion_fence(owners):
                 return await self._tombstone_chat_owners(clean, owners, sessions)
         except BaseException:
-            # A cleanup can fail on either side of the Conversation commit.
-            # Only still-visible branches may admit another writer.
             reopened = [owner for owner in owners if sessions.has_session(owner)]
             with self._guard:
                 for owner in reopened:

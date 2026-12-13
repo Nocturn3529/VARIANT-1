@@ -58,8 +58,6 @@ def snapshot_resume_state(h, chat_id: str = ""):
         route = session_model_route(sessions, scoped_chat_id, getattr(h, "router", None))
         current_model = route.get("model") or getattr(h, "active_model_name", lambda: "")()
     except SessionModelRouteUnavailable as exc:
-        # A completed answer can still be committed. A new inference must
-        # report the route failure through the normal turn finalizer.
         route_error = exc.user_message
         current_model = ""
     state, error = load_main_chat_resume_state(

@@ -74,7 +74,6 @@ async def gateway_route(h, envelope, text: str) -> str:
             attachment_text=attachment_text,
         )
     except Exception as exc:
-        # A failed return does not prove that the turn had no effects.
         raise MessagingIngressOutcomeUnknown(
             "Messaging dispatch ended without a confirmed reply. Inspect the original ticket."
         ) from exc

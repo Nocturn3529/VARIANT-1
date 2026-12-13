@@ -82,8 +82,6 @@ def register_work_fabric_tools(host: Any) -> None:
             runtime = _runtime(host)
             job = _require_scoped_job(runtime, context, str(identity.get("id") or ""))
             supplied_revision = int(identity.get("revision") or -1)
-            # A scheduler retry can advance the revision between submission and
-            # wait. This read-only reply never authorizes a stale control action.
             if (
                 not control_only and method == "wait" and not job.terminal
                 and 1 <= supplied_revision <= job.revision

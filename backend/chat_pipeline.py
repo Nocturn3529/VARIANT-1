@@ -36,13 +36,8 @@ from observability.trace_events import (
     record_trace_event,
     trace_durability_barrier,
 )
-from chat_attachments import (
-    display_user_message,
-    attachment_labels_from_suffix,
-    parse_chat_attachments,
-    strip_inlined_attachments,
-)
-from chat_stream import bind_turn_identity, infer_turn_source, stream_meta
+from chat_attachments import display_user_message
+from chat_stream import bind_turn_identity, stream_meta
 from speech.providers import AudioResult
 
 
@@ -130,7 +125,6 @@ class ChatPorts:
 
 
 from chat_context_stage import (  # noqa: E402 - ChatPorts TYPE_CHECKING cycle
-    append_current_context,
     build_chat_context_stage,
 )
 from chat_agent_stage import run_chat_agent_stage  # noqa: E402
@@ -142,12 +136,10 @@ from chat_stage_result import (  # noqa: E402
     ChatStageFail,
 )
 from chat_finalize import (  # noqa: E402 — after ChatPorts for TYPE_CHECKING consumers
-    _SPOKEN_MAX_CHARS,
     finish_chat_turn,
     persist_unfinalized_turn,
     publish_terminal_event,
     settle_undelivered_inputs,
-    spoken_lead,
 )
 
 
@@ -550,8 +542,6 @@ async def _chat_task_owned(ports: ChatPorts, websocket, text, session, *, resume
                 usage_events.append(dict(event))
 
         try:
-            # Errors during route selection still own the submitted question.
-            # Bind display labels only, never the inlined attachment contents.
             bind_turn_identity(session, client_id=client_id, source=source)
             session.active.turn_ticket_id = str(ticket_id or "").strip()[:96]
             session.active.turn_session_id = bound_sid

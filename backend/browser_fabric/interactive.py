@@ -23,8 +23,6 @@ class BrowserHostCommandError(RuntimeError):
     def __init__(self, result: dict) -> None:
         self.code = str(result.get("code") or "")
         self.phase = str(result.get("phase") or "")
-        # Older hosts include the rejected key or modifier verbatim. Never
-        # let typed values reach exception chains or durable diagnostics.
         safe = {
             "UNSUPPORTED_BROWSER_KEY": (
                 "Unsupported browser key. Use a single key or chord such as Enter or Control+L. "

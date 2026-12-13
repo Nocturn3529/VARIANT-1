@@ -86,11 +86,6 @@ class CredentialPoolStore:
 
     @contextmanager
     def staged_configuration(self):
-        """Stage a combined route and credential save under the credential lock.
-
-        The caller persists the candidate once before leaving the context.
-        A failed write leaves both the live configuration and cooldowns intact.
-        """
         with self._lock:
             candidate = CredentialPoolStore(copy.deepcopy(self.cfg), self.canonicalize, lambda: True)
             candidate._runtime_status = copy.deepcopy(self._runtime_status)

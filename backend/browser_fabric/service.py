@@ -296,7 +296,6 @@ class BrowserFabric:
         return self.store.list_targets(session_id, include_closed=include_closed)
 
     def tab_status(self, session: SessionRecord, target: TargetRecord) -> dict[str, Any]:
-        """Project live Deck details without persisting focus or visibility in SQLite."""
         if session.session_id != target.session_id or session.kind != "embedded":
             return {}
         adapter = self._adapters.get(session.session_id)
@@ -305,7 +304,6 @@ class BrowserFabric:
         return {}
 
     async def mentioned_tab(self, tab_id: str, *, scope: WorkScope) -> PageRef:
-        """Resolve an owner-scoped Deck ID without opening, restoring or selecting a tab."""
         if not scope.chat_id:
             raise BrowserScopeMismatch("a built-in browser tab requires its owning chat")
         selection = self.preferences.effective(scope.chat_id)["selection"]
@@ -517,8 +515,6 @@ class BrowserFabric:
             metadata=metadata,
         )
         target_id = new_id("page")
-        # Restoring a URL is silent and must never overwrite a live Deck tab.
-        # An explicit first navigation starts from a blank or an adopted tab.
         launch_url = "" if clean_kind == "embedded" and initial_url else initial_url or resume_url
         target = self.store.create_target(
             target_id=target_id, session_id=session_id, backend_target_id=target_id,
@@ -535,8 +531,6 @@ class BrowserFabric:
                 await self._own_adapter(session_id, adapter)
                 live_targets = await adapter.targets() if _inventory_only else await adapter.launch((target,))
                 if initial_url and clean_kind == "embedded":
-                    # The Deck may already have pages owned by this chat. A
-                    # placeholder ID does not identify an adopted page.
                     candidates = [page for page in live_targets if page.active] or live_targets
                     if len(candidates) != 1:
                         raise BrowserUnavailable("cannot identify the current embedded tab")
@@ -621,8 +615,6 @@ class BrowserFabric:
                 retired = self.store.update_target(record.target_id, state="closed")
                 self._event(session, "target.closed", retired.to_dict(), target_id=record.target_id)
         targets = self.store.list_targets(session_id)
-        # A passive inventory may show a different pane from the one bound to
-        # the agent. Decide once, without switching away and back in the store.
         if (preserve_current or not active_target_id) and any(
             item.target_id == session.current_target_id for item in targets
         ):
@@ -1387,8 +1379,6 @@ class BrowserFabric:
         scope: WorkScope | Mapping[str, Any] | None = None,
         _only_if_empty: bool = False,
     ) -> PageRef:
-        # Recovery can recreate a saved URL. Check ownership before the first
-        # adapter lookup, even when the session is currently dormant.
         resolved = _scope(scope)
         self._assert_scope(self.session(session_id, scope=resolved).scope, resolved, mutation=True)
         await self._adapter(session_id)
@@ -1423,8 +1413,6 @@ class BrowserFabric:
             self.store.transition_operation(operation.operation_id, "dispatched")
             try:
                 if _only_if_empty and isinstance(adapter, EmbeddedBrowserAdapter):
-                    # A missing inventory can be repaired by an implicit read.
-                    # Preserve the user's panel choice until a real navigation.
                     live = await adapter.new_page(target.backend_target_id, url, internal=True)
                 else:
                     live = await adapter.new_page(target.backend_target_id, url)
@@ -1508,8 +1496,6 @@ class BrowserFabric:
     async def mark_page(
         self, page: PageRef, mark: str, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Protect an agent tab from run cleanup, including a background handoff."""
-
         clean = str(mark or "").strip().lower()
         if clean not in {"deliverable", "handoff"}:
             raise BrowserValidationError("mark must be deliverable or handoff")
@@ -1528,8 +1514,6 @@ class BrowserFabric:
     async def show_page(
         self, page: PageRef, *, scope: WorkScope | Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Ask the Deck to show an existing tab and report the result."""
-
         session, target = self._resolve_page(page)
         self._assert_scope(session.scope, _scope(scope), mutation=True)
         _session, adapter = await self._adapter(session.session_id)

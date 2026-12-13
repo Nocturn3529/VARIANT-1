@@ -26,8 +26,6 @@ from .cell_ledger import CELL_LEDGER_SCHEMA, KernelCellLedgerStore, cell_label
 from .contracts import (
     ExecutionAdmission,
     KernelAutoRestoreError,
-    KernelContinuityError,
-    KernelExecutionError,
     KernelExecutionResult,
     KernelLimits,
     KernelUnavailable,
@@ -1361,7 +1359,6 @@ class KernelRuntimeManager:
             "execution_id", "status", "duration_ms", "error_code", "completed_at")}
 
     def _queued_cells(self, lease: KernelLease) -> int:
-        # Manager waiters have not reached the lease execution lock yet.
         admitted = self._cell_waiters.get((lease.chat_id, lease.generation), 0)
         waiters = getattr(lease.execution_lock, "_waiters", None) or ()
         return admitted + sum(1 for waiter in waiters if not waiter.done())

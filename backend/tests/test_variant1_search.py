@@ -270,14 +270,14 @@ def test_tools_config_defaults_to_variant1(tmp_path):
 
 @pytest.mark.asyncio
 async def test_tools_web_search_labels_variant1(monkeypatch):
-    import tools
+    import tools_web
 
     async def fake(query, n, cfg=None):
         return [("Example Result A", "https://example.com/a", "snip")]
 
     monkeypatch.setattr("web_search.providers.search", fake)
     monkeypatch.setattr("web_search.providers.provider_name", lambda cfg=None: "variant1")
-    out = await tools.web_search(
+    out = await tools_web.web_search(
         {"query": "normal"}, config={"provider": "variant1"}
     )
     assert "provider=variant1" in out

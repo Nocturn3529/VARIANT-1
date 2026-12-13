@@ -67,8 +67,6 @@ def extract_readable_thought_parts(delta: dict, plaintext):
     for part in details if isinstance(details, list) else ():
         if not isinstance(part, dict):
             continue
-        # The direct alias covers reasoning.text, but the same frame may
-        # also carry a distinct summary with different chunk boundaries.
         if not direct and part.get("type") == "reasoning.text" and isinstance(part.get("text"), str):
             yield part["text"], "provider_reasoning"
         elif part.get("type") == "reasoning.summary" and isinstance(part.get("summary"), str):
@@ -169,19 +167,13 @@ class ReasoningBuffer:
             stream.delivery = None
 
     async def _publish(self, event):
-        """Stream the first channel immediately. A second may be its echo."""
         identity = event["summary_id"]
-        # Only the buffer decoding an attempt owns returned text. An outer
-        # buffer relays independent retries and must never pair their events.
         if self._returned and identity not in self._published and len(self.events) > 1:
             first = next(iter(self.events.values()))
             first_source = first.get("source", "provider_summary")
             source = event.get("source", "provider_summary")
             if first_source != source and first["status"] == event["status"]:
                 left, right = first["text"], event["text"]
-                # The same text can arrive in entirely different chunk sizes.
-                # Hold a possible mirror until it diverges. At finish only an
-                # exact match is suppressed, so a shorter summary still survives.
                 if left and right and left == right:
                     return
                 if left and right and event["status"] == "running" and (left.startswith(right) or right.startswith(left)):

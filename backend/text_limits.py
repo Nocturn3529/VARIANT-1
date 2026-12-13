@@ -28,11 +28,8 @@ _OMISSION = "\n[… {omitted} characters omitted …]\n"
 
 
 def head_tail_text(text: str, max_chars: int, *, marker: str = _OMISSION) -> str:
-    """Fit both ends and a host-defined notice for the missing [start, stop) range."""
-
     if len(text) <= max_chars:
         return text
-    # Reserve enough digits before calculating offsets, even at powers of ten.
     room = max_chars - len(marker.format(omitted=len(text), start=max_chars, stop=len(text)))
     if room < 2 and marker != _OMISSION:
         return head_tail_text(text, max_chars)

@@ -33,7 +33,6 @@ class ProjectContext:
     bound: bool = False
 
     def relative_base(self) -> str:
-        """A missing run binding must never redirect a relative operation."""
         if self.cwd and os.path.isdir(self.cwd):
             return self.cwd
         if self.bound:

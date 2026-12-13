@@ -5,8 +5,8 @@ from .service import (
     SOURCE_SUBMIT,
     ChatGoalService,
     create_chat_goal_service,
-    goal_tokens,
 )
+from .usage import goal_tokens
 from .store import (
     ChatGoal,
     ChatGoalStore,

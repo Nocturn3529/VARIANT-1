@@ -451,7 +451,9 @@ original connection still owns the catalog.
 Messaging recovery checks the stored incoming envelope against the current
 allowlist and prefix, then routes the normalized prompt saved at admission.
 Telegram and Discord checkpoint each confirmed reply chunk so a retry resumes
-after the durable delivery cursor. An interrupted route with uncertain effects
+after the durable delivery cursor. Automatic senders recheck the next retry time
+after acquiring the ticket lock, including when a previous send just failed.
+An interrupted route with uncertain effects
 can recover a committed response by ticket. Without that evidence the gateway
 keeps the message in reconciliation. A configuration read failure blocks writes
 until a successful reload.
@@ -867,9 +869,10 @@ CI builds and checks packaged startup and installation/removal on those platform
 Release notes record the exact build source and qualification limits; a current
 source checkout can be newer than a published binary.
 
-The Live2D cat overlay has been removed, including its avatar window, preload,
-renderer, animation configuration, libraries, and model payload. Start hidden
-starts the tray and backend; normal startup opens Main Deck.
+The retired avatar overlay no longer has a separate `/ws/activity` socket or
+an `activity_token` in the startup record. Main Deck receives activity through
+its authenticated `/ws` connection. Start hidden starts the tray and backend.
+Normal startup opens Main Deck.
 
 React, p5, and xterm are build dependencies compiled into the renderer, rather
 than duplicated in production `node_modules`. Personal configuration and plugins

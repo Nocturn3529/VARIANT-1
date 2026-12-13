@@ -1,11 +1,3 @@
-"""Model-specific reasoning contracts. Only local code chooses request fields.
-
-OpenCode Console exposes models.dev v2 capabilities.reasoning. The small
-offline table covers existing connections, key-only routes and cold starts.
-Refresh against https://models.dev/experimental/v2.0/providers/opencode-go.json
-and the corresponding provider documents. Catalog reviewed 2026-12-13.
-"""
-
 from __future__ import annotations
 
 from typing import Any
@@ -19,7 +11,6 @@ _CONSOLE = {"opencode-go", "opencode-zen"}
 
 
 def catalog_reasoning(raw: Any) -> dict | None:
-    """Keep only known controls. An explicit negative overrides offline data."""
     if not isinstance(raw, dict) or not isinstance(raw.get("supported"), bool):
         return None
     result = {"supported": raw["supported"]}
@@ -41,7 +32,6 @@ def catalog_reasoning(raw: Any) -> dict | None:
 
 
 def openrouter_rules(rows: list[dict]) -> dict[str, dict]:
-    """OpenRouter distinguishes all gateway levels (null) from no selector (absent)."""
     result = {}
     for row in rows if isinstance(rows, list) else ():
         if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]:
@@ -81,8 +71,6 @@ def _models(ids: str, levels: tuple[str, ...] = (), *, default: str | bool = "",
     return dict.fromkeys(ids.split(), (levels, default, toggle))
 
 
-# Match exact provider IDs. Two subscriptions can serve the same model with
-# different capabilities, notably Kimi K3 and DeepSeek V4 on Go versus Zen.
 _COMMON = {
     **_models("kimi-k3.1-pro", _LOW_HIGH_MAX, default="max"),
     **_models("claude-haiku-5-5", _EXTENDED, toggle=True),
@@ -153,7 +141,6 @@ _OFFLINE = {
         **_models("glm-5.3 glm-5.3-flash glm-5.4", _LOW_HIGH_MAX, default="max"),
     },
     "anthropic": {
-        # Opus 4.5 uses budgeted thinking rather than the adaptive switch.
         **_models("claude-opus-4-5 claude-opus-4-5-20251101", _STANDARD),
         **_models("claude-sonnet-4-6 claude-opus-4-6", (*_STANDARD, "max"), toggle=True),
         **_models("claude-opus-4-7 claude-opus-4-8 claude-opus-5 claude-sonnet-5", _EXTENDED, toggle=True),
@@ -179,10 +166,8 @@ _OFFLINE = {
 
 
 def reasoning_contract(profile, model: str, advertised=None) -> dict:
-    """Translate exact model capabilities into the selected adapter's wire format."""
     name = profile.name
     metadata = catalog_reasoning(advertised) if name in _CONSOLE else None
-    # The subscription transport wraps the same Gemini generationConfig.
     family = "gemini" if name == "google-antigravity" else name
     known = _OFFLINE.get(family, {}).get(model)
     if metadata is not None:

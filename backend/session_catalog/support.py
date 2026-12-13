@@ -141,8 +141,6 @@ class SupportMatrix:
         if go.get("console_profile") and isinstance(go.get("console_models"), dict):
             for model, wire in go["console_models"].items():
                 if wire in {"openai", "anthropic", "gemini"} and model and not any(c in model for c in "*?[]"):
-                    # The workspace grants the exact ID. Its adapter can change
-                    # between releases while the saved catalog stays the same.
                     if go_profile is not None:
                         wire = go_profile.for_model(model).api_style
                     rules.append(SupportRule(ACTION_SURFACE, "opencode-go", model, f"{wire}.*", "developer",

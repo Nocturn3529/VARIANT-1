@@ -39,13 +39,8 @@ class WorkerContext:
         self.document: dict[str, Any] = {}
         self.runtime_globals: dict[str, Any] = {}
         self.protected_globals: dict[str, Any] = {}
-        # Keep the original objects, including aliases and None, while a mount
-        # temporarily owns their names. These maps belong to one generation.
         self.shadowed_globals: dict[str, Any] = {}
         self.shadowed_modules: dict[str, Any] = {}
-        self.mounted_namespace_names: tuple[str, ...] = ()
-        self.python_api_names: tuple[str, ...] = ()
-        self.mounted_object_names: tuple[str, ...] = ()
         self.capsule_runtime: Any = None
         self.bridge: Any = None
         self._admission: contextvars.ContextVar[_ExecutionAdmission] = (
@@ -89,9 +84,9 @@ class WorkerContext:
     def repair_protected_globals(self) -> None:
         if self.bridge is None:
             raise RuntimeError("worker capability bridge is absent")
-        from .worker_bridge import repair_worker_namespace
-
-        repair_worker_namespace(self, self.bridge)
+        for name, value in self.protected_globals.items():
+            if name not in self.namespace or self.namespace[name] is not value:
+                self.namespace[name] = value
 
     def user_namespace_identity(self) -> dict[str, int]:
         return {

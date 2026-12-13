@@ -697,13 +697,19 @@ class LLMRouter:
         self.save_config()
 
     def commit_default_model_route(self, mode: str, *, provider: str = "", model: str = "") -> None:
-        """Publish a validated new-chat selection only after one durable write."""
         with self.credential_pools.staged_configuration() as staged:
             if not _cfg_apply_mode(staged.cfg, mode):
                 raise ValueError("Invalid model mode")
             explicit = {"mode": mode}
             cloud = staged.cfg.setdefault("cloud", {})
             if provider:
+                provider = self._kn(provider)
+                if not self.provider_registry.get(provider):
+                    raise ValueError(f"unknown model provider: {provider}")
+                if model and provider == "ollama":
+                    from model_runtime.ollama_cloud import require_cloud_model_id
+
+                    model = require_cloud_model_id(model)
                 selected = {"provider": provider}
                 if model:
                     selected[f"{provider}_model"] = model
@@ -712,12 +718,6 @@ class LLMRouter:
             if not self.save_config(strict=True, staged=staged.cfg, explicit=explicit):
                 raise RuntimeError("The default model was not saved.")
         self.mode = mode
-
-    def set_mode(self, mode: str):
-        if not _cfg_apply_mode(self.cfg, mode):
-            raise ValueError("mode must be 'local' or 'cloud'")
-        self.mode = mode
-        self.save_config()
 
     @property
     def local_prewarm(self) -> bool:
@@ -742,15 +742,6 @@ class LLMRouter:
         if isinstance(bound, dict) and bound.get("provider") not in {None, "", "local"}:
             return self._kn(str(bound["provider"]))
         return self._kn((self.cfg.get("cloud", {}) or {}).get("provider", "anthropic"))
-
-    def set_cloud_provider(self, provider: str):
-        provider = self._kn(provider)
-        if not self.provider_registry.get(provider):
-            raise ValueError(f"unknown model provider: {provider}")
-        self.cfg.setdefault("cloud", {})["provider"] = provider
-        _cfg_apply_mode(self.cfg, "cloud")
-        self.mode = "cloud"
-        self.save_config()
 
     def set_local_model(
         self,
@@ -1589,16 +1580,6 @@ class LLMRouter:
         profile = self.provider_profile(p)
         return selected or (profile.default_model if profile else "")
 
-    def set_cloud_model(self, provider: str, model: str):
-        p = self._kn(provider)
-        if p == "ollama":
-            from model_runtime.ollama_cloud import require_cloud_model_id
-
-            model = require_cloud_model_id(model)
-        cloud = self.cfg.setdefault("cloud", {})
-        cloud[f"{p}_model"] = model or ""
-        self.save_config()
-
     def model_reasoning_rule(self, profile, model: str) -> dict:
         """Apply the first matching install rule, then the exact advertised model contract."""
         from model_runtime.request_policy import matching_reasoning_rule
@@ -1613,8 +1594,6 @@ class LLMRouter:
         if name == "openrouter":
             if self._openrouter_models is not None:
                 return self._openrouter_models.get(model, {"efforts": (), "effort_field": ""})
-            # Preserve explicit saved levels until discovery, without forcing
-            # an implicit medium effort on every model during a cold start.
             return {**rule, "default_effort": "", "restore_only": True, "toggle": True,
                     "efforts": ("off", "none", *profile.reasoning_efforts), "off_field": "reasoning.enabled"}
         advertised = None

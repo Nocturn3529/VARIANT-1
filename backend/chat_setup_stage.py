@@ -207,8 +207,6 @@ async def prepare_chat_turn_stage(
         original_text = str(
             resume_task.get("goal") or resume_state.get("goal") or ""
         ).strip()
-        # A typed resume command must not replace the original question
-        # when committing an already completed exchange.
         display_text, labels = display_user_message(original_text)
         plan = replace(
             plan,

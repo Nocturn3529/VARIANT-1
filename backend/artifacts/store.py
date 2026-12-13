@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import errno
 from contextlib import closing, contextmanager, nullcontext
-import json
 import os
 import re
 import sqlite3

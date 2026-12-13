@@ -135,7 +135,7 @@ async def test_pending_answer_blocks_manual_peer_and_goal_until_resume(server, t
     assert registry.repository.get_ticket(ticket.ticket_id).state == "queued"
     assert not registry.is_busy(sid)
     run_task.assert_not_awaited()
-    runtime.goals.pause_for_stop(sid)
+    await runtime.goals.pause_for_stop_async(sid)
     await ws_dispatch.HANDLERS["chat"](
         host, socket, session, {"resume": True} if resume else {"text": "resume"},
     )
@@ -259,7 +259,7 @@ async def test_stop_reports_durable_goal_pause_and_blocks_idle_wakes(
         launch.assert_not_called()
         if persistent:
             assert goals.current(sid)["status"] == "active"
-            assert goals.pause_for_stop(sid)["status"] == "paused"
+            assert (await goals.pause_for_stop_async(sid))["status"] == "paused"
         reopened = ChatGoalService(host, ChatGoalStore(goals.store.path))
         assert reopened.current(sid)["status"] == "paused"
         assert not await reopened.continue_if_idle(sid)

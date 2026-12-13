@@ -10,11 +10,10 @@ from typing import Any
 
 
 class TranscriptCommitRequired(RuntimeError):
-    """A completed answer owns the next transcript write."""
+    pass
 
 
 def transcript_guard(chat):
-    """Check the head at reservation, before a new turn consumes any input."""
     def check(chat_id: str) -> None:
         from agent_engine.snapshot_utils import is_terminal_commit_only_state
 

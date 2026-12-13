@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .binding import GoalBinding, turn_binding
-from .usage import GoalRequestUsage, goal_tokens
+from .usage import GoalRequestUsage
 from .prompts import (
     CONTINUATION_DISPLAY,
     budget_reached_note,
@@ -166,14 +166,7 @@ class ChatGoalService:
             await self.continue_if_idle(chat_id, expected_goal_id=goal.goal_id)
         return self.current(chat_id)
 
-    def pause_for_stop(self, chat_id: str) -> dict[str, str]:
-        """Fence idle wakes immediately and retry a failed durable pause once."""
-        with self._guard:
-            self._stop_pending.add(chat_id)
-        return self._finish_stop(chat_id, self._persist_stop(chat_id))
-
     async def pause_for_stop_async(self, chat_id: str) -> dict[str, str]:
-        """Let the turn observe cancellation even if the goal database is busy."""
         with self._guard:
             self._stop_pending.add(chat_id)
         result = await asyncio.to_thread(self._persist_stop, chat_id)
@@ -195,7 +188,6 @@ class ChatGoalService:
             except Exception:
                 if attempt:
                     _LOG.exception("goal pause on stop failed after retry")
-                    # Keep the in-memory fence until retry or explicit resume.
                     return {"status": "failed", "error": "goal_pause_not_persisted"}
         return {"status": "paused" if goal is not None and goal.status == "paused" else "inactive"}
 

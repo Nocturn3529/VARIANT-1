@@ -160,7 +160,7 @@ def test_custom_endpoint_key_edit_replaces_instead_of_growing_a_pool(tmp_path):
 
 def test_custom_endpoint_default_and_activation_switch_router_to_cloud(tmp_path):
     router, path = _router(tmp_path)
-    router.set_mode("local")
+    router.commit_default_model_route("local")
     saved = router.save_custom_endpoint({
         "name": "Local Bridge",
         "base_url": "http://127.0.0.1:9901/v1",
@@ -174,7 +174,7 @@ def test_custom_endpoint_default_and_activation_switch_router_to_cloud(tmp_path)
     assert router.mode == "cloud"
     assert load_llm_config(str(path))["mode"] == "cloud"
 
-    router.set_mode("local")
+    router.commit_default_model_route("local")
     made_default = router.save_custom_endpoint({
         "id": saved["id"],
         "name": "Local Bridge",
@@ -186,11 +186,11 @@ def test_custom_endpoint_default_and_activation_switch_router_to_cloud(tmp_path)
     assert made_default["is_current"] is True
 
 
-def test_legacy_process_default_provider_selection_commits_cloud_mode(tmp_path):
+def test_default_provider_selection_commits_cloud_mode(tmp_path):
     router, path = _router(tmp_path)
-    router.set_mode("local")
+    router.commit_default_model_route("local")
 
-    router.set_cloud_provider("xai")
+    router.commit_default_model_route("cloud", provider="xai")
 
     assert router.mode == "cloud"
     persisted = load_llm_config(str(path))

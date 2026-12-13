@@ -312,7 +312,6 @@ def validate_local_model_route(router: Any, route: dict) -> None:
 validate_worker_model_route = validate_local_model_route
 
 def session_support_profile(runtime: Any, session_id: str) -> str:
-    """Use the same effective surface for picker availability and route changes."""
     from agent_engine.session_capabilities import effective_action_surface
 
     record = runtime.session_runtimes.ensure_runtime(session_id)

@@ -220,7 +220,6 @@ def register(on):
                 if key:
                     job = workflows.manual_automation_job(automation_id, key)
         except Exception:
-            # Dispatch can have committed even if the caller has no receipt.
             await persistence_error(websocket, msg, "run", code="automation_run_unknown")
             return
         if key:
@@ -232,7 +231,6 @@ def register(on):
                 "request_id": key, "job_id": job.job_id, "status": job.status,
             })
             return
-        # Older clients expect a refreshed list and send no request ID.
         await websocket.send_json({
             "type": "automations",
             "items": _automation_items(srv),

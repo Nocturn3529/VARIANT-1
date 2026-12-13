@@ -1,8 +1,8 @@
-"""Pure display helpers in chat_pipeline."""
+"""Pure display helpers for finalized chat replies."""
 
 from __future__ import annotations
 
-from chat_pipeline import (
+from chat_finalize import (
     _SPOKEN_MAX_CHARS,
     spoken_lead,
 )

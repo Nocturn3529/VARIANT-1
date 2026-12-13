@@ -169,8 +169,6 @@ def validate_run_state_for_resume(
     task = dict(state.get("task") or {})
     if not is_incomplete_run_state(state):
         return None, "checkpoint is not in progress"
-    # Saving an existing answer does not start a new inference. Keep the
-    # source, revision, and capability checks common to both recovery paths.
     if not is_terminal_commit_only_state(state):
         updated = float(state.get("updated_at") or state.get("created_at") or time.time())
         age = max(0.0, time.time() - updated)
@@ -428,20 +426,13 @@ def is_incomplete_run_state(run_state: RunState) -> bool:
         return False
     if is_terminal_commit_only_state(run_state):
         return True
-    top_status = str(run_state.get("status") or "").lower()
     task = dict(run_state.get("task") or {})
     goal = str(task.get("goal") or run_state.get("goal") or "").strip()
     task_id = str(task.get("task_id") or run_state.get("run_id") or "").strip()
     if not goal or not task_id:
         return False
     status = str(task.get("status") or run_state.get("status") or "").lower()
-    output = dict(run_state.get("output") or {})
-    completion = str(output.get("completion_status") or "").lower()
-    if status in _TERMINAL:
-        return False
-    if completion in {"ok", "failed", "cancelled"} and status == "completed":
-        return False
-    return True
+    return status not in _TERMINAL
 
 
 def load_main_chat_resume_state(

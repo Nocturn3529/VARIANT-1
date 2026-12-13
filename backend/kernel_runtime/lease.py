@@ -634,8 +634,6 @@ class KernelLease:
                         self._namespace_key = next_key
                         refreshed_document = document
                 except Exception as exc:
-                    # Never report the action itself as rejected after it committed.
-                    # Let the worker distinguish a failed remount from a pending one.
                     refresh_error = f"{type(exc).__name__}: {str(exc)[:400]}"
             response = {"ok": receipt.ok, "receipt": receipt.to_dict()}
             if refresh_error:
@@ -1556,9 +1554,6 @@ class KernelLease:
                 ),
             )
             live_context = current_run_context()
-            # The subprocess keeps its launch cwd for its entire generation.
-            # Bind host calls from this cell to the same roots, leaving the
-            # caller's (possibly newly selected) project metadata untouched.
             cell_metadata = {
                 **(live_context.metadata if live_context is not None else {}),
                 "chat_id": admission.chat_id,
@@ -1710,7 +1705,6 @@ class KernelLease:
                         ),
                     )
                 if error_code == "kernel_cell_cancelled":
-                    # A Stop can supersede Steer while the worker is settling.
                     intent = self._external_interrupts.get(admission.execution_id)
                     initiator = {"steer": "Steer", "stop": "Stop"}.get(intent, "the host")
                     error_message = (

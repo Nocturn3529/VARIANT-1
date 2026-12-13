@@ -59,6 +59,7 @@ async def test_transferred_admission_is_released_before_body_entry(tmp_path, bou
 @pytest.mark.asyncio
 async def test_one_socket_can_admit_two_chats_and_steer_only_the_viewed_chat(tmp_path):
     import ws_dispatch
+    from host_chat_service import ChatService
     store = open_sessions(tmp_path / "chats")
     first, second = store.create_session(), store.create_session()
     registry = SessionRuntimeRegistry(SessionRuntimeRepository(str(tmp_path / "runtime.sqlite3")))
@@ -70,9 +71,11 @@ async def test_one_socket_can_admit_two_chats_and_steer_only_the_viewed_chat(tmp
         started[session.active.runtime_chat_id] = session
         await release.wait()
     runtime = SimpleNamespace(sessions=store, session_runtimes=registry,
-        chat=SimpleNamespace(run_task=run_task, snapshot_resume_state=lambda sid: (None, "")),
         kernel=SimpleNamespace(interrupt=AsyncMock(return_value={"status": "idle"})))
     host = SimpleNamespace(require_runtime=lambda: runtime)
+    runtime.chat = ChatService(host, transcript=None, models=None)
+    runtime.chat.run_task = run_task
+    runtime.chat.snapshot_resume_state = lambda sid: (None, "")
     try:
         await ws_dispatch.HANDLERS["chat"](host, socket, connection, {"text": "task A"})
         await asyncio.sleep(0)

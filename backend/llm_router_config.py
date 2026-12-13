@@ -137,8 +137,6 @@ def save_config(
             if baseline is not None and target.is_file():
                 value = load_llm_config(config_path, preserve_invalid=False)
                 _merge_config_changes(baseline, snapshot, value)
-                # An explicitly selected route must win even when part of it
-                # equals our baseline and another process changed it on disk.
                 if explicit:
                     _merge_config_changes({}, explicit, value)
             temporary = None

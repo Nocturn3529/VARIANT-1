@@ -91,11 +91,6 @@ _USAGE_PATHS = {
 
 
 def merge_reported_usage(previous: dict, frame: dict) -> dict:
-    """Merge cumulative provider fields, keeping their spelling and explicit zeros.
-
-    Read only allowlisted numeric fields. An update through a different alias
-    replaces the earlier value instead of letting path precedence mask it.
-    """
     result = {}
     for paths in _USAGE_PATHS.values():
         for source in (frame, previous):
@@ -130,7 +125,6 @@ def normalize_manifest_usage(
     *,
     raw_usage=None,
 ) -> dict:
-    """Reduce provider usage to an allowlisted, metadata-only receipt block."""
     provider_key = str(provider or "").strip().lower()
     raw = raw_usage if isinstance(raw_usage, dict) else {}
     input_tokens, input_reported = first_usage_path(raw, _USAGE_PATHS["input_tokens"])

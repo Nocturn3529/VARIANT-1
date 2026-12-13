@@ -32,8 +32,6 @@ from artifacts.blob_service import ArtifactBlobService
 from kernel_runtime.manager import (
     ExecutionAdmission,
     KernelAutoRestoreError,
-    KernelContinuityError,
-    KernelExecutionError,
     KernelLease,
     KernelLimits,
     KernelRuntimeManager,
@@ -65,7 +63,7 @@ from kernel_runtime.output import (
     CellOutputCollector,
     OutputLimits,
 )
-from kernel_runtime.contracts import KernelExecutionResult
+from kernel_runtime.contracts import KernelContinuityError, KernelExecutionError, KernelExecutionResult
 from kernel_runtime.cell_ledger import KernelCellLedgerStore
 from kernel_runtime.worker_bridge import (
     CapabilityProxy,

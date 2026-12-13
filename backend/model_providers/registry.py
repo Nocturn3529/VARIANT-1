@@ -29,7 +29,6 @@ class ProviderRegistry:
             self.discover(Path(directory))
 
     def copy(self) -> ProviderRegistry:
-        """Stage profile changes without reloading providers or their plugins."""
         candidate = copy(self)
         candidate._profiles = self._profiles.copy()
         candidate._aliases = self._aliases.copy()

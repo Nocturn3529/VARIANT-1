@@ -519,8 +519,6 @@ async def _handle_router(
                 raise ToolError("page.fill(element, text) requires a field from page.observe().elements")
             if str(field.get("id") or "").partition(":")[0] != target.target_id:
                 raise ToolError("The field belongs to another tab. Observe this page before filling it.")
-            # Use the element route for its observation, document and scope
-            # checks. Never look up the field on a different current page.
             return await _handle_router(host, context, field, "fill", options)
         if method == "observe":
             observation = await runtime.observe(

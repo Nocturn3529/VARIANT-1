@@ -348,7 +348,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         session,
         websocket,
     )
-    from chat_pipeline import parse_chat_attachments
+    from chat_attachments import parse_chat_attachments
 
     from chat_attachments import validate_chat_attachments
     try:
@@ -472,30 +472,15 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         except Exception:
             runtime_registry.finish_run(runtime_admission_id, status="queue_admission_failed")
             raise
-    try:
-        chat_service = srv.require_runtime().chat
-        launcher = getattr(chat_service, "launch_reserved_turn", None)
-        arguments = dict(
-            runtime_admission_id=runtime_admission_id,
-            resume=resume_requested,
-            client_id=str(msg.get("client_id") or ""),
-            source=("queue_continue" if queued_ticket is not None else str(msg.get("source") or "")),
-            images=images, attachment_text=attachment_text,
-            ticket_id=initial_ticket_id,
-        )
-        if callable(launcher):
-            turn_task = launcher(
-                websocket, msg.get("text", ""), session, **arguments,
-            )
-        else:
-            from host_chat_service import launch_reserved_chat_turn
-
-            turn_task = launch_reserved_chat_turn(
-                srv, chat_service.run_task,
-                websocket, msg.get("text", ""), session, **arguments,
-            )
-    except Exception:
-        raise
+    srv.require_runtime().chat.launch_reserved_turn(
+        websocket, msg.get("text", ""), session,
+        runtime_admission_id=runtime_admission_id,
+        resume=resume_requested,
+        client_id=str(msg.get("client_id") or ""),
+        source=("queue_continue" if queued_ticket is not None else str(msg.get("source") or "")),
+        images=images, attachment_text=attachment_text,
+        ticket_id=initial_ticket_id,
+    )
     return True
 
 

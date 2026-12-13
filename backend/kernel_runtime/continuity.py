@@ -543,7 +543,6 @@ class KernelContinuityCoordinator:
     def _verify_checkpoint_record(
         self, chat_id: str, kind: str, ref: str, expected: dict[str, Any],
     ) -> None:
-        """Use the same scoped lookup and verified read as a fresh manager."""
         if (
             self._latest_scoped_artifact_ref(chat_id, kind=kind) != ref
             or self._read_small_scoped_json(chat_id, ref, expected_kind=kind) != expected
@@ -580,8 +579,6 @@ class KernelContinuityCoordinator:
         current = dict(outcome)
         current.pop("evidence_ref", None)
         current.pop("persistence", None)
-        # Persist intent before publishing a new receipt. A process that dies
-        # between these writes must not silently select an older receipt.
         try:
             previous = self._recoverable_checkpoint(self.durable_checkpoint_outcome(chat_id))
             if previous:
@@ -624,8 +621,6 @@ class KernelContinuityCoordinator:
         cached = self._checkpoint_outcomes.get(chat_id)
         if cached is not None:
             return dict(cached)
-        # Do not cache a candidate until its attempt record also agrees.
-        # In particular a failed lookup must not let the next call skip the fence.
         outcome = self._durable_scoped_outcome(
             chat_id,
             schema=KERNEL_CHECKPOINT_OUTCOME_SCHEMA,
@@ -639,7 +634,6 @@ class KernelContinuityCoordinator:
             return outcome
         kind = "kernel_checkpoint_attempt"
         ref = self._latest_scoped_artifact_ref(chat_id, kind=kind)
-        # Existing capsules created before attempt records remain readable.
         if ref == str((outcome or {}).get("attempt_ref") or ""):
             if outcome:
                 self._checkpoint_outcomes[chat_id] = dict(outcome)

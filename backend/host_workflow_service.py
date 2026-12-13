@@ -79,7 +79,6 @@ class WorkflowService:
         automation_runner.release_claim_tracking(claim_id)
 
     async def _run_or_publish(self, execution, task, payload):
-        """Finish a job's pending publication without invoking its worker again."""
         job = execution.job
         progress = job.progress
         if progress.get("automation_finished"):
@@ -105,7 +104,6 @@ class WorkflowService:
                 "count": ports.history.count(),
             })
             if reply:
-                # A lost acknowledgement must never cause a second delivery.
                 execution.progress({"notification_started": True})
                 await ports.notify_proactive(
                     result["mood"], reply, source="automation",
@@ -253,7 +251,6 @@ class WorkflowService:
         })
 
     def manual_automation_job(self, automation_id: str, request_id: str):
-        """Look up an admitted manual run without re-submitting it."""
         if not self._work or not automation_id or not request_id:
             return None
         return self._work.jobs.get_by_idempotency(

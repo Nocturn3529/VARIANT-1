@@ -5,7 +5,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import threading
 import time
 from typing import Any, Callable, Mapping
@@ -251,12 +250,10 @@ def _provider_summary_steps(value: Any) -> list[dict]:
 
 
 def _distinct_provider_steps(steps: list[dict]) -> list[dict]:
-    """Pair old dual-channel echoes within a single completed model call."""
     unmatched = {}
     result = []
     for item in steps:
         segment, detail = item.get("segment"), item.get("detail")
-        # Matching clipped previews do not establish that the full texts match.
         if (segment and detail and item["status"] == "done"
                 and not detail.endswith((" characters total]", "[Thought truncated]", "[Summary truncated]"))):
             key = (segment, detail)
@@ -391,8 +388,6 @@ class ChatSessionService:
                 thoughts = _provider_summary_steps(row.get("provider_summaries"))
                 narration = _text_segment_steps(row.get("text_segments"))
                 if thoughts or narration:
-                    # Old renderer annotations can contain both IDs even when
-                    # the projected transcript only needs the first channel.
                     identities = {item["id"] for item in thoughts + narration}
                     steps = [item for item in row.get("steps") or [] if item.get("id") not in identities]
                     if thoughts:
@@ -692,8 +687,6 @@ class ChatSessionService:
                 sid = self.active_id
                 self._ensure_runtime(sid, is_new=False)
                 return sid
-            # Only the empty store creates a first desktop chat. Reopening an
-            # existing chat (even one without a pinned route) never runs this.
             route = self._initial_chat_route() if self._initial_chat_route else None
             sid = self.create_session()
             if route and not self.set_model_route(sid, route):

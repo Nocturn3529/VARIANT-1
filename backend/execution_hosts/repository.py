@@ -19,7 +19,6 @@ from core_invariants import (
 from work_fabric.scope import (
     WorkScope,
     append_json_scope_visibility,
-    coerce_work_scope,
     work_scope_visible,
 )
 
@@ -341,7 +340,6 @@ class ExecutionRepository:
         return self.get_terminal(terminal_id)
 
     def terminal_launch(self, terminal_id: str) -> tuple[str, dict[str, Any]]:
-        """Read the original recipe and input, independent of the recent-write window."""
         with self._read() as conn:
             row = conn.execute(
                 "SELECT payload_json FROM execution_event WHERE entity_kind='terminal' "
@@ -361,7 +359,6 @@ class ExecutionRepository:
             ).fetchone()
             if row:
                 return fingerprint, json.loads(row["payload_json"])
-            # Registration committed but the first write has no durable receipt.
             return fingerprint, {
                 "write_id": write_id, "state": "unknown_effect", "written_bytes": None,
             }

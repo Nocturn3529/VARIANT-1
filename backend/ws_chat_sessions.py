@@ -41,7 +41,6 @@ def _mutation_route(srv, sid: str) -> dict[str, str]:
 
 
 def _refresh_request(msg: dict) -> dict:
-    """Distinguish an explicit refresh from an unsolicited runtime or context event."""
     request_id = msg.get("request_id")
     return {"request_id": request_id[:200]} if isinstance(request_id, str) and request_id else {}
 

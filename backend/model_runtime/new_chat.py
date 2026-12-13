@@ -1,5 +1,3 @@
-"""Read-only model defaults for newly created desktop chats."""
-
 from __future__ import annotations
 
 import os
@@ -11,7 +9,6 @@ from session_catalog.support import UnsupportedModelRoute
 
 
 def local_default_model(router) -> str:
-    """The exact local selection that a model-less default command would use."""
     model = normalize_model_route(router, mode="local")["model"]
     if not model:
         return ""
@@ -19,7 +16,6 @@ def local_default_model(router) -> str:
         return model
     if getattr(router, "inference_runtime_id", "") != "llamacpp":
         return model
-    # A loaded or configured model can still be cold when cloud is the default.
     binary = getattr(router.engine, "binary", "")
     return model if binary and os.path.isfile(binary) and os.path.isfile(model) else ""
 
@@ -41,7 +37,6 @@ def _connected_default(router) -> dict | None:
         except ConsoleError:
             continue
         if not connected:
-            # Never take a lease while opening a picker. It rotates API keys.
             if provider.auth_style == "optional" or router.oauth_required_for_route(name):
                 continue
             if not (any(row.get("enabled", True) for row in router.credential_pools.records(name))
@@ -73,7 +68,6 @@ def _connected_default(router) -> dict | None:
 
 
 def new_chat_default(router) -> tuple[dict, str]:
-    """Never re-route an open chat, change the saved preference or probe a provider."""
     configured = normalize_model_route(router)
     if configured["mode"] == "local" and not local_default_model(router):
         connected = _connected_default(router)

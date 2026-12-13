@@ -318,7 +318,6 @@ class _DefaultModeError(ValueError):
 
 
 def _default_model_selection(router, msg: dict) -> dict:
-    """Validate a new-chat choice without consulting or editing the viewed chat."""
     from model_runtime.context import (
         model_route_configured,
         model_route_support_coordinates,
@@ -354,8 +353,6 @@ def _default_model_selection(router, msg: dict) -> dict:
         raise _DefaultModeError("unknown_provider", "This provider is unavailable. Choose another provider.")
     target = normalize_model_route(router, mode=mode, provider=provider, model=model)
     model = target["model"]
-    # Legacy mode/provider-only commands can configure a route before sign-in.
-    # A picker confirmation must instead refer to a usable, supported route.
     if "model" in msg or scope == "default":
         if not model or (provider == "ollama" and not is_cloud_model_id(model)):
             raise _DefaultModeError("invalid_model", "Choose a valid cloud model.")
@@ -393,7 +390,6 @@ async def _set_default_mode(srv, websocket, msg: dict) -> None:
         await websocket.send_json(reply)
         return
 
-    # A disconnect or status refresh failure cannot undo the committed choice.
     background_tasks.spawn(
         _reconcile_local_engine_policy(srv, "route change"),
         name="local-engine-route-change",

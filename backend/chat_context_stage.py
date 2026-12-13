@@ -11,7 +11,7 @@ import prompt_builder
 import tool_discovery
 from chat_context_lineage import ChatContextEvidence, build_chat_context_receipt
 from chat_setup_stage import PreparedChatTurn
-from chat_stage_result import ChatStageContinue, ChatStageFail, ChatStageResult
+from chat_stage_result import ChatStageContinue, ChatStageResult
 from chat_turn_plan import apply_chat_turn_plan, with_tool_catalog
 from observability.run_receipts import (
     render_previous_run_receipt,

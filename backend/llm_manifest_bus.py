@@ -314,7 +314,6 @@ class ModelRequestManifestBus:
             return False
 
     def cumulative_usage(self, manifest_ref, frame: dict | None) -> dict:
-        """Merge before queue coalescing, including when the writer is already idle."""
         identity = self.manifest_id_from_ref(manifest_ref)
         frame = frame if isinstance(frame, dict) else {}
         if not identity:

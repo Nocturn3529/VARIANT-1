@@ -1,11 +1,3 @@
-"""Deck browser tabs and their runs: run-end cleanup and fail-closed mentions.
-
-The Deck retains tabs presented to the user. When the run ends, the Deck
-closes temporary unmarked tabs (they stay in its reopen history). A tab
-the user mentions in a message resolves only to that exact tab; if it closed
-or changed, the model is told it is unavailable and never given another tab.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -28,12 +20,6 @@ def _request() -> Request:
 
 
 async def cleanup_run_tabs(owner_chat_id: str, run_id: str, *, request: Request | None = None) -> None:
-    """Ask the Deck to close this run's remaining temporary agent tabs.
-
-    A closed or missing Deck is fine: it reconciles against the active runs
-    it receives when it registers again.
-    """
-
     if not owner_chat_id or not run_id:
         return
     try:

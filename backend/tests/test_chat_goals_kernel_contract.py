@@ -181,7 +181,7 @@ async def test_pinned_v5_owner_keeps_active_mutation_and_can_resume_goal(catalog
         assert old_receipt.capability["catalog_release_id"] == old_release
         assert all(ref.opaque_id != old_receipt.capability["ref_id"] for ref in refs.values())
         goal, _ = goals.store.create("owner", "Resume carried-over work")
-        goals.pause_for_stop("owner")
+        await goals.pause_for_stop_async("owner")
         await kernel.restart("owner")
         paused = await kernel.execute(chat_id="owner", run_id="inspect-upgrade", outer_tool_call_id="read",
                                       code="print(session.get_goal()['goal']['status'], tools.saved_owner())")

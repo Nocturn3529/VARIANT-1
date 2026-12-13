@@ -24,7 +24,7 @@ async def test_endpoint_failure_rolls_back_and_stays_rolled_back(tmp_path, monke
     monkeypatch.setattr(credentials.secretstore, "encrypt", lambda value: "fixture:" + value)
     monkeypatch.setattr(credentials.secretstore, "decrypt", lambda value: value.removeprefix("fixture:"))
     router, path = _router(tmp_path)
-    router.set_mode("local")
+    router.commit_default_model_route("local")
     endpoint_id = "custom-fixture"
     if operation != "save":
         router.save_custom_endpoint({

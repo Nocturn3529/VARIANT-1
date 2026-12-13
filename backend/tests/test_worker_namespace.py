@@ -31,9 +31,6 @@ def _object(name: str, *methods: dict) -> dict:
 def _context() -> SimpleNamespace:
     return SimpleNamespace(
         namespace={},
-        mounted_namespace_names=(),
-        python_api_names=(),
-        mounted_object_names=(),
         capsule_runtime=None,
         document={},
         protected_globals={},

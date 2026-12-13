@@ -145,8 +145,6 @@ class _EventTextStream(io.TextIOBase):
                 elif not self._emitted_for_id and b"\n" in pending[offset:]:
                     size = pending.index(b"\n", offset) - offset + 1
                 elif pending.count(b"\n", offset) >= 16:
-                    # This entire write already fits one frame. Splitting a large
-                    # print every 16 lines can exhaust the cell's event allowance.
                     size = pending.rindex(b"\n", offset) - offset + 1
                 else:
                     break
@@ -442,7 +440,6 @@ def _bounded_rich_bundle(
 
 
 def _mime_bundle(value: Any, *, max_bytes: int) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Render a completed expression. A broken display hook is a warning."""
     data: dict[str, Any] = {}
     metadata: dict[str, Any] = {}
 
@@ -493,7 +490,6 @@ def _mime_bundle(value: Any, *, max_bytes: int) -> tuple[dict[str, Any], dict[st
     try:
         return _bounded_rich_bundle(data, metadata, max_bytes=max_bytes)
     except Exception as exc:
-        # A malformed mapping can also fail while normalizing its MIME keys.
         warn("MIME bundle", exc)
         return _bounded_rich_bundle(
             {"text/plain": data["text/plain"]}, {}, max_bytes=max_bytes
@@ -510,7 +506,6 @@ def _safe_exception_text(exc: BaseException) -> str:
 
 
 def _clean_traceback(exc: BaseException, filename: str) -> list[str]:
-    """Keep the useful cell frames and causes within the 24-entry transport tail."""
     worker_file = os.path.normcase(os.path.abspath(__file__))
 
     def frames_for(error: BaseException) -> list[traceback.FrameSummary]:
@@ -521,8 +516,6 @@ def _clean_traceback(exc: BaseException, filename: str) -> list[str]:
         if type(error).__name__ == "Variant1CapabilityError" and getattr(error, "code", None) in (
             "browser_input_rejected", "browser_unknown_effect",
         ):
-            # A literal may appear in the cell's source line even when the
-            # host has scrubbed the error itself. Retain the call locations.
             return [traceback.FrameSummary(f.filename, f.lineno, f.name, line="") for f in frames]
         return frames
 
@@ -540,8 +533,6 @@ def _clean_traceback(exc: BaseException, filename: str) -> list[str]:
         lines.append(f"{type(exc).__name__}: {_safe_exception_text(exc)}")
     lines = [bounded(line) for line in lines[-12:]]
 
-    # A plain format_exception_only hides causes and TaskGroup leaves. Follow
-    # only visible links and cap traversal itself, before formatting the tree.
     seen = {id(exc)}
     omitted = False
 
@@ -1060,8 +1051,6 @@ class ReplWorker:
                 )
         except BaseException as exc:
             name = type(exc).__name__
-            # Awaiting a cancelled Python task also raises CancelledError. Only
-            # a targeted interrupt or shutdown is evidence of host action.
             if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)) and (
                 self._signal_target == request_id or self.stopping
             ):

@@ -27,7 +27,6 @@ def explicit_workspace_requested(work_scope: WorkScope | dict[str, Any]) -> bool
 
 
 def workspace_binding_notice(pinned: str, requested: str) -> str:
-    """Describe the same binding before a turn and in its cell receipts."""
     if not pinned or not requested or pinned == requested:
         return ""
     return (

@@ -119,7 +119,6 @@ def _interval_seconds(trigger):
 
 
 def _validate_trigger(trigger: dict) -> None:
-    """Check the same saved definition at write, display and claim time."""
     if not isinstance(trigger, dict):
         raise ValueError("A schedule must be an object.")
     kind = trigger.get("type")

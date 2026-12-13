@@ -922,7 +922,7 @@ class CapabilityBroker:
                 slot_id=context.slot_id,
                 slot_version=context.slot_version,
             )
-        except Exception as exc:
+        except Exception:
             synthetic = CapabilityRef(
                 capability_id=str(name or "unknown"),
                 schema_revision="unavailable",

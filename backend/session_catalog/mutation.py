@@ -311,7 +311,6 @@ class MutationManager:
                 conn.execute(
                     "ALTER TABLE astb_slot_version ADD COLUMN method_heads_json TEXT NOT NULL DEFAULT ''"
                 )
-                # Include retired versions. A retained method can inherit from one.
                 for row in conn.execute(
                     "SELECT v.chat_id, v.slot_id, v.version, v.previous_version, "
                     "v.draft_id, d.declared_kind, d.alias FROM astb_slot_version v "
@@ -327,10 +326,8 @@ class MutationManager:
         conn: sqlite3.Connection, *, chat_id: str, slot_id: str, version: int,
         previous_version: int, draft_id: str, declared_kind: str, alias: str,
     ) -> None:
-        """Snapshot only effective method pointers, keeping the draft history intact."""
         if declared_kind not in {"method", "mutate"}:
             return
-        # A full replacement discards every inherited method, including base methods.
         state = {"base": declared_kind == "method", "methods": {}}
         if declared_kind == "method" and previous_version:
             previous = conn.execute(
@@ -344,7 +341,6 @@ class MutationManager:
         inherited = heads.get(alias)
         effect = "pure"
         if inherited:
-            # Include dependencies learned by real invocations up to replacement.
             prior = conn.execute(
                 "SELECT dependencies_json FROM mutation_draft WHERE draft_id=? AND chat_id=?",
                 (inherited["draft_id"], chat_id),
@@ -786,8 +782,6 @@ class MutationManager:
         parent_slot_id = ""
         parent_slot_version = None
         if parent and "@" in parent:
-            # Proxy targets pin the full release/slot@version. Unversioned parents
-            # remain valid for callers deliberately targeting the current contract.
             parent, _, version = parent.rpartition("@")
             if parent != slot_id or not version.isdecimal() or len(version) > 18:
                 raise MutationError(
@@ -1679,8 +1673,6 @@ class MutationManager:
         result = receipt.result_value
         reported_error = unsuccessful_result_error(result) if receipt.ok else None
         if not receipt.ok or reported_error is not None:
-            # Preserve the actual invocation identity even if the new namespace
-            # cannot be installed, or a newer revision is already mounted.
             first_call["target"] = {
                 "alias": draft["alias"], "qualified_alias": adapted,
                 "namespace": adapted.partition(".")[0],
@@ -1828,7 +1820,6 @@ class MutationManager:
         version: int,
         alias: str,
     ) -> dict[str, Any]:
-        """Resolve a method without replaying the object's revision history."""
         with self._lock, self._connect() as conn:
             row = conn.execute(
                 "SELECT v.method_heads_json FROM astb_activation a JOIN astb_slot_version v "
@@ -2283,7 +2274,6 @@ class MutationManager:
     ) -> None:
         if self.validate_projection is None:
             return
-        # Read the candidate through the same transaction, before it becomes visible.
         descriptors, _refs = self._overlays_in_conn(
             conn, chat_id, loaded, mount_revision=mount_revision,
             condition_flags={"mutation_write": True, "chat_goal_owner": True, "active_child": True},
@@ -2432,8 +2422,6 @@ class MutationManager:
                 if not state["base"]:
                     methods.clear()
                 heads = state["methods"]
-                # One read per object, proportional to its live methods only. Resolve
-                # dependencies from the draft so newly observed tool calls count.
                 effective = conn.execute(
                     "SELECT draft_id, alias, params_json, parameter_order_json, "
                     "dependencies_json, purpose FROM mutation_draft "

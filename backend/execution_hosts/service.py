@@ -245,7 +245,6 @@ class TerminalService:
         initial_bytes = initial_input.encode("utf-8")
         if len(initial_bytes) > 1024 * 1024:
             raise ExecutionValidationError("one terminal write cannot exceed 1 MiB")
-        # Persist only the digest, never the command text or environment.
         fingerprint = hashlib.sha256(canonical_json({
             "profile": resolved.name, "argv": list(resolved.argv),
             "cwd": workdir, "cols": width, "rows": height,
@@ -325,8 +324,6 @@ class TerminalService:
                     launch_fingerprint=fingerprint, initial_write_id=initial_write_id,
                 )
                 self._live[identity] = runtime
-                # Only the creator enqueues the startup command. A retry sees
-                # the original write id even if the outcome is uncertain.
                 if initial_write_id:
                     receipt = _input_write(
                         self, "terminal", identity, initial_bytes, initial_write_id=initial_write_id,

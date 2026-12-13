@@ -468,7 +468,6 @@ async def grep_files(args):
             examples[reason].append(repr(name[:160]))
 
     def _open_search_input(path, flags):
-        # A path can become a pipe between the walk and the open.
         return os.open(path, flags | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
 
     def _search_file(full: str, out: list[str]) -> bool:

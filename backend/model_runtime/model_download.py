@@ -1,5 +1,3 @@
-"""Identity and exact file ownership for published model downloads."""
-
 from __future__ import annotations
 
 import hashlib
@@ -24,7 +22,6 @@ def download_id(repo, revision, paths):
 
 
 def read_manifest(directory: Path, identity: str) -> dict:
-    """A folder name binds the exact set of repository files at publication."""
     manifest = directory / MANIFEST
     if directory.is_symlink() or directory.is_junction() or manifest.is_symlink() or not manifest.is_file():
         return {}
@@ -55,7 +52,6 @@ def model_source(path: Path, library: Path) -> dict:
 
 
 def verify_withdrawal(directory: Path, identity: str, source: dict) -> None:
-    """Refuse unknown entries, including symlinks and empty user directories."""
     if not source or read_manifest(directory, identity) != source:
         raise ValueError('Download manifest changed. Refresh the installed models.')
     files = {Path(name) for name in source['paths']} | {Path(MANIFEST)}
@@ -78,7 +74,6 @@ def verify_withdrawal(directory: Path, identity: str, source: dict) -> None:
 
 
 def remove_download(directory: Path, source: dict) -> None:
-    """Never recursively delete entries that arrived after the final check."""
     files = [directory / name for name in source['paths']] + [directory / MANIFEST]
     for path in files:
         path.unlink(missing_ok=True)

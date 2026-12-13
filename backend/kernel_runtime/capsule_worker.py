@@ -72,8 +72,6 @@ _JSON_ENCODER = json.JSONEncoder(
     allow_nan=False,
     ensure_ascii=False,
     separators=(",", ":"),
-    # Namespace values are ordered Python objects. Keep canonical sorting
-    # for protocol metadata only, never for a value's payload or digest.
     sort_keys=False,
 )
 
@@ -277,12 +275,6 @@ def _portable_tree_analysis(
 def _container_links(
     name: str, value: Any, origins: dict[int, tuple[str, int]],
 ) -> list[list[Any]]:
-    """Number containers in insertion order, including across namespace roots.
-
-    Values stay self-contained for incremental reuse. The manifest records
-    repeated nodes as (local slot, earlier root name, earlier slot). A link
-    replaces a subtree, so its descendants consume no additional slots.
-    """
     links = []
     slot = 0
 
@@ -307,7 +299,6 @@ def _container_links(
 def _restore_container_links(
     name: str, value: Any, rows: list[Any], roots: dict[str, list[Any]],
 ) -> Any:
-    """Resolve only backwards references to already decoded, complete nodes."""
     links = {}
     for row in rows:
         if (type(row) is not list or len(row) != 3
