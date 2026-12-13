@@ -8,7 +8,9 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
   const {BaseWindow} = require('electron');
   const owner = 'popup-owner';
   const send = async (action,tab_id,extra={}) => check(await command({action,owner_chat_id:owner,tab_id,...extra}), action);
-  const open = (id,visible) => send('new_page',id,{url:base+'/one',visible,run_id:'test-popup'});
+  const open = (id,visible) => send('new_page',id,{url:base+'/'+id,visible,run_id:'test-popup'});
+  const toggle = () => evaluate('window.e01.toggleRightPanels()');
+  const hidden = () => evaluate('window.e01.rightPanelsHidden("popup-owner")');
   const state = async tabId => (await views.command({sender:win.webContents},{action:'state',tabId})).state;
   const tabs = async () => (await send('tabs')).tabs;
   async function until(test,label) {
@@ -23,12 +25,54 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
   await evaluate('window.e01.selectChat("popup-owner")');
   await open('opener',true);
   await until(async () => (await state('opener'))?.visible,'visible opener');
-  await evaluate('window.e01.toggleRightPanels()');
+  await toggle();
   await until(async () => !(await state('opener'))?.visible,'user hide');
   await evaluate('window.e01.syncPaneFromActivity({chatId:"popup-owner",tool:"browser_navigate",event:"tool:start"})');
-  await open('background',false);
-  await open('requested',true);
-  assert.ok(await evaluate('window.e01.rightPanelsHidden("popup-owner")'));
+  assert.ok(await hidden(),'progress alone does not reveal anything');
+  // Hold a first navigation until the user has hidden the freshly revealed panel.
+  let respond;
+  const slow = http.createServer((req,res) => { respond = () => res.end('<title>Delayed</title>'); });
+  await new Promise(resolve => slow.listen(0,'127.0.0.1',resolve));
+  try {
+    const scratch = await send('new_page','startup',{internal:true,url:'about:blank',run_id:'startup'});
+    assert.equal(scratch.shown,false);
+    assert.ok(await hidden());
+    const navigation = send('navigate','startup',{url:'http://127.0.0.1:'+slow.address().port+'/slow',run_id:'startup'});
+    await until(async () => respond && (await state('startup'))?.visible,'first navigation reveals before response');
+    await toggle();
+    await until(async () => !(await state('startup'))?.visible,'hide during navigation');
+    respond();
+    await navigation;
+    assert.ok(await hidden(),'late navigation response must not undo a manual hide');
+    assert.deepEqual((await send('cleanup_run',undefined,{run_id:'startup'})).closed,[]);
+    await send('close_page','startup');
+  } finally {
+    slow.closeAllConnections();
+    slow.close();
+  }
+  assert.equal((await open('background',false)).shown,true);
+  await until(async () => (await state('background'))?.visible,'new agent page despite previous hide');
+  await toggle();
+  assert.equal((await open('requested')).shown,true);
+  await until(async () => (await state('requested'))?.visible,'new requested page after second hide');
+  const identities = async () => Promise.all(['background','requested'].map(async id => (await state(id)).guestId));
+  const original = await identities();
+  await send('evaluate','requested',{expression:'document.querySelector("input").value="draft"'});
+  await toggle();
+  await until(async () => !(await state('requested'))?.visible,'hide both tabs');
+  await toggle();
+  await until(async () => (await state('requested'))?.visible,'manual show restores the selected tab');
+  assert.deepEqual(await identities(),original,'toggling preserves the live guests');
+  assert.equal(await evaluate('document.querySelectorAll("[data-agent-tab=shown]").length'),3);
+  assert.deepEqual((await send('cleanup_run',undefined,{run_id:'test-popup'})).closed,[]);
+  assert.deepEqual((await tabs()).map(t=>[t.id,t.kept]),[['opener','shown'],['background','shown'],['requested','shown']]);
+  assert.deepEqual(await identities(),original,'cleanup also preserves both shown guests');
+  assert.equal((await send('evaluate','requested',{expression:'document.querySelector("input").value'})).value,'draft');
+  await toggle();
+  await until(async () => !(await state('requested'))?.visible,'hide after opening');
+  await send('read','requested');
+  assert.equal((await open('requested',true)).shown,false,'a duplicate tab id is not a new opening');
+  assert.ok(await hidden());
   assert.equal((await state('requested')).visible,false);
   assert.equal((await send('activate_page','opener',{visible:true})).shown,false);
 
@@ -51,11 +95,11 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
   await until(async () => (await state(pending.id))?.ready,'hidden child ready');
   const pendingChild = views.getGuest((await state(pending.id)).guestId);
   assert.equal(pendingChild.visible,false);
-  assert.ok(await evaluate('window.e01.rightPanelsHidden("popup-owner")'));
+  assert.ok(await hidden());
   await send('close_page','background');
   await until(async () => pendingChild.contents.isDestroyed() && !(await tabs()).some(tab => tab.id === pending.id),
     'hidden opener cleanup');
-  await evaluate('window.e01.toggleRightPanels()');
+  await toggle();
   await send('activate_page','opener',{visible:true});
   await until(async () => (await state('opener'))?.visible,'user reveal');
   const openerId = (await state('opener')).guestId;
@@ -103,7 +147,7 @@ module.exports = async function checkBrowserPopups({command,evaluate,base,check,
     await send('read',independent.id);
     await send('close_page',independent.id);
     await send('close_page','requested');
-    console.log('Native browser hidden captures, popup redirect, cross-origin reply, close and independent links passed');
+    console.log('Native browser reveal, slow navigation hide, tab retention, hidden captures, popup redirect, cross-origin reply, close and independent links passed');
   } finally {
     server.close();
   }

@@ -452,21 +452,29 @@ export function revealPane(
     ...(paneUsesDrawer(paneId, state) ? {overlayPaneId: paneId} : {})});
 }
 
-function previewStackAnchor(tabId: string): string | undefined {
+function previewStackAnchor(tabId: string, dockedOnly = false): string | undefined {
   const tabs = getPreviewState().tabs;
   const tab = tabs.find(item => item.id === tabId);
   if (!tab) return undefined;
   const layout = store.getState().layout;
   if (tab.openerId && findGroupOfPane(layout, `preview:${tab.openerId}`)) return `preview:${tab.openerId}`;
-  const candidates = tabs.filter(item => item.id !== tabId && item.ownerChatId === tab.ownerChatId && findGroupOfPane(layout, `preview:${item.id}`));
+  const candidates = tabs.filter(item => {
+    if (item.id === tabId || item.ownerChatId !== tab.ownerChatId) return false;
+    const group = findGroupOfPane(layout, `preview:${item.id}`);
+    return group && (!dockedOnly || !hasNativeWindow(nativePaneKey(group.id)));
+  });
   const anchor = candidates.find(item => item.target.kind === tab.target.kind) || candidates[0];
   const files=chatPaneId("files",tab.ownerChatId || "");
   return tab.target.kind === "directory" && findGroupOfPane(layout,files) ? files : anchor ? `preview:${anchor.id}` : undefined;
 }
 
-export function revealPreviewPane(tabId: string): void {
-  if (!getPreviewState().tabs.some(item => item.id === tabId)) return;
-  revealPane(`preview:${tabId}`, "right", previewStackAnchor(tabId));
+export function revealPreviewPane(tabId: string, {dockedOnly = false} = {}): boolean {
+  if (!getPreviewState().tabs.some(item => item.id === tabId)) return false;
+  const pane = `preview:${tabId}`;
+  const group = findGroupOfPane(store.getState().layout, pane);
+  if (dockedOnly && group && hasNativeWindow(nativePaneKey(group.id))) return false;
+  revealPane(pane, "right", previewStackAnchor(tabId, dockedOnly));
+  return isWorkbenchPaneVisible(pane);
 }
 
 export function placePreviewPaneInBackground(tabId: string): void {
@@ -474,7 +482,7 @@ export function placePreviewPaneInBackground(tabId: string): void {
   const paneId = `preview:${tabId}`;
   const state = store.getState();
   if (findGroupOfPane(state.layout, paneId)) return;
-  const stack = previewStackAnchor(tabId);
+  const stack = previewStackAnchor(tabId, true);
   const group = stack ? findGroupOfPane(state.layout, stack) : null;
   const anchor = group ? {groupId: group.id, position: "center" as const} : insertionAnchor(state.layout, "right");
   const layout = insertAtGroup(state.layout, anchor.groupId, paneId, anchor.position) || state.layout;

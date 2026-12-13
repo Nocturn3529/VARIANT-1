@@ -5,7 +5,8 @@ import {ingestBrowserHost, setBrowserHostConnection, setBrowserHostContext} from
 import {adoptBrowserTab, closeAgentRunTabs, closePreview, getPreviewState, keepBrowserTab, noteAgentRun, reopenPreview, requestBrowserNavigation} from "../frontend/main-deck/src/workbench/previewStore";
 import {applyBrowserViewport, browserViewportSize, nextBrowserLayoutFrame} from "../frontend/main-deck/src/workbench/browserViewport";
 import {findGroupOfPane} from "../frontend/main-deck/src/workbench/layoutModel";
-import {getWorkbenchState} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {getWorkbenchState, revealPreviewPane, rightPanelsHidden, toggleRightPanels} from "../frontend/main-deck/src/workbench/workbenchStore";
+import {noteDisplayedSession} from "../frontend/main-deck/src/state/sessionStore";
 import {browserKeyInput} from "../frontend/main-deck/src/workbench/browserKeyboard";
 
 const pause = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
@@ -23,6 +24,7 @@ export async function run() {
   const page = () => ({title: "Local page", url: "about:blank", loading: false, canGoBack: false, canGoForward: false});
   const unregister = registerWorkbenchBrowser("e01-a", guest, page);
   adoptBrowserTab("e01-a", "about:blank");
+  revealPreviewPane("e01-a");
   assert.equal(await waitForWorkbenchBrowser("e01-a", 5), false, "registration is not dom-ready");
   guest.dispatchEvent(new Event("dom-ready"));
   assert.equal(await waitForWorkbenchBrowser("e01-a"), true);
@@ -115,8 +117,9 @@ export async function run() {
   const secondGuest = document.createElement("webview") as WorkbenchWebview;
   document.body.appendChild(secondGuest); secondGuest.getBoundingClientRect = () => rect(800, 480);
   const unregisterSecond = registerWorkbenchBrowser("e09-b", secondGuest, page); secondGuest.dispatchEvent(new Event("dom-ready"));
-  await ingestBrowserHost({type: "browser:host:command", id: "new-tab", command: {action: "new_page", tab_id: "e09-b", url: "about:blank"}});
+  await ingestBrowserHost({type: "browser:host:command", id: "new-tab", command: {action: "new_page", tab_id: "e09-b", url: "about:blank", visible:true}});
   const layout = getWorkbenchState().layout;
+  assert.ok(findGroupOfPane(layout, "preview:e01-a"));
   assert.equal(findGroupOfPane(layout, "preview:e01-a")?.id, findGroupOfPane(layout, "preview:e09-b")?.id,
     "host-created browsers stack before React effects, rather than consuming another column");
   assert.equal(second.find(value => value.id === "new-tab").result.ok, true);
@@ -160,6 +163,72 @@ export async function run() {
   await testKeyboardInput();
   await testElementIdentity();
   await testAgentTabs();
+  await testAgentPresentation();
+}
+
+async function testAgentPresentation() {
+  const owner = "presentation";
+  const sent: Array<any> = [];
+  const requests = ["blank", "explicit", "foreign", "scratch", "user-blank"];
+  const releases = requests.map(id => {
+    const guest = document.createElement("webview") as WorkbenchWebview;
+    document.body.append(guest);
+    let url = "about:blank";
+    const release = registerWorkbenchBrowser(id, guest, () => ({url, title: id, canGoBack: false, canGoForward: false, loading: false}));
+    guest.loadURL = async next => { url = next; guest.dispatchEvent(new Event("dom-ready")); };
+    guest.dispatchEvent(new Event("dom-ready"));
+    return () => { release(); guest.remove(); closePreview(id); };
+  });
+  setBrowserHostContext({send: value => {sent.push(value);return true;}, notify() {},
+    api: {controlNativeWindow: async () => {throw new Error("A browser command must not focus another window");}}});
+  setBrowserHostConnection("connected");
+  const command = async (action: string, tab_id: string, options: Record<string, unknown> = {}) => {
+    await ingestBrowserHost({type:"browser:host:command",id:String(sent.length),
+      command:{owner_chat_id:owner,run_id:"first",action,tab_id,...options}});
+    const result = sent.at(-1).result;
+    assert.equal(result.ok,true,result.error);
+    return result;
+  };
+  try {
+    noteDisplayedSession(owner);
+    adoptBrowserTab("user-blank", "about:blank", owner);
+    revealPreviewPane("user-blank");
+    toggleRightPanels();
+    assert.equal(rightPanelsHidden(),true);
+    await command("navigate","user-blank",{url:"https://fixture.test/first"});
+    assert.equal(rightPanelsHidden(),false,"first navigation opens a pre-existing blank");
+    toggleRightPanels();
+    assert.equal((await command("new_page","blank",{internal:true})).shown,false);
+    await command("state","blank");
+    await command("navigate","blank",{url:"about:blank"});
+    assert.equal(rightPanelsHidden(),true,"implicit blank and reads stay quiet");
+    await command("navigate","blank",{url:"https://fixture.test/video"});
+    assert.equal(rightPanelsHidden(),false);
+    toggleRightPanels();
+    await command("navigate","blank",{url:"https://fixture.test/next"});
+    assert.equal(rightPanelsHidden(),true,"later navigation respects manual hide");
+    assert.equal((await command("new_page","explicit")).shown,true,"explicit blank opens immediately");
+    toggleRightPanels();
+    await command("navigate","explicit",{url:"https://fixture.test/login"});
+    assert.equal(rightPanelsHidden(),true,"a shown blank is not a fresh placeholder");
+    assert.equal((await command("new_page","foreign",{owner_chat_id:"other",visible:true})).shown,false);
+    assert.equal((await command("new_page","scratch",{internal:true,url:"https://fixture.test/restore"})).shown,false);
+    assert.equal(getPreviewState().selectedId,"explicit");
+    assert.equal((await command("mark_page","blank",{mark:"handoff"})).marked,true);
+    assert.deepEqual((await command("cleanup_run","")).closed,["scratch"]);
+    await command("state","blank",{run_id:"second"});
+    assert.deepEqual((await command("cleanup_run","",{run_id:"second"})).closed,[]);
+    ingestBrowserHost({type:"browser:host:registered",active_runs:[]});
+    const inventory = (await command("tabs","")).tabs;
+    assert.deepEqual(inventory.map((row:any) => [row.id,row.opened_by,row.kept]),
+      [["user-blank","user",undefined],["blank","agent","shown"],["explicit","agent","shown"]]);
+    assert.equal(rightPanelsHidden(),true);
+    assert.ok(!getPreviewState().tabs.some(tab=>tab.id==="foreign"),"unshown scratch tabs still expire");
+  } finally {
+    setBrowserHostConnection("offline");
+    for (const release of releases) release();
+    noteDisplayedSession(null);
+  }
 }
 
 async function testAgentTabs() {

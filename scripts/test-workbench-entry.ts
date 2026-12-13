@@ -321,6 +321,7 @@ async function testPreviewGroup() {
   const before=getPreviewState().tabs.find(tab=>tab.id===c)!;
   hidePane(pane(c));
   for (const event of ["tool:start","tool:activity","tool:result"]) syncPaneFromActivity({chatId,event,tool:"browser_read"});
+  assert.equal(isWorkbenchPaneVisible(pane(c)),false,"activity alone respects an individually hidden browser");
   await revealPaneForStep({id:"read",kind:"tool",tool:"browser_read",label:"Read",ts:0},chatId);
   assert.equal(isWorkbenchPaneVisible(pane(c)),true);
   assert.equal(getPreviewState().tabs.find(tab=>tab.id===c),before,"revealing a browser does not create a navigation intent");
@@ -330,6 +331,8 @@ async function testPreviewGroup() {
   assert.deepEqual(getPreviewState().tabs.filter(tab=>tab.ownerChatId===chatId).map(tab=>tab.id),[a,c,other]);
   for(const id of [a,c,other])closePreview(id);
   syncPaneFromActivity({chatId,event:"tool:start",tool:"browser_read"});
+  assert.equal(getPreviewState().tabs.some(tab=>tab.ownerChatId===chatId),false,"a tool event cannot manufacture an empty browser tab");
+  await revealPaneForStep({id:"manual",kind:"tool",tool:"browser_read",label:"Read",ts:0},chatId);
   const blank=getPreviewState().tabs.find(tab=>tab.ownerChatId===chatId)!;
   assert.equal(blank.target.url,"about:blank");
   syncPaneFromActivity({chatId,event:"tool:result",tool:"browser_read"});

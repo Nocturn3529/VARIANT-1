@@ -46,6 +46,7 @@ import {
   openBrowser,
   selectOrOpenBrowser,
   keepBrowserTab,
+  agentTabRetention,
   takeBackgroundPlacement,
   usePreviewState,
   type PreviewTab,
@@ -107,10 +108,11 @@ type PaneDescriptor = {
   agent?: AgentTabState;
 };
 
-type AgentTabState = "temporary" | "deliverable" | "handoff";
+type AgentTabState = "temporary" | NonNullable<ReturnType<typeof agentTabRetention>>;
 
 const AGENT_TAB_TITLE: Record<AgentTabState, string> = {
   temporary: "Opened by the agent · closes when the task ends",
+  shown: "Opened by the agent · stays open until closed",
   deliverable: "Kept by the agent",
   handoff: "Kept for the next task",
 };
@@ -125,7 +127,7 @@ function mentionInChat(tabId: string): void {
 
 function agentTabState(tab: PreviewTab): AgentTabState | undefined {
   if (tab.origin !== "agent") return undefined;
-  return tab.agentMark && tab.agentMark.runId === tab.agentRunId ? tab.agentMark.kind : "temporary";
+  return agentTabRetention(tab) || "temporary";
 }
 
 type MenuState = {

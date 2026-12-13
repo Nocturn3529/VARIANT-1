@@ -31,6 +31,7 @@ export type PreviewTab = Readonly<{
   viewport?: ViewportSize;
   origin?: "agent";
   agentRunId?: string;
+  shownByAgent?: true;
   agentMark?: Readonly<{kind: "deliverable" | "handoff"; runId: string}>;
 }>;
 
@@ -71,6 +72,7 @@ function persistedTabs(): PreviewTab[] {
         id: tab.id,
         ownerChatId: String(tab.ownerChatId || ""),
         ...(committedUrl ? {committedUrl} : {}),
+        ...(kind === "url" && tab.shownByAgent === true ? {shownByAgent: true as const} : {}),
         viewport,
         ...(agent ? {origin: "agent" as const, agentRunId: tab.agentRunId as string,
           ...((mark?.kind === "deliverable" || mark?.kind === "handoff") && typeof mark.runId === "string"
@@ -230,8 +232,23 @@ export function markAgentTab(id: string, kind: "deliverable" | "handoff", runId:
   return true;
 }
 
+// Presentation lasts for the tab's lifetime. An explicit mark describes only
+// the current run, so a later read must not undo a previous reveal.
+export function noteBrowserShown(id: string): void {
+  backgroundPlacements.delete(id);
+  const {tabs} = store.getState();
+  if (!tabs.some(tab => tab.id === id && !tab.shownByAgent)) return;
+  patch({tabs: tabs.map(tab => tab.id === id ? {...tab, shownByAgent: true} : tab)});
+}
+
+export function agentTabRetention(tab: PreviewTab) {
+  if (tab.origin !== "agent") return;
+  if (tab.agentMark && tab.agentMark.runId === tab.agentRunId) return tab.agentMark.kind;
+  return tab.shownByAgent ? "shown" : undefined;
+}
+
 function temporaryFor(tab: PreviewTab, ended: (runId: string) => boolean): boolean {
-  return tab.origin === "agent" && !!tab.agentRunId && ended(tab.agentRunId) && tab.agentMark?.runId !== tab.agentRunId;
+  return tab.origin === "agent" && !!tab.agentRunId && ended(tab.agentRunId) && !agentTabRetention(tab);
 }
 
 export function closeAgentRunTabs(ownerChatId: string, runId: string): string[] {
