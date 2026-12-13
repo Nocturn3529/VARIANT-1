@@ -294,8 +294,19 @@ actions. Pages and text expansion expose continuation cursors and coverage.
 Search match offsets address the indexed text projection; structured JSON and
 native snapshot expansion can have different offsets. Expansion continuation
 offsets always address the returned source text.
-Cell expansion accepts `part='source'`, `'result'`, or `'output'`; output-event
-evidence retains its own omissions and artifact references.
+Cell expansion accepts `part='source'` for code, `'result'` for the result JSON,
+`'output'` for event evidence and `'text'` for the decoded, retained output.
+The default expansion page is 8,000 Unicode characters. For longer sources,
+pass `next_offset` as `offset`. For read and search pages, pass `next_cursor`
+as either `after` or `cursor`.
+
+The model sees at most 10,000 characters from a successful Python cell. If
+that preview omits a range, it includes the committed cell ID and the missing
+range in the stored text. The agent can read it with
+`session.context().expand(source_id=source_id, part='text', offset=start)`.
+Category and workspace notices are outside those offsets. Reading the result
+does not execute the cell again. Worker and kernel limits still apply before
+storage, and event evidence records any earlier omissions and artifact references.
 
 Catalog contract changes, such as the base/children methods, do not rewrite
 pinned chats: they keep the explicit structural-rebase requirement, which needs

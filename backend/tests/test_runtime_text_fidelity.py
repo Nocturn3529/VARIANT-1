@@ -79,6 +79,20 @@ def test_stream_chunking_keeps_unicode_and_request_ownership():
     assert not stream._pending
 
 
+def test_one_multiline_print_does_not_use_up_the_cell_event_budget():
+    frames = []
+    emitter = SimpleNamespace(emit=lambda kind, request_id, **fields: frames.append(fields["text"]))
+    context = SimpleNamespace(current_request_id=lambda: "one-cell")
+    stream = _EventTextStream(context, emitter, "stdout", chunk_bytes=65536, budget=_CellStreamBudget(100_000))
+    lines = "α€\n" * 5000
+    stream.write(lines + "unfinished")
+    assert "".join(frames) == lines
+    assert len(frames) < OutputLimits().max_events
+    stream.write(" line\n")
+    stream.flush()
+    assert "".join(frames) == lines + "unfinished line\n"
+
+
 def test_non_python_error_marker_fits_the_diagnostic_budget():
     result = KernelExecutionResult("exec", "chat", 1, "error", CellOutput(),
                                    error_code="kernel_protocol_error", error_message="x" * 20_000)

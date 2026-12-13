@@ -1,6 +1,7 @@
 """Scoped external evidence remains retrievable without memory injection."""
 import json
 import sqlite3
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +71,35 @@ def test_views_rehydrate_and_deny_foreign_or_deleted_sessions(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM context_source").fetchone()[0] == 0
 
 
+def test_cell_text_pages_use_decoded_offsets_and_obey_frozen_view_and_grant(tmp_path):
+    service, sessions, chat, artifacts, cells, _ = fixture(tmp_path)
+    before = service.capture(chat)
+    text = ('a"€\n\\🙂' * 4_000) + 'end'
+    source = artifacts.put_text("print(text)", kind="kernel_cell_source", scope=chat)
+    result = artifacts.put_json({"text": text}, kind="kernel_cell_result", scope=chat)
+    cells.append({"sequence": 1, "execution_id": "one", "source_ref": source.ref, "result_ref": result.ref})
+    request = {"source_id": "cell:one", "part": "text"}
+    with pytest.raises(ToolError, match="outside the captured view"):
+        service.expand(chat, before, **request)
+    view = service.capture(chat)
+    with pytest.raises(ToolError):
+        service.expand(sessions.create_session(), view, **request)
+    pages = []
+    offset = 0
+    while offset is not None:
+        page = service.expand(chat, view, offset=offset, **request)
+        pages.append(page["text"])
+        assert page["offset"] == offset and page["total_chars"] == len(text)
+        assert page["has_more"] == (page["next_offset"] is not None)
+        offset = page["next_offset"]
+    assert len(pages[0]) == 8000
+    assert "".join(pages) == text
+    assert "".join(p["text"] for p in service.iter_expansion(chat, view, chunk_chars=505, **request)) == text
+    Path(artifacts._path(result.sha256)).write_bytes(b"changed")
+    with pytest.raises(ToolError, match="integrity"):
+        service.expand(chat, view, **request)
+
+
 def test_cell_source_is_plain_text_and_result_is_scoped_json(tmp_path):
     service, _, chat, artifacts, cells, _ = fixture(tmp_path)
     source = artifacts.put_text("print('older cell')", kind="kernel_cell_source", scope=chat)
@@ -86,7 +116,6 @@ def test_cell_source_is_plain_text_and_result_is_scoped_json(tmp_path):
     assert service.status(chat, view)["watermarks"]["ledger_through_sequence"] == 1
     evidence = json.loads(service.expand(chat, view, source_id=hit["source_id"], part="output")["text"])
     assert evidence["events"][0]["text"] == "retained full output" and evidence["dropped_bytes"] == 4
-    from pathlib import Path
     Path(artifacts._path(source.sha256)).write_bytes(b"corrupted evidence")
     with pytest.raises(ToolError, match="integrity"):
         service.expand(chat, view, source_id=hit["source_id"], part="source")

@@ -145,11 +145,9 @@ class _EventTextStream(io.TextIOBase):
                 elif not self._emitted_for_id and b"\n" in pending[offset:]:
                     size = pending.index(b"\n", offset) - offset + 1
                 elif pending.count(b"\n", offset) >= 16:
-                    start = offset
-                    for _ in range(16):
-                        newline = pending.index(b"\n", start)
-                        start = newline + 1
-                    size = start - offset
+                    # This entire write already fits one frame. Splitting a large
+                    # print every 16 lines can exhaust the cell's event allowance.
+                    size = pending.rindex(b"\n", offset) - offset + 1
                 else:
                     break
                 raw = pending[offset:offset + size]

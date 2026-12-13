@@ -342,14 +342,20 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
         if not result.ok:
             raise KernelExecutionError(result, context=context_note)
         model_observation = result.model_observation()
-        if context_note and not bool(result.terminate):
-            model_observation = context_note + "\n\n" + model_observation
+        prefix = context_note + "\n\n" if context_note and not result.terminate else ""
+        programmatic = result.to_dict()
         receipt_metadata = {
             "projection": "kernel-execution-v2",
             "execution_id": result.execution_id,
             "kernel_generation": int(result.generation),
             "ledger_sequence": int(result.ledger_sequence),
         }
+        # Only committed cell text can be recovered. Presentation notes aren't
+        # part of the stored output and must not shift its continuation offsets.
+        if (result.result_ref and result.ledger_sequence and not result.ledger_error
+                and getattr(runtime, "session_context", None) is not None
+                and model_observation == programmatic["text"]):
+            receipt_metadata["output_text_offset"] = len(prefix)
         if binding_note:
             receipt_metadata["workspace_binding"] = {
                 "pinned": roots[0], "requested": requested_roots[0],
@@ -367,8 +373,8 @@ def register_ipython_tool(registry: Any, runtime_provider) -> None:
                 ),
             })
         return ToolProjectionResult(
-            model_observation,
-            programmatic_value=result.to_dict(),
+            prefix + model_observation,
+            programmatic_value=programmatic,
             receipt_metadata=receipt_metadata,
             terminate=bool(result.terminate),
         )

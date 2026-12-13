@@ -12,7 +12,7 @@ from capability_broker import CapabilityRef, current_capability_invocation
 from object_api import dispatch_object, register_object_tool
 from prompt_builder import PromptProjection
 from session_runtime import RuntimeIdentity
-from tools import Tool, ToolError
+from tools import MAX_RESULT_CHARS, Tool, ToolError
 
 from .catalog import (
     CATALOG_SCHEMA_REVISION,
@@ -1901,6 +1901,10 @@ class CatalogService:
             "Individual capabilities retain their documented operation timeouts. "
             "Keep useful read/search "
             "results in named variables and reuse them while inputs remain unchanged. "
+            f"Cell previews fit {MAX_RESULT_CHARS:,} characters. Filter large results in "
+            "Python or print slices. For omitted output, use the cell ID and offset "
+            "with session.context().expand(source_id=source_id, part='text', offset=start) "
+            "without repeating the operation. "
             "Read the execution text/error and continue the task; inspect host ledger "
             "metadata only when the task requires it. Retrieve earlier session "
             "evidence through the available documented context reader. Historical evidence "

@@ -7,6 +7,7 @@ call.
 
 from __future__ import annotations
 
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
@@ -22,6 +23,27 @@ from tool_core import CapabilityReceipt, ToolError, ToolExecutionResult
 
 def _arguments_sha256(raw_args: dict) -> str:
     return canonical_digest(raw_args or {})
+
+
+def _cell_preview(text: str, limit: int, receipt: CapabilityReceipt | None) -> str:
+    """Give the next cell a read-only route to the gap in a retained result."""
+    metadata = receipt.result_metadata if receipt is not None else {}
+    offset = metadata.get("output_text_offset")
+    execution_id = metadata.get("execution_id")
+    if (metadata.get("projection") != "kernel-execution-v2"
+            or type(offset) is not int or not 0 <= offset < limit
+            or not isinstance(execution_id, str)
+            or not re.fullmatch(r"cell_[0-9a-f]{32}", execution_id)):
+        return head_tail_text(text, limit)
+
+    marker = (
+        "\n[… {omitted} characters omitted from retained output [{start}:{stop}]. "
+        "Read without rerunning the cell:\n"
+        f"cell_page = session.context().expand(source_id='cell:{execution_id}', "
+        "part='text', offset={start})\nprint(cell_page['text'][:{omitted}])\n"
+        "Use cell_page['next_offset'] for more, stopping at {stop}. …]\n"
+    )
+    return text[:offset] + head_tail_text(text[offset:], limit - offset, marker=marker)
 
 
 def _cell_display(outcome: dict, context) -> dict:
@@ -40,10 +62,14 @@ def _cell_display(outcome: dict, context) -> dict:
         return {}
     if metadata.get("projection") == "astb-mount-selection-v2" and type(metadata.get("unchanged")) is bool:
         return {"cell_action": "Checked tool category" if metadata["unchanged"] else "Selected tool category"}
+    if metadata.get("projection") != "kernel-execution-v2":
+        return {}
     label = metadata.get("cell_action")
-    if metadata.get("projection") == "kernel-execution-v2" and isinstance(label, str) and label:
-        return {"cell_action": label[:140]}
-    return {}
+    fields = {"cell_action": label[:140]} if isinstance(label, str) and label else {}
+    if outcome.get("truncated"):
+        fields.update(preview_clipped=True, source_chars=outcome.get("source_chars"),
+                      visible_chars=outcome.get("visible_chars"))
+    return fields
 
 
 @dataclass
@@ -591,7 +617,7 @@ async def execute_tool_batch(
             out = source_out
             if len(source_out) > ports.max_result_chars:
                 if name == "ipython":
-                    out = head_tail_text(source_out, ports.max_result_chars)
+                    out = _cell_preview(source_out, ports.max_result_chars, capability_receipt)
                 else:
                     out = (source_out[:ports.max_result_chars]
                            + f"\n…(truncated, {len(source_out)} chars)")

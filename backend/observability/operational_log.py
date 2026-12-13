@@ -139,6 +139,9 @@ def mirror_activity(message: Mapping[str, Any]) -> None:
         admission_ms=message.get("admission_ms"),
         execution_ms=message.get("execution_ms"),
         receipt_id=message.get("receipt_id"),
+        preview_clipped=message.get("preview_clipped"),
+        source_chars=message.get("source_chars"),
+        visible_chars=message.get("visible_chars"),
         reason=message.get("reason"),
         mode=message.get("mode"),
     )
