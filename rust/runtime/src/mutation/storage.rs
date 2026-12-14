@@ -109,6 +109,23 @@ fn current(db: &Connection, chat: &str, write: bool) -> Result<Lease> {
         .context("runtime_unavailable: mutation requires a mounted catalog")
 }
 
+fn require_grant(db: &Connection, chat: &str) -> Result<()> {
+    Storage::require_valid_overlays(db, chat)?;
+    ensure!(
+        !crate::catalog::legacy_changed(db, chat)?,
+        "stale_catalog_release: review the saved Python catalog"
+    );
+    Ok(())
+}
+
+fn effective_authority(db: &Connection, chat: &str) -> Result<Value> {
+    let mut result = authority(db, chat)?;
+    if result["effective_write_enabled"] == true && require_grant(db, chat).is_err() {
+        result["effective_write_enabled"] = false.into();
+    }
+    Ok(result)
+}
+
 fn check_write(db: &Connection, lease: &Lease) -> Result<()> {
     let auth = authority(db, &lease.chat_id)?;
     ensure!(
@@ -142,6 +159,7 @@ fn guard(db: &Connection, lease: &Lease, write: bool) -> Result<()> {
             && latest.overlay_revision == lease.overlay_revision,
         "mount_conflict: stale category mount"
     );
+    require_grant(db, &lease.chat_id)?;
     if write {
         check_write(db, lease)?;
         ensure!(
@@ -228,7 +246,7 @@ impl Storage {
 
     pub fn authority(&self, chat: &str) -> Result<Value> {
         chat_id(chat)?;
-        self.read(|db| authority(db, chat))
+        self.read(|db| effective_authority(db, chat))
     }
 
     pub fn set_authority(
@@ -241,6 +259,9 @@ impl Storage {
         chat_id(chat)?;
         self.write(|db|{
             Self::require_active(db,chat)?;
+            if enabled {
+                require_grant(db,chat)?;
+            }
             let status=authority(db,chat)?;
             ensure!(status["authority_revision"]==expected_revision,"mutation_authority_changed");
             let same=status["write_enabled"]==enabled;
@@ -268,6 +289,7 @@ impl Storage {
                 generation > 0 && lease.generation == generation,
                 "stale_kernel_generation"
             );
+            require_grant(db, chat)?;
             if write {
                 check_write(db, &lease)?;
             }

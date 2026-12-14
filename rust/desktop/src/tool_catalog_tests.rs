@@ -15,7 +15,8 @@ fn pair(commands: &[Value], python: bool, stale: bool, revision: u64) -> [Value;
     assert_eq!(commands[0]["type"], "tools:get");
     assert_eq!(commands[1]["type"], "chat:runtime:get");
     assert_ne!(commands[0]["request_id"], commands[1]["request_id"]);
-    let catalog = json!({"chat_id":"a","schema":"variant1.astb.catalog-status.v1","source":"native","mutation_effective_enabled":false,"exists":true,"control_generation":7,
+    let hint = stale.then(|| json!({"reason":"stale_catalog_release"}));
+    let catalog = json!({"rebase_hint":hint,"chat_id":"a","schema":"variant1.astb.catalog-status.v1","source":"native","mutation_effective_enabled":false,"exists":true,"control_generation":7,
         "mount_revision":revision,"rebase_required":stale,"selected_category_id":"build","catalog_release_id":if stale{"old"}else{"now"},
         "current_catalog_release_id":"now","catalog_index":[
             {"alias":"read_file","category_id":"build","enabled":!stale},{"alias":"web_search","category_id":"explore","enabled":false}]});
@@ -297,5 +298,65 @@ fn newer_authority_or_a_turn_revokes_pending_consent_only_for_its_owner() {
         assert!(!tools.receive(&d, &signal, now));
         assert!(!tools.confirming());
         assert!(tools.confirm(&d, now).is_none());
+    }
+}
+
+fn repair_pair(commands: &[Value], reason: &str) -> [Value; 2] {
+    let mut frames = pair(commands, false, true, 3);
+    frames[0]["catalog"]["catalog_release_id"] = "now".into();
+    frames[0]["catalog"]["rebase_hint"]["reason"] = reason.into();
+    frames
+}
+
+#[test]
+fn a_same_release_repair_requires_the_reviewed_reason_and_archival_receipt() {
+    let mut d = deck();
+    let now = Instant::now();
+    for reason in ["stale_mutation_overlay", "legacy_catalog_changed"] {
+        for preserved in [true, false] {
+            let mut t = Tools::default();
+            let frames = repair_pair(&t.update(&mut d, true, now), reason);
+            receive(&mut t, &d, frames, now);
+            let frames = repair_pair(&t.load(&d, true, now), reason);
+            receive(&mut t, &d, frames, now);
+            assert!(t.confirming());
+            let cmd = t.confirm(&d, now).unwrap();
+            assert_eq!(cmd["expected_rebase_reason"], reason);
+            assert_eq!(cmd["type"], "chat:runtime:catalog:rebase");
+            assert_eq!(cmd["expected_release_id"], cmd["target_release_id"]);
+            let result = json!({"chat_id":"a","catalog_release_id":"now","mount_revision":4,"changed":true,
+                "rebased_from":"now","mutation_evidence_preserved":preserved,"mutation_state_discarded":false,(reason):true});
+            assert!(t.receive(
+                &d,
+                &json!({"type":"chat:runtime:catalog:rebase:done","id":"a",
+            "request_id":cmd["request_id"],"result":result}),
+                now
+            ));
+            if preserved {
+                assert!(t.note.contains("archived") && t.note.contains("off"));
+            } else {
+                assert_eq!(t.note, UNCERTAIN);
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_just_the_repair_reason_invalidates_consent() {
+    let mut d = deck();
+    let now = Instant::now();
+    for reason in [
+        "stale_mutation_overlay",
+        "stale_catalog_release",
+        "unknown",
+        "",
+    ] {
+        let mut t = Tools::default();
+        let frames = repair_pair(&t.update(&mut d, true, now), "legacy_catalog_changed");
+        receive(&mut t, &d, frames, now);
+        let frames = repair_pair(&t.load(&d, true, now), reason);
+        assert!(t.receive(&d, &frames[0], now));
+        t.receive(&d, &frames[1], now);
+        assert!(!t.confirming() && t.confirm(&d, now).is_none());
     }
 }

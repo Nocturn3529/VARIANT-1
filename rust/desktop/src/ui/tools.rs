@@ -1,12 +1,13 @@
 use super::*;
-use crate::tool_catalog::{Change, idle};
+use crate::tool_catalog::{Change, Repair, idle};
 use std::time::Instant;
 
 impl Change {
-    fn label(self) -> &'static str {
+    fn label(self, repair: Option<Repair>) -> &'static str {
         match self {
             Self::Release => "Close Python",
             Self::Reset => "Reset tools",
+            Self::Rebase if repair.is_some() => "Repair catalog",
             Self::Rebase => "Update catalog",
         }
     }
@@ -87,7 +88,11 @@ impl Desktop {
         if c.rebase {
             ui.colored_label(
                 Color32::LIGHT_YELLOW,
-                "This chat needs a catalog update before its tools can run.",
+                match c.repair {
+                    Some(Repair::Mutation)=>"The saved custom tools failed verification. Repair this chat’s catalog to use tools again.",
+                    Some(Repair::Legacy)=>"The older Python catalog changed. Repair this chat’s catalog to use tools again.",
+                    None=>"This chat needs a catalog update before its tools can run.",
+                },
             );
         }
         if self.tools.confirming() {
@@ -95,7 +100,8 @@ impl Desktop {
                 return;
             };
             ui.separator();
-            ui.strong(format!("{} for this chat?", action.label()));
+            let label = action.label(c.repair);
+            ui.strong(format!("{label} for this chat?"));
             match action {
                 Change::Release => {
                     ui.label("The Python process will stop. Variables and unsaved work in memory may be lost.");
@@ -114,6 +120,14 @@ impl Desktop {
                         "Drafts and version history are kept."
                     });
                 }
+                Change::Rebase if c.repair.is_some() => {
+                    ui.label(if c.release==c.current {
+                        "Keep this release and clear the selected category, grants and saved tool references."
+                    } else {
+                        "Switch to the current release and clear the selected category, grants and saved tool references."
+                    });
+                    ui.label("This archives existing custom tool records and turns off Mutation writes for this chat. Previous custom tools will no longer be active.");
+                }
                 Change::Rebase => {
                     ui.label("Switch to the current release. This clears category history, grants and saved shortcuts.");
                     ui.label("This deletes custom tool drafts, versions, activations, trial and run history, and tool receipts in this chat, even when Mutation is frozen.");
@@ -128,8 +142,8 @@ impl Desktop {
             ui.horizontal_wrapped(|ui| {
                 let cancel = ui.button("Cancel");
                 self.manager.watch("Cancel tool change", &cancel);
-                let ok = ui.button(RichText::new(action.label()).color(Color32::LIGHT_RED));
-                self.manager.watch(action.label(), &ok);
+                let ok = ui.button(RichText::new(label).color(Color32::LIGHT_RED));
+                self.manager.watch(label, &ok);
                 if cancel.clicked() {
                     self.tools.cancel();
                 } else if ok.clicked() {
@@ -144,7 +158,7 @@ impl Desktop {
             if action == Change::Release {
                 ui.weak("Close Python before resetting or updating tools.");
             }
-            let title = format!("{}…", action.label());
+            let title = format!("{}…", action.label(c.repair));
             let response = ui.button(&title);
             self.manager.watch(&title, &response);
             if response.clicked() {

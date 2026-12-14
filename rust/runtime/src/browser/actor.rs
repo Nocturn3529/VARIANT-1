@@ -44,7 +44,13 @@ pub(super) fn validate(command: &Value) -> Result<()> {
                     .is_none_or(|v| v.as_u64().is_some_and(|n| (1..=200000).contains(&n))),
                 "Invalid read limit."
             );
-            &["max_chars"]
+            ensure!(
+                command
+                    .get("max_elements")
+                    .is_none_or(|v| v.as_u64().is_some_and(|n| n <= 1000)),
+                "Invalid element limit."
+            );
+            &["max_chars", "max_elements"]
         }
         "click" => &["target", "document_epoch"],
         "fill" => &["target", "document_epoch", "text"],

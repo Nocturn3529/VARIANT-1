@@ -13,6 +13,7 @@ pub(super) struct Store {
     pub(super) root: PathBuf,
     pub(super) layout: Arc<Layout>,
     pub(super) worker: bool,
+    pub(super) pending: Mutex<std::collections::BTreeMap<String, String>>,
 }
 
 pub(super) struct Selection {
@@ -54,6 +55,12 @@ impl Store {
              PRAGMA synchronous=FULL;
              PRAGMA foreign_keys=ON;
              CREATE TABLE IF NOT EXISTS catalog_layouts (release_id TEXT PRIMARY KEY, source BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS catalog_peer(
+                chat_id TEXT PRIMARY KEY,
+                stamp TEXT NOT NULL,
+                cleared INTEGER NOT NULL DEFAULT 0,
+                clear_nonce TEXT NOT NULL DEFAULT ''
+             ) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS mounts (
                 chat_id TEXT NOT NULL,
                 mount_revision INTEGER NOT NULL,
@@ -82,6 +89,7 @@ impl Store {
             db: Mutex::new(db),
             layout,
             worker,
+            pending: Mutex::default(),
             root,
         })
     }
@@ -90,6 +98,24 @@ impl Store {
         self.db
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog database lock poisoned"))
+    }
+
+    pub(super) fn reviewed_overlays(
+        &self,
+        db: &Connection,
+        chat: &str,
+    ) -> Result<Option<Vec<Value>>> {
+        let Some(rows) = Storage::checked_overlays(db, chat)? else {
+            return Ok(None);
+        };
+        if rows
+            .first()
+            .is_some_and(|row| row["catalog_release_id"] == self.layout.release)
+            && self.layout.validate_overlays(&rows).is_err()
+        {
+            return Ok(None);
+        }
+        Ok(Some(rows))
     }
 
     pub fn snapshot(
@@ -148,6 +174,14 @@ impl Store {
                 },
             )
             .optional()?;
+        if current.is_some() {
+            self.reviewed_overlays(&tx, chat_id)?
+                .context("stale_mutation_overlay: explicit structural rebase required")?;
+            ensure!(
+                !self.legacy_changed(&tx, chat_id)?,
+                "stale_catalog_release: review the saved Python catalog"
+            );
+        }
         let (mut selected, mut revision, epoch, mut reason) = match current {
             Some((prior, selected, revision, epoch)) if prior == release => {
                 (selected, revision, epoch, None)
@@ -158,7 +192,7 @@ impl Store {
                 let next = revision + 1;
                 (selected, next, next, Some("catalog_handler_follow"))
             }
-            None => match self.previous_selection(chat_id)? {
+            None => match self.adopt_legacy(&tx, chat_id)? {
                 Some((selected, revision)) => {
                     (selected, revision, revision, Some("catalog_adoption"))
                 }
@@ -198,7 +232,15 @@ impl Store {
     }
 
     pub fn issued_category(&self, chat: &str, epoch: u64, revision: u64) -> Result<String> {
-        self.connection()?.query_row(
+        let mut owner = self.connection()?;
+        let db = owner.transaction()?;
+        self.reviewed_overlays(&db, chat)?
+            .context("stale_mutation_overlay: explicit structural rebase required")?;
+        ensure!(
+            !self.legacy_changed(&db, chat)?,
+            "stale_catalog_release: review the saved Python catalog"
+        );
+        db.query_row(
             "SELECT category_id FROM mounts WHERE chat_id=?1 AND epoch=?2 AND mount_revision=?3
              AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1)
              AND NOT EXISTS(SELECT 1 FROM mounts WHERE chat_id=?1 AND mount_revision>?3 AND reason='explicit_reset')",

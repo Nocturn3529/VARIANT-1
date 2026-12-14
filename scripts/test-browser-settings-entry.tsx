@@ -151,5 +151,73 @@ export async function run() {
   assert.equal(browser.getBrowserSettings().recordings["chat-a"].length,1);
   assert.notEqual(browser.browserSelectionKey({mode:"managed",evaluate_enabled:true}),browser.browserSelectionKey({mode:"managed",evaluate_enabled:false}),"advanced changes participate in conflict detection");
   await act(async()=>optionsRoot.unmount());optionsHost.remove();browser.__resetBrowserSettingsForTests();
+  await nativeChoice();
   console.log("Browser settings: eight explicit profiles, missing identity, scoped revisions/acks, retryable drafts, pending-operation isolation, no navigation replay, catalog-gated options, cloud fields, timeout bounds and owned recordings passed");
+}
+
+
+async function nativeChoice() {
+  sent.length = 0;
+  __resetChatStoreForTests();
+  browser.setBrowserSettingsContext({send: value => {sent.push(value);return true;}, notify() {}});
+  browser.setBrowserSettingsConnection("connected");
+  ingestChat({type:"chat:session",session:{id:"chat-a",messages:[]}});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const waiting = {state:"selection_required",revision:4, pending_operation_id:"wait-1",actions:["select_profile","cancel"]};
+  try {
+    await act(async () => root.render(<BrowserSettings/>));
+    await act(async () => {
+      receipt(last("browser:settings:get"),{type:"browser:settings",...catalog,catalog:{
+        modes:["embedded","managed"],fields:[],defaults:{},external_confirmation_required:true}});
+      snapshot("chat-a",{...waiting,request_id:last("browser:state:get").request_id});
+    });
+    const chat = host.querySelector<HTMLFormElement>('form[aria-label="Browser choice for this chat"]')!;
+    const global = host.querySelector<HTMLFormElement>('form[aria-label="Default browser choice"]')!;
+    assert.equal(global.querySelector('input[value="managed"]'),null);
+    assert.equal(browser.saveBrowserSelection({mode:"managed"},4,"chat-a"),false);
+    assert.equal(browser.saveBrowserSelection({mode:"managed"},4,undefined,true),false);
+    assert.equal(browser.saveBrowserSelection({mode:"cloud"},4,"chat-a",true),false);
+    const hit = async (label:string) => {
+      const el = Array.from(chat.querySelectorAll("button")).find(b=>b.textContent===label);
+      assert.ok(el && !el.disabled, label);
+      await act(async () => el.click());
+    };
+    await act(async () => chat.querySelector<HTMLInputElement>('input[value="managed"]')!.click());
+    await hit("Review browser…");
+    await hit("Cancel");
+    await hit("Review browser…");
+    await act(async () => snapshot("chat-a",{...waiting,pending_operation_id:"wait-2"}));
+    assert.ok(!chat.textContent?.includes("Confirm for this chat"), "a replaced operation invalidates the old review");
+    assert.equal(last("browser:selection:set"),undefined);
+    await hit("Review browser…");
+    await hit("Confirm for this chat");
+    const save = last("browser:selection:set");
+    assert.deepEqual([save.scope,save.chat_id,save.expected_revision,save.confirmed,save.selection],
+      ["chat","chat-a",4,true,{mode:"managed"}]);
+    assert.equal(browser.resolveBrowserOperation("chat-a","cancel","wait-2"),false);
+    await act(async () => receipt(save,{type:"browser:selection:result",chat_id:"chat-a",scope:"chat",ok:true,
+      selection:{...save.selection,headed:false},revision:5,approved_for_process:true}));
+    assert.ok(chat.textContent?.includes("Browser choice saved."),"the host may normalize options or omit private fields");
+    await act(async () => snapshot("chat-a",{...waiting,selection:save.selection,revision:5,actions:["retry","cancel"],
+      pending_operation_id:"wait-2"}));
+    assert.equal(browser.resolveBrowserOperation("chat-a","retry","wait-2"),false);
+    assert.equal(last("browser:resolve"),undefined);
+    await act(async () => snapshot("chat-a",{...waiting,selection:save.selection,revision:5,actions:["retry","cancel"],
+      request_id:last("browser:state:get").request_id,pending_operation_id:"wait-2"}));
+    assert.equal(browser.resolveBrowserOperation("chat-a","retry","wait-1"),false);
+    assert.equal(last("browser:resolve"),undefined);
+    await act(async () => {
+      assert.ok(browser.resolveBrowserOperation("chat-a","retry","wait-2"));
+      assert.equal(browser.resolveBrowserOperation("chat-a","retry","wait-2"),false);
+    });
+    assert.equal(last("browser:resolve").operation_id,"wait-2");
+    assert.equal(sent.filter(row=>row.type==="browser:resolve").length,1);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    browser.__resetBrowserSettingsForTests();
+    __resetChatStoreForTests();
+  }
 }

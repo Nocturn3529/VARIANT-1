@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import {act} from "react";
 import {createRoot} from "react-dom/client";
 import {ChatBrowserStatus} from "../frontend/main-deck/src/chat/ChatBrowserStatus";
+import {ChatHandoffStatus} from "../frontend/main-deck/src/chat/ChatHandoffStatus";
+import {ingestChat, setChatConnection} from "../frontend/main-deck/src/chatStore";
+import {parseChatWsMessage} from "../frontend/main-deck/src/protocol/chatEvents";
 import {ChatRecoveryStatus} from "../frontend/main-deck/src/chat/ChatRecoveryStatus";
 import * as browser from "../frontend/main-deck/src/browserSettingsStore";
 import {__resetChatStoreForTests} from "../frontend/main-deck/src/chatStore";
@@ -72,5 +75,130 @@ export async function run() {
   } finally {
     await act(async()=>root.unmount());host.remove();browser.__resetBrowserSettingsForTests();
   }
+  await handoff();
   console.log("Chat notices: ready supersedes read error, stale revision, scoped dismissal, checkpoint ownership and resume eligibility passed");
+}
+
+async function handoff() {
+  __resetChatStoreForTests();
+  const sent: Record<string,unknown>[] = [], notices: string[] = [];
+  setChatContext({send: row => {sent.push(row);return true;}, isOpen:()=>true,notify:(msg:string)=>notices.push(msg)});
+  setChatState({...initialChatState(),sessionId:"A",connected:true});
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const nonce = "a9".repeat(16);
+  const normal = {chat_id:"A",version:3,catalog_release_id:"",kernel:{state:"absent",generation:0,pid:null},
+    busy:false, configuration_pending:false, active_admission_id:"", active_run_id:""};
+  const flagged = {...normal,native_handoff_required:true};
+  const proof = {required:true,recoverable:true,clear_nonce:nonce,catalog_release_id:"",runtime_version:3,reason:""};
+  const current = {...flagged,native_handoff:proof};
+  const deliver = (message:Record<string,unknown>) => act(async()=>ingestChat(parseChatWsMessage(message)));
+  const snapshot = (runtime:unknown, request_id?:unknown, id="A")=>deliver({type:"chat:runtime",id,runtime,request_id});
+  const actions = () => sent.filter(row=>row.action==="recover_native_handoff");
+  const read = () => sent.filter(row=>row.type==="chat:runtime:get").at(-1)!;
+  const button = (name:string) => {
+    const hit=Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(el=>el.textContent===name);
+    assert.ok(hit && !hit.disabled,name);return hit;
+  };
+  const click = (name:string) => act(async()=>button(name).click());
+  const review = async () => {
+    await snapshot(flagged);
+    await click("Review recovery");
+    assert.equal(read().id,"A");
+    assert.ok(typeof read().request_id==="string" && read().request_id);
+    return read().request_id;
+  };
+  const dialog = () => document.querySelector("dialog[open]");
+  try {
+    await act(async()=>root.render(<ChatHandoffStatus/>));
+    await snapshot(normal);
+    assert.equal(host.textContent,"");assert.equal(read(),undefined,"ordinary chats need no extra reads");
+    const request = await review();
+    await snapshot(current,"unrelated");
+    await snapshot({...current,chat_id:"B"},request,"B");
+    assert.equal(dialog(),null);
+    await snapshot(current,request);
+    assert.ok(dialog()?.textContent?.includes("drafts"));
+    assert.ok(dialog()?.textContent?.includes("Mutation writes"));
+    assert.equal(document.activeElement?.textContent,"Cancel");
+    assert.ok(!JSON.stringify(getChatState()).includes(nonce));
+    assert.ok(!document.body.textContent?.includes(nonce));
+    await click("Cancel");
+    assert.equal(actions().length,0);
+    for (const runtime of [
+      {...current,chat_id:"B"},{...current,configuration_pending:true},
+      {...current,kernel:{state:"idle",generation:2,pid:123}},
+      {...current,native_handoff:{...proof,clear_nonce:""}}, {...current,version:4},
+      {...current,native_handoff:{...proof,recoverable:false,reason:"witness_mismatch"}},
+    ]) {
+      await snapshot(runtime,await review());
+      assert.equal(dialog(),null);
+    }
+    await snapshot(current,await review());
+    await snapshot({...current,native_handoff:{...proof,clear_nonce:"b8".repeat(16)}});
+    assert.equal(dialog(),null,"a different clearance revokes the review");
+    await snapshot(current,await review());
+    await act(async()=>patchChatState({sessionId:"B"}));
+    assert.equal(dialog(),null);
+    await act(async()=>patchChatState({sessionId:"A"}));
+    await snapshot(current,await review());
+    await act(async()=>setChatConnection("disconnected"));
+    assert.equal(dialog(),null);
+    await act(async()=>patchChatState({connected:true}));
+    assert.equal(actions().length,0);
+    await snapshot(current,await review());
+    const approve=button("Recover tools");
+    await act(async()=>{approve.click();approve.click();});
+    assert.equal(actions().length,1);
+    const cmd=actions()[0];
+    assert.notEqual(cmd.request_id,read().request_id);
+    assert.deepEqual(cmd,{id:"A",type:"chat:runtime:action",request_id:cmd.request_id,action:"recover_native_handoff",
+      confirm:true, expected_native_clear_nonce:nonce, expected_release_id:"",expected_runtime_version:3});
+    const result={type:"chat:runtime:action:rejected",id:"A",action:cmd.action,request_id:cmd.request_id,error:"private"};
+    await deliver({...result,request_id:"stale"});
+    assert.match(host.textContent!,/Recovering/);
+    await deliver(result);
+    assert.ok(!notices.join(" ").includes("private"));
+    assert.match(notices.at(-1)!,/wasn’t confirmed/);
+    await snapshot(current,await review());
+    await click("Recover tools");
+    const action = actions()[1];
+    await deliver({...result,type:"chat:runtime:action:done",request_id:action.request_id,
+      outcome:{native_clear_acknowledged:true,mutation_state_discarded:true,catalog_release_id:"new",mount_revision:4,kernel_generation:3}});
+    assert.match(notices.at(-1)!,/Recovered/);
+    await snapshot(normal,read().request_id);
+    assert.equal(host.textContent,"");assert.equal(actions().length,2);
+    await snapshot(current,await review());
+    const expired=button("Recover tools");
+    const clock=Date.now;
+    try {
+      const now=clock();
+      Date.now=()=>now+31000;
+      await act(async()=>expired.click());
+    } finally { Date.now=clock; }
+    assert.equal(actions().length,2,"expired review must not send");
+    assert.equal(dialog(),null);
+    const origin=window.location.href;
+    try {
+      window.history.replaceState(null,"","?detached_chat=A");
+      await snapshot(flagged);
+      assert.match(host.textContent!,/main window/);
+      assert.equal(host.querySelector("button"),null);
+    } finally { window.history.replaceState(null,"",origin); }
+    await snapshot(normal);
+    await snapshot(current,await review());
+    await click("Recover tools");
+    const lost=actions()[2];
+    const count=notices.length;
+    await act(async()=>setChatConnection("disconnected"));
+    await act(async()=>patchChatState({connected:true}));
+    await deliver({...result,request_id:lost.request_id});
+    await snapshot(flagged);
+    assert.equal(notices.length,count,"ignore receipts from previous connections");
+    assert.equal(actions().length,3,"reconnection cannot resend decisions");
+  } finally {
+    await act(async()=>root.unmount());host.remove();__resetChatStoreForTests();
+  }
+  console.log("Native handoff: scoped discovery, witness validation, one-shot confirmation and receipt checks passed");
 }

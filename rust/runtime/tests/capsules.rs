@@ -655,7 +655,7 @@ fn malformed_legacy_policy_falls_back_to_disabled_and_valid_replacement_wins() -
     let prior=host.cas.put_json(&json!({"schema":"variant1.kernel-continuity-policy.v1","runtime_chat_id":"A",
         "revision":77,"policy_id":"continuity_test","recorded_at":1.0,"mode":"override","checkpoint_enabled":false,
         "restore_on_boot":true,"configured_by":{}}),"kernel_continuity_policy","A")?;
-    let store = host.store()?;
+    let store = host.store()?.with_defaults(true, true, None);
     let state = store.policy("A")?;
     assert_eq!(state["source"], "global_fallback");
     assert_eq!(state["override"]["evidence_ref"], prior);
@@ -667,7 +667,23 @@ fn malformed_legacy_policy_falls_back_to_disabled_and_valid_replacement_wins() -
     host.cas.put_json(&json!({"schema":"variant1.kernel-continuity-policy.v1","runtime_chat_id":"A",
         "revision":99,"policy_id":"continuity_spoof","recorded_at":1.0,"mode":"override","checkpoint_enabled":true,
         "restore_on_boot":true,"configured_by":{}}),"kernel_continuity_policy","A")?;
-    assert_eq!(store.policy("A")?, fixed["policy"]);
+    let blocked = store.policy("A")?;
+    assert_eq!(blocked["source"], "global_fallback");
+    assert_eq!(blocked["effective"]["checkpoint_enabled"], false);
+    assert_eq!(blocked["effective"]["restore_on_boot"], false);
+    assert_eq!(
+        blocked["override"]["reason"],
+        "continuity_policy_unverified_change"
+    );
+    assert_eq!(
+        blocked["override"]["evidence_ref"],
+        fixed["policy"]["override"]["evidence_ref"]
+    );
+    assert_eq!(blocked["override"]["revision"], 1);
+    let repaired = store.configure("A", &json!({"inherit_defaults":true}))?;
+    assert_eq!(repaired["policy"]["override"]["revision"], 2);
+    assert_eq!(repaired["policy"]["effective"]["restore_on_boot"], true);
+    assert_eq!(store.policy("A")?, repaired["policy"]);
     Ok(())
 }
 
@@ -831,7 +847,7 @@ fn silently_dropped_attempt_never_claims_a_checkpoint_and_known_good_previous_su
 #[test]
 fn continuity_evidence_authentication_rejects_record_substitution_across_chats() -> Result<()> {
     let host = Host::new()?;
-    let store = host.store()?;
+    let store = host.store()?.with_defaults(true, true, None);
     store.configure("A", &json!({"restore_on_boot":true}))?;
     store.save_checkpoint(&checkpoint(&host.capture()?))?;
     let db = host.db.lock().unwrap();
@@ -848,7 +864,12 @@ fn continuity_evidence_authentication_rejects_record_substitution_across_chats()
     drop(db);
     let state = store.continuity_status("B")?;
     assert_eq!(state["policy"]["source"], "global_fallback");
+    assert_eq!(state["policy"]["effective"]["checkpoint_enabled"], false);
     assert_eq!(state["policy"]["effective"]["restore_on_boot"], false);
+    assert!(store
+        .configure("B", &json!({"inherit_defaults":true}))
+        .is_err());
+    assert_eq!(store.policy("B")?, state["policy"]);
     assert_eq!(state["latest_checkpoint"]["status"], "unavailable");
     assert!(state["latest_recoverable_checkpoint"].is_null());
     Ok(())

@@ -189,6 +189,15 @@ impl Inner {
     }
 
     pub(super) fn stop(&self, cfg: &Config, live: &mut Live) -> Result<()> {
+        self.stop_checked(cfg, live, || Ok(()))
+    }
+
+    pub(super) fn stop_checked(
+        &self,
+        cfg: &Config,
+        live: &mut Live,
+        verify: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if !cfg.managed || cfg.local.is_none() {
             return Ok(());
         }
@@ -213,6 +222,8 @@ impl Inner {
         if live.running.is_none() {
             return Ok(());
         }
+        verify()?;
+        ensure!(self.profile.record()?.as_ref() == Some(&key), PROOF);
         let command = runtime.invoke(&["stop", "--time", "2", &key.cid], 10, &cancel);
         if let Some(row) = runtime.inspect(&key.cid, &cancel)? {
             ensure!(

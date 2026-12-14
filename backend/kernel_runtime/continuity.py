@@ -8,14 +8,16 @@ from contextlib import suppress
 from dataclasses import replace
 import hashlib
 import json
+import math
 import os
 import platform
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 import uuid
 
-from core_invariants import canonical_digest
+from core_invariants import canonical_digest, canonical_json_bytes
 from session_catalog.profiles import is_action_surface
 from tool_core import json_safe
 
@@ -67,8 +69,7 @@ class KernelContinuityCoordinator:
         self._checkpoint_outcome_refs: dict[str, str] = {}
         self._auto_restore_outcomes: dict[str, dict[str, Any]] = {}
         self._auto_restore_outcome_refs: dict[str, str] = {}
-        self._continuity_policies: dict[str, dict[str, Any]] = {}
-        self._continuity_policy_refs: dict[str, str] = {}
+        self._policy_lock = threading.RLock()
 
     @staticmethod
     def _capsule_digest(value: Any) -> str:
@@ -701,27 +702,48 @@ class KernelContinuityCoordinator:
         chat_id: str,
     ) -> dict[str, Any] | None:
         clean = str(chat_id or "").strip()
-        cached = self._continuity_policies.get(clean)
-        if cached is not None:
-            return dict(cached)
-        ref = self._latest_scoped_artifact_ref(
-            clean, kind="kernel_continuity_policy"
-        )
-        if not ref:
-            return None
+        unavailable = {
+            "schema": KERNEL_CONTINUITY_POLICY_SCHEMA,
+            "runtime_chat_id": clean,
+            "mode": "unavailable",
+            "reason": "continuity_policy_evidence_invalid",
+            "message": "Kernel continuity evidence failed verification.",
+            "evidence_ref": None,
+        }
+        kind = "kernel_continuity_policy"
         try:
-            value = self._read_small_scoped_json(
-                clean,
-                ref,
-                expected_kind="kernel_continuity_policy",
-            )
-            mode = str(value.get("mode") or "")
+            authority = self.manager.cell_ledger.continuity_policy_head(clean)
+            if authority is None:
+                latest = ref = self._latest_scoped_artifact_ref(clean, kind=kind)
+            else:
+                established, ref = authority
+                rows = self.manager.artifact_store.list_scope(
+                    clean, limit=1 if ref else 200, kind=kind,
+                )
+                latest = rows[0]["ref"] if rows else None
+                if ref is None:
+                    ref = next((row["ref"] for row in rows
+                                if 0 < row["created_at"] <= established), None)
+            if not ref:
+                if not latest:
+                    return None
+                unavailable["reason"] = "continuity_policy_unverified_change"
+                return unavailable
+            unavailable["evidence_ref"] = ref
+            value = self._read_small_scoped_json(clean, ref, expected_kind=kind)
+            mode = value.get("mode")
+            recorded = value.get("recorded_at")
             if (
                 value.get("schema") != KERNEL_CONTINUITY_POLICY_SCHEMA
-                or str(value.get("runtime_chat_id") or "") != clean
+                or value.get("runtime_chat_id") != clean
+                or ref != "artifact://sha256/" + canonical_digest(value)
                 or mode not in {"override", "inherit"}
-                or not str(value.get("policy_id") or "")
-                or int(value.get("revision") or 0) <= 0
+                or not isinstance(value.get("policy_id"), str) or not value["policy_id"]
+                or type(value.get("revision")) is not int or not 0 < value["revision"] < 2**64
+                or type(recorded) not in (int, float) or not math.isfinite(recorded) or recorded <= 0
+                or not isinstance(value.get("configured_by"), dict)
+                or len(canonical_json_bytes(value["configured_by"])) > 8192
+                or "evidence_ref" in value
             ):
                 raise ValueError("kernel continuity policy identity is invalid")
             if mode == "override":
@@ -733,21 +755,15 @@ class KernelContinuityCoordinator:
                     or (restore_on_boot and not checkpoint_enabled)
                 ):
                     raise ValueError("kernel continuity override is invalid")
+            elif value.get("checkpoint_enabled") is not None or value.get("restore_on_boot") is not None:
+                raise ValueError("kernel continuity inheritance is invalid")
+            if ref != latest:
+                unavailable["reason"] = "continuity_policy_unverified_change"
+                unavailable["revision"] = value["revision"]
+                return unavailable
             value["evidence_ref"] = ref
-            self._continuity_policies[clean] = dict(value)
-            self._continuity_policy_refs[clean] = ref
             return value
-        except Exception as exc:
-            unavailable = {
-                "schema": KERNEL_CONTINUITY_POLICY_SCHEMA,
-                "runtime_chat_id": clean,
-                "mode": "unavailable",
-                "reason": "continuity_policy_evidence_invalid",
-                "message": f"{type(exc).__name__}: {exc}"[:500],
-                "evidence_ref": ref,
-            }
-            self._continuity_policies[clean] = dict(unavailable)
-            self._continuity_policy_refs[clean] = ref
+        except Exception:
             return unavailable
 
     def _continuity_policy_state(self, chat_id: str) -> dict[str, Any]:
@@ -759,7 +775,8 @@ class KernelContinuityCoordinator:
         }
         effective = dict(defaults)
         source = "global_default"
-        override = self._durable_continuity_policy(clean)
+        with self._policy_lock:
+            override = self._durable_continuity_policy(clean)
         if override is not None and override.get("mode") == "override":
             effective.update({
                 "checkpoint_enabled": bool(override["checkpoint_enabled"]),
@@ -767,6 +784,7 @@ class KernelContinuityCoordinator:
             })
             source = "chat_override"
         elif override is not None and override.get("mode") == "unavailable":
+            effective.update(checkpoint_enabled=False, restore_on_boot=False)
             source = "global_fallback"
         return {
             "schema": "variant1.kernel-continuity-policy-state.v1",
@@ -846,6 +864,15 @@ class KernelContinuityCoordinator:
                 "Provide a continuity field or set inherit_defaults=true.",
             )
 
+        with self._policy_lock:
+            return self._write_continuity_policy(
+                chat_id, checkpoint_enabled, restore_on_boot, inherit_defaults, configured_by,
+            )
+
+    def _write_continuity_policy(
+        self, chat_id: str, checkpoint_enabled: bool | None, restore_on_boot: bool | None,
+        inherit_defaults: bool, configured_by: dict[str, Any] | None,
+    ) -> dict[str, Any]:
         current_state = self._continuity_policy_state(chat_id)
         current_effective = dict(current_state["effective"])
         mode = "inherit" if inherit_defaults else "override"
@@ -868,13 +895,9 @@ class KernelContinuityCoordinator:
                     "restore_on_boot requires checkpoint_enabled.",
                 )
 
-        prior = self._durable_continuity_policy(chat_id)
-        prior_revision = (
-            int(prior.get("revision") or 0)
-            if isinstance(prior, dict)
-            and prior.get("mode") in {"override", "inherit"}
-            else 0
-        )
+        prior_revision = (current_state["override"] or {}).get("revision", 0)
+        if prior_revision >= 2**64 - 1:
+            raise KernelContinuityError("continuity_revision_exhausted", "Policy revision exhausted.")
         actor = json_safe(dict(configured_by or {}))
         encoded_actor = json.dumps(
             actor,
@@ -900,20 +923,27 @@ class KernelContinuityCoordinator:
             "recorded_at": time.time(),
         }
         try:
-            ref = self.manager.artifact_store.put_json(
-                document,
-                kind="kernel_continuity_policy",
-                scope=chat_id,
-            )
+            ledger = self.manager.cell_ledger
+            owner = self.manager._storage_owner
+            ledger.require_handoff_owner(owner, self.manager.instance_id)
+            authority = ledger.continuity_policy_head(chat_id)
+            kind = "kernel_continuity_policy"
+            ref = self.manager.artifact_store.put_json(document, kind=kind, scope=chat_id)
+            reference = str(ref.ref)
+            if (reference != "artifact://sha256/" + canonical_digest(document)
+                    or self._read_small_scoped_json(chat_id, reference, expected_kind=kind) != document
+                    or self._latest_scoped_artifact_ref(chat_id, kind=kind) != reference):
+                raise RuntimeError("kernel continuity policy verification failed")
+            if authority is not None:
+                ledger.handoff_native_policy(
+                    owner, self.manager.instance_id, chat_id, authority, reference,
+                )
         except Exception as exc:
             raise KernelContinuityError(
                 "continuity_policy_persistence_failed",
                 "Kernel continuity policy could not be persisted.",
                 details={"error": f"{type(exc).__name__}: {exc}"[:500]},
             ) from exc
-        document["evidence_ref"] = str(ref.ref)
-        self._continuity_policies[chat_id] = dict(document)
-        self._continuity_policy_refs[chat_id] = str(ref.ref)
         self.manager.emit(
             "kernel:continuity_configured",
             status="ok",
@@ -2133,13 +2163,10 @@ class KernelContinuityCoordinator:
         if not manager.cell_ledger.native_generation(chat_id):
             return
         owner = manager._storage_owner
-        lock = os.stat(manager.cell_ledger.path + ".owner.lock", follow_symlinks=False)
+        manager.cell_ledger.require_handoff_owner(owner, manager.instance_id)
         if (manager._leases.get(chat_id) is not lease or lease._closed
                 or lease.state != "ready" or lease._auto_restore_error is not None
                 or lease.process is None or lease.process.poll() is not None
-                or not owner._streams or any(stream.closed for stream in owner._streams)
-                or not any(os.path.samestat(os.fstat(stream.fileno()), lock) for stream in owner._streams)
-                or owner.identity["instance_id"] != manager.instance_id
                 or manager.registry.ensure_runtime(chat_id).kernel_generation != lease.generation):
             raise RuntimeError("stale kernel handoff owner")
         if (manifest.runtime_chat_id != chat_id or manifest.kernel_generation != lease.generation

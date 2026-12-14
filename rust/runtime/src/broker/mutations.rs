@@ -93,6 +93,12 @@ impl ToolRuntime {
             actor.is_object() && serde_json::to_vec(actor)?.len() <= 8192,
             "invalid mutation actor"
         );
+        if enabled {
+            ensure!(
+                self.0.catalog.peek(chat)?["rebase_required"] != true,
+                "stale_catalog_release: explicit structural rebase required"
+            );
+        }
         engine
             .storage
             .set_authority(chat, enabled, expected_revision, &actor.to_string())

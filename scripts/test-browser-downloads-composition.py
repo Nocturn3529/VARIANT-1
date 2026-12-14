@@ -13,7 +13,10 @@ from browser_fabric.service import create_browser_fabric
 # Run the real composition expressions, not a test copy of '/data'. Importing
 # the full host builder would pull in unrelated live service dependencies.
 tree = ast.parse((root / "backend/host_runtime_builder.py").read_text(encoding="utf-8-sig"))
-install = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "install_host_runtime")
+builders = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+install = builders["_install_host_runtime"]
+assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == install.name
+           for node in ast.walk(builders["install_host_runtime"])), "The probe must follow the active host builder"
 assignments = [node for node in install.body if isinstance(node, ast.Assign)
                and any(isinstance(target, ast.Name) and target.id in {"data_root", "browser"} for target in node.targets)]
 assert len(assignments) == 2, "HostRuntime composition changed; update the integration probe"

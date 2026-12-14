@@ -82,9 +82,18 @@ function parseGoalPause(value: unknown): GoalPauseOutcome | undefined {
 
 export type ChatRuntimeActionDoneMessage = Readonly<{
   type: "chat:runtime:action:done";
+  request_id?: string;
+  recoveryConfirmed?: boolean;
   id: string;
   action: string;
   goal_pause?: GoalPauseOutcome;
+}>;
+
+export type ChatRuntimeActionRejectedMessage = Readonly<{
+  type: "chat:runtime:action:rejected";
+  id: string;
+  request_id?: string;
+  action: string;
 }>;
 
 export type ChatRuntimeMessage = Readonly<{
@@ -308,6 +317,7 @@ export type ChatWsMessage =
   | ChatSessionMessage
   | ChatRuntimeMessage
   | ChatRuntimeActionDoneMessage
+  | ChatRuntimeActionRejectedMessage
   | Readonly<RawWsEnvelope & {type: "chat:execution"}>
   | ChatPauseStateMessage
   | ChatSessionErrorMessage
@@ -426,9 +436,18 @@ export function parseChatWsMessage(
     }
     case "chat:execution":
       return {...row, type: "chat:execution"};
+    case "chat:runtime:action:rejected":
+      return {type: "chat:runtime:action:rejected", id: str(row.id), action: str(row.action), request_id: optStr(row.request_id)};
     case "chat:runtime:action:done": {
       const outcome = row.outcome as Record<string, unknown> | undefined;
       return {type: "chat:runtime:action:done", id: str(row.id), action: str(row.action),
+        ...(row.action === "recover_native_handoff" ? {
+          request_id: optStr(row.request_id),
+          recoveryConfirmed: outcome?.native_clear_acknowledged === true && outcome.mutation_state_discarded === true
+            && typeof outcome.catalog_release_id === "string" && !!outcome.catalog_release_id
+            && Number.isSafeInteger(outcome.kernel_generation) && Number(outcome.kernel_generation) > 0
+            && Number.isSafeInteger(outcome.mount_revision) && Number(outcome.mount_revision) > 0,
+        } : {}),
         goal_pause: parseGoalPause(outcome?.goal_pause)};
     }
     case "chat:runtime":

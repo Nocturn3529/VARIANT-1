@@ -669,6 +669,11 @@ class CatalogRepository:
     def _connect(self) -> sqlite3.Connection:
         return sqlite_session_connection(self.path)
 
+    def require_current(self, chat_id: str, conn: sqlite3.Connection | None = None) -> str:
+        from .native_handoff import require_current
+
+        return require_current(self.path, chat_id, conn)
+
     def _initialize(self) -> None:
         with self._lock:
             conn = self._connect()
@@ -944,6 +949,7 @@ class CatalogRepository:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self.require_current(chat_id, conn)
                 row = conn.execute(
                     "SELECT * FROM astb_chat_runtime WHERE chat_id=?",
                     (str(chat_id),),
@@ -1014,6 +1020,7 @@ class CatalogRepository:
         with self._lock:
             conn = self._connect()
             try:
+                self.require_current(chat_id, conn)
                 rows = conn.execute(
                     """
                     SELECT category_id, MIN(mount_revision) AS first_mount
@@ -1064,6 +1071,7 @@ class CatalogRepository:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self.require_current(chat_id, conn)
                 row = conn.execute(
                     "SELECT * FROM astb_chat_runtime WHERE chat_id=?",
                     (str(chat_id),),
@@ -1118,6 +1126,7 @@ class CatalogRepository:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self.require_current(chat_id, conn)
                 row = conn.execute(
                     "SELECT * FROM astb_chat_runtime WHERE chat_id=?",
                     (str(chat_id),),
@@ -1184,6 +1193,7 @@ class CatalogRepository:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self.require_current(chat_id, conn)
                 row = conn.execute(
                     "SELECT * FROM astb_chat_runtime WHERE chat_id=?",
                     (str(chat_id),),
@@ -1263,6 +1273,7 @@ class CatalogRepository:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                self.require_current(chat_id, conn)
                 row = conn.execute(
                     "SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat,)
                 ).fetchone()
@@ -1398,10 +1409,16 @@ class CatalogRepository:
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute(
                     "DELETE FROM astb_mount_history WHERE chat_id=?",
                     (str(chat_id),),
                 )
+                if conn.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='astb_native_catalog_handoff'"
+                ).fetchone():
+                    conn.execute("DELETE FROM astb_native_catalog_handoff WHERE chat_id=?", (str(chat_id),))
+                conn.commit()
             finally:
                 conn.close()
 

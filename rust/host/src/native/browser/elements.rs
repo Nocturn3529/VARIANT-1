@@ -27,16 +27,20 @@ pub(super) fn is_input(command: &Value) -> bool {
     flag(field(command, "action")) != 0
 }
 
-pub(super) fn refusal(result: &Value) -> Option<&'static str> {
-    if result["ok"] != false {
+pub(super) fn refusal(action: &str, result: &Value) -> Option<&'static str> {
+    if result["ok"] != false || result.get("input_sent").is_some_and(|v| v != false) {
         return None;
     }
     match (result["phase"].as_str()?, result["code"].as_str()?) {
         ("element", "STALE_ELEMENT_REFERENCE") => Some("Stale element. Observe the tab again."),
         ("element", "ELEMENT_NOT_INTERACTABLE") => Some("The element cannot be interacted with."),
-        ("element", "FILL_NOT_EDITABLE") => Some("The element is not editable."),
+        ("element" | "fill", "FILL_NOT_EDITABLE") if action == "fill" => {
+            Some("The element is not editable.")
+        }
         ("element", "INVALID_BROWSER_INPUT") => Some("The browser rejected the input."),
-        ("keys", "UNSUPPORTED_BROWSER_KEY") => Some("Unsupported key. Use a single key or chord."),
+        ("keys", "UNSUPPORTED_BROWSER_KEY") if action == "keys" => {
+            Some("Unsupported key. Use a single key or chord.")
+        }
         _ => None,
     }
 }
@@ -59,6 +63,17 @@ pub(super) fn split(id: &str) -> Result<(&str, &str)> {
         .filter(|(tab, r)| !tab.is_empty() && document(r).is_some())
         .context("invalid browser element reference")
 }
+
+#[derive(Debug)]
+pub(super) struct UnobservedAction;
+
+impl std::fmt::Display for UnobservedAction {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("stale or unavailable browser element action. Observe the tab again.")
+    }
+}
+
+impl std::error::Error for UnobservedAction {}
 
 struct Observation {
     chat: String,
@@ -97,7 +112,7 @@ impl Observations {
                         .get(target)
                         .is_some_and(|flags| flags & action != 0)
             }),
-            "stale or unavailable browser element action. Observe the tab again."
+            UnobservedAction
         );
         Ok(())
     }
@@ -189,7 +204,7 @@ impl Request<'_> {
         args: &Value,
         rows: &[Value],
     ) -> Result<Value> {
-        let (owner, target) = split(field(&self.call.args["handle"], "id"))?;
+        let (owner, target) = split(field(self.element_handle(), "id"))?;
         let epoch = document(target).context("invalid browser element")?;
         ensure!(
             owner == tab

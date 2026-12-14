@@ -13,7 +13,7 @@ const NODES: &str = r#"() => {
     for (const node of nodes) {
         const style = getComputedStyle(node);
         if (node.getClientRects().length && style.visibility === 'visible' && !node.closest('[inert]')) visible.push(node);
-        if (visible.length === 256) break;
+        if (visible.length === NODE_LIMIT) break;
     }
     return visible;
 }"#;
@@ -110,13 +110,24 @@ impl Observation {
         Ok(())
     }
 
-    pub async fn read(&mut self, wire: &mut Wire, page: &str, max: usize) -> Result<Value> {
+    pub async fn read(
+        &mut self,
+        wire: &mut Wire,
+        page: &str,
+        max: usize,
+        limit: usize,
+    ) -> Result<Value> {
         self.clear(wire).await?;
         let current = wire.page(page).context("Missing page.")?;
         let frame = current.frame.clone();
         let epoch = current.epoch;
+        let query = if limit == 0 {
+            "() => []".to_owned()
+        } else {
+            NODES.replace("NODE_LIMIT", &limit.min(256).to_string())
+        };
         let array = wire
-            .call(&frame, "evaluateExpressionHandle", expression(NODES))
+            .call(&frame, "evaluateExpressionHandle", expression(&query))
             .await?;
         let nodes = guid(&array["handle"])?;
         let snapshot = wire
@@ -129,7 +140,7 @@ impl Observation {
         )?;
         let content = view["text"].as_str().context("Invalid page text.")?;
         let rows = view["elements"].as_array().context("Invalid elements.")?;
-        ensure!(rows.len() <= 256, "Too many browser elements.");
+        ensure!(rows.len() <= limit.min(256), "Too many browser elements.");
         let values = wire.call(&nodes, "getPropertyList", json!({})).await?;
         wire.call(&nodes, "dispose", json!({})).await?;
         let properties = values["properties"]

@@ -176,3 +176,49 @@ else:
             "print(resident_value['pid'])")
         assert int(result["text"].strip()) == kernel["pid"]
         assert runtime_status(ws, sid)["kernel"]["generation"] == kernel["generation"]
+
+
+def test_same_release_repair_requires_the_actual_reason_before_disabling_writes(tmp_path, provider):
+    provider.tool = {"category": "build", "code": "print('initial')"}
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            toggle_mutation(ws, sid, True, 0, "done")
+            submit(ws, sid, "bind", "bind")
+            finish(ws, sid, "bind")
+            assert worker_reply(provider)["status"] == "ok"
+            before = catalog(ws)
+            assert before["mutation_enabled"] and not before["rebase_required"]
+        host.shutdown()
+
+    profile = tmp_path / "data" / "astb" / "astb.sqlite3"
+    assert profile.is_file()
+    with sqlite3.connect(profile) as db:
+        assert db.execute(
+            "UPDATE astb_chat_runtime SET mutation_authority_revision=2,mutation_write_enabled=0 "
+            "WHERE chat_id=?", (sid,),
+        ).rowcount == 1
+    db.close()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sid
+            stale = catalog(ws)
+            assert stale["catalog_release_id"] == before["catalog_release_id"]
+            assert stale["mount_revision"] == before["mount_revision"]
+            assert stale["rebase_required"] and not stale["idle_reset_supported"]
+            reason = stale["rebase_hint"]["reason"]
+            assert reason == "legacy_catalog_changed"
+            assert control(ws, sid, stale, "rebase") == "stale_catalog"
+            assert control(ws, sid, stale, "rebase", expected_rebase_reason="stale_mutation_overlay") == "stale_catalog"
+            assert control(ws, sid, stale, "rebase", expected_rebase_reason=True) == "invalid_catalog_request"
+            assert control(ws, sid, stale, "reset", expected_rebase_reason=reason) == "invalid_catalog_request"
+            assert catalog(ws) == stale
+            receipt = control(ws, sid, stale, "rebase", ok=True, expected_rebase_reason=reason)
+            assert receipt["legacy_catalog_changed"] and receipt["mutation_evidence_preserved"]
+            assert not receipt["mutation_state_discarded"] and receipt["discarded_rows"] == 0
+            repaired = catalog(ws)
+            assert not repaired["mutation_enabled"] and not repaired["rebase_required"]
+            assert repaired["selected_category_id"] is None
+            assert repaired["mount_revision"] == stale["mount_revision"] + 1
+            assert control(ws, sid, stale, "rebase", expected_rebase_reason=reason) == "stale_catalog"
+        host.shutdown()

@@ -1,3 +1,4 @@
+export {ChatHandoffStatus} from "../chat/ChatHandoffStatus";
 export {default as SessionRuntimePopover} from "../shell/SessionRuntimePopover";
 export {AgentTeamPanel} from "../chat/AgentTeamPanel";
 export {PeerDialog} from "../peers/PeerDialog";

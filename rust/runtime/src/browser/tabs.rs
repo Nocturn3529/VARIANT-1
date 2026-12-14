@@ -229,7 +229,8 @@ impl Tabs {
                     return Ok(json!({"ok":false,"phase":"admission","code":"OBSERVATION_LIMIT"}));
                 }
                 let max = cmd["max_chars"].as_u64().unwrap_or(200000) as usize;
-                value = tab.observed.read(wire, &tab.page, max).await?;
+                let nodes = cmd["max_elements"].as_u64().unwrap_or(256).min(256) as usize;
+                value = tab.observed.read(wire, &tab.page, max, nodes).await?;
             }
             "screenshot" => value = capture(wire, &tab.page, timeout).await?,
             _ => {

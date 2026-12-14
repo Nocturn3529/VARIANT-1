@@ -45,8 +45,39 @@ impl Storage {
         if db.table_exists(None, "mutation_authority")? {
             removed += db.execute("DELETE FROM mutation_authority WHERE chat_id=?", [chat])?;
         }
+        if db.table_exists(None, "catalog_peer")? {
+            db.execute("DELETE FROM catalog_peer WHERE chat_id=?", [chat])?;
+        }
         removed += db.execute("DELETE FROM mounts WHERE chat_id=?", [chat])?;
         Ok(removed)
+    }
+
+    pub(crate) fn isolate_overlays(db: &Connection, chat: &str, epoch: u64) -> Result<()> {
+        ensure!(!db.is_autocommit(), "catalog repair requires a transaction");
+        if !db.table_exists(None, "mutation_authority")? {
+            return Ok(());
+        }
+        let occupied: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mutation_activation WHERE chat_id=?1 AND (epoch>=?2 OR mount_revision>=?2))
+             OR EXISTS(SELECT 1 FROM mutation_version WHERE chat_id=?1 AND epoch>=?2)
+             OR EXISTS(SELECT 1 FROM mutation_draft WHERE chat_id=?1 AND epoch>=?2)
+             OR EXISTS(SELECT 1 FROM mutation_probation WHERE chat_id=?1 AND epoch>=?2)",
+            params![chat, epoch], |row| row.get(0),
+        )?;
+        ensure!(!occupied, "catalog repair epoch already occupied");
+        let previous:u64=db.query_row(
+            "SELECT COALESCE((SELECT authority_revision FROM mutation_authority WHERE chat_id=?),0)",
+            [chat], |row|row.get(0))?;
+        ensure!(previous < i64::MAX as u64, "mutation authority exhausted");
+        let changed=db.execute(
+            "INSERT INTO mutation_authority(chat_id,authority_revision) VALUES(?1,1)
+             ON CONFLICT(chat_id) DO UPDATE SET overlay_revision=0,write_enabled=0,authority_revision=?2",
+            params![chat,previous+1],
+        )?;
+        ensure!(changed==1 && db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mutation_authority WHERE chat_id=? AND overlay_revision=0 AND write_enabled=0 AND authority_revision=?)",
+            params![chat,previous+1],|row|row.get::<_,bool>(0))?, "catalog repair authority unchanged");
+        Ok(())
     }
 
     pub(crate) fn discard_overlays(db: &Connection, chat: &str) -> Result<usize> {

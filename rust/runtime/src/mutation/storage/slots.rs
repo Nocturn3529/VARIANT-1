@@ -3,6 +3,7 @@ use super::{
     drafts::{candidate, draft},
     guard, now, receipt, required, stable, Lease, Storage, RETAINED,
 };
+use crate::mutation::contract::valid_name;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -15,6 +16,35 @@ fn slots(db: &Connection, lease: &Lease) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+fn published_draft(db: &Connection, lease: &Lease, slot: &str, id: &str) -> Result<Value> {
+    let item = draft(db, &lease.chat_id, id)?;
+    let category = required(&item, "category_id")?;
+    let position = item["position"]
+        .as_u64()
+        .context("invalid mutation position")?;
+    let source = required(&item, "source_sha256")?;
+    ensure!(
+        item["slot_id"] == slot
+            && item["catalog_release_id"] == lease.catalog_release_id
+            && item["epoch"] == lease.epoch
+            && slot == format!("{}/{category}/{position}", lease.catalog_release_id)
+            && valid_name(required(&item, "alias")?)
+            && matches!(
+                item["declared_kind"].as_str(),
+                Some("create" | "revise" | "mutate" | "method")
+            )
+            && item["params"].is_object()
+            && item["schema"].is_object()
+            && item["validation"]["ok"] == true
+            && item["host_test"]["authority"] == "host"
+            && ["validation", "host_test"].iter().all(
+                |field| item[field]["draft_id"] == id && item[field]["source_sha256"] == source
+            ),
+        "stale_mutation_ref"
+    );
+    Ok(item)
+}
+
 pub(super) fn head(db: &Connection, lease: &Lease, slot: &str) -> Result<Option<Value>> {
     let row=db.query_row("SELECT a.draft_id,a.version,a.mount_revision,v.previous_version,v.method_heads_json,v.content_sha256
         FROM mutation_activation a JOIN mutation_version v USING(chat_id,epoch,slot_id,version,draft_id)
@@ -24,24 +54,32 @@ pub(super) fn head(db: &Connection, lease: &Lease, slot: &str) -> Result<Option<
     let Some((id, version, mount, previous, heads, content)) = row else {
         return Ok(None);
     };
-    let mut item = draft(db, &lease.chat_id, &id)?;
-    ensure!(
-        item["slot_id"] == slot
-            && item["catalog_release_id"] == lease.catalog_release_id
-            && item["epoch"] == lease.epoch,
-        "stale_mutation_ref"
-    );
+    ensure!(version > 0, "stale_mutation_ref");
+    let mut item = published_draft(db, lease, slot, &id)?;
+    let alias = required(&item, "alias")?;
+    let kind = required(&item, "declared_kind")?;
     let heads: Value = serde_json::from_str(&heads)?;
-    let mut methods = json!({});
-    for (alias, entry) in heads["methods"]
+    let entries = heads["methods"]
         .as_object()
-        .context("invalid mutation method heads")?
-    {
-        let method = draft(db, &lease.chat_id, required(entry, "draft_id")?)?;
+        .context("invalid mutation method heads")?;
+    ensure!(
+        heads["base"] == (kind == "method")
+            && match kind {
+                "method" | "mutate" => heads["methods"][alias]["draft_id"] == id,
+                _ => entries.is_empty(),
+            },
+        "invalid mutation method heads"
+    );
+    let mut methods = json!({});
+    for (alias, entry) in entries {
+        let method_id = required(entry, "draft_id")?;
+        let method = if method_id == id {
+            item.clone()
+        } else {
+            published_draft(db, lease, slot, method_id)?
+        };
         ensure!(
-            method["slot_id"] == slot
-                && method["epoch"] == lease.epoch
-                && method["alias"] == *alias,
+            method["alias"] == *alias && method["declared_kind"] == kind,
             "stale_mutation_ref"
         );
         methods[alias] = method;
@@ -140,8 +178,8 @@ fn retain(db: &Connection, lease: &Lease, slot: &str, previous: u64) -> Result<(
         probation["previous_version"].as_u64().unwrap_or_default(),
         probation["lkg_version"].as_u64().unwrap_or_default(),
     ];
-    let versions=db.prepare("SELECT version FROM mutation_version WHERE chat_id=? AND slot_id=? AND status<>'garbage_collected' ORDER BY version")?
-        .query_map(params![lease.chat_id,slot],|r|r.get::<_,u64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let versions=db.prepare("SELECT version FROM mutation_version WHERE chat_id=? AND slot_id=? AND epoch=? AND status<>'garbage_collected' ORDER BY version")?
+        .query_map(params![lease.chat_id,slot,lease.epoch],|r|r.get::<_,u64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     let count = (versions.len() + 1).saturating_sub(RETAINED as usize);
     for version in versions
         .into_iter()
@@ -285,6 +323,67 @@ fn transition(
 }
 
 impl Storage {
+    pub(crate) fn checked_overlays(db: &Connection, chat: &str) -> Result<Option<Vec<Value>>> {
+        if !db.table_exists(None, "mutation_activation")? {
+            return Ok(Some(Vec::new()));
+        }
+        let mounted = db
+            .query_row(
+                "SELECT m.epoch,m.mount_revision,COALESCE(a.overlay_revision,0) FROM mounts m
+             LEFT JOIN mutation_authority a USING(chat_id) WHERE m.chat_id=?
+             ORDER BY m.mount_revision DESC LIMIT 1",
+                [chat],
+                |row| {
+                    Ok((
+                        row.get::<_, u64>(0)?,
+                        row.get::<_, u64>(1)?,
+                        row.get::<_, u64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((epoch, revision, overlay)) = mounted else {
+            return Ok(Some(Vec::new()));
+        };
+        let (count, active, latest, invalid): (u64, u64, u64, bool) = db.query_row(
+            "WITH heads AS (
+                SELECT count(*) AS total,sum(active) AS enabled,max(mount_revision) AS latest
+                FROM mutation_activation WHERE chat_id=?1 AND epoch=?2 GROUP BY slot_id)
+             SELECT COALESCE(sum(total),0),COALESCE(sum(enabled),0),COALESCE(max(latest),0),
+                    count(*) FILTER(WHERE enabled<>a.active OR a.active<>(a.version>0))>0
+             FROM heads JOIN mutation_activation a ON a.chat_id=?1 AND a.mount_revision=heads.latest",
+            params![chat, epoch],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
+        if invalid || count != overlay || latest > revision {
+            return Ok(None);
+        }
+        if active == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let lease = current(db, chat, false)?;
+        match projections(db, &lease) {
+            Ok(rows) => Ok(Some(rows)),
+            Err(error) => match error.downcast_ref::<rusqlite::Error>() {
+                None
+                | Some(
+                    rusqlite::Error::InvalidColumnType(..)
+                    | rusqlite::Error::IntegralValueOutOfRange(..)
+                    | rusqlite::Error::FromSqlConversionFailure(..),
+                ) => Ok(None),
+                Some(_) => Err(error),
+            },
+        }
+    }
+
+    pub(crate) fn require_valid_overlays(db: &Connection, chat: &str) -> Result<()> {
+        ensure!(
+            Self::checked_overlays(db, chat)?.is_some(),
+            "stale_mutation_overlay: explicit structural rebase required"
+        );
+        Ok(())
+    }
+
     pub fn overlays(&self, chat: &str, expected_mount: Option<u64>) -> Result<Vec<Value>> {
         self.read(|db| {
             let lease = current(db, chat, false)?;
@@ -297,7 +396,10 @@ impl Storage {
     }
 
     pub fn active(&self, chat: &str, slot: &str, version: u64, method: &str) -> Result<Value> {
-        self.read(|db| active(db, &current(db, chat, false)?, slot, version, method))
+        self.read(|db| {
+            super::require_grant(db, chat)?;
+            active(db, &current(db, chat, false)?, slot, version, method)
+        })
     }
 
     pub fn active_for(
@@ -338,7 +440,10 @@ impl Storage {
                 _=>{}
             }
             retain(db,lease,slot,previous)?;
-            let version:u64=db.query_row("SELECT coalesce(max(version),0)+1 FROM mutation_version WHERE chat_id=? AND slot_id=?",[chat,slot],|r|r.get(0))?;
+            let version:u64=db.query_row("SELECT max(
+                COALESCE((SELECT max(version) FROM mutation_version WHERE chat_id=?1 AND slot_id=?2),0),
+                COALESCE((SELECT max(version) FROM mutation_activation WHERE chat_id=?1 AND slot_id=?2),0))+1",
+                [chat,slot],|r|r.get(0))?;
             let heads=method_heads(&item,parent.as_ref())?;
             let content=digest(&json!({"source":item["source_sha256"],"schema":item["schema"],"dependencies":item["dependencies"]}))?;
             db.execute("INSERT INTO mutation_version VALUES(?,?,?,?,?,?,?,?,'probation',?)",

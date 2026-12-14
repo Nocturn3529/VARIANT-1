@@ -151,10 +151,20 @@ impl Native {
         let id = chat.to_owned();
         let runtime = self.browser.external.runtime.clone();
         match kind {
-            "browser:settings:get" => spawn_blocking(move || ->Result<_>{ Ok(json!({
-                "default":prefs.effective("")?,"browsers":[],"catalog":runtime.available_catalog()
-            })) }).await?,
-            "browser:recordings:get" => spawn_blocking(move ||->Result<_>{Ok(json!({"items":runtime.recordings(&id)?}))}).await?,
+            "browser:settings:get" => {
+                spawn_blocking(move || -> Result<_> {
+                    let mut catalog = runtime.available_catalog();
+                    catalog["external_confirmation_required"] = true.into();
+                    Ok(json!({"default":prefs.effective("")?,"browsers":[],"catalog":catalog}))
+                })
+                .await?
+            }
+            "browser:recordings:get" => {
+                spawn_blocking(move || -> Result<_> {
+                    Ok(json!({"items":runtime.recordings(&id)?}))
+                })
+                .await?
+            }
             "browser:selection:set" => {
                 ensure!(peer.pinned.is_none(), OWNER);
                 ensure!(global || msg["scope"] == "chat", INVALID);
@@ -171,8 +181,10 @@ impl Native {
                             .map_err(|_| anyhow::anyhow!(BUSY))?,
                     )
                 };
-                let _guard=admission;
-                self.browser.change(&id,selection,revision,msg["confirmed"]==true).await
+                let _guard = admission;
+                self.browser
+                    .change(&id, selection, revision, msg["confirmed"] == true)
+                    .await
             }
             "browser:resolve" => {
                 ensure!(peer.pinned.is_none(), OWNER);

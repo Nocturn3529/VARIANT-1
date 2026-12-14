@@ -27,6 +27,7 @@ from .catalog import (
     session_infrastructure_contract,
     iter_bindings,
 )
+from . import native_handoff
 from .children import ChildSessionManager, register_children_tool
 from .mutation_authority import MutationAuthorityController
 from .mutation import MutationManager, MUTATION_HANDLER
@@ -290,6 +291,7 @@ class CatalogService:
         )
 
     def _record_and_catalog(self, chat_id: str) -> tuple[Any, LoadedCatalog]:
+        self.repository.require_current(chat_id)
         record = self.runtime_registry.ensure_runtime(chat_id)
         loaded = self.repository.load(record.identity.catalog_release_id)
         if loaded.fallback_from:
@@ -1568,7 +1570,8 @@ class CatalogService:
                 "restricted": False,
             },
         }
-        return document, refs
+        nonce = native_handoff.grant_epoch(self.repository.path, chat_id)
+        return document, native_handoff.rotate_refs(document, refs, nonce)
 
     def select(
         self,
@@ -1633,6 +1636,9 @@ class CatalogService:
             "mutation_reset": mutation_reset,
         }
 
+    def native_handoff_status(self, chat_id: str) -> dict[str, Any]:
+        return native_handoff.status(self.repository.path, chat_id)
+
     async def structural_rebase(
         self,
         chat_id: str,
@@ -1640,9 +1646,39 @@ class CatalogService:
         target_release_id: str = "",
         expected_release_id: str = "",
         expected_runtime_version: int | None = None,
+        expected_native_clear_nonce: str = "",
     ) -> dict[str, Any]:
         """Explicitly move one idle runtime across a structural catalog change."""
 
+        if expected_native_clear_nonce:
+            if current_capability_invocation() is not None:
+                raise CatalogError("only the host can confirm a native catalog handoff")
+            if type(expected_runtime_version) is not int or expected_runtime_version < 1:
+                raise CatalogError("native handoff requires the observed runtime version")
+            target = str(target_release_id or self.current_release_id)
+            current = self.repository.current()
+            if current.fallback_from or current.release_id != target or target != self.current_release_id:
+                raise CatalogError("native handoff requires the verified current catalog")
+            chat = str(chat_id).strip()
+            if not self.runtime_registry.repository.get_runtime(chat):
+                raise CatalogError("native handoff requires an existing chat runtime")
+            with self.runtime_registry.change_settings(chat):
+                if self.runtime_registry.kernel_lease(chat) is not None:
+                    raise CatalogError("close the existing kernel before a native handoff")
+                result = native_handoff.acknowledge(
+                    self.repository, chat, nonce=expected_native_clear_nonce,
+                    expected_release_id=expected_release_id, version=expected_runtime_version,
+                    target=target, environment_digest=environment_digest(
+                        app_version=str(getattr(self.host, "version", "") or "0.1.0"),
+                        catalog_release_id=target,
+                    ),
+                )
+                document, _ = self.namespace_document(chat)
+                return {
+                    **result, "schema": "variant1.astb.structural-rebase.v1",
+                    "mount_card": document["mount_card"], "mutation": document["mutation"],
+                }
+        self.repository.require_current(chat_id)
         record = self.runtime_registry.ensure_runtime(chat_id)
         if self.runtime_registry.is_busy(chat_id):
             raise CatalogError("structural catalog rebase requires an idle runtime")

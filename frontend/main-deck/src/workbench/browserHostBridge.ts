@@ -21,7 +21,7 @@ export function setBrowserHostConnection(status: string) {
   pending.clear();
   if (typeof document !== "undefined") document.body.dataset.browserHost = status === "connected" ? "registering" : "offline";
   context?.api?.log?.(`[browser-host] connection=${status} generation=${generation}`);
-  if (status === "connected") context?.send({type: "browser:host:register"});
+  if (status === "connected") context?.send({type: "browser:host:register", selection_recovery: true});
 }
 
 const agentTabs = new Map<string, string>();
@@ -95,6 +95,7 @@ export function ingestBrowserHost(message: Record<string, unknown>) {
   const action = String(command.action || "state");
   const ownerChatId=String(command.owner_chat_id || "");
   const runId = String(command.run_id || "");
+  command.owner_chat_id = ownerChatId;
   const targets=()=>workbenchBrowserTargets(ownerChatId);
   const started = Date.now();
   let diagnostics = browserCommandDiagnostics(command);

@@ -285,6 +285,12 @@ impl CapsuleStore<'_> {
             [],
             |row| row.get(0),
         )?;
+        if role == POLICY {
+            ensure!(
+                established.is_finite() && established > 0.0,
+                "continuity_key_invalid"
+            );
+        }
         let legacy = if let Some(reference) = specific {
             let item = self.artifacts.stat(reference, Some(chat), false)?;
             ensure!(
@@ -301,7 +307,9 @@ impl CapsuleStore<'_> {
             self.artifacts
                 .list_scope(chat, 200, role)?
                 .into_iter()
-                .find(|item| item.created_at <= established)
+                .find(|item| {
+                    item.created_at <= established && (role != POLICY || item.created_at > 0.0)
+                })
         };
         Ok(legacy.map(|item| Evidence {
             ordinal: 0,
@@ -357,6 +365,12 @@ impl CapsuleStore<'_> {
             canonical(verified)? == canonical(durable.clone())?,
             "continuity_evidence_mismatch"
         );
+        if role == POLICY {
+            ensure!(
+                self.latest_policy_ref(chat)?.as_deref() == Some(&reference),
+                "continuity_policy_conflict"
+            );
+        }
         let ordinal: u64 = db.query_row(
             "SELECT COALESCE(MAX(ordinal),0)+1 FROM kernel_continuity_evidence",
             [],
@@ -406,22 +420,49 @@ impl CapsuleStore<'_> {
                 effective["restore_on_boot"] = policy["restore_on_boot"].clone();
                 "chat_override"
             }
-            Some("unavailable") => "global_fallback",
+            Some("unavailable") => {
+                effective["checkpoint_enabled"] = false.into();
+                effective["restore_on_boot"] = false.into();
+                "global_fallback"
+            }
             _ => "global_default",
         };
         json!({"schema":"variant1.kernel-continuity-policy-state.v1","runtime_chat_id":chat,
             "source":source,"defaults":defaults,"effective":effective,"override":document})
     }
 
+    fn latest_policy_ref(&self, chat: &str) -> Result<Option<String>> {
+        Ok(self
+            .artifacts
+            .list_scope(chat, 1, POLICY)?
+            .into_iter()
+            .next()
+            .map(|item| item.artifact_ref))
+    }
+
+    fn policy_document(&self, db: &Connection, chat: &str) -> Result<Option<Value>> {
+        let record = self.evidence(db, chat, POLICY, None)?;
+        let latest = self.latest_policy_ref(chat)?;
+        let mut blocked = unavailable(chat, POLICY, record.as_ref().map(|r| r.reference.as_str()));
+        if let Some(record) = record {
+            let Ok(policy) = self.read_evidence(chat, POLICY, &record) else {
+                return Ok(Some(blocked));
+            };
+            if latest.as_deref() == Some(&record.reference) {
+                return Ok(Some(policy));
+            }
+            blocked["revision"] = policy["revision"].clone();
+        } else if latest.is_none() {
+            return Ok(None);
+        }
+        blocked["reason"] = "continuity_policy_unverified_change".into();
+        Ok(Some(blocked))
+    }
+
     fn state(&self, db: &Connection, chat: &str) -> Value {
-        let doc = match self.evidence(db, chat, POLICY, None) {
-            Ok(Some(record)) => Some(
-                self.read_evidence(chat, POLICY, &record)
-                    .unwrap_or_else(|_| unavailable(chat, POLICY, Some(&record.reference))),
-            ),
-            Ok(None) => None,
-            Err(_) => Some(unavailable(chat, POLICY, None)),
-        };
+        let doc = self
+            .policy_document(db, chat)
+            .unwrap_or_else(|_| Some(unavailable(chat, POLICY, None)));
         self.policy_state(chat, doc)
     }
 
@@ -463,7 +504,7 @@ impl CapsuleStore<'_> {
         );
         let state = {
             let db = self.continuity_db()?;
-            let current = self.state(&db, chat);
+            let current = self.policy_state(chat, self.policy_document(&db, chat)?);
             let revision = current["override"]["revision"]
                 .as_u64()
                 .unwrap_or_default()

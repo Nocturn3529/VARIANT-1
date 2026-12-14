@@ -1,5 +1,6 @@
 mod adapter;
 mod bundle;
+mod helpers;
 mod native;
 mod routes;
 
@@ -283,7 +284,17 @@ async fn run(config: Config) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let Some(code) = helpers::helper(&args) {
+        std::process::exit(code);
+    }
+    let args: Vec<String> = args
+        .into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| anyhow::anyhow!("expected UTF-8 host arguments"))
+        })
+        .collect::<Result<_>>()?;
     if args.first().is_some_and(|arg| arg == "--peer-bridge") {
         return variant1_host::peers::bridge::run_stdio(&args[1..]);
     }

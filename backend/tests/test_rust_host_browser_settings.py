@@ -69,6 +69,7 @@ def test_browser_profile_preferences_are_versioned_scoped_and_python_readable(tm
         settings = frame(ws, "browser:settings", request_id="get")
         assert settings["default"] == {"selection": builtin, "revision": 0}
         assert settings["catalog"]["modes"][0] == "embedded"
+        assert settings["catalog"]["external_confirmation_required"] is True
         assert set(settings["catalog"]["modes"]) <= {"embedded", "managed", "cloud", "cdp"}
         assert not select(ws, "unapproved", 0, {"mode": "managed", "headed": False}, chat)["ok"]
         assert select(ws, "new-default", 0, restrictive)["revision"] == 1

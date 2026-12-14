@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod cleanup;
 mod config;
 mod lifecycle;
 mod profile;
@@ -13,6 +14,7 @@ mod runtime;
 #[cfg(all(test, unix))]
 mod tests;
 
+pub use cleanup::cleanup_after_exit;
 use config::Config;
 use profile::{Key, Lease, Profile};
 use runtime::Runtime;

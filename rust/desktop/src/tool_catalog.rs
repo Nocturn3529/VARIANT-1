@@ -25,6 +25,21 @@ impl Change {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Repair {
+    Mutation,
+    Legacy,
+}
+
+impl Repair {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Mutation => "stale_mutation_overlay",
+            Self::Legacy => "legacy_catalog_changed",
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Catalog {
     pub generation: u64,
@@ -34,6 +49,7 @@ pub struct Catalog {
     pub category: Option<String>,
     pub source: String,
     pub rebase: bool,
+    pub repair: Option<Repair>,
     idle_reset: bool,
     pub reset_slots: bool,
     pub enabled: usize,
@@ -53,6 +69,13 @@ impl Catalog {
         let current = label(&value["current_catalog_release_id"])?;
         let release = label(&value["catalog_release_id"])?;
         let rebase = value["rebase_required"].as_bool()?;
+        let repair = match (rebase, value["rebase_hint"]["reason"].as_str()) {
+            (false, None) if value["rebase_hint"].is_null() => None,
+            (true, Some("stale_catalog_release")) => None,
+            (true, Some("stale_mutation_overlay")) if source == "native" => Some(Repair::Mutation),
+            (true, Some("legacy_catalog_changed")) if source == "native" => Some(Repair::Legacy),
+            _ => return None,
+        };
         if value["schema"] != "variant1.astb.catalog-status.v1"
             || !matches!(source, "native" | "legacy" | "absent")
             || value["exists"] != (source != "absent")
@@ -85,6 +108,7 @@ impl Catalog {
             category,
             source: source.into(),
             rebase,
+            repair,
             idle_reset: value["idle_reset_supported"] == true,
             reset_slots: value["mutation_effective_enabled"].as_bool()?,
             groups,
@@ -317,7 +341,7 @@ impl Tools {
         let change = snapshot.action()?;
         let c = &snapshot.catalog;
         let id = Uuid::new_v4().to_string();
-        let cmd = match change {
+        let mut cmd = match change {
             Change::Release => {
                 json!({"type":change.event(),"request_id":id,"chat_id":self.owner,"generation":c.generation})
             }
@@ -327,6 +351,11 @@ impl Tools {
                 "expected_release_id":c.release, "target_release_id":c.current})
             }
         };
+        if change == Change::Rebase
+            && let Some(repair) = c.repair
+        {
+            cmd["expected_rebase_reason"] = repair.reason().into();
+        }
         self.write = Some(Write {
             id,
             change,
@@ -476,7 +505,20 @@ fn receipt(owner: &str, write: &Write, c: &Catalog, msg: &Value, now: Instant) -
     }
     match write.change {
         Change::Rebase if r["rebased_from"] == c.release && r["changed"] == true => {
-            "The chat now uses the current tool catalog."
+            if let Some(repair) = c.repair {
+                if r[repair.reason()] == true
+                    && r["mutation_evidence_preserved"] == true
+                    && r["mutation_state_discarded"] == false
+                {
+                    "Catalog repaired. Tool records were archived and Mutation writes are off."
+                } else {
+                    UNCERTAIN
+                }
+            } else if r["mutation_evidence_preserved"] == true {
+                UNCERTAIN
+            } else {
+                "The chat now uses the current tool catalog."
+            }
         }
         Change::Reset
             if r["mutation_reset"]["ok"] == true && r["mutation_reset"]["preserved"] == true =>

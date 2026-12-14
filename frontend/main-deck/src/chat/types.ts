@@ -133,6 +133,7 @@ export type ChatSessionMeta = {
 export type SubtitleState = "ready" | "working" | "idle" | "offline";
 
 export type ChatRuntimeState = {
+  nativeHandoff?: "review" | "kernel" | "busy" | "stale" | "unavailable";
   inputQueue?: InputQueueSnapshot;
   pauseState?: "pausing" | "paused" | "running" | "idle";
   pauseRevision?: number;

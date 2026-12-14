@@ -14,6 +14,192 @@ use variant1_runtime::{
 use zip::{write::SimpleFileOptions, ZipWriter};
 
 const CHAT: &str = "packaged";
+
+mod timing {
+    use anyhow::{ensure, Context, Result};
+    use serde_json::{json, Value};
+    use std::time::Duration;
+    use variant1_runtime::kernel::CellResult;
+
+    const IMPORTS: [&str; 7] = [
+        "pandas",
+        "pyarrow",
+        "duckdb",
+        "numpy",
+        "matplotlib.pyplot",
+        "plotly.graph_objects",
+        "safetensors.numpy",
+    ];
+    const WORK: [(&str, &str); 8] = [
+        ("arrow_table", "table_fixture = "),
+        ("duckdb_query", "assert duckdb.sql("),
+        ("numpy_array", "data = numpy.arange("),
+        ("tensor_roundtrip", "assert safetensors.numpy.load("),
+        ("plotly_figure", "assert 'scatter' in "),
+        ("pyplot_png", "fig = matplotlib.pyplot.figure()"),
+        ("synthesis_invoke", "def lookup("),
+        ("state_cache", "saved = "),
+    ];
+    const END: usize = IMPORTS.len() + WORK.len();
+    const MARKER: &str = "V1_FIXTURE_PHASE";
+
+    fn name(index: usize) -> &'static str {
+        match index {
+            END => "cell_end",
+            i if i < IMPORTS.len() => IMPORTS[i],
+            i => WORK[i - IMPORTS.len()].0,
+        }
+    }
+
+    fn mark(source: &mut String, index: usize) {
+        let loaded = IMPORTS.get(index).map_or_else(
+            || "0".into(),
+            |module| format!("int('{module}' in sys.modules)"),
+        );
+        source.push_str(&format!(
+            "print('{MARKER}', {index}, __import__('time').perf_counter_ns(), __import__('time').process_time_ns(), {loaded}, flush=True)\n"
+        ));
+    }
+
+    pub fn instrument(code: &str) -> Result<String> {
+        let imports = format!("import {}\n", IMPORTS.join(", "));
+        let (head, mut rest) = code
+            .split_once(&imports)
+            .context("fixture imports changed")?;
+        let mut source = head.to_owned();
+        for (index, module) in IMPORTS.iter().enumerate() {
+            mark(&mut source, index);
+            source.push_str(&format!("import {module}\n"));
+        }
+        for (index, (_, anchor)) in WORK.iter().enumerate() {
+            let (before, after) = rest.split_once(anchor).context("fixture phase changed")?;
+            ensure!(
+                before.is_empty() || before.ends_with('\n'),
+                "unexpected fixture phase"
+            );
+            source.push_str(before);
+            mark(&mut source, IMPORTS.len() + index);
+            source.push_str(anchor);
+            rest = after;
+        }
+        source.push_str(rest);
+        source.push('\n');
+        mark(&mut source, END);
+        Ok(source)
+    }
+
+    struct Sample {
+        index: usize,
+        wall: u64,
+        cpu: u64,
+        loaded: bool,
+        received: Duration,
+    }
+
+    #[derive(Default)]
+    pub struct Trace(Vec<Sample>);
+
+    impl Trace {
+        pub fn record(&mut self, event: &Value, elapsed: Duration) {
+            if event["type"] != "stdout" || event["id"] != "packaged-first" {
+                return;
+            }
+            let Some(line) = event["text"].as_str().filter(|s| s.len() <= 96) else {
+                return;
+            };
+            let mut fields = line.split_ascii_whitespace();
+            if fields.next() != Some(MARKER) {
+                return;
+            }
+            let mut number = || fields.next()?.parse::<u64>().ok();
+            let (Some(index), Some(wall), Some(cpu), Some(loaded)) =
+                (number(), number(), number(), number())
+            else {
+                return;
+            };
+            if fields.next().is_some() || index > END as u64 || loaded > 1 {
+                return;
+            }
+            let index = index as usize;
+            if self
+                .0
+                .last()
+                .is_some_and(|prior| prior.index >= index || prior.wall > wall || prior.cpu > cpu)
+            {
+                return;
+            }
+            self.0.push(Sample {
+                index,
+                wall,
+                cpu,
+                loaded: loaded == 1,
+                received: elapsed,
+            });
+        }
+
+        pub fn report(
+            &self,
+            id: &str,
+            elapsed: Duration,
+            result: Option<&CellResult>,
+            timeout: bool,
+        ) -> Value {
+            let details = result.map(CellResult::to_dict).unwrap_or_default();
+            let status = match result.map(|r| r.status.as_str()) {
+                Some(s @ ("ok" | "error" | "timeout" | "cancelled" | "unknown_effect")) => s,
+                Some(_) => "other",
+                None if timeout => "outer_timeout",
+                None => "host_error",
+            };
+            let mut report = json!({
+                "cell": match id {
+                    "packaged-first" => "first",
+                    "packaged-second" => "second",
+                    "packaged-restore" => "restore",
+                    _ => "other"
+                },
+                "wall_us": elapsed.as_micros(),
+                "admitted_ms": details["duration_ms"].as_f64(),
+                "generation": result.map(|r| r.generation),
+                "status": status,
+                "retired": result.map(|r| r.retired),
+                "dropped_progress": details["dropped_progress"].as_u64(),
+            });
+            if id == "packaged-first" {
+                let mut phases = Vec::new();
+                for pair in self.0.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    if b.index != a.index + 1 {
+                        continue;
+                    }
+                    let mut phase = json!({
+                        "phase": name(a.index),
+                        "wall_us": (b.wall - a.wall) / 1000,
+                        "process_cpu_us": (b.cpu - a.cpu) / 1000
+                    });
+                    if a.index < IMPORTS.len() {
+                        phase["already_loaded"] = json!(a.loaded);
+                    }
+                    phases.push(phase);
+                }
+                report["phases"] = Value::Array(phases);
+                report["markers"] = json!(self.0.len());
+                report["last"] = json!(self.0.last().map(|s| name(s.index)));
+                report["to_first_marker_us"] = json!(self
+                    .0
+                    .first()
+                    .filter(|s| s.index == 0)
+                    .map(|s| s.received.as_micros()));
+                report["since_last_marker_us"] = json!(self
+                    .0
+                    .last()
+                    .map(|s| elapsed.saturating_sub(s.received).as_micros()));
+            }
+            report
+        }
+    }
+}
+
 fn worker() -> Result<PathBuf> {
     let path = std::env::var_os("VARIANT1_RUST_TEST_WORKER")
         .context("set VARIANT1_RUST_TEST_WORKER to the packaged worker")?;
@@ -32,6 +218,11 @@ async fn cell(
     id: &str,
     code: &str,
 ) -> Result<()> {
+    let timing =
+        std::env::var_os("VARIANT1_RUST_TEST_WORKER_TIMING").as_deref() == Some("1".as_ref());
+    let instrumented = (timing && id == "packaged-first")
+        .then(|| timing::instrument(code))
+        .transpose()?;
     let start = std::time::Instant::now();
     let mut request = CellRequest {
         chat_id: CHAT.into(),
@@ -41,17 +232,43 @@ async fn cell(
         generation: manager.generation(CHAT)?,
         cwd: cwd.to_owned(),
         namespace: json!({}),
-        code: code.into(),
+        code: instrumented.unwrap_or_else(|| code.into()),
         timeout: Some(Duration::from_secs(90)),
     };
     let handler = tools.prepare(&mut request, "build")?;
     let (_keep, cancel) = watch::channel(false);
-    let (progress, _events) = mpsc::channel(64);
-    let result = tokio::time::timeout(
+    let (progress, mut events) = mpsc::channel(64);
+    let execution = tokio::time::timeout(
         Duration::from_secs(180),
         manager.execute(request, handler, cancel, progress),
-    )
-    .await??;
+    );
+    if timing {
+        tokio::pin!(execution);
+        let mut trace = timing::Trace::default();
+        let result = loop {
+            tokio::select! {
+                answer = &mut execution => break answer,
+                Some(event) = events.recv() => trace.record(&event, start.elapsed()),
+            }
+        };
+        let elapsed = start.elapsed();
+        for _ in 0..events.len() {
+            if let Ok(event) = events.try_recv() {
+                trace.record(&event, elapsed);
+            }
+        }
+        let cell = result.as_ref().ok().and_then(|r| r.as_ref().ok());
+        eprintln!(
+            "worker timing {}",
+            trace.report(id, elapsed, cell, result.is_err())
+        );
+        ensure!(
+            cell.is_some_and(|r| r.status == "ok"),
+            "packaged worker cell failed"
+        );
+        return Ok(());
+    }
+    let result = execution.await??;
     eprintln!("cell {id} completed in {:?}", start.elapsed());
     ensure!(
         result.status == "ok",

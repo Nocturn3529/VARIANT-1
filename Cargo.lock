@@ -2639,6 +2639,7 @@ dependencies = [
  "variant1-execution-hosts",
  "variant1-kernel-supervisor",
  "variant1-runtime",
+ "variant1-workbench-files",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -2703,6 +2704,16 @@ dependencies = [
  "variant1-kernel-supervisor",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "variant1-workbench-files"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

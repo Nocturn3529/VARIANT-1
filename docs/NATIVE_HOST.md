@@ -135,6 +135,14 @@ To create a first key in a fresh profile, set the desired model or service crede
 
 The host reads encrypted entries in `cloud.keys` or `cloud.credential_pools`. Each model must pass the profile support rules. A built-in remote provider uses its fixed HTTPS destination. A custom HTTPS endpoint or authenticated loopback endpoint requires an exact `base_url` binding on the credential. The host checks the route, account and credential again before dispatch. A stale or missing credential stops that request. There is no anonymous retry, redirect, proxy, plaintext key import or OAuth login flow. Restart the development host after changing the configured accounts. Local tests use synthetic encrypted keys and loopback servers. Remote HTTPS destinations were validated offline.
 
+### Short-lived helpers
+
+The native executable can run the following operations without opening the listener or starting the agent. A successful operation exits with code 0. An operation failure returns 1 and invalid arguments return 2.
+
+- `--workbench-file rename <absolute-source> <absolute-target>` changes a name without overwriting a competing entry. An existing destination produces `destination_exists` on standard error. The desktop validates the project, file identity and user intent before submitting the paths. Unix paths can contain non-UTF-8 bytes.
+- On Linux, `--workbench-file metadata <absolute-original> <absolute-stage>` copies metadata to a distinct staged regular file before the desktop publishes an edit. The Rust desktop can also use `variant1-workbench-files` directly on Linux and macOS.
+- `--cleanup-searxng <absolute-profile>` runs after the owning host exits. It checks ownership and local managed settings before attempting cleanup. A missing container record requires no action.
+
 ### Local inference
 
 The native host scans the profile’s `models/user` folder. Set `local.binary` in `config/llm_config.json` to a trusted llama-server executable and qualify the model in `action_surface.support_matrix`. Changing a session to another installed model can start the server. The host verifies its model identity before accepting a reply, preserves other chats’ pinned routes and rolls back a failed switch. Eject stops a managed server and its children. An externally managed server with `autostart` disabled must report the configured model path on loopback. Its lifetime stays with its operator.
@@ -232,6 +240,10 @@ Read `tools:get` for the viewed chat. For a native catalog on the current releas
 - Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.
 
 ### Interactive turns and context
+
+The model receives a compact JSON result for each completed Python cell. This includes the chat, execution and generation identifiers, status, execution count and output text. Errors, artifact references and termination requests accompany the result when present. Shortened output includes truncation details and the available evidence reference. Full records, including runtime metadata and namespace changes, stay in local kernel history. A failed history write sets `history_available` to false in the reply. Category-only selections keep their own response format.
+
+To compare tool replies, run `backend/.venv/bin/python -IB backend/tests/benchmark_native_host.py --rust-host "$PWD/target/release/variant1-host" --chats 1 4 --rounds 2`. The loopback fixture checks the projected results and runtime profile with a real CPython worker in each chat. On Apple Silicon, median warm reply size fell from 2,038 bytes at `be61ecf` to 762 bytes with compact replies. Each host produced ten warm replies. The Python host sent 488 bytes in this workload. These are wire sizes for this fixture. Provider token counts depend on the model.
 
 - Reconnect with `chat:execution:get` using the original ticket, run and admission. The response includes the queue, active pause state, known tool outcomes and settlement. Do not send an uncertain tool call again. Pause applies at a safe boundary. Steering input precedes queued follow-ups. After cancellation a parked message needs explicit continuation with the current queue revision.
 - A submitted goal can continue after a successful, durable turn while its owner is connected. Stop pauses the goal. Usage is attributed at each model request. A completed or budget-limited goal cannot start another automatic turn. An assignment can submit an outcome in its own child interpreter. A child report records the source of the claim without certifying the result.

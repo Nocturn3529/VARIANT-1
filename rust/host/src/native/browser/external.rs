@@ -194,7 +194,7 @@ impl Request<'_> {
                 host.observations.authorize(
                     chat,
                     &command,
-                    self.call.args["handle"]["revision"].as_u64(),
+                    self.element_handle()["revision"].as_u64(),
                 )?;
             }
         }
@@ -207,6 +207,7 @@ impl Request<'_> {
                 .unwrap()
                 .insert(run.clone(), grant.clone());
         }
+        let action = field(&command, "action").to_owned();
         let reply = external
             .runtime
             .execute_scoped(
@@ -221,7 +222,7 @@ impl Request<'_> {
         if current {
             if let Ok(value) = reply {
                 if input {
-                    if let Some(reason) = super::elements::refusal(&value) {
+                    if let Some(reason) = super::elements::refusal(&action, &value) {
                         anyhow::bail!(reason);
                     }
                 }

@@ -231,8 +231,10 @@ function inputCases() {
     '    else:',
     '        raise AssertionError("unsafe browser input accepted")',
     'check_refusal(refs["Check"].click)',
-    'check_refusal(refs["Draft"].keys, "private-" + "input")',
-    'check_refusal(refs["Reverting"].fill, "private-" + "input")',
+    'def current_refs():',
+    '    return {el.metadata["name"]: el for el in first_tab.observe().elements}',
+    'check_refusal(current_refs()["Draft"].keys, "private-" + "input")',
+    'check_refusal(current_refs()["Reverting"].fill, "private-" + "input")',
     'assert "verified-1-0-1-0" in first_tab.observe().text',
     'check_refusal(refs["Draft"].fill, "old reference")',
   ];

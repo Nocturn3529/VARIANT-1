@@ -7,6 +7,8 @@ pub(crate) use inspection::collect_rows;
 mod overlays;
 use crate::mutation::{contract::MUTATION_HANDLER, storage::Storage};
 use std::collections::HashSet;
+mod handoff;
+pub(crate) use handoff::legacy_changed;
 mod layout;
 mod legacy;
 mod lifecycle;

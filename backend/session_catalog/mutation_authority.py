@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .catalog import CatalogError
+from .native_handoff import require_current
 from .profiles import ACTION_SURFACE, is_action_surface
 from .support import UnsupportedModelRoute
 
@@ -30,6 +32,20 @@ class MutationAuthorityController:
         model: str,
         adapter: str,
     ) -> dict[str, Any]:
+        try:
+            require_current(self.runtimes.repository.path, chat_id)
+        except CatalogError as exc:
+            existing = self.runtimes.repository.get_runtime(str(chat_id))
+            return {
+                "schema": "variant1.astb.mutation-toggle.v1", "chat_id": str(chat_id),
+                "enabled": False, "available": False, "locked": True,
+                "current_profile": existing.identity.action_surface if existing else "",
+                "authority_revision": existing.mutation_authority_revision if existing else 0,
+                "target_profile": "",
+                "route": {"provider": str(provider), "model": str(model), "adapter": str(adapter)},
+                "effective_enabled": False, "reason": str(exc),
+                "blockers": [{"code": "native_handoff_required", "message": str(exc)}],
+            }
         record = self.runtimes.ensure_runtime(str(chat_id))
         current = str(record.identity.action_surface or "")
         enabled = bool(record.mutation_write_enabled)
@@ -162,6 +178,7 @@ class MutationAuthorityController:
             raise ValueError("mutation authority revision must be an integer")
         if expected_revision < 0:
             raise ValueError("mutation authority revision cannot be negative")
+        require_current(self.runtimes.repository.path, chat_id)
         record = self.runtimes.ensure_runtime(str(chat_id))
         current = str(record.identity.action_surface or "")
         if not is_action_surface(current):

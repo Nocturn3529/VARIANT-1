@@ -29,6 +29,7 @@ from .catalog import (
     binding_signature,
     canonical_bytes,
 )
+from .native_handoff import RETIRED, require_current
 from .mutation_contracts import (
     MutationAuthorityLease,
     MutationError,
@@ -367,10 +368,10 @@ class MutationManager:
             "AND v.draft_id=astb_activation.draft_id)"
         )
         conn.execute(
-            "DELETE FROM mutation_probation WHERE NOT EXISTS ("
+            "DELETE FROM mutation_probation WHERE status<>? AND NOT EXISTS ("
             "SELECT 1 FROM astb_activation a WHERE a.chat_id=mutation_probation.chat_id "
             "AND a.slot_id=mutation_probation.slot_id "
-            "AND a.version=mutation_probation.version AND a.active=1)"
+            "AND a.version=mutation_probation.version AND a.active=1)", (RETIRED,),
         )
 
     @staticmethod
@@ -383,6 +384,7 @@ class MutationManager:
         )
 
     def authority_status(self, chat_id: str) -> dict[str, Any]:
+        require_current(self.path, chat_id)
         record = self.runtime_registry.ensure_runtime(str(chat_id))
         lease = self._record_authority(record)
         operator_allowed = bool(self.mutation_allowed())
@@ -399,6 +401,7 @@ class MutationManager:
         *,
         expected_revision: int | None = None,
     ) -> tuple[Any, LoadedCatalog, MutationAuthorityLease]:
+        require_current(self.path, chat_id)
         record = self.runtime_registry.ensure_runtime(str(chat_id))
         lease = self._record_authority(record)
         if expected_revision is not None and lease.revision != int(expected_revision):
@@ -431,6 +434,7 @@ class MutationManager:
     ) -> tuple[Any, LoadedCatalog, MutationAuthorityLease]:
         """Fence rollback/reset without requiring authoring to be enabled."""
 
+        require_current(self.path, chat_id)
         record = self.runtime_registry.ensure_runtime(str(chat_id))
         lease = self._record_authority(record)
         if expected_revision is not None and lease.revision != int(expected_revision):
@@ -456,6 +460,7 @@ class MutationManager:
         this read is atomic with the draft/activation write.
         """
 
+        require_current(self.path, chat_id, conn)
         row = conn.execute(
             "SELECT mutation_write_enabled, mutation_authority_revision "
             "FROM astb_chat_runtime WHERE chat_id=?",
@@ -488,13 +493,14 @@ class MutationManager:
             )
         return lease
 
-    @staticmethod
     def _assert_recovery_authority_in_conn(
+        self,
         conn: sqlite3.Connection,
         chat_id: str,
         *,
         expected_revision: int,
     ) -> MutationAuthorityLease:
+        require_current(self.path, chat_id, conn)
         row = conn.execute(
             "SELECT mutation_write_enabled, mutation_authority_revision "
             "FROM astb_chat_runtime WHERE chat_id=?",
@@ -546,7 +552,7 @@ class MutationManager:
                 "SELECT * FROM mutation_draft WHERE chat_id=? AND draft_id=?",
                 (str(chat_id), str(draft_id)),
             ).fetchone()
-        if row is None:
+        if row is None or row["status"] == RETIRED:
             raise MutationError("unknown_draft", "unknown session mutation draft")
         result = dict(row)
         for key in (
@@ -1640,6 +1646,7 @@ class MutationManager:
         """Report the first real call alongside its already committed activation."""
 
         chat_id = str(context.chat_id or "")
+        require_current(self.path, chat_id)
         draft_id = str(activation.get("draft_id") or "")
         slot_id = str(activation.get("slot_id") or "")
         version = int(activation.get("slot_version") or 0)
@@ -1839,6 +1846,7 @@ class MutationManager:
     async def invoke(self, context: InvocationContext, arguments: dict[str, Any]) -> Any:
         if not context.chat_id or not context.slot_id or int(context.slot_version) <= 0:
             raise ToolError("mutation invocation lacks an admitted slot version")
+        require_current(self.path, context.chat_id)
         raw_arguments = dict(arguments or {})
         method_alias = str(raw_arguments.pop("__mutation_method", "") or "")
         draft = (
@@ -2289,6 +2297,7 @@ class MutationManager:
         condition_flags: Mapping[str, bool] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, CapabilityRef]]:
         with self._lock, self._connect() as conn:
+            require_current(self.path, chat_id, conn)
             return self._overlays_in_conn(
                 conn, chat_id, loaded, mount_revision=mount_revision, condition_flags=condition_flags,
             )
@@ -2586,8 +2595,8 @@ class MutationManager:
                 (str(chat_id),),
             ).fetchall()
             probation = conn.execute(
-                "SELECT * FROM mutation_probation WHERE chat_id=? ORDER BY slot_id",
-                (str(chat_id),),
+                "SELECT * FROM mutation_probation WHERE chat_id=? AND status<>? ORDER BY slot_id",
+                (str(chat_id), RETIRED),
             ).fetchall()
             failures = conn.execute(
                 "SELECT failure_id, draft_id, stage, proposal_fingerprint, code, "
@@ -2613,6 +2622,7 @@ class MutationManager:
         cutoff = _now() - max(0.0, float(older_than_s))
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            require_current(self.path, chat_id, conn)
             rows = conn.execute(
                 "SELECT v.chat_id, v.slot_id, v.version, v.draft_id FROM astb_slot_version v "
                 "LEFT JOIN astb_activation a ON a.chat_id=v.chat_id AND a.slot_id=v.slot_id "

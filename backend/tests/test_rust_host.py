@@ -633,6 +633,9 @@ print(command_result["exit_code"], command_result["stdout"].strip())
             frame(ws, "run:settled", ticket_id="use")
             result = worker_reply(provider)
             assert result["execution_id"] == call["call_id"]
+            assert result["chat_id"] == sid and result["kernel_generation"] > 0
+            assert {"ledger", "namespace_delta", "runtime_profile", "duration_ms",
+                    "truncation", "output_evidence"}.isdisjoint(result)
             assert "3 βeta" in result["text"] and "नमस्ते" in result["text"]
             assert "0 work" in result["text"]
             receipt = done["receipt"]
@@ -648,6 +651,7 @@ print(command_result["exit_code"], command_result["stdout"].strip())
             ws.send(json.dumps({"type": "kernel:history", "request_id": "last", "chat_id": sid, "tail": 1}))
             row, = frame(ws, "kernel:history", request_id="last")["items"]
             assert row["execution_id"] == result["execution_id"]
+            assert row["result_ref"] and row["source_ref"]
             assert row["workspace_revision"] == binding["project_revision"]
             ws.send(json.dumps({"type": "session:settings:get", "session_id": sid, "request_id": "route"}))
             route = frame(ws, "session:settings:snapshot", request_id="route", session_id=sid, pending=False)
@@ -861,6 +865,7 @@ def test_native_browser_owned_tabs_and_typed_results(tmp_path, provider):
     provider.tool = {"category": "explore", "code": """
 res=browser.navigate("http://localhost:8521/start")
 assert res.shown and res.page.shown and res.page.active
+assert res.action == "navigate" and res.snapshot["text_excerpt"] == res.text == "resume"
 second=res.session.new_page("http://localhost:8521/next")
 assert second.opened_by == 'agent' and second.storage_scope == "chat_until_quit"
 view=await second.observe.async_(max_chars=6)
@@ -921,7 +926,7 @@ print("pages", len(browser.tabs()["items"]), second.owner_chat_id)
                     tab["kept"] = action["mark"]
                     browser_reply(browser, envelope, target=tab, marked=True)
                 elif kind == "read":
-                    browser_reply(browser, envelope, state=tab, text="भारत α extra" if len(effects) == 3 else "resume")
+                    browser_reply(browser, envelope, state=tab, text="भारत α extra" if tab["url"].endswith("/next") else "resume")
                 elif kind == "navigate":
                     tab["url"] = action["url"]
                     browser_reply(browser, envelope, state=tab)
@@ -935,7 +940,7 @@ print("pages", len(browser.tabs()["items"]), second.owner_chat_id)
             result = worker_reply(provider)
             assert result["status"] == "ok", result["text"]
             assert result["text"].strip() == f"pages 1 {sid}"
-            assert effects == ["new_page", "new_page", "read", "mark_page", "activate_page", "navigate", "read", "close_page"]
+            assert effects == ["new_page", "read", "new_page", "read", "mark_page", "activate_page", "navigate", "read", "close_page"]
             assert len(tabs) == 1 and next(iter(tabs.values()))["url"].endswith("/return")
         host.shutdown()
 

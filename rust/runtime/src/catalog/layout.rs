@@ -558,9 +558,17 @@ impl Layout {
         self.registered(
             row,
             "browser",
-            "variant1.browser.native.v2",
-            "variant1.browser.native-handler.v2",
+            "variant1.browser.native.v3",
+            "variant1.browser.native-handler.v3",
         )
+        .or_else(|| {
+            self.registered(
+                row,
+                "browser",
+                "variant1.browser.native.v2",
+                "variant1.browser.native-handler.v2",
+            )
+        })
         .is_some_and(|binding| {
             binding
                 .methods

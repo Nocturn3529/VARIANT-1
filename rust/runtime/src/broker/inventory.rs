@@ -75,6 +75,25 @@ impl ToolRuntime {
         expected_revision: u64,
         target_release: &str,
     ) -> Result<Value> {
+        self.catalog_rebase_checked(
+            chat,
+            generation,
+            expected_release,
+            expected_revision,
+            target_release,
+            "stale_catalog_release",
+        )
+    }
+
+    pub fn catalog_rebase_checked(
+        &self,
+        chat: &str,
+        generation: u64,
+        expected_release: &str,
+        expected_revision: u64,
+        target_release: &str,
+        expected_reason: &str,
+    ) -> Result<Value> {
         let catalog = self.interactive_catalog(chat)?;
         ensure!(
             catalog.release_id() == target_release,
@@ -83,7 +102,12 @@ impl ToolRuntime {
         self.0
             .manager
             .edit_idle_catalog(chat, generation, CatalogEdit::Rebase, || {
-                catalog.structural_rebase(chat, expected_release, expected_revision)
+                catalog.structural_rebase_checked(
+                    chat,
+                    expected_release,
+                    expected_revision,
+                    Some(expected_reason),
+                )
             })
     }
 

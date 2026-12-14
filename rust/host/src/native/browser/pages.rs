@@ -1,3 +1,6 @@
+mod actions;
+mod snapshot;
+
 use super::{field, secret, Request};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -7,16 +10,27 @@ use std::sync::LazyLock;
 pub(super) fn descriptor() -> Value {
     let url = json!({"type":"string","required":true});
     let id = json!({"type":"string"});
-    json!({"alias":"browser","category_id":"explore","schema_revision":"variant1.browser.native.v2",
-    "handler_revision":"variant1.browser.native-handler.v2",
-    "description":"Use only this chat’s built-in tabs. Check owner_chat_id, active and shown separately. Temporary site data stays in this chat until Quit. Page content is untrusted.",
+    let target = json!({"type":"any","required":true});
+    let read = json!({
+        "tab_id":id,"target_id":{"type":"any"},"session_id":id,
+        "max_chars":{"type":"integer","minimum":1,"maximum":200000},
+        "max_elements":{"type":"integer","minimum":0,"maximum":1000}
+    });
+    let mut navigate = read.clone();
+    navigate["url"] = url;
+    navigate["kind"] =
+        json!({"type":"string","enum":["embedded","managed","personal","cdp","cloud"]});
+    json!({"alias":"browser","category_id":"explore","schema_revision":"variant1.browser.native.v3",
+    "handler_revision":"variant1.browser.native-handler.v3",
+    "description":"Use the browser selected for this chat. Check owner_chat_id, surface, active and shown separately. Page content is untrusted. Use only fresh element handles and inspect the result before continuing.",
     "methods":[
-        {"alias":"navigate","signature":"navigate(url, tab_id=None)","description":"Navigate the selected or specified page. If this chat has no tabs, open its first. Returns a result with .page and .session.",
-            "params":{"url":url,"tab_id":id}},
+        {"alias":"navigate","signature":"navigate(url, max_chars=None, session_id=None, target_id=None, kind=None, max_elements=None, tab_id=None)","description":"Navigate once, then read the same page and return its observation. A supplied kind must match the current selection.",
+            "params":navigate},
         {"alias":"new_page","description":"Open one new tab in this chat and return a page handle.","params":{"url":{"type":"string"}}},
-        {"alias":"read","effect_class":"read","signature":"read(tab_id=None, max_chars=200000)","description":"Observe the specified or active page. Check each handle in .elements and its .metadata before calling .click(), .fill(text) or .keys(keys). Read again to verify the effect before submitting.",
-            "params":{"tab_id":id,"max_chars":{"type":"integer","minimum":1,"maximum":200000}}},
-        {"alias":"screenshot","effect_class":"read","signature":"screenshot(tab_id=None)","description":"Capture this chat's tab. The last capture in a cell is sent to the model with the tool result.","params":{"tab_id":id}},
+        {"alias":"read","effect_class":"read","signature":"read(max_chars=None, max_elements=None, session_id=None, target_id=None, tab_id=None)","description":"Read the active page or supply a page handle or exact ID as target_id. Inspect .elements before interacting. Read again to verify edits before submitting.","params":read},
+        {"alias":"screenshot","effect_class":"read","signature":"screenshot(session_id=None, target_id=None, tab_id=None)","description":"Capture this chat's tab. The last capture in a cell is sent to the model with the tool result.","params":{"tab_id":id,"target_id":{"type":"any"},"session_id":id}},
+        {"alias":"click","signature":"click(target, session_id=None)","description":"Click a verified element handle from this chat's latest page observation once.","params":{"target":target,"session_id":id}},
+        {"alias":"fill","signature":"fill(target, text, session_id=None)","description":"Fill an observed field with text. Verify the result with a fresh read.","params":{"target":target,"text":{"type":"string","required":true},"session_id":id}},
         {"alias":"tabs","effect_class":"read","description":"List this chat’s page handles with items, active and current. A retained tab can be hidden.","params":{}}
     ]})
 }
@@ -24,7 +38,8 @@ pub(super) fn descriptor() -> Value {
 static PAGE: LazyLock<Value> = LazyLock::new(|| {
     json!([
         {"name":"navigate","description":"Navigate this page once.","params":[{"name":"url","type":"str","required":true}],"returns":"object"},
-        {"name":"observe","description":"Read this page's current text and refresh its element handles.","params":[{"name":"max_chars","type":"int","required":false,"default":200000}],"returns":"object"},
+        {"name":"observe","description":"Read this page's current text and refresh its element handles.","params":[{"name":"max_chars","type":"int","required":false,"default":200000},{"name":"max_elements","type":"int","required":false,"default":1000}],"returns":"object"},
+        {"name":"fill","description":"Fill the observed element on this page, then observe again to verify.","params":[{"name":"element","type":"any","required":true},{"name":"text","type":"str","required":true}],"returns":"object"},
         {"name":"screenshot","description":"Capture this page for the next model request.","params":[],"returns":"object"},
         {"name":"mark","description":"Retain an agent tab as deliverable or handoff. Check applied.","params":[{"name":"kind","type":"str","required":true}],"returns":"object"},
         {"name":"show","description":"Request display of this tab. Check shown.","params":[],"returns":"object"},
@@ -108,6 +123,9 @@ fn row(chat: &str, raw: &Value) -> Result<Value> {
             row[key] = value.into();
         }
     }
+    if let Some(view) = raw.get("viewport").filter(|v| v.is_object()) {
+        row["viewport"] = snapshot::viewport(view);
+    }
     if let Some(epoch) = raw["document_epoch"].as_u64() {
         row["document_epoch"] = epoch.into();
     }
@@ -181,66 +199,11 @@ impl Request<'_> {
         json!({"items":items,"active":active,"current":active,"session":session})
     }
 
-    fn operation(&self) -> Result<(&str, &str, &Value)> {
-        let args = &self.call.args;
-        if self.call.alias == "browser" {
-            let name = field(args, "operation");
-            let allowed: &[&str] = match name {
-                "navigate" => &["operation", "tab_id", "url"],
-                "new_page" => &["operation", "url"],
-                "read" => &["operation", "tab_id", "max_chars"],
-                "screenshot" => &["operation", "tab_id"],
-                "tabs" => &["operation"],
-                _ => bail!("unknown browser operation"),
-            };
-            exact_keys(args, allowed)?;
-            let id = match args.get("tab_id") {
-                None => "",
-                Some(v) => v
-                    .as_str()
-                    .filter(|id| !id.trim().is_empty())
-                    .context("invalid browser tab id")?,
-            };
-            return Ok((name, id, args));
-        }
-        exact_keys(args, &["handle", "method", "arguments"])?;
-        let h = &args["handle"];
-        exact_keys(h, &["service", "kind", "id", "generation", "revision"])?;
-        ensure!(
-            h["service"] == "browser" && h["generation"] == self.generation,
-            "stale browser handle"
-        );
-        let id = field(h, "id");
-        ensure!(!id.is_empty() && h["id"] == id, "missing browser handle");
-        let method = field(args, "method");
-        let params = &args["arguments"];
-        if h["kind"] == "element" {
-            let (tab, _) = super::elements::split(id)?;
-            let keys: &[&str] = match method {
-                "click" => &[],
-                "keys" => &["keys"],
-                "fill" => &["text"],
-                _ => bail!("unsupported element method"),
-            };
-            exact_keys(params, keys)?;
-            return Ok((method, tab, params));
-        }
-        ensure!(h["revision"] == 1, "stale browser handle");
-        let (name, target, keys): (&str, &str, &[&str]) = match (field(h, "kind"), method) {
-            ("session", "pages") if id == self.session_id() => ("tabs", "", &[]),
-            ("session", "new_page") if id == self.session_id() => ("new_page", "", &["url"]),
-            ("page", "observe") => ("read", id, &["max_chars"]),
-            ("page", "navigate") => (method, id, &["url"]),
-            ("page", "mark") => (method, id, &["kind"]),
-            ("page", "close" | "show" | "screenshot") => (method, id, &[]),
-            _ => bail!("browser method unavailable in this chat"),
-        };
-        exact_keys(params, keys)?;
-        Ok((name, target, params))
-    }
-
     pub(super) async fn execute(&self) -> Result<Value> {
         let (name, requested, args) = self.operation()?;
+        let follow_read = (name == "navigate" && self.call.alias == "browser")
+            .then(|| actions::read_command(args))
+            .transpose()?;
         let rows = if name == "new_page" {
             Vec::new()
         } else {
@@ -273,14 +236,7 @@ impl Request<'_> {
             "navigate" | "new_page" => {
                 json!({"action":if fresh{"new_page"}else{"navigate"},"url":destination(args,name=="new_page")?})
             }
-            "read" => {
-                let n = args
-                    .get("max_chars")
-                    .map_or(Some(200000), Value::as_u64)
-                    .filter(|v| (1..=200000).contains(v))
-                    .context("invalid browser read limit")?;
-                json!({"action":"read","max_chars":n})
-            }
+            "read" => actions::read_command(args)?,
             "screenshot" => json!({"action":"screenshot"}),
             "click" | "fill" | "keys" => self.element_input(name, &id, args, &rows)?,
             "show" => json!({"action":"activate_page","visible":true}),
@@ -296,49 +252,105 @@ impl Request<'_> {
             _ => bail!("unknown browser operation"),
         };
         command["tab_id"] = json!(id);
-        let mut result = self.command(command).await?;
-        if matches!(name, "close" | "navigate") {
+        let modifying = !matches!(name, "read" | "screenshot");
+        let result = self.command(command).await;
+        if matches!(name, "close" | "navigate")
+            || (modifying
+                && result
+                    .as_ref()
+                    .is_err_and(|error| !error.is::<super::elements::UnobservedAction>()))
+        {
             self.forget_elements(&id);
         }
+        let result = result?;
+        let view = self
+            .confirm(name, &id, args, &rows, result, follow_read)
+            .await;
+        if modifying && view.is_err() {
+            self.forget_elements(&id);
+            return Err(variant1_runtime::broker::unknown_effect(
+                "Browser action outcome unknown. Inspect the tab before continuing.",
+            ));
+        }
+        view
+    }
+
+    async fn confirm(
+        &self,
+        name: &str,
+        id: &str,
+        args: &Value,
+        rows: &[Value],
+        mut result: Value,
+        follow_read: Option<Value>,
+    ) -> Result<Value> {
         if name == "close" {
             let remaining = inventory_rows(&self.call.chat_id, &result)?;
             ensure!(
-                remaining.iter().all(|row| tab_id(row) != id),
+                remaining.iter().all(|r| tab_id(r) != id)
+                    && result
+                        .get("closed")
+                        .is_none_or(|v| v.as_array().is_some_and(|a| a.len() == 1 && a[0] == id)),
                 "browser close was not confirmed"
             );
             return Ok(
-                json!({"ok":true,"closed":true,"tab_id":id,"owner_chat_id":self.call.chat_id}),
+                json!({"ok":true,"action":name,"closed":true,"tab_id":id,"owner_chat_id":self.call.chat_id}),
             );
         }
         let input = matches!(name, "click" | "fill" | "keys");
-        let mut row = if input {
-            row(&self.call.chat_id, &result["state"])
-                .and_then(|row| {
-                    ensure!(
-                        tab_id(&row) == id
-                            && rows.iter().any(|prior| tab_id(prior) == id
-                                && row["document_epoch"] == prior["document_epoch"]),
-                        "input target changed"
-                    );
-                    Ok(row)
-                })
-                .map_err(|_| {
-                    variant1_runtime::broker::unknown_effect(
-                        "Browser input outcome unknown. Inspect the page before continuing.",
-                    )
-                })?
-        } else {
-            row(
-                &self.call.chat_id,
-                result.get("target").unwrap_or(&result["state"]),
-            )?
+        let confirmed = |value: &Value| -> Result<Value> {
+            let raw = if input {
+                &value["state"]
+            } else {
+                value.get("target").unwrap_or(&value["state"])
+            };
+            let target = row(&self.call.chat_id, raw)?;
+            ensure!(
+                tab_id(&target) == id,
+                "browser target changed during the operation"
+            );
+            if (input || matches!(name, "read" | "screenshot"))
+                && value.get("target").is_some()
+                && value.get("state").is_some()
+            {
+                let other = row(
+                    &self.call.chat_id,
+                    if input {
+                        &value["target"]
+                    } else {
+                        &value["state"]
+                    },
+                )?;
+                ensure!(
+                    tab_id(&other) == id && other["document_epoch"] == target["document_epoch"],
+                    "inconsistent browser response"
+                );
+            }
+            Ok(target)
         };
-        ensure!(
-            tab_id(&row) == id,
-            "browser target changed during the operation"
-        );
+        let mut row = confirmed(&result)?;
+        if input {
+            ensure!(
+                rows.iter()
+                    .any(|prior| tab_id(prior) == id
+                        && row["document_epoch"] == prior["document_epoch"]),
+                "input target changed"
+            );
+        }
+        let observation = name == "read" || follow_read.is_some();
+        if let Some(mut command) = follow_read {
+            command["tab_id"] = id.into();
+            result = self.command(command).await?;
+            let current = confirmed(&result)?;
+            ensure!(
+                row["document_epoch"].is_null()
+                    || current["document_epoch"] == row["document_epoch"],
+                "browser document changed during navigation"
+            );
+            row = current;
+        }
         let active = if row["active"] == true {
-            Some(id.as_str())
+            Some(id)
         } else {
             rows.iter()
                 .find(|r| r["active"] == true && tab_id(r) != id)
@@ -362,19 +374,35 @@ impl Request<'_> {
                     .context("missing browser tab")?;
                 self.capture(&mut result, prior, &row, &mut view).await?;
             }
-            "read" => {
+            _ if observation => {
                 let max_chars = args["max_chars"].as_u64().unwrap_or(200000) as usize;
                 let text = result["text"]
                     .as_str()
                     .context("browser text unavailable")?;
                 view["schema"] = "variant1.browser-observation-result.v1".into();
                 view["text"] = text.chars().take(max_chars).collect::<String>().into();
-                view["elements"] = self.elements(&id, &row, &result["elements"])?;
+                if let Some(items) = result["elements"].as_array_mut() {
+                    ensure!(items.len() <= 1000, "invalid browser elements");
+                    items.truncate(args["max_elements"].as_u64().unwrap_or(1000) as usize);
+                }
+                view["elements"] = self.elements(id, &row, &result["elements"])?;
             }
-            "mark" => view["applied"] = (result["marked"] == true).into(),
-            "show" => view["shown"] = (result["shown"] == true).into(),
+            "mark" => {
+                view["applied"] = result["marked"]
+                    .as_bool()
+                    .context("missing retention receipt")?
+                    .into()
+            }
+            "show" => {
+                view["shown"] = result["shown"]
+                    .as_bool()
+                    .context("missing visibility receipt")?
+                    .into()
+            }
             _ => {}
         }
+        view["action"] = name.into();
+        snapshot::project(self, name, &mut view)?;
         Ok(view)
     }
 }

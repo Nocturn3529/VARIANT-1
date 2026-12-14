@@ -1,5 +1,5 @@
 use super::{state::source, Catalog, Storage};
-use crate::kernel::legacy_runtime;
+use crate::kernel::catalog_runtime;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -58,6 +58,11 @@ impl Catalog {
                 source(&tx, &prior)? == self.0.layout.source,
                 "catalog release collision"
             );
+            ensure!(
+                !self.0.store.legacy_changed(&tx, chat)?
+                    && self.0.store.reviewed_overlays(&tx, chat)?.is_some(),
+                "stale_catalog_release: explicit structural rebase required"
+            );
             let reset = if self.0.storage.is_some() {
                 Storage::reset_chat(&tx, chat, generation)?
             } else {
@@ -67,8 +72,10 @@ impl Catalog {
                 json!({"ok":true,"reset_slots":0,"preserved":true,"reason":"disabled_by_chat"})
             };
             let revision = reset["mount_revision"].as_u64().unwrap_or(before) + 1;
-            tx.execute("INSERT INTO mounts(chat_id,mount_revision,epoch,catalog_release_id,category_id,reason,created_at)
+            self.0.store.acknowledge_legacy(&tx, chat)?;
+            let inserted=tx.execute("INSERT INTO mounts(chat_id,mount_revision,epoch,catalog_release_id,category_id,reason,created_at)
                 VALUES(?1,?2,?3,?4,'','explicit_reset',?5)",params![chat,revision,epoch,prior,now()?])?;
+            ensure!(inserted == 1, "catalog reset not persisted");
             tx.commit()?;
             (revision, reset)
         };
@@ -84,6 +91,16 @@ impl Catalog {
         chat: &str,
         expected_release_id: &str,
         expected_mount_revision: u64,
+    ) -> Result<Value> {
+        self.structural_rebase_checked(chat, expected_release_id, expected_mount_revision, None)
+    }
+
+    pub(crate) fn structural_rebase_checked(
+        &self,
+        chat: &str,
+        expected_release_id: &str,
+        expected_mount_revision: u64,
+        expected_reason: Option<&str>,
     ) -> Result<Value> {
         ensure!(
             !chat.trim().is_empty() && !chat.contains('\0'),
@@ -103,7 +120,7 @@ impl Catalog {
             let (prior, revision, _) = match active {
                 Some(row) => row,
                 None => {
-                    let row = legacy_runtime(&self.0.store.root, chat)?
+                    let row = catalog_runtime(&self.0.store.root, chat)?
                         .context("missing mounted catalog")?;
                     (
                         row["catalog_release_id"]
@@ -119,13 +136,32 @@ impl Catalog {
                 prior == expected_release_id && revision == expected_mount_revision,
                 "stale category mount"
             );
-            let changed = legacy || prior != release;
-            let revision = revision + u64::from(changed);
+            let peer_changed = !legacy && self.0.store.legacy_changed(&tx, chat)?;
+            let stale_overlay = !legacy && self.0.store.reviewed_overlays(&tx, chat)?.is_none();
+            let reason = Self::rebase_reason(stale_overlay, peer_changed);
+            ensure!(
+                expected_reason.is_none_or(|expected| expected == reason),
+                "catalog repair reason changed"
+            );
+            let isolate = stale_overlay || peer_changed;
+            let changed = legacy || prior != release || isolate;
+            let revision = revision
+                .checked_add(u64::from(changed))
+                .filter(|r| *r <= i64::MAX as u64)
+                .context("catalog revision exhausted")?;
             let mut result = json!({"schema":"variant1.astb.structural-rebase.v1","chat_id":chat,
                 "catalog_release_id":release,"mount_revision":revision,"rebased_from":prior,"changed":changed});
             if changed {
-                result["discarded_rows"] = Storage::discard_overlays(&tx, chat)?.into();
-                if tx.table_exists(None, "mutation_authority")? {
+                if isolate {
+                    Storage::isolate_overlays(&tx, chat, revision)?;
+                    result["discarded_rows"] = 0.into();
+                    result["mutation_evidence_preserved"] = true.into();
+                    result["stale_mutation_overlay"] = stale_overlay.into();
+                    result["legacy_catalog_changed"] = peer_changed.into();
+                } else {
+                    result["discarded_rows"] = Storage::discard_overlays(&tx, chat)?.into();
+                }
+                if !isolate && tx.table_exists(None, "mutation_authority")? {
                     tx.execute(
                         "UPDATE mutation_authority SET overlay_revision=0,
                          write_enabled=CASE WHEN ?2 THEN 0 ELSE write_enabled END,
@@ -134,9 +170,15 @@ impl Catalog {
                         params![chat,legacy],
                     )?;
                 }
-                tx.execute("INSERT INTO mounts(chat_id,mount_revision,epoch,catalog_release_id,category_id,reason,created_at)
+                self.0.store.acknowledge_legacy(&tx, chat)?;
+                let inserted=tx.execute("INSERT INTO mounts(chat_id,mount_revision,epoch,catalog_release_id,category_id,reason,created_at)
                      VALUES(?1,?2,?2,?3,'','explicit_structural_rebase',?4)",params![chat,revision,release,now()?])?;
-                result["mutation_state_discarded"] = true.into();
+                ensure!(
+                    inserted == 1
+                        && current(&tx, chat)? == Some((release.to_owned(), revision, revision)),
+                    "catalog rebase not persisted"
+                );
+                result["mutation_state_discarded"] = (!isolate).into();
                 result["mount_card"] = self.0.layout.card("", revision).into();
             }
             tx.commit()?;

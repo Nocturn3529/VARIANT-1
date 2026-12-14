@@ -55,6 +55,15 @@ export type ChatRuntimeGetCommand = {
 export type ChatRuntimeActionCommand = {
   type: "chat:runtime:action";
   id: string;
+  request_id: string;
+  action: "recover_native_handoff";
+  confirm: true;
+  expected_native_clear_nonce: string;
+  expected_release_id: string;
+  expected_runtime_version: number;
+} | {
+  type: "chat:runtime:action";
+  id: string;
   action: "stop_cell" | "restart_kernel" | "stop_kernel" | "reset_session_tools";
 };
 

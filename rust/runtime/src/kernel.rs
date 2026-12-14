@@ -7,6 +7,7 @@ mod jobs;
 pub use jobs::KERNEL_JOBS;
 mod ledger;
 mod legacy;
+pub(crate) use legacy::catalog_runtime;
 pub use legacy::legacy_runtime;
 mod notebook;
 mod resources;

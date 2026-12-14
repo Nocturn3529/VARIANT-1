@@ -292,13 +292,14 @@ impl Request<'_> {
         if let Some(grant) = &self.binding {
             return self.dispatch_external(command, grant, modifying).await;
         }
+        let action = field(&command, "action").to_owned();
         let (_pending, rx) = self.browser.post(
             &self.call.chat_id,
             &self.call.run_id,
             self.epoch,
             command,
             true,
-            self.call.args["handle"]["revision"].as_u64(),
+            self.element_handle()["revision"].as_u64(),
         )?;
         let result = tokio::select! {
             value=rx=>value.ok(),
@@ -307,7 +308,10 @@ impl Request<'_> {
         }
         .filter(|_| self.browser.inside.lock().unwrap().epoch == self.epoch);
         if input {
-            if let Some(reason) = result.as_ref().and_then(elements::refusal) {
+            if let Some(reason) = result
+                .as_ref()
+                .and_then(|value| elements::refusal(&action, value))
+            {
                 anyhow::bail!(reason);
             }
         }

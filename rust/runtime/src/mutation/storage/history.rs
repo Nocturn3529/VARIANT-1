@@ -152,9 +152,14 @@ impl Storage {
         chat_id(chat)?;
         let limit = limit.clamp(1, 100);
         self.read(|db|{
-            let drafts=rows(db,"SELECT draft_id,slot_id,json_extract(body_json,'$.declared_kind') AS declared_kind,
-                json_extract(body_json,'$.alias') AS alias,status,json_extract(body_json,'$.source_sha256') AS source_sha256,created_at,updated_at
-                FROM mutation_draft WHERE chat_id=? ORDER BY created_at DESC LIMIT ?",params![chat,limit])?;
+            let drafts=rows(db,"SELECT draft_id,slot_id,
+                CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.declared_kind') END AS declared_kind,
+                CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.alias') END AS alias,
+                CASE WHEN json_valid(body_json) THEN status ELSE 'unavailable' END AS status,
+                CASE WHEN json_valid(body_json) THEN json_extract(body_json,'$.source_sha256') END AS source_sha256,created_at,updated_at
+                FROM mutation_draft WHERE chat_id=?1
+                AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1)
+                ORDER BY created_at DESC LIMIT ?2",params![chat,limit])?;
             let active=rows(db,"SELECT slot_id,version,draft_id,mount_revision,created_at FROM mutation_activation
                 WHERE chat_id=?1 AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1)
                 AND active=1 ORDER BY slot_id",[chat])?;
@@ -162,8 +167,11 @@ impl Storage {
                 semantic_errors,mechanical_errors,updated_at FROM mutation_probation WHERE chat_id=?1
                 AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1) ORDER BY slot_id",[chat])?;
             let failures=rows(db,"SELECT failure_id,draft_id,stage,proposal_fingerprint,code,details_json,created_at
-                FROM mutation_failure WHERE chat_id=? ORDER BY created_at DESC LIMIT ?",params![chat,limit])?;
-            Ok(json!({"schema":SCHEMA,"authority":authority(db,chat)?,"drafts":drafts,"active":active,"probation":probation,
+                FROM mutation_failure WHERE chat_id=?1 AND draft_id IN
+                (SELECT draft_id FROM mutation_draft WHERE chat_id=?1
+                 AND epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1))
+                ORDER BY created_at DESC LIMIT ?2",params![chat,limit])?;
+            Ok(json!({"schema":SCHEMA,"authority":super::effective_authority(db,chat)?,"drafts":drafts,"active":active,"probation":probation,
                 "failures":failures,"retention":{"slot_versions":RETAINED}}))
         })
     }
@@ -179,8 +187,10 @@ impl Storage {
             }
             let versions=rows(db,"SELECT slot_id,version,draft_id,previous_version,content_sha256,status,created_at
                 FROM mutation_version WHERE chat_id=? ORDER BY created_at DESC LIMIT ?",params![chat,limit])?;
-            let activations=rows(db,"SELECT slot_id,version,draft_id,active,action,mount_revision,receipt_digest,created_at
-                FROM mutation_activation WHERE chat_id=? ORDER BY mount_revision DESC LIMIT ?",params![chat,limit])?;
+            let activations=rows(db,"SELECT slot_id,version,draft_id,
+                CASE WHEN epoch=(SELECT epoch FROM mounts WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT 1)
+                     THEN active ELSE 0 END AS active,action,mount_revision,receipt_digest,created_at
+                FROM mutation_activation WHERE chat_id=?1 ORDER BY mount_revision DESC LIMIT ?2",params![chat,limit])?;
             let invocations=rows(db,"SELECT invocation_id,draft_id,slot_id,version,generation AS kernel_generation,status,
                 observed_calls_json,result_sha256,metadata_json,created_at FROM mutation_invocation WHERE chat_id=? ORDER BY created_at DESC LIMIT ?",params![chat,limit])?;
             Ok(json!({"schema":SCHEMA,"versions":versions,"activations":activations,"receipts":receipts,"invocations":invocations}))
@@ -191,11 +201,11 @@ impl Storage {
         self.write(|db|{
             guard(db,lease,false)?;
             let retired=db.execute("UPDATE mutation_version AS v SET status='garbage_collected' WHERE v.rowid IN (
-                SELECT i.rowid FROM mutation_version i WHERE i.chat_id=? AND i.status NOT IN ('lkg','garbage_collected') AND i.created_at<?
+                SELECT i.rowid FROM mutation_version i WHERE i.chat_id=? AND i.epoch=? AND i.status NOT IN ('lkg','garbage_collected') AND i.created_at<?
                 AND NOT EXISTS(SELECT 1 FROM mutation_activation a WHERE a.chat_id=i.chat_id AND a.slot_id=i.slot_id AND a.version=i.version AND a.active=1)
                 AND NOT EXISTS(SELECT 1 FROM mutation_probation p WHERE p.chat_id=i.chat_id AND p.slot_id=i.slot_id
                     AND i.version IN (p.version,p.previous_version,p.lkg_version))
-                ORDER BY i.created_at LIMIT 100)",params![lease.chat_id,now()-older_than.as_secs_f64()])?;
+                ORDER BY i.created_at LIMIT 100)",params![lease.chat_id,lease.epoch,now()-older_than.as_secs_f64()])?;
             Ok(json!({"garbage_collected":retired}))
         })
     }

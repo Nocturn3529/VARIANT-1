@@ -1,3 +1,5 @@
+mod observation;
+
 use super::receipts::Totals;
 use super::turn::Admission;
 use super::{field, secret, send, usage, Native};
@@ -449,7 +451,8 @@ impl<'a> Driver<'a> {
             value["status"] != "unknown_effect" && value["hard_restarted"] != true,
             "worker did not complete"
         );
-        call.result_with_attachments(&serde_json::to_string(&value)?, image.as_slice())
+        let observation = observation::for_model(value);
+        call.result_with_attachments(&serde_json::to_string(&observation)?, image.as_slice())
             .context("invalid tool observation")
     }
 

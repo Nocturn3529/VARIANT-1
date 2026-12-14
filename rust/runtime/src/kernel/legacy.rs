@@ -11,6 +11,7 @@ const SURFACE: &str = "trusted-local.v1";
 
 enum Projection<'a> {
     Runtime,
+    Catalog,
     Session,
     Worker(Option<&'a str>),
 }
@@ -37,6 +38,44 @@ pub(super) fn database(root: &Path, name: &str) -> Result<Option<PathBuf>> {
 
 pub fn legacy_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
     runtime_record(root, chat, Projection::Runtime)
+}
+
+pub(crate) fn catalog_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
+    runtime_record(root, chat, Projection::Catalog)
+}
+
+fn activations(db: &Connection, chat: &str) -> Result<Vec<Value>> {
+    let kind=db.query_row("SELECT type FROM pragma_table_list WHERE schema='main' AND name='astb_activation' COLLATE NOCASE",
+        [],|row|row.get::<_,String>(0)).optional()?;
+    let Some(kind) = kind else {
+        return Ok(Vec::new());
+    };
+    ensure!(kind == "table", "invalid legacy activation table");
+    let mut query = db.prepare(
+        "SELECT slot_id,version,draft_id,activation_id FROM astb_activation
+        WHERE chat_id=?1 COLLATE BINARY AND active=1
+        ORDER BY slot_id COLLATE BINARY,activation_id COLLATE BINARY LIMIT 4097",
+    )?;
+    let mut rows = query.query([chat])?;
+    let mut values = Vec::new();
+    while let Some(row) = rows.next()? {
+        let field = |i: usize| -> Result<&str> {
+            let s = row.get_ref(i)?.as_str()?;
+            ensure!(
+                !s.is_empty() && s.len() <= 1024,
+                "invalid legacy activation identity"
+            );
+            Ok(s)
+        };
+        ensure!(values.len() < 4096, "legacy activation set too large");
+        values.push(json!([
+            field(0)?,
+            row.get::<_, u64>(1)?,
+            field(2)?,
+            field(3)?
+        ]));
+    }
+    Ok(values)
 }
 
 pub(super) fn session_runtime(root: &Path, chat: &str) -> Result<Value> {
@@ -88,7 +127,13 @@ fn runtime_record(root: &Path, chat: &str, projection: Projection<'_>) -> Result
     if let Projection::Worker(Some(run)) = projection {
         worker::check_history(&tx, chat, Some(run))?;
     }
+    let overlays = if matches!(projection, Projection::Catalog) {
+        activations(&tx, chat)?
+    } else {
+        Vec::new()
+    };
     let absent = || -> Result<Option<Value>> {
+        ensure!(overlays.is_empty(), "orphaned legacy activations");
         if matches!(projection, Projection::Worker(_)) {
             worker::check_history(&tx, chat, None)?;
         }
@@ -168,7 +213,10 @@ fn runtime_record(root: &Path, chat: &str, projection: Projection<'_>) -> Result
             record[name] = stamp.into();
         }
     }
-    if !matches!(projection, Projection::Runtime) {
+    if !overlays.is_empty() {
+        record["active_mutation_slots"] = overlays.into();
+    }
+    if !matches!(projection, Projection::Runtime | Projection::Catalog) {
         if matches!(projection, Projection::Worker(_)) {
             for name in ["budget_limits_json", "budget_used_json", "mount_revision"] {
                 row.as_ref()

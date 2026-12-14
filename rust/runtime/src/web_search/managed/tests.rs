@@ -1,3 +1,5 @@
+mod exit;
+
 use super::*;
 use std::fs;
 use std::net::SocketAddr;
@@ -37,6 +39,8 @@ if args[:2] == ['container','inspect']:
     if row is None or args[-1] not in (row['Id'],row['Name'].lstrip('/')):
         print('No such container',file=sys.stderr)
         sys.exit(1)
+    if mode=='switched':
+        (root/'profile/config/tools.json').write_text('{}')
     print(json.dumps([row]))
     sys.exit(0)
 if args[0]=='run':

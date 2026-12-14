@@ -72,7 +72,7 @@ impl Layout {
         slots
     }
 
-    fn validate_overlays(&self, rows: &[Value]) -> Result<()> {
+    pub(super) fn validate_overlays(&self, rows: &[Value]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }

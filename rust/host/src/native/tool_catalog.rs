@@ -38,6 +38,7 @@ impl Native {
                             | "expected_generation"
                             | "expected_release_id"
                             | "expected_mount_revision"
+                            | "expected_rebase_reason"
                             | "target_release_id"
                     ))),
             INVALID
@@ -66,6 +67,22 @@ impl Native {
             .context(INVALID)?
             .to_owned();
         let rebase = kind == REBASE;
+        let reason = match msg.get("expected_rebase_reason") {
+            None => "stale_catalog_release",
+            Some(v) if rebase => v
+                .as_str()
+                .filter(|r| {
+                    matches!(
+                        *r,
+                        "stale_catalog_release"
+                            | "legacy_catalog_changed"
+                            | "stale_mutation_overlay"
+                    )
+                })
+                .context(INVALID)?,
+            _ => anyhow::bail!(INVALID),
+        }
+        .to_owned();
         let admission = Admission::reserve(self, chat, peer, "")
             .map_err(|_| anyhow::anyhow!("session_busy"))?;
         let host = self.clone();
@@ -87,6 +104,7 @@ impl Native {
                     view["rebase_required"] == true && view["exists"] == true,
                     "catalog_rebase_not_required"
                 );
+                ensure!(view["rebase_hint"]["reason"] == reason, STALE);
             } else {
                 ensure!(
                     view["source"] == "native"
@@ -117,7 +135,7 @@ impl Native {
             );
             let result = if rebase {
                 host.tools
-                    .catalog_rebase(&sid, generation, &prior, revision, &target)
+                    .catalog_rebase_checked(&sid, generation, &prior, revision, &target, &reason)
             } else {
                 host.tools.catalog_reset(&sid, generation, &prior, revision)
             };

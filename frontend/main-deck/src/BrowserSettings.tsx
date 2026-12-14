@@ -37,37 +37,58 @@ function BrowserSelectionForm({catalog, selection, revision, chatId}: {
   const [edited, setEdited] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const key = browserSelectionRequestKey(chatId);
+  const [review, setReview] = useState<{choice: BrowserSelection; catalog: BrowserCatalog; revision: number; operation?: string}>();
+  const operation = chatId ? settings.chats[chatId]?.pending_operation_id : undefined;
+  const restricted = catalog.externalConfirmationRequired;
+  const external = restricted && draft.mode !== "embedded";
+  const reviewing = external && !!review && review.choice === draft && review.catalog === catalog && review.revision === revision
+    && review.operation === operation && settings.connected;
+  useEffect(() => { if (!reviewing) setReview(undefined); }, [reviewing]);
   const saving = !!settings.pending[key];
   const error = settings.errors[key];
   const connecting = !!chatId && settings.chats[chatId]?.state === "connecting";
   const resolving = !!chatId && !!settings.pending[`resolve:${chatId}`];
-  const busy = saving || connecting || resolving;
+  const busy = saving || connecting || resolving || (restricted && !!chatId && !!settings.pending[`state:${chatId}`]);
   const changedElsewhere = edited && baseSelection !== browserSelectionKey(selection);
   useEffect(() => {
-    if (!edited || browserSelectionKey(draft) === browserSelectionKey(selection)) {
+    const acknowledged = external && submitted && !saving && !error && revision === baseRevision + 1 && draft.mode === selection.mode;
+    if (!edited || acknowledged || browserSelectionKey(draft) === browserSelectionKey(selection)) {
       setDraft(selection); setBaseRevision(revision); setBaseSelection(browserSelectionKey(selection)); setEdited(false);
     } else if (baseSelection === browserSelectionKey(selection)) {
       setBaseRevision(revision);
     }
-  }, [selection, revision, edited, draft, baseSelection]);
+  }, [selection, revision, edited, draft, baseSelection, baseRevision, submitted, saving, error, external]);
   const choose = (value: BrowserSelection) => { setDraft(value); setEdited(true); setSubmitted(false); };
   const browser = catalog.browsers.find(item => item.id === draft.browser_id);
   const profile = browser?.profiles.find(item => item.id === draft.profile_id);
   const fields = (catalog.options?.fields || []).filter(field => field.modes.includes(draft.mode) && (field.key !== "project_id" || draft.cloud_provider === "browserbase"));
-  const valid = (draft.mode !== "personal" || !!profile)
+  const modes = MODES.filter(mode => (catalog.options?.modes || ["embedded", "managed", "personal"]).includes(mode.id)
+    && (!restricted || !!chatId || mode.id === "embedded"));
+  const valid = modes.some(mode => mode.id === draft.mode) && (draft.mode !== "personal" || !!profile)
     && (draft.mode !== "cdp" || /^https?:\/\/|^wss?:\/\//.test(String(draft.cdp_url || "")))
     && (draft.mode !== "cloud" || !!draft.cloud_provider && (draft.cloud_provider !== "browserbase" || !!String(draft.project_id || "").trim()))
     && fields.every(field => field.type !== "number" || draft[field.key] === undefined || Number.isInteger(draft[field.key]) && Number(draft[field.key]) >= (field.min ?? 1) && Number(draft[field.key]) <= (field.max ?? 300));
   const missing = draft.mode === "personal" && (draft.browser_id && !browser || draft.profile_id && !profile);
   const changed = browserSelectionKey(draft) !== browserSelectionKey(selection);
+  const save = (confirmed = false) => {
+    if (!valid || busy || !settings.connected || changedElsewhere || (confirmed && !reviewing)) return;
+    if (external && !confirmed) {
+      setReview({choice: draft, catalog, revision, operation});
+      setSubmitted(false);
+      return;
+    }
+    setReview(undefined);
+    if (saveBrowserSelection(draft, baseRevision, chatId, confirmed)) setSubmitted(true);
+  };
   return <form className="browser-selection-form" aria-label={chatId ? "Browser choice for this chat" : "Default browser choice"} aria-busy={saving}
-    onSubmit={event => { event.preventDefault(); if (valid && !busy && !changedElsewhere && saveBrowserSelection(draft, baseRevision, chatId)) setSubmitted(true); }}>
-    <fieldset disabled={!settings.connected || busy}>
+    onSubmit={event => { event.preventDefault(); if (!reviewing) save(); }}>
+    <fieldset disabled={!settings.connected || busy || reviewing}>
       <legend>Browser mode</legend>
-      {MODES.filter(mode => (catalog.options?.modes || ["embedded", "managed", "personal"]).includes(mode.id)).map(mode => <label className="browser-mode-option" key={mode.id}>
+      {modes.map(mode => <label className="browser-mode-option" key={mode.id}>
         <input type="radio" name={`${prefix}-mode`} value={mode.id} checked={draft.mode === mode.id} onChange={() => choose({mode: mode.id})}/>
         <span><strong>{mode.title}</strong><small>{mode.description}</small></span>
       </label>)}
+      {!modes.some(mode => mode.id === draft.mode) && <p role="status">The saved mode is unavailable here. Choose a supported browser.</p>}
       {draft.mode === "personal" ? <div className="browser-profile-fields">
         <label htmlFor={`${prefix}-browser`}>Browser</label>
         <select id={`${prefix}-browser`} value={draft.browser_id || ""} onChange={event => choose({...draft, browser_id: event.target.value, profile_id: undefined})}>
@@ -102,11 +123,22 @@ function BrowserSelectionForm({catalog, selection, revision, chatId}: {
         </label>;
       })}</div> : null}
     </fieldset>
-    <div className="browser-selection-actions">
-      <Button tone="primary" type="submit" disabled={!settings.connected || busy || !valid || changedElsewhere || (!changed && !chatId)}>{saving ? "Saving…" : chatId ? "Use for this chat" : "Save default"}</Button>
+    {reviewing ? <div className="browser-readiness" role="group" aria-label="Confirm external browser">
+      <strong>Allow {modes.find(mode => mode.id === draft.mode)?.title} for this chat?</strong>
+      <p>The agent can use signed-in pages in this browser until you quit VARIANT-1. Review the settings above before continuing.</p>
+      {draft.mode === "cdp" && <p>This gives the agent access to the existing browser and its open tabs.</p>}
+      {draft.mode === "cloud" && <p>The selected cloud provider will receive this chat’s browser activity.</p>}
+      {draft.record_sessions === true && <p>Browser activity will be recorded.</p>}
+      {operation && <p>The waiting command still needs a separate retry.</p>}
+      <div className="browser-selection-actions">
+        <Button tone="quiet" onClick={() => setReview(undefined)}>Cancel</Button>
+        <Button tone="primary" disabled={busy || !valid || changedElsewhere} onClick={() => save(true)}>Confirm for this chat</Button>
+      </div>
+    </div> : <div className="browser-selection-actions">
+      <Button tone="primary" type="submit" disabled={!settings.connected || busy || !valid || changedElsewhere || (!changed && !chatId)}>{saving ? "Saving…" : external ? "Review browser…" : chatId ? "Use for this chat" : "Save default"}</Button>
       {edited ? <Button tone="quiet" disabled={busy} onClick={() => { setDraft(selection); setBaseRevision(revision); setBaseSelection(browserSelectionKey(selection)); setEdited(false); setSubmitted(false); }}>Reset to saved</Button> : null}
       {submitted && !saving && !error && !changed ? <span role="status">Browser choice saved.</span> : null}
-    </div>
+    </div>}
     {changedElsewhere ? <div className="browser-settings-error" role="status">The saved browser choice changed while you were editing.
       <Button tone="quiet" disabled={busy} onClick={() => { setBaseRevision(revision); setBaseSelection(browserSelectionKey(selection)); }}>Keep my choice</Button>
     </div> : null}
@@ -137,7 +169,7 @@ export function BrowserSettings() {
         </> : <p role="status">{settings.pending[`state:${chatId}`] ? "Reading this chat’s browser…" : "Refresh to read this chat’s browser choice."}</p>}
         {settings.errors[`state:${chatId}`] ? <p role="alert">{settings.errors[`state:${chatId}`]}</p> : null}
       </SettingsSection> : null}
-      <SettingsSection title="Default for new sessions" description="Choose how future browser sessions start. Personal profiles are used only after you select and save one.">
+      <SettingsSection title="Default for new sessions" description={settings.catalog.externalConfirmationRequired ? "Confirm external browsers separately for each chat." : "Choose how future browser sessions start. Personal profiles are used only after you select and save one."}>
         <BrowserSelectionForm catalog={settings.catalog} selection={settings.catalog.default.selection} revision={settings.catalog.default.revision}/>
       </SettingsSection>
       {chatId && settings.catalog.options?.fields.some(field => field.key === "record_sessions") ? <SettingsSection title="Session recordings" description="Saved recordings belong to this chat. Recording is available for managed browsers and personal profiles."

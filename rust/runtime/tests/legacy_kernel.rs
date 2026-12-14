@@ -76,6 +76,42 @@ manager=KernelRuntimeManager(registry=registry,broker=broker,catalog_service=cat
 async def execute():
     try:
         registry.ensure_runtime("chat")
+        if mode.startswith("policy-"):
+            from kernel_runtime.capsules import KernelCheckpointPolicy
+            from kernel_runtime.contracts import KernelContinuityError
+            manager.checkpoint_policy=KernelCheckpointPolicy(enabled=True,restore_on_boot=True)
+            actor={"name":"Python Ω","mode":mode}
+            before=manager.continuity_status("chat")["policy"]
+            if mode=="policy-enable":
+                manager.configure_continuity("chat",restore_on_boot=True,configured_by=actor)
+            elif mode=="policy-disable":
+                for chat in ("chat","other"):
+                    manager.configure_continuity(chat,checkpoint_enabled=False,configured_by=actor)
+            elif mode=="policy-inherit":
+                manager.configure_continuity("chat",inherit_defaults=True,configured_by=actor)
+            elif mode=="policy-unsigned":
+                doc=dict(before["override"],runtime_chat_id="other",revision=999,
+                    policy_id="unsigned",checkpoint_enabled=True,restore_on_boot=True)
+                del doc["evidence_ref"]
+                store.put_json(doc,kind="kernel_continuity_policy",scope="other")
+            elif mode in {"policy-fail","policy-stale"}:
+                if mode=="policy-stale":
+                    await manager.shutdown()
+                try:
+                    manager.configure_continuity("chat",checkpoint_enabled=False,configured_by=actor)
+                except KernelContinuityError as exc:
+                    assert exc.code=="continuity_policy_persistence_failed",exc
+                else:
+                    raise AssertionError("unverified continuity handoff accepted")
+            else:
+                assert mode=="policy-read",mode
+            assert not manager._leases
+            assert manager.cell_ledger.generation_floor("chat")==0
+            assert manager.cell_ledger.generation_floor("other")==0
+            info={chat:manager.continuity_status(chat)["policy"] for chat in ("chat","other")}
+            info["before"]=before
+            (root/(mode+".json")).write_text(json.dumps(info),encoding="utf8")
+            return
         if mode=="tombstoned":
             assert manager.cell_ledger.generation_floor("other")==0
             try:
@@ -245,6 +281,132 @@ async fn run(manager: &KernelManager, cell: CellRequest) -> Result<CellResult> {
         manager.execute(cell, handler, cancel, tx),
     )
     .await?
+}
+
+#[tokio::test]
+async fn unchanged_python_policy_survives_authority_establishment_and_rollback() -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    let prior = f.run_python("policy-enable")?;
+    let cells = f.astb.join("kernel-cells.sqlite3");
+    assert!(!Connection::open(&cells)?.table_exists(None, "kernel_capsule_authority")?);
+    let manager = f.open()?;
+    let status = manager.continuity_status("chat")?;
+    assert_eq!(status["policy"]["defaults"]["checkpoint_enabled"], false);
+    assert_eq!(status["policy"]["effective"]["restore_on_boot"], true);
+    assert_eq!(status["policy"]["override"], prior["chat"]["override"]);
+    manager.shutdown().await?;
+    let rolled_back = f.run_python("policy-read")?;
+    assert_eq!(rolled_back["chat"], prior["chat"]);
+    let count: u64 = Connection::open(cells)?.query_row(
+        "SELECT COUNT(*) FROM kernel_continuity_evidence WHERE role='kernel_continuity_policy'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(count, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn policy_disable_and_inheritance_roundtrip_before_any_cell_or_generation() -> Result<()> {
+    let Some(mut f) = Fixture::new()? else {
+        return Ok(());
+    };
+    f.config.checkpoint_enabled = true;
+    f.config.restore_on_boot = true;
+    let manager = f.open()?;
+    let seeded = manager.configure_continuity("chat", &json!({"restore_on_boot":true}))?;
+    manager.shutdown().await?;
+    let disabled = f.run_python("policy-disable")?;
+    assert_eq!(disabled["before"], seeded["policy"]);
+    assert_eq!(disabled["chat"]["override"]["revision"], 2);
+    assert_eq!(disabled["other"]["override"]["revision"], 1);
+    let manager = f.open()?;
+    for chat in ["chat", "other"] {
+        let status = manager.continuity_status(chat)?;
+        assert_eq!(status["policy"], disabled[chat]);
+        assert_eq!(
+            status["policy"]["override"]["configured_by"]["name"],
+            "Python Ω"
+        );
+        assert_eq!(status["policy"]["effective"]["checkpoint_enabled"], false);
+        assert_eq!(status["policy"]["effective"]["restore_on_boot"], false);
+    }
+    manager.shutdown().await?;
+    let inherited = f.run_python("policy-inherit")?;
+    assert_eq!(inherited["before"], disabled["chat"]);
+    let manager = f.open()?;
+    let policy = &manager.continuity_status("chat")?["policy"];
+    assert_eq!(policy, &inherited["chat"]);
+    assert_eq!(policy["override"]["revision"], 3);
+    assert_eq!(policy["override"]["mode"], "inherit");
+    assert_eq!(policy["effective"]["restore_on_boot"], true);
+    assert_eq!(
+        manager.continuity_status("other")?["policy"],
+        disabled["other"]
+    );
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn refused_or_interrupted_policy_handoffs_cannot_enable_restore_or_replace_signed_evidence(
+) -> Result<()> {
+    let Some(mut f) = Fixture::new()? else {
+        return Ok(());
+    };
+    f.config.checkpoint_enabled = true;
+    f.config.restore_on_boot = true;
+    let manager = f.open()?;
+    let seeded = manager.configure_continuity("chat", &json!({"restore_on_boot":true}))?;
+    manager.shutdown().await?;
+    assert_eq!(f.run_python("policy-stale")?["chat"], seeded["policy"]);
+    let unsigned = f.run_python("policy-unsigned")?;
+    assert_eq!(
+        unsigned["other"]["override"]["reason"],
+        "continuity_policy_unverified_change"
+    );
+    assert_eq!(unsigned["other"]["effective"]["restore_on_boot"], false);
+    let cells = f.astb.join("kernel-cells.sqlite3");
+    Connection::open(&cells)?.execute_batch(
+        "CREATE TRIGGER ignore_policy BEFORE INSERT ON kernel_continuity_evidence
+        WHEN NEW.role='kernel_continuity_policy' BEGIN SELECT RAISE(IGNORE); END;",
+    )?;
+    let interrupted = f.run_python("policy-fail")?;
+    assert_eq!(interrupted["before"], seeded["policy"]);
+    let blocked = &interrupted["chat"];
+    assert_eq!(
+        blocked["override"]["reason"],
+        "continuity_policy_unverified_change"
+    );
+    assert_eq!(
+        blocked["override"]["evidence_ref"],
+        seeded["policy"]["override"]["evidence_ref"]
+    );
+    assert_eq!(blocked["override"]["revision"], 1);
+    assert_eq!(blocked["effective"]["checkpoint_enabled"], false);
+    assert_eq!(blocked["effective"]["restore_on_boot"], false);
+    Connection::open(&cells)?.execute_batch("DROP TRIGGER ignore_policy")?;
+    let manager = f.open()?;
+    assert_eq!(&manager.continuity_status("chat")?["policy"], blocked);
+    assert_eq!(
+        manager.continuity_status("other")?["policy"],
+        unsigned["other"]
+    );
+    manager.shutdown().await?;
+    let repaired = f.run_python("policy-disable")?;
+    assert_eq!(repaired["chat"]["override"]["revision"], 2);
+    assert_eq!(repaired["other"]["override"]["revision"], 1);
+    let manager = f.open()?;
+    assert_eq!(
+        manager.continuity_status("chat")?["policy"],
+        repaired["chat"]
+    );
+    assert_eq!(
+        manager.continuity_status("other")?["policy"],
+        repaired["other"]
+    );
+    manager.shutdown().await
 }
 
 #[tokio::test]

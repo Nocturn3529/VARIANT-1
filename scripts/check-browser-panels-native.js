@@ -40,7 +40,31 @@ module.exports = async function checkPanels({restore,win,views,evaluate,command,
   }
   await evaluate('window.e01.filesAndReview()');
   const open = id => send('new_page',id,{url:base+'/'+id,run_id:'panel-fixture'});
-  await open('one');
+  const opened = await open('one');
+  const epoch = opened.target.document_epoch;
+  assert.ok(Number.isSafeInteger(epoch) && epoch > 0);
+  const observed = await send('read','one');
+  const target = observed.elements.find(e => e.name === 'Local input').ref;
+  assert.ok(target.startsWith('b'+epoch+'-'));
+  const checkOwner = row => {
+    assert.equal(row.owner_chat_id,owner);
+    assert.equal(row.tab_id,'one');
+    assert.equal(row.document_epoch,epoch);
+  };
+  checkOwner(opened.target);
+  checkOwner(observed.state);
+  checkOwner((await send('tabs')).tabs[0]);
+  const fill = {action:'fill',tab_id:'one',owner_chat_id:owner,target,document_epoch:epoch,text:'Scoped 東京'};
+  const refused = await command({...fill,owner_chat_id:'other'});
+  assert.equal(refused.code,'TAB_NOT_FOUND');
+  const stale = await command({...fill,document_epoch:epoch+1});
+  assert.deepEqual([stale.code,stale.phase],['STALE_ELEMENT_REFERENCE','element']);
+  const value = async () => views.getGuest((await state('one')).guestId).contents.executeJavaScript("document.querySelector('input').value");
+  assert.equal(await value(),'');
+  const completed = await command(fill);
+  assert.ok(completed.ok);
+  checkOwner(completed.state);
+  assert.equal(await value(),fill.text);
   await evaluate('window.e01.reviewBeside("one")');
   await pause(220);
   const rects = await wait(async () => {
@@ -106,6 +130,9 @@ module.exports = async function checkPanels({restore,win,views,evaluate,command,
       return host && (host === win) === expectedDock;
     },'correct window for '+id);
   }
+  checkOwner((await send('read','one')).state);
+  checkOwner((await send('tabs')).tabs.find(t => t.id === 'one'));
+  assert.equal(await value(),fill.text);
   const popped = views.getGuest((await state('two')).guestId).host;
   await evaluate('window.e01.detach("two")');
   assert.equal(views.getGuest((await state('two')).guestId).host, popped);

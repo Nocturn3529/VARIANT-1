@@ -1,6 +1,6 @@
 use super::{category_id, state::Store};
 use crate::artifacts::files::regular_or_missing;
-use crate::kernel::legacy_runtime;
+use crate::kernel::catalog_runtime;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
@@ -55,16 +55,22 @@ impl Store {
     }
 
     pub(super) fn previous_selection(&self, chat: &str) -> Result<Option<(String, u64)>> {
-        let Some(row) = legacy_runtime(&self.root, chat)? else {
+        self.previous_record(catalog_runtime(&self.root, chat)?.as_ref())
+    }
+
+    pub(super) fn previous_record(&self, record: Option<&Value>) -> Result<Option<(String, u64)>> {
+        let Some(row) = record else {
             return Ok(None);
         };
+        let chat = row["chat_id"].as_str().context("missing legacy chat id")?;
         let release = row["catalog_release_id"].as_str().unwrap_or_default();
         let revision = row["mount_revision"].as_u64().unwrap_or_default();
         let category = row["selected_category_id"].as_str().unwrap_or_default();
         let conflict=format!("stale_catalog_release: explicit structural rebase required for {release} at mount revision {revision}");
         ensure!(
             row["overlay_revision"].as_u64().unwrap_or_default() == 0
-                && row["mutation_write_enabled"] != true,
+                && row["mutation_write_enabled"] != true
+                && row.get("active_mutation_slots").is_none(),
             "{conflict}"
         );
         if !release.is_empty() {

@@ -3,7 +3,7 @@ use super::{
     state::{can_follow, selection},
     Catalog, Mount, Selection, Storage, PROFILE,
 };
-use crate::kernel::legacy_runtime;
+use crate::kernel::catalog_runtime;
 use anyhow::{ensure, Result};
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -13,6 +13,10 @@ struct View {
     release: String,
     generation: u64,
     overlay: u64,
+    authority_revision: u64,
+    stale_overlay: bool,
+    peer_changed: bool,
+    entries: Vec<Value>,
     rebase: bool,
     legacy: Value,
 }
@@ -31,19 +35,26 @@ impl Catalog {
             )
             .optional()?;
         if let Some((release, selected, revision, epoch)) = current {
-            let rebase = release != self.release_id()
-                && !can_follow(&tx, chat, &release, self.release_id()).unwrap_or(false);
+            let peer_changed = self.0.store.observe_legacy_change(&tx, chat)?;
+            let entries = self.0.store.reviewed_overlays(&tx, chat)?;
+            let stale_overlay = entries.is_none();
+            let rebase = peer_changed
+                || stale_overlay
+                || (release != self.release_id()
+                    && !can_follow(&tx, chat, &release, self.release_id()).unwrap_or(false));
             let selection = selection(&tx, chat, &release, selected, revision, epoch, true)?;
-            let (generation, overlay) = if tx.table_exists(None, "mutation_authority")? {
+            let (generation, overlay, authority_revision) = if tx
+                .table_exists(None, "mutation_authority")?
+            {
                 tx.query_row(
-                    "SELECT generation,overlay_revision FROM mutation_authority WHERE chat_id=?1",
+                    "SELECT generation,overlay_revision,authority_revision FROM mutation_authority WHERE chat_id=?1",
                     [chat],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?
                 .unwrap_or_default()
             } else {
-                (0, 0)
+                (0, 0, 0)
             };
             return Ok((
                 View {
@@ -51,6 +62,10 @@ impl Catalog {
                     release,
                     generation,
                     overlay,
+                    authority_revision,
+                    stale_overlay,
+                    peer_changed,
+                    entries: entries.unwrap_or_default(),
                     rebase,
                     legacy: Value::Null,
                 },
@@ -59,8 +74,9 @@ impl Catalog {
         }
         drop(tx);
         drop(db);
-        let row = legacy_runtime(&self.0.store.root, chat)?.unwrap_or_default();
-        let rebase = !row.is_null() && self.0.store.previous_selection(chat).is_err();
+        let row = catalog_runtime(&self.0.store.root, chat)?.unwrap_or_default();
+        let rebase = !row.is_null() && self.0.store.previous_record(Some(&row)).is_err();
+        self.0.store.preview_legacy(chat, &row, rebase)?;
         let release = row["catalog_release_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -109,6 +125,10 @@ impl Catalog {
                 release,
                 generation: row["kernel_generation"].as_u64().unwrap_or_default(),
                 overlay: row["overlay_revision"].as_u64().unwrap_or_default(),
+                authority_revision: 0,
+                stale_overlay: false,
+                peer_changed: false,
+                entries: Vec::new(),
                 rebase,
                 legacy: row,
             },
@@ -121,18 +141,13 @@ impl Catalog {
             !chat.trim().is_empty() && !chat.contains('\0'),
             "invalid chat identifier"
         );
-        let (view, selection) = self.read_view(chat)?;
+        let (mut view, selection) = self.read_view(chat)?;
         let mut mount = self.base_mount(chat, view.generation, selection);
-        let mut report = self.mutation_report(chat)?;
-        let overlays = if view.source == "native" && view.release == self.release_id() {
-            self.0
-                .storage
-                .as_ref()
-                .map(|s| s.overlays(chat, Some(mount.revision)))
-                .transpose()?
-                .unwrap_or_default()
+        let mut report = if view.rebase {
+            json!({"availability":"stale_catalog_release","authority":{
+                "write_enabled":false,"effective_write_enabled":false,"authority_revision":view.authority_revision}})
         } else {
-            Vec::new()
+            self.mutation_report(chat)?
         };
         if view.source == "legacy" {
             if let Some(state) = view.legacy["continuation_state"]
@@ -149,10 +164,15 @@ impl Catalog {
                 .into();
             report["authority"]["effective_write_enabled"] = false.into();
         }
-        if view.rebase {
-            report["availability"] = "stale_catalog_release".into();
-            report["authority"]["effective_write_enabled"] = false.into();
+        if view.stale_overlay {
+            report["availability"] = "stale_mutation_overlay".into();
         }
+        let overlays =
+            if view.rebase || self.0.storage.is_none() || view.release != self.release_id() {
+                Vec::new()
+            } else {
+                std::mem::take(&mut view.entries)
+            };
         mount.apply_overlays(overlays, report, view.overlay)?;
         Ok((view, mount))
     }
@@ -164,6 +184,16 @@ impl Catalog {
             return Ok(json!([]));
         }
         mount.rank(query, width)
+    }
+
+    pub(super) fn rebase_reason(stale_overlay: bool, peer_changed: bool) -> &'static str {
+        if stale_overlay {
+            "stale_mutation_overlay"
+        } else if peer_changed {
+            "legacy_catalog_changed"
+        } else {
+            "stale_catalog_release"
+        }
     }
 
     pub fn peek(&self, chat: &str) -> Result<Value> {
@@ -178,9 +208,10 @@ impl Catalog {
         status["current_catalog_release_id"] = self.release_id().into();
         status["stale_catalog_release"] = (view.release != self.release_id() || view.rebase).into();
         status["rebase_required"] = view.rebase.into();
+        let reason = Self::rebase_reason(view.stale_overlay, view.peer_changed);
         status["rebase_hint"] = if view.rebase {
             json!({"expected_release_id":view.release,"expected_mount_revision":mount.revision,"target_release_id":self.release_id(),
-                "requires_idle":true,"requires_kernel_restart":true,"reason":"stale_catalog_release"})
+                "requires_idle":true,"requires_kernel_restart":true,"reason":reason})
         } else {
             Value::Null
         };
@@ -191,8 +222,13 @@ impl Catalog {
         }
         if view.rebase {
             status["child_outcome_available"] = false.into();
-            status["mount_card"] =
-                "Catalog release unavailable. An explicit rebase is required.".into();
+            status["mount_card"] = if view.stale_overlay {
+                "Active tool records failed verification. Rebase to clear the selection and disable mutation writes. Existing evidence will be preserved."
+            } else if view.peer_changed {
+                "The Python tool settings changed. Rebase to clear the selection and disable mutation writes. Existing evidence will be preserved."
+            } else {
+                "Catalog release unavailable. An explicit rebase is required."
+            }.into();
             for row in status["catalog_index"].as_array_mut().unwrap() {
                 row["enabled"] = false.into();
                 row["disabled_reason"] = "stale_catalog_release".into();
