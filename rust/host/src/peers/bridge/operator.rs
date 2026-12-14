@@ -10,6 +10,43 @@ use std::sync::{atomic::Ordering, Arc, Mutex, Weak};
 #[derive(Default)]
 pub(in crate::peers) struct Operator(Mutex<Vec<Weak<Service>>>);
 
+impl super::PeerService {
+    pub fn grok_runtime(
+        &self,
+        chat: &str,
+        session: &str,
+        profile: &str,
+        epoch: i64,
+        review: &str,
+    ) -> Result<(u32, f64, std::path::PathBuf)> {
+        let service = self.bridge.current()?.ok_or_else(unavailable)?;
+        let live = service.live.lock().map_err(|_| unavailable())?;
+        let time = now()?;
+        let mut matches = live.iter().filter(|(_, lease)| {
+            lease.owner.session == session && lease.expires > time && lease.owner.live()
+        });
+        let (id, lease) = matches.next().ok_or_else(unavailable)?;
+        ensure!(
+            matches.next().is_none()
+                && epoch == lease.epoch
+                && profile == service.publication.profile,
+            unavailable()
+        );
+        let db = service.peers.read_db()?.ok_or_else(unavailable)?;
+        let row = lease.checked(&db, id, time)?;
+        let peer = lease.owner.peer();
+        let (_, revision) = preference(&db, &peer)?;
+        ensure!(
+            row["status"] == "active"
+                && review == review_id(&service, chat, &peer, id, epoch, revision),
+            unavailable()
+        );
+        let cwd = row["metadata"]["cwd"].as_str().ok_or_else(unavailable)?;
+        service.require_active()?;
+        Ok((lease.owner.runtime, lease.owner.launched, cwd.into()))
+    }
+}
+
 fn preference(db: &Connection, peer: &str) -> Result<(String, i64)> {
     let (mode, revision) = db
         .query_row(

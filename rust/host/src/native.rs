@@ -151,6 +151,7 @@ struct Listener {
 struct Peer {
     child_updates: child_inspection::Updates,
     grok_review: Option<grok::Review>,
+    grok_control: grok::control::Panel,
     grok_sessions: grok::sessions::Inventory,
     pairing_review: Option<variant1_host::gateway::PairingReview>,
     restore_review: Option<continuity::RestoreReview>,
@@ -625,6 +626,7 @@ impl Native {
             restore_review: None,
             pairing_review: None,
             grok_review: None,
+            grok_control: Default::default(),
             grok_sessions: Default::default(),
             installs: Default::default(),
             speech: self.speech.session(out.clone()),
@@ -738,6 +740,7 @@ impl Native {
             peer.child_updates.cancel();
             peer.restore_review = None;
             peer.grok_review = None;
+            peer.grok_control = Default::default();
             peer.grok_sessions = Default::default();
             let owned = self.owns_desktop(peer);
             self.reviews.navigate(&peer.id, sid);
@@ -1075,12 +1078,28 @@ impl Native {
             let busy = busy_chats(&self.active);
             if kind == "peers:grok:setup" {
                 peer.grok_sessions = Default::default();
+                peer.grok_control = Default::default();
                 let reply = self.setup_grok(peer, msg).await;
                 return send(&peer.out, reply).await;
             }
             if kind == "peers:grok:sessions" {
                 peer.grok_review = None;
                 let reply = self.grok_sessions(peer, msg).await;
+                return send(&peer.out, reply).await;
+            }
+            if kind == "peers:grok:launch" {
+                peer.grok_review = None;
+                let reply = self.grok_launch(peer, msg).await;
+                return send(&peer.out, reply).await;
+            }
+            if kind == "peers:grok:connect" {
+                peer.grok_review = None;
+                let reply = self.grok_connect(peer, msg).await;
+                return send(&peer.out, reply).await;
+            }
+            if kind == "peers:grok:permission" {
+                peer.grok_review = None;
+                let reply = self.grok_permission(peer, msg).await;
                 return send(&peer.out, reply).await;
             }
             if let Some(mut reply) = self.peers.handle(msg, pinned, &busy).await {
@@ -1090,6 +1109,10 @@ impl Native {
                 {
                     reply["result"]["guarded_setup"] = true.into();
                     reply["result"]["guarded_sessions"] = true.into();
+                    reply["result"]["guarded_launch"] = true.into();
+                    if cfg!(unix) {
+                        peer.grok_control.status(&mut reply["result"]);
+                    }
                 }
                 return send(out, reply).await;
             }

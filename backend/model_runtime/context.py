@@ -17,6 +17,7 @@ import os
 from typing import Any
 
 
+NATIVE_ONLY_ACCOUNTS = frozenset({"opencode-go-workspace", "google-antigravity-native"})
 UNKNOWN_CLOUD_BUDGET_TOKENS = 32768
 _REASONING_EFFORT_ORDER = (
     "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
@@ -267,8 +268,29 @@ def explicit_attachment_replacement(route: dict) -> bool:
     )
 
 
+class WorkerModelRouteUnavailable(SessionModelRouteUnavailable):
+    user_message = "Choose a model that can run outside this chat."
+
+
+def worker_model_route_allowed(route: Any) -> bool:
+    if route is None:
+        return True
+    if not isinstance(route, dict):
+        return False
+    provider = str(route.get("provider") or "").strip().lower().replace("_", "-")
+    return (
+        provider not in NATIVE_ONLY_ACCOUNTS
+        and route.get("account_id", "") == ""
+        and route.get("credential_id", "") == ""
+        and "_local_attachment_v1" not in route
+        and "expected_account_binding" not in route
+        and "account_binding" not in route
+    )
+
+
 def session_model_route(sessions: Any, session_id: str, router: Any, *,
-                        pin_default: bool = False, new_chat: bool = False) -> dict:
+                        pin_default: bool = False, new_chat: bool = False,
+                        for_worker: bool = False) -> dict:
     getter = getattr(sessions, "get_model_route", None)
     try:
         stored = getter(session_id) if callable(getter) else None
@@ -276,6 +298,8 @@ def session_model_route(sessions: Any, session_id: str, router: Any, *,
         raise
     except Exception as exc:
         raise SessionModelRouteUnavailable(SessionModelRouteUnavailable.user_message) from exc
+    if for_worker and not worker_model_route_allowed(stored):
+        raise WorkerModelRouteUnavailable(WorkerModelRouteUnavailable.user_message)
     if new_chat and not stored:
         from model_runtime.new_chat import new_chat_default
         selected, _ = new_chat_default(router)

@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Callable, Sequence
 
+from child_environment import filter_environment
 from process_tree import (
     OwnedProcessTree,
     CREATE_SUSPENDED,
@@ -45,10 +46,9 @@ class BoundedChildResult:
 
 
 def inherited_environment(delta: dict[str, str] | None = None) -> dict[str, str]:
-    result = dict(os.environ)
+    result = filter_environment(os.environ)
     result.setdefault("PYTHONIOENCODING", "utf-8")
-    for key, value in dict(delta or {}).items():
-        result[str(key)] = str(value)
+    result.update(filter_environment({str(key): str(value) for key, value in (delta or {}).items()}))
     return result
 
 
@@ -165,7 +165,7 @@ class PipeTerminalProcess:
                 | CREATE_SUSPENDED
             )
         self.process = subprocess.Popen(
-            list(argv), cwd=cwd, env=env, shell=False,
+            list(argv), cwd=cwd, env=filter_environment(env), shell=False,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, bufsize=0,
             creationflags=flags, start_new_session=os.name != "nt",
@@ -285,7 +285,7 @@ class PosixPtyProcess:
                 launcher = ["--pty-exec"] if getattr(sys, "frozen", False) else [
                     os.path.join(os.path.dirname(__file__), "pty_exec.py")]
                 self.process = subprocess.Popen(
-                    [sys.executable, *launcher, str(write_fd), *argv], cwd=cwd, env=env,
+                    [sys.executable, *launcher, str(write_fd), *argv], cwd=cwd, env=filter_environment(env),
                     stdin=slave, stdout=slave, stderr=slave, pass_fds=(write_fd,),
                     start_new_session=True, close_fds=True,
                 )
@@ -398,7 +398,7 @@ class StructuredChildProcess:
         command: str | list[str]
         command = str(argv[0]) if shell else list(argv)
         self.process = subprocess.Popen(
-            command, cwd=cwd, env=env, shell=bool(shell),
+            command, cwd=cwd, env=filter_environment(env), shell=bool(shell),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             bufsize=0, creationflags=flags, start_new_session=os.name != "nt",
         )
@@ -623,7 +623,7 @@ def spawn_terminal(
         if conpty_available():
             try:
                 return WindowsConPtyProcess(
-                    argv, cwd=cwd, env=env, cols=cols, rows=rows,
+                    argv, cwd=cwd, env=filter_environment(env), cols=cols, rows=rows,
                     on_output=on_output,
                 )
             except Exception as exc:

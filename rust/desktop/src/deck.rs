@@ -515,6 +515,7 @@ impl Deck {
     }
     pub fn online(&mut self, epoch: u64) -> Value {
         self.history.clear();
+        self.library.reset_search();
         self.recovery.reset();
         self.epoch = epoch;
         if self.client.is_empty() {

@@ -231,6 +231,9 @@ impl Desktop {
                     | "peers:grok:delivery"
                     | "peers:grok:setup"
                     | "peers:grok:sessions"
+                    | "peers:grok:launch"
+                    | "peers:grok:connect"
+                    | "peers:grok:permission"
             )
         ) {
             assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
@@ -258,6 +261,9 @@ impl Desktop {
                     | "peers:grok:delivery"
                     | "peers:grok:setup"
                     | "peers:grok:sessions"
+                    | "peers:grok:launch"
+                    | "peers:grok:connect"
+                    | "peers:grok:permission"
                     | "browser:managed:tabs:get"
                     | "browser:managed:capture"
                     | "browser:managed:confirm"
@@ -288,7 +294,10 @@ impl Desktop {
             }
             return;
         }
-        if value["type"] == "chat:history:before" {
+        if matches!(
+            value["type"].as_str(),
+            Some("chat:history:before" | "chat:history:around")
+        ) {
             let receipt = serde_json::json!({"type":"chat:history:before","session_id":value["session_id"],"request_id":value["request_id"]});
             if !Link::send(self.link.as_ref(), self.deck.epoch, value) {
                 self.deck.failed_send(&receipt);
@@ -518,27 +527,7 @@ impl Desktop {
                             .and_then(|panel| {
                                 panel.receive(&self.deck, &value, std::time::Instant::now())
                             });
-                        if let Some(Value::String(token)) = value.pointer_mut("/result/review_id") {
-                            zeroize::Zeroize::zeroize(token);
-                        }
-                        if let Some(Value::String(cursor)) = value.pointer_mut("/result/cursor") {
-                            zeroize::Zeroize::zeroize(cursor);
-                        }
-                        if let Some(Value::String(token)) =
-                            value.pointer_mut("/result/review/review_id")
-                        {
-                            zeroize::Zeroize::zeroize(token);
-                        }
-                        if let Some(rows) = value
-                            .pointer_mut("/result/items")
-                            .and_then(Value::as_array_mut)
-                        {
-                            for row in rows {
-                                if let Some(Value::String(token)) = row.get_mut("review_id") {
-                                    zeroize::Zeroize::zeroize(token);
-                                }
-                            }
-                        }
+                        crate::peers::clear_private_fields(&mut value);
                         self.post(next);
                         continue;
                     }
@@ -1470,7 +1459,9 @@ impl Desktop {
         let content = self.history_bar(ui, content);
         let older = self.deck.earlier_lines();
         let browser_waiting = self.browser_waiting();
-        if let Some(chat) = self.deck.current()
+        if let Some(window) = self.deck.match_window() {
+            history::show_match(ui, content, window);
+        } else if let Some(chat) = self.deck.current()
             && (!chat.lines.is_empty() || chat.pending.is_some() || older.is_some())
         {
             let mut area = sub(ui, content, ("messages", &active));

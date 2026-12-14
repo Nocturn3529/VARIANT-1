@@ -11,9 +11,25 @@ struct Driver<'a> {
     deadline: Instant,
     cancel: &'a dyn Fn() -> bool,
     budget: usize,
+    tail: Vec<u8>,
 }
 
 impl Driver<'_> {
+    fn initialize(&mut self, leader: Option<&Process>, agent: &Process) -> Result<()> {
+        let hello = self.call(
+            leader,
+            agent,
+            "initialize",
+            json!({"protocolVersion":1,"clientCapabilities":{},
+            "clientInfo":{"name":"variant1-peer-receiver","version":"0.2.0"}}),
+        )?;
+        ensure!(
+            hello["protocolVersion"] == 1
+                && hello["agentCapabilities"]["sessionCapabilities"]["resume"] == json!({}),
+            "incompatible agent"
+        );
+        Ok(())
+    }
     fn check(&self) -> Result<()> {
         ensure!(
             Instant::now() < self.deadline && !(self.cancel)(),
@@ -75,7 +91,7 @@ impl Driver<'_> {
 
     fn call(
         &mut self,
-        leader: &Process,
+        leader: Option<&Process>,
         agent: &Process,
         method: &str,
         params: Value,
@@ -86,9 +102,14 @@ impl Driver<'_> {
         input.push(b'\n');
         let mut pending = input.as_slice();
         let mut data = Vec::new();
+        let mut tail = std::mem::take(&mut self.tail);
         let mut buf = [0; 16384];
         loop {
-            self.tick(leader)?;
+            if let Some(owner) = leader {
+                self.tick(owner)?;
+            } else {
+                self.check()?;
+            }
             self.read(agent, Stream::Stderr, &mut buf)?;
             if !pending.is_empty() {
                 match agent.write(pending) {
@@ -102,7 +123,14 @@ impl Driver<'_> {
                     Err(e) => return Err(e.into()),
                 }
             }
-            let n = self.read(agent, Stream::Stdout, &mut buf)?;
+            let n = if tail.is_empty() {
+                self.read(agent, Stream::Stdout, &mut buf)?
+            } else {
+                let n = tail.len();
+                buf[..n].copy_from_slice(&tail);
+                tail.clear();
+                n
+            };
             if n == 0 {
                 ensure!(agent.try_wait()?.is_none(), "Grok stopped");
                 std::thread::sleep(Duration::from_millis(5));
@@ -132,9 +160,44 @@ impl Driver<'_> {
                         && row["result"].is_object(),
                     "invalid reply"
                 );
+                self.tail.extend_from_slice(&buf[offset..n]);
                 return Ok(row["result"].clone());
             }
             data.extend_from_slice(&buf[offset..n]);
+        }
+    }
+}
+
+pub(super) struct Controller<'a> {
+    agent: Process,
+    leader: Process,
+    directory: tempfile::TempDir,
+    driver: Driver<'a>,
+}
+
+pub(super) struct Leader {
+    pub process: Process,
+    pub directory: tempfile::TempDir,
+}
+
+impl Controller<'_> {
+    pub(super) fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let result = self
+            .driver
+            .call(Some(&self.leader), &self.agent, method, params)?;
+        self.driver.check()?;
+        Ok(result)
+    }
+
+    pub(super) fn list(&mut self, cursor: Option<&str>) -> Result<Value> {
+        let params = cursor.map_or_else(|| json!({}), |token| json!({"cursor":token}));
+        self.request("session/list", params)
+    }
+
+    pub(super) fn release(self) -> Leader {
+        Leader {
+            process: self.leader,
+            directory: self.directory,
         }
     }
 }
@@ -147,13 +210,23 @@ impl Config {
         cursor: Option<&str>,
         cancel: impl Fn() -> bool,
     ) -> Result<Value> {
+        self.controller(cwd, digest, &cancel)?.list(cursor)
+    }
+
+    pub(super) fn controller<'a>(
+        &'a self,
+        cwd: &'a Path,
+        digest: &'a str,
+        cancel: &'a dyn Fn() -> bool,
+    ) -> Result<Controller<'a>> {
         let mut driver = Driver {
             config: self,
             cwd,
             digest,
             deadline: Instant::now() + Duration::from_secs(30),
-            cancel: &cancel,
+            cancel,
             budget: LIMIT,
+            tail: Vec::new(),
         };
         let directory = tempfile::Builder::new().prefix("v1g-").tempdir()?;
         let socket = directory.path().join("l.sock");
@@ -182,21 +255,78 @@ impl Config {
             }
         }
         let agent = driver.start(&["--leader", "--leader-socket", name, "stdio"])?;
-        let hello = driver.call(
-            &leader,
+        driver.initialize(Some(&leader), &agent)?;
+        Ok(Controller {
+            agent,
+            leader,
+            directory,
+            driver,
+        })
+    }
+}
+
+pub(super) struct Agent {
+    pub process: Process,
+    pub tail: Vec<u8>,
+}
+
+impl Config {
+    pub(super) fn attach(
+        &self,
+        socket: &Path,
+        cwd: &Path,
+        session: &str,
+        digest: &str,
+        valid: &dyn Fn() -> bool,
+    ) -> Result<Agent> {
+        let next = std::cell::Cell::new(Instant::now());
+        let cancelled = || {
+            if Instant::now() < next.get() {
+                return false;
+            }
+            next.set(Instant::now() + Duration::from_millis(250));
+            !valid()
+        };
+        let mut driver = Driver {
+            config: self,
+            cwd,
+            digest,
+            deadline: Instant::now() + Duration::from_secs(30),
+            cancel: &cancelled,
+            budget: LIMIT,
+            tail: Vec::new(),
+        };
+        let agent =
+            driver.start(&["--leader", "--leader-socket", files::text(socket)?, "stdio"])?;
+        driver.initialize(None, &agent)?;
+        ensure!(valid(), "changed before listing sessions");
+        let list = driver.call(None, &agent, "_x.ai/sessions/list", json!({}))?;
+        let sessions = list["result"]["sessions"]
+            .as_array()
+            .context("missing live roster")?;
+        let mut candidates = sessions.iter().filter(|s| s["sessionId"] == session);
+        let row = candidates.next().context("session not resident")?;
+        ensure!(
+            row["resident"] == true
+                && candidates.next().is_none()
+                && row["cwd"] == files::text(cwd)?,
+            "unverified session"
+        );
+        ensure!(valid(), "changed before resuming session");
+        let result = driver.call(
+            None,
             &agent,
-            "initialize",
-            json!({"protocolVersion":1,"clientCapabilities":{},
-            "clientInfo":{"name":"variant1-peer-receiver","version":"0.2.0"}}),
+            "session/resume",
+            json!({"sessionId":session,"cwd":cwd,"mcpServers":[]}),
         )?;
         ensure!(
-            hello["protocolVersion"] == 1
-                && hello["agentCapabilities"]["sessionCapabilities"]["resume"] == json!({}),
-            "incompatible agent"
+            result.get("sessionId").is_none_or(|v| v == session),
+            "wrong session"
         );
-        let params = cursor.map_or_else(|| json!({}), |value| json!({"cursor":value}));
-        let result = driver.call(&leader, &agent, "session/list", params)?;
         driver.check()?;
-        Ok(result)
+        Ok(Agent {
+            process: agent,
+            tail: driver.tail,
+        })
     }
 }

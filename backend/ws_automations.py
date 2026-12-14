@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from automation.store import AutomationCreateConflict, AutomationPersistenceError
+from automation.store import (
+    AutomationCreateConflict, AutomationModelRouteUnavailable,
+    AutomationPersistenceError, require_worker_route,
+)
 
 
 def _automation_items(srv):
@@ -88,13 +91,19 @@ def register(on):
 
     @on("automation:add")
     async def _automation_add(srv, websocket, session, msg):
-        from model_runtime.context import SessionModelRouteUnavailable, session_model_route
+        from model_runtime.context import (
+            LocalAttachmentUnavailable, SessionModelRouteUnavailable, WorkerModelRouteUnavailable,
+            session_model_route,
+        )
         from ws_protocol import session_chat_id
         kwargs = {}
         try:
             kwargs["model_route"] = session_model_route(
-                srv.require_runtime().sessions, session_chat_id(session), srv.router,
+                srv.require_runtime().sessions, session_chat_id(session), srv.router, for_worker=True,
             )
+        except (LocalAttachmentUnavailable, WorkerModelRouteUnavailable):
+            await persistence_error(websocket, msg, "add", code="automation_model_route_unavailable")
+            return
         except SessionModelRouteUnavailable as exc:
             await persistence_error(websocket, msg, "add", code=exc.user_message)
             return
@@ -139,10 +148,11 @@ def register(on):
         keys = (
             "name", "prompt", "enabled", "trigger", "misfire_policy", "model_route",
         )
-        if "model_route" in msg:
-            from model_runtime.context import normalize_model_route
-            msg = {**msg, "model_route": normalize_model_route(srv.router, msg["model_route"])}
         try:
+            if "model_route" in msg:
+                from model_runtime.context import normalize_model_route
+                require_worker_route(msg["model_route"])
+                msg = {**msg, "model_route": normalize_model_route(srv.router, msg["model_route"])}
             updated = srv.automations.update(
                 msg.get("id", ""),
                 {key: msg[key] for key in keys if key in msg},
@@ -219,6 +229,9 @@ def register(on):
                 )
                 if key:
                     job = workflows.manual_automation_job(automation_id, key)
+        except AutomationModelRouteUnavailable as exc:
+            await persistence_error(websocket, msg, "run", code=str(exc))
+            return
         except Exception:
             await persistence_error(websocket, msg, "run", code="automation_run_unknown")
             return

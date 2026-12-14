@@ -1246,6 +1246,7 @@ class WorkRepository:
         *,
         kinds: Iterable[str] = (),
         exclude_job_ids: Iterable[str] = (),
+        manifest_filters: Mapping[str, Callable[[dict[str, Any]], bool]] | None = None,
         lease_ttl_s: float = 60.0,
         now: float | None = None,
     ) -> JobRecord | None:
@@ -1269,12 +1270,22 @@ class WorkRepository:
             clauses.append("job_id NOT IN (" + ",".join("?" for _ in excluded) + ")")
             params.extend(excluded)
         sql = (
-            "SELECT * FROM work_job WHERE " + " AND ".join(clauses)
-            + " ORDER BY priority DESC, available_at, created_at, job_id LIMIT 1"
+            "SELECT job_id, revision, kind FROM work_job WHERE " + " AND ".join(clauses)
+            + " ORDER BY priority DESC, available_at, created_at, job_id"
         )
+        if not manifest_filters:
+            sql += " LIMIT 1"
         with self._write() as conn:
-            row = conn.execute(sql, tuple(params)).fetchone()
-            if row is None:
+            for row in conn.execute(sql, tuple(params)):
+                accepts = manifest_filters.get(row["kind"]) if manifest_filters else None
+                if accepts is None:
+                    break
+                raw = conn.execute(
+                    "SELECT input_manifest_json FROM work_job WHERE job_id=?", (row["job_id"],),
+                ).fetchone()[0]
+                if accepts(_load_json(raw, expected=dict, field="work_job.input_manifest_json")):
+                    break
+            else:
                 return None
             old_revision = int(row["revision"])
             changed = conn.execute(

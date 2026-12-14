@@ -44,15 +44,50 @@ impl Smoke {
                 self.snapshot(ctx, "earlier");
                 ""
             }
-            33 if root.join("earlier.png").exists() => "Earlier messages",
-            34 if app
+            33 if root.join("earlier.png").exists() => "Search",
+            34 => {
+                self.input.push(Event::Text("cobaltquokka".into()));
+                ""
+            }
+            35 if app.deck.library.query == "cobaltquokka" && !app.deck.library.searching() => {
+                assert!(app.deck.library.snippets[&owner].contains("cobaltquokka"));
+                assert!(app.deck.match_window().is_none());
+                "View match"
+            }
+            36 => {
+                let Some(view) = app.deck.match_window() else {
+                    return;
+                };
+                assert!(view.before && view.after && view.rows.len() == 5 && view.focus == 2);
+                assert_eq!(view.rows[0].text, "Line 8");
+                assert_eq!(view.rows[4].text, "Line 12");
+                let matched = &view.rows[view.focus];
+                assert!(matched.user && matched.offset > 6000);
+                assert!(matched.text.ends_with("cobaltquokka 大阪"));
+                assert_eq!(chat.draft, draft);
+                assert_eq!(chat.lines[0].text, "Line 201");
+                if !self.capture_ready() {
+                    return;
+                }
+                self.snapshot(ctx, "match");
+                ""
+            }
+            37 if root.join("match.png").exists() => "Close match",
+            38 if app.deck.match_window().is_none() => {
+                assert_eq!(app.deck.earlier_lines().unwrap().1, 101);
+                assert_eq!(chat.draft, draft);
+                self.key(eframe::egui::Key::Escape);
+                ""
+            }
+            39 if app.deck.library.query.is_empty() => "Earlier messages",
+            40 if app
                 .deck
                 .earlier_lines()
                 .is_some_and(|(_, start)| start == 1) =>
             {
                 "Earlier messages"
             }
-            35 if app
+            41 if app
                 .deck
                 .earlier_lines()
                 .is_some_and(|(_, start)| start == 0) =>
@@ -69,13 +104,13 @@ impl Smoke {
                 self.snapshot(ctx, "oldest");
                 ""
             }
-            36 if root.join("oldest.png").exists() => "Back to latest",
-            37 if app.deck.earlier_lines().is_none() && app.deck.history_total() == Some(1201) => {
+            42 if root.join("oldest.png").exists() => "Back to latest",
+            43 if app.deck.earlier_lines().is_none() && app.deck.history_total() == Some(1201) => {
                 assert_eq!(chat.lines[999].text, "Line 1200");
                 assert_eq!(chat.draft, draft);
                 "Detach chat"
             }
-            38 => {
+            44 => {
                 let Some(view) = app.windows.active(&owner) else {
                     return;
                 };
@@ -87,7 +122,7 @@ impl Smoke {
                 view.post(Some(cmd));
                 ""
             }
-            39 => {
+            45 => {
                 let Some(view) = app.windows.active(&owner) else {
                     return;
                 };
@@ -102,8 +137,8 @@ impl Smoke {
                 app.windows.capture(&owner, root.join("history-window.png"));
                 ""
             }
-            40 if root.join("history-window.png").exists() => "Dock chat",
-            41 if app.windows.count() == 0 && app.deck.history_total() == Some(1201) => {
+            46 if root.join("history-window.png").exists() => "Dock chat",
+            47 if app.windows.count() == 0 && app.deck.history_total() == Some(1201) => {
                 assert_eq!(chat.draft, draft);
                 assert_eq!(chat.lines.len(), 1000);
                 assert!(app.deck.earlier_lines().is_none());

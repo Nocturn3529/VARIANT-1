@@ -72,6 +72,8 @@ impl Drop for Outbound {
             "recovery_proof",
             "review_id",
             "expected_review_id",
+            "expected_controller_id",
+            "permission_id",
             "expected_pairing_guard",
             "proof",
         ] {

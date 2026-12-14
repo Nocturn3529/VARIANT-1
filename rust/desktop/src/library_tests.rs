@@ -67,7 +67,7 @@ fn group_once_by_archive_pin_and_project_identity() {
     assert_eq!(lists(&state), vec![("Archived", vec!["e"])]);
 }
 
-fn search(state: &mut Library, query: &str) -> Value {
+pub(crate) fn search(state: &mut Library, query: &str) -> Value {
     state.query = query.into();
     assert!(state.tick(true).is_none());
     assert!(state.searching());
@@ -77,6 +77,59 @@ fn search(state: &mut Library, query: &str) -> Value {
     assert_eq!(cmd["query"], query.trim());
     assert!(state.tick(true).is_none());
     cmd
+}
+
+#[test]
+fn only_the_first_displayed_message_can_open_with_a_verified_search_echo() {
+    let mut library = Library::default();
+    let request = search(&mut library, "  night  ");
+    let first = json!({"kind":"message","session_id":"a","branch_id":"branch","node_id":"n1",
+        "ts":3.5,"role":"user","snippet":"first night"});
+    let mut next = first.clone();
+    next["node_id"] = "n2".into();
+    next["snippet"] = "later night".into();
+    let mut response = json!({"type":"chat:search:results","query":"night","request_id":request["request_id"],
+        "items":[{"kind":"title","session_id":"b","snippet":"night"},first,next]});
+    library.ingest(&response);
+    assert_eq!(library.snippets["a"], "first night");
+    assert!(library.message_match("b").is_none());
+    let (hit, query) = library.message_match("a").unwrap();
+    assert!(hit.user && hit.node == "n1" && hit.branch == "branch" && query == "night");
+    library.query = "new term".into();
+    assert!(library.message_match("a").is_none());
+    let new = search(&mut library, "new term");
+    response["query"] = new["query"].clone();
+    library.ingest(&response);
+    assert!(library.searching() && library.message_match("a").is_none());
+    response.as_object_mut().unwrap().remove("request_id");
+    library.ingest(&response);
+    assert_eq!(library.snippets["a"], "first night");
+    assert!(library.message_match("a").is_none());
+}
+
+#[test]
+fn invalid_or_uncorrelated_metadata_cannot_promote_a_snippet_to_a_match() {
+    for (path, value) in [
+        ("/request_id", json!("")),
+        ("/request_id", json!(false)),
+        ("/ok", json!(false)),
+        ("/items/0/node_id", json!("")),
+        ("/items/0/branch_id", json!(" branch")),
+        ("/items/0/branch_id", json!(null)),
+        ("/items/0/node_id", json!("n".repeat(513))),
+        ("/items/0/role", json!("tool")),
+        ("/items/0/ts", json!("3")),
+        ("/items/0/kind", json!("other")),
+    ] {
+        let mut state = Library::default();
+        let cmd = search(&mut state, "example");
+        let mut reply = json!({"type":"chat:search:results","query":"example","request_id":cmd["request_id"],
+            "ok":true,"items":[{"kind":"message","session_id":"a","branch_id":"branch","node_id":"n",
+                "ts":4.0,"role":"assistant","snippet":"example"}]});
+        *reply.pointer_mut(path).unwrap() = value;
+        state.ingest(&reply);
+        assert!(state.message_match("a").is_none(), "{path}");
+    }
 }
 
 #[test]

@@ -63,12 +63,17 @@ def test_embedded_page_never_offers_or_dispatches_html(tmp_path, provider):
     output, commands, _ = run_cell(tmp_path, provider, """
 import inspect
 page = next(p for p in browser.tabs()["items"] if p.id == "url:scope:1")
-for method in (page.observe, page.navigate):
-    assert "include_html" not in inspect.signature(method).parameters
+assert "include_html" not in inspect.signature(page.navigate).parameters
+params = inspect.signature(page.observe).parameters
+assert list(params)[2:4] == ["include_html", "include_screenshot"]
+assert params["include_html"].annotation == "Literal[False]"
+assert params["include_html"].default is False
 for operation in (
     lambda: browser.read(target_id=page, include_html=True),
     lambda: browser.navigate("about:blank", target_id=page, include_html=True),
     lambda: page.observe(include_html=True),
+    lambda: page.observe(1200, 20, True),
+    lambda: page.observe(1200, 20, True, True),
     lambda: page.navigate(url="about:blank", include_html=True),
 ):
     try:
@@ -96,10 +101,12 @@ def test_managed_html_is_opt_in_sanitized_bound_and_never_replays(tmp_path, prov
 import hashlib, inspect
 first = browser.navigate({site + '/first'!r}, kind="managed", include_html=True)
 page = first.page
-for method in (page.observe, page.navigate):
-    params = inspect.signature(method).parameters
-    assert list(params)[-3:] == ["include_screenshot", "idempotency_key", "include_html"]
-    assert params["include_html"].default is False
+params = inspect.signature(page.navigate).parameters
+assert list(params)[-3:] == ["include_screenshot", "idempotency_key", "include_html"]
+assert params["include_html"].default is False
+params = inspect.signature(page.observe).parameters
+assert list(params) == ["max_chars", "max_elements", "include_html", "include_screenshot", "idempotency_key"]
+assert params["include_html"].annotation == "bool" and params["include_html"].default is False
 assert page.observe().get("html") is None
 assert browser.read(include_html=False).get("html_ref") is None
 limited = browser.read(target_id=page, session_id=first.session.id,

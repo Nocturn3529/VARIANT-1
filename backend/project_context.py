@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import os
 from typing import Any, Mapping
 
+from child_environment import expand_user_path
 from run_context import current_run_context
 
 
@@ -17,7 +18,7 @@ def _input_path(value: Any) -> str:
     text = str(value or "")
     if os.path.isabs(text):
         return text
-    return os.path.expandvars(os.path.expanduser(text.strip()))
+    return expand_user_path(text.strip())
 
 
 def _path(value: Any) -> str:

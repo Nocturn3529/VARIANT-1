@@ -1,5 +1,11 @@
 use super::*;
 
+#[path = "controller_tests.rs"]
+pub(crate) mod controller_tests;
+#[path = "launch_tests.rs"]
+pub(crate) mod launch_tests;
+#[path = "permission_tests.rs"]
+pub(crate) mod permission_tests;
 #[path = "sessions_tests.rs"]
 pub(crate) mod sessions_tests;
 #[path = "setup_tests.rs"]

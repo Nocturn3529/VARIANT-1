@@ -1,6 +1,8 @@
 mod acp;
+pub(super) mod control;
 mod files;
 mod install;
+mod running;
 pub(super) mod sessions;
 
 use super::{field, secret, Native, Peer};
@@ -24,6 +26,8 @@ pub(super) struct Config {
     discovery: PathBuf,
     profile: PathBuf,
     bridge: PathBuf,
+    runs: std::sync::Arc<running::Runs>,
+    controls: control::Registry,
 }
 
 impl Config {
@@ -39,6 +43,8 @@ impl Config {
             discovery: path("VARIANT1_RUST_PEER_DISCOVERY")?,
             profile: profile.to_owned(),
             bridge: env::current_exe().ok()?,
+            runs: Default::default(),
+            controls: Default::default(),
         })
     }
 

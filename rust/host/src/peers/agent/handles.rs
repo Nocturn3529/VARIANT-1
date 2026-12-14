@@ -315,6 +315,12 @@ impl PeerService {
         ensure!(!cancel.is_cancelled(), "peer operation cancelled");
         if call.alias == "peers" {
             let op = text(&call.args, "operation")?;
+            if op == "reply" && call.args["request_id"] != call.args["message_kind"] {
+                ensure!(
+                    !matches!(call.args["request_id"].as_str(), Some("notice" | "result" | "request")),
+                    "Ambiguous reply arguments. Use a unique request_id distinct from any message kind."
+                );
+            }
             if matches!(op, "send" | "reply") {
                 return Ok(handle(call, &self.invoke(call, busy, cancel)?, "message"));
             }

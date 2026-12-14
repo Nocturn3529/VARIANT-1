@@ -806,8 +806,11 @@ def register(on):
         items = await asyncio.to_thread(
             _sessions(srv).search, query, limit=limit, pinned_chat_id=pinned,
         ) if query.strip() else []
-        await websocket.send_json({"type": "chat:search:results",
-                                   "query": query, "items": items})
+        reply = {"type": "chat:search:results", "query": query, "items": items}
+        key = msg.get("request_id")
+        if isinstance(key, str) and 0 < len(key) <= 512:
+            reply["request_id"] = key
+        await websocket.send_json(reply)
 
     @on("chat:history:around")
     async def _history_around(srv, websocket, session, msg):
@@ -816,5 +819,9 @@ def register(on):
         node = str(msg.get("node_id") or "")
         window = (await asyncio.to_thread(_sessions(srv).history_window, sid, node, query=msg.get("query"))
                   if sid and request and 0 < len(node) <= 512 else None)
+        if window and "expected_branch_id" in msg:
+            branch = msg["expected_branch_id"]
+            if not isinstance(branch, str) or not branch or branch != window["branch_id"]:
+                window = None
         await websocket.send_json({"type": "chat:history:window", "session_id": sid, "request_id": request,
             "node_id": node[:512], **(window or {"messages": [], "error": "history_node_unavailable"})})

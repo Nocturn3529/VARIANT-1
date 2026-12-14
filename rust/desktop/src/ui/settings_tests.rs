@@ -366,6 +366,223 @@ fn peers_requires_a_separate_click_to_save_the_reviewed_preference() {
 }
 
 #[test]
+#[cfg(all(unix, not(feature = "bundled")))]
+fn grok_tool_request_needs_a_choice_and_a_distinct_confirmation() {
+    use crate::peers::tests::permission_tests::source::{offer, receipt};
+    let tool = crate::peers::tests::permission_tests::TOOL;
+    for width in [280., 550.] {
+        for (choice, confirm, id) in [
+            ("Reject once", "Send rejection", "reject:2"),
+            ("Allow once", "Send approval", "allow.1"),
+        ] {
+            for cancel in [true, false] {
+                let ctx = Context::default();
+                let (deck, mut panel) = offer(Instant::now());
+                let draw = |hit, panel: &mut crate::peers::Panel| {
+                    render(&ctx, hit, width, |ui| {
+                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                    })
+                };
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(
+                    cmd.is_none() && !labels.contains_key(tool) && !labels.contains_key(choice)
+                );
+                assert!(
+                    draw(Some(labels["Review permission…"]), &mut panel)
+                        .1
+                        .is_none()
+                );
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none() && !labels.contains_key(confirm));
+                assert!(labels.contains_key(tool) && labels.contains_key("demo"));
+                assert!(draw(Some(labels[choice]), &mut panel).1.is_none());
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none() && labels.contains_key(tool) && labels.contains_key(id));
+                assert!(!labels.contains_key(choice) && labels.contains_key(confirm));
+                assert!(
+                    labels
+                        .keys()
+                        .all(|s| !s.contains(&"c".repeat(48)) && !s.contains(&"f".repeat(48)))
+                );
+                let hit = labels[if cancel { "Cancel" } else { confirm }];
+                let cmd = draw(Some(hit), &mut panel).1;
+                if cancel {
+                    assert!(cmd.is_none());
+                } else {
+                    let cmd = cmd.unwrap();
+                    assert_eq!(cmd["type"], "peers:grok:permission");
+                    assert_eq!(cmd["option_id"], id);
+                    assert!(
+                        panel
+                            .receive(&deck, &receipt(&cmd), Instant::now())
+                            .is_none()
+                    );
+                }
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(
+                    cmd.is_none() && !labels.contains_key(tool) && labels.contains_key("Refresh")
+                );
+                assert!(
+                    !labels.contains_key(confirm) && !labels.contains_key("Review permission…")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(all(unix, not(feature = "bundled")))]
+fn grok_access_is_separate_from_bridge_delivery_and_requires_a_fresh_decision() {
+    use crate::peers::tests::controller_tests::source::{offer, receipt, review};
+    for width in [280., 550.] {
+        for attached in [true, false] {
+            for cancel in [true, false] {
+                let ctx = Context::default();
+                let (deck, mut panel) = offer(Instant::now(), attached);
+                let draw = |hit, panel: &mut crate::peers::Panel| {
+                    render(&ctx, hit, width, |ui| {
+                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                    })
+                };
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none());
+                let (button, decision) = if attached {
+                    ("Disconnect…", "Disconnect this chat")
+                } else {
+                    ("Connect…", "Connect this chat")
+                };
+                assert!(!labels.contains_key(decision));
+                let read = draw(Some(labels[button]), &mut panel).1;
+                if attached {
+                    assert!(read.is_none());
+                } else {
+                    let query = read.unwrap();
+                    assert_eq!(query["type"], "peers:grok:connect");
+                    assert!(query["review"] == true && query.get("confirmed").is_none());
+                    assert!(
+                        panel
+                            .receive(&deck, &review(&query), Instant::now())
+                            .is_none()
+                    );
+                }
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(
+                    cmd.is_none()
+                        && labels.contains_key("demo")
+                        && labels.contains_key(&"a".repeat(32))
+                );
+                assert_eq!(labels.contains_key("8411"), !attached);
+                assert_eq!(labels.contains_key("Executable SHA-256"), !attached);
+                assert!(
+                    labels
+                        .keys()
+                        .all(|s| !s.contains(&"e".repeat(48)) && !s.contains(&"b".repeat(48)))
+                );
+                let hit = labels[if cancel { "Cancel" } else { decision }];
+                let cmd = draw(Some(hit), &mut panel).1;
+                assert!(panel.controller.is_none());
+                if cancel {
+                    assert!(cmd.is_none());
+                    continue;
+                }
+                let cmd = cmd.unwrap();
+                assert_eq!(cmd[if attached { "disconnect" } else { "confirmed" }], true);
+                assert!(
+                    panel
+                        .receive(&deck, &receipt(&cmd, !attached), Instant::now())
+                        .is_none()
+                );
+                let (labels, none) = draw(None, &mut panel);
+                assert!(
+                    none.is_none()
+                        && !labels.contains_key("Connect…")
+                        && !labels.contains_key("Disconnect…")
+                );
+                assert_eq!(
+                    draw(Some(labels["Refresh"]), &mut panel).1.unwrap()["type"],
+                    "peers:grok:status"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(not(feature = "bundled"))]
+fn grok_new_and_resume_show_bound_metadata_before_the_terminal_starts() {
+    use crate::peers::tests::launch_tests::source::{offer, preview, receipt};
+    for width in [280., 550.] {
+        for resume in [true, false] {
+            for cancel in [true, false] {
+                let ctx = Context::default();
+                let (deck, mut panel) = offer(Instant::now(), resume);
+                let draw = |hit, panel: &mut crate::peers::Panel| {
+                    render(&ctx, hit, width, |ui| {
+                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                    })
+                };
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none());
+                let button = if resume {
+                    "Resume…"
+                } else {
+                    "New session…"
+                };
+                let confirm = if resume {
+                    "Resume in Terminal"
+                } else {
+                    "Start in Terminal"
+                };
+                assert!(!labels.contains_key(confirm));
+                let read = draw(Some(labels[button]), &mut panel).1.unwrap();
+                assert!(read["review"] == true && read.get("confirmed").is_none());
+                let source = preview(&read, resume);
+                assert!(panel.receive(&deck, &source, Instant::now()).is_none());
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none());
+                for key in [
+                    "profile_id",
+                    "executable",
+                    "executable_sha256",
+                    "home",
+                    "cwd",
+                ] {
+                    let value = source["result"]["review"][key].as_str().unwrap();
+                    assert!(labels.contains_key(value), "missing {key} at {width}");
+                }
+                assert_eq!(labels.contains_key("Changes · 東京"), resume);
+                assert_eq!(labels.contains_key("a_1-2:3.4"), resume);
+                assert!(labels.keys().any(|s| s.contains("local files")
+                    && s.contains("account")
+                    && s.contains("permission")));
+                assert!(labels.keys().all(|s| !s.contains(&"e".repeat(48))));
+                let hit = labels[if cancel { "Cancel" } else { confirm }];
+                let cmd = draw(Some(hit), &mut panel).1;
+                assert!(panel.launch.is_none());
+                if cancel {
+                    assert!(cmd.is_none());
+                    continue;
+                }
+                let cmd = cmd.unwrap();
+                assert_eq!(cmd["confirmed"], true);
+                assert!(draw(None, &mut panel).1.is_none());
+                let ack = receipt(&cmd, resume);
+                assert!(panel.receive(&deck, &ack, Instant::now()).is_none());
+                let (labels, none) = draw(None, &mut panel);
+                assert!(none.is_none() && !labels.contains_key(confirm));
+                for key in ["session_id", "terminal_id", "binding_id"] {
+                    assert!(labels.contains_key(ack["result"][key].as_str().unwrap()));
+                }
+                assert_eq!(
+                    draw(Some(labels["Back to bridge"]), &mut panel).1.unwrap()["type"],
+                    "peers:grok:status"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 #[cfg(not(feature = "bundled"))]
 fn grok_session_pages_need_separate_clicks_and_never_display_private_handles() {
     use crate::peers::tests::sessions_tests::source::{offer, page, preview};

@@ -8,6 +8,7 @@ from pathlib import Path
 import threading
 import time
 
+from child_environment import filter_environment
 from process_tree import process_started_at
 
 from .pipe_reader import PipeInput, PipeReader, join_readers, stop_readers
@@ -85,7 +86,7 @@ def _call(function, *args, pending=False, reply=None):
 def _spec(argv, cwd, env, *, shell=False, transport="pipe", cols=0, rows=0):
     return {
         "argv": [os.fsdecode(item) for item in argv], "cwd": os.fsdecode(cwd),
-        "env": {k: v for k, v in env.items() if not k.upper().startswith("VARIANT1_RUST_")},
+        "env": filter_environment(env),
         "shell": bool(shell), "transport": transport, "cols": cols, "rows": rows,
     }
 

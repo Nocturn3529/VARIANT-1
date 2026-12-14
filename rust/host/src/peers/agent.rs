@@ -15,9 +15,15 @@ static DESCRIPTOR: LazyLock<Value> = LazyLock::new(|| {
     let after = json!({"type":"int","minimum":0});
     let limit = json!({"type":"int","minimum":1,"maximum":100});
     let method = |alias: &str, description: &str, params: Value| {
-        json!({
+        let mut method = json!({
             "alias":alias,"description":description,"effect_class":"read","params":params
-        })
+        });
+        match alias {
+            "list" => method["signature"] = "list(kind=None, status=None, limit=None)".into(),
+            "inbox" => method["signature"] = "inbox(after=None, limit=None, direction=None)".into(),
+            _ => {}
+        }
+        method
     };
     json!({
         "alias":"peers","category_id":"operate","effect_class":"read",

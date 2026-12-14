@@ -80,6 +80,26 @@ pub(super) fn page(mut base: Value, managed: bool) -> Value {
             ],"returns":"object"
         }));
     }
+    if let Some(observe) = base
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|m| m["name"] == "observe")
+    {
+        let (flag, note) = if managed {
+            ("bool", " Pass include_html=True for sanitized HTML.")
+        } else {
+            (
+                "Literal[False]",
+                " HTML is unavailable. Leave include_html=False.",
+            )
+        };
+        observe["description"] = format!("{}{note}", field(observe, "description")).into();
+        observe["params"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"include_html","type":flag,"required":false,"default":false}));
+    }
     let mut list = methods(base);
     if managed {
         for method in list.as_array_mut().unwrap() {
@@ -100,7 +120,6 @@ pub(super) fn page(mut base: Value, managed: bool) -> Value {
                     ]);
                     continue;
                 }
-                "observe" => " Pass include_html=True for sanitized HTML.",
                 "navigate" => {
                     " With a URL, pass include_html=True to read sanitized HTML after navigation."
                 }
@@ -245,28 +264,42 @@ mod tests {
     #[test]
     fn managed_options_are_additive_and_only_for_reads_or_url_navigation() -> Result<()> {
         let root = super::super::descriptor();
-        assert_eq!(root["schema_revision"], "variant1.browser.native.v5");
+        assert_eq!(root["schema_revision"], "variant1.browser.native.v6");
         assert_eq!(
             root["handler_revision"],
-            "variant1.browser.native-handler.v5"
+            "variant1.browser.native-handler.v6"
         );
         for method in root["methods"].as_array().unwrap() {
             let offered = matches!(field(method, "alias"), "read" | "navigate");
             assert_eq!(method["params"].get("include_html").is_some(), offered);
             assert_eq!(
-                field(method, "signature").ends_with("idempotency_key='', include_html=False)"),
+                field(method, "signature").contains("include_html=False, include_screenshot=False"),
                 offered
             );
         }
         let base = super::super::PAGE.clone();
         let baseline = methods(base.clone());
-        assert_eq!(page(base.clone(), false), baseline);
+        let other = page(base.clone(), false);
         let managed = page(base, true);
         for (index, old) in baseline.as_array().unwrap().iter().enumerate() {
             let previous = old["params"].as_array().unwrap();
             let current = managed[index]["params"].as_array().unwrap();
+            if old["name"] == "observe" {
+                for (list, flag) in [(&managed, "bool"), (&other, "Literal[False]")] {
+                    let params = list[index]["params"].as_array().unwrap();
+                    assert_eq!(params.len(), previous.len() + 1);
+                    assert_eq!(params[..2], previous[..2]);
+                    assert_eq!(params[2]["name"], "include_html");
+                    assert_eq!(params[2]["type"], flag);
+                    assert_eq!(params[2]["default"], false);
+                    assert_eq!(params[3]["name"], "include_screenshot");
+                    assert_eq!(params[3..], previous[2..]);
+                }
+                continue;
+            }
+            assert_eq!(&other[index], old);
             assert!(current.starts_with(previous));
-            if matches!(field(old, "name"), "observe" | "navigate") {
+            if old["name"] == "navigate" {
                 assert_eq!(current.len(), previous.len() + 1);
                 assert_eq!(current.last().unwrap()["name"], "include_html");
                 assert_eq!(current.last().unwrap()["default"], false);

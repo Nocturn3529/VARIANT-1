@@ -254,7 +254,18 @@ fn tabs(ui: &mut Ui, manager: &mut Manager, console: &mut Console) {
                 if response.clicked() {
                     choice = Some(row.key.clone());
                 }
-                response.on_hover_text(format!("{kind} · {}\n{}", row.state, row.cwd));
+                let mut details = format!("{kind} · {}\n{}", row.state, row.cwd);
+                if row.key.kind == Kind::Terminal
+                    && row
+                        .key
+                        .id
+                        .strip_prefix("term_")
+                        .is_some_and(|id| crate::local_models::hex(id, 32))
+                {
+                    details.push('\n');
+                    details.push_str(&row.key.id);
+                }
+                response.on_hover_text(details);
             }
         });
     });

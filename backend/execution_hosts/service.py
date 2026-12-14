@@ -17,6 +17,7 @@ import httpx
 import uuid
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
 
+from child_environment import expand_user_path, filter_environment
 from core_invariants import cancellation_is_requested
 from .local import ProcessRuntime, inherited_environment, spawn_process, spawn_terminal
 from .models import (
@@ -181,7 +182,7 @@ def _drain_output(repository, kind, identity, runtime):
 def _cwd(value: str) -> str:
     raw = str(value or "")
     if not os.path.isabs(raw):
-        raw = os.path.expandvars(os.path.expanduser(raw.strip()))
+        raw = expand_user_path(raw.strip())
     if not raw:
         raise ExecutionValidationError("cwd is required; execution never rebinds implicitly")
     resolved = os.path.realpath(os.path.abspath(raw))
@@ -241,7 +242,7 @@ class TerminalService:
         workdir = _cwd(cwd)
         resolved = self.profiles.resolve(
             profile, argv=argv, environment=environment)
-        environment_delta = dict(resolved.environment)
+        environment_delta = filter_environment(resolved.environment)
         env = inherited_environment(environment_delta)
         initial_bytes = initial_input.encode("utf-8")
         if len(initial_bytes) > 1024 * 1024:
@@ -619,8 +620,9 @@ class ProcessService:
             )
         recipe = ProcessRecipe(
             argv=argv, cwd=workdir,
-            environment={str(key): str(value)
-                         for key, value in dict(environment or {}).items()},
+            environment=filter_environment({
+                str(key): str(value) for key, value in dict(environment or {}).items()
+            }),
             environment_profile_id=str(environment_profile_id or ""),
             shell=bool(shell), restart=str(restart or "never"),
             max_attempts=int(max_attempts), restart_delay_s=float(restart_delay_s),

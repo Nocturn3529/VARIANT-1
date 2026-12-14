@@ -17,6 +17,7 @@ from .repository import WorkRepository
 from .scheduler import (
     ConcurrencyLimit,
     JobHandler,
+    ManifestFilter,
     WorkScheduler,
     default_worker_id,
 )
@@ -154,11 +155,13 @@ class WorkService:
         handler: JobHandler,
         *,
         max_concurrency: ConcurrencyLimit | None = None,
+        accepts_manifest: ManifestFilter | None = None,
     ) -> None:
         self.scheduler.register(
             kind,
             handler,
             max_concurrency=max_concurrency,
+            accepts_manifest=accepts_manifest,
         )
 
     def current_scope(self) -> WorkScope:

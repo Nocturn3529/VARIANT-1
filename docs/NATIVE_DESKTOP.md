@@ -21,6 +21,8 @@ Opening the guide uses the current chat’s model information. It does not sign 
 
 Choose **Earlier messages** above the conversation to view the preceding page in the main or detached chat window. The range shows where you are in the conversation. **Back to latest** returns to the newest messages. Reading older messages leaves the draft and model context unchanged.
 
+To inspect a search result, select the chat in the sidebar, then choose **View match** above the conversation. A read-only excerpt shows the matching message with up to two messages on each side. Long excerpts show the visible character range. **Close match** returns to the same page. This read leaves the draft and model context unchanged. Title-only matches and results without a verified message reference keep the usual chat navigation.
+
 If the history changes or the connection is interrupted, choose **Reload history** when prompted. A message that exceeds the view’s size limit is marked in place. Its saved contents stay intact.
 
 ## Control a running chat
@@ -264,6 +266,12 @@ On a regular native source launch, **Review setup…** appears only when the hos
 
 When the source host also allows reading saved sessions, choose **Saved sessions…** in **Grok bridge**. Check the profile, Grok executable, SHA-256, Grok home and working directory. **List sessions** starts a temporary helper that may access the selected Grok account. It reads up to 100 session IDs, titles, working directories and update times. It won’t open conversations or send prompts. Each page needs a separate approval within one minute. Choose **Review next page…** to continue or **Back to bridge** to close the list. Cancelling the review, changing chats or losing the connection clears the review. The app never retries a session request automatically.
 
+If the host supports launch, use **New session…** or **Resume…** beside a saved session in this chat’s working directory. Launch requires the verified adapter for this profile. Check the executable, profile and directories, and for Resume verify the session title and ID. **Start in Terminal** or **Resume in Terminal** authorizes that launch once, within one minute. Grok may use the selected account and access local files. VARIANT-1 won’t submit a prompt or grant permissions. Open **Terminal**, choose **Refresh** and hover over a tab to match the terminal ID to the launch receipt. If launch is unconfirmed, check for a running session there before trying again.
+
+On supported Unix source builds, **Connect…** beside a live Grok session lets you review access for the current chat. Verify the session ID, connection number, leader PID, profile, executable, SHA-256 and directories. **Connect this chat** gives the chat’s runtime access to that session. It sends no prompt, grants no permissions and leaves inbox delivery unchanged. Choose **Refresh** to check the result. To end access, choose **Disconnect…** and confirm **Disconnect this chat**. Disconnect before connecting to another session. Changing chats, transferring the chat or losing the connection also ends access. After an uncertain result, refresh before taking any further action.
+
+To check for a tool request, choose **Refresh** in **Grok bridge**. If **Review permission…** appears beside the connected session, check the profile, session and full tool request. Choose **Reject once** or **Allow once** where offered, then confirm the selected response before the timer expires. Allowing a request lets Grok run that tool once with its existing access. **Cancel** leaves the request unanswered. A delivery receipt confirms only that the controller received your decision. Check the Grok session for the tool outcome. The app never resends a decision or grants ongoing access.
+
 ## Review messaging access
 
 In the main window, open **Settings → Tools → Messaging** to read the profile’s gateway status. **Pending** lists requests, **Paired** lists approved users, and **Policy** summarizes each platform’s allow rules and conversation limits. Opening this page starts no adapters and sends no messages.
@@ -366,7 +374,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
-| `--history-pages` | Open a disposable 1,201-message chat, read to the start, return to the latest page and verify paging in a detached window. Check the draft survives docking without a model request. |
+| `--history-pages` | Open a disposable 1,201-message chat, view and close an indexed match beyond 6,000 characters, continue to the first page and return to the latest page. Verify detached paging and that the draft survives docking without a model request. |
 | `--get-started` | Open the guide from an empty chat, visit Accounts and Local models, then open the picker. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |

@@ -89,10 +89,13 @@ pub(super) fn extend(
     let mut methods = if !child && registry.artifact_jobs.is_some() {
         vec![
             json!({"name":"continuity","effect_class":"read","description":"Inspect this chat's checkpoint and automatic restore settings.","params":{}}),
-            json!({"name":"configure_continuity","effect_class":"write","description":"Set or clear this chat's checkpoint and recovery settings.",
+            json!({"name":"configure_continuity","effect_class":"write",
+            "signature":"configure_continuity(checkpoint_enabled=None, restore_on_boot=None, inherit_defaults=None)","description":"Set or clear this chat's checkpoint and recovery settings.",
             "params":{"checkpoint_enabled":boolean,"restore_on_boot":boolean,"inherit_defaults":boolean}}),
-            json!({"name":"checkpoint","effect_class":"write","description":"Queue a checkpoint when this cell is idle.","params":job}),
-            json!({"name":"restart","effect_class":"write","description":"Queue a restart after this cell finishes, honoring the checkpoint policy.","params":job}),
+            json!({"name":"checkpoint","effect_class":"write",
+            "signature":"checkpoint(reason=None, idempotency_key=None)","description":"Queue a checkpoint when this cell is idle.","params":job}),
+            json!({"name":"restart","effect_class":"write",
+            "signature":"restart(reason=None, idempotency_key=None)","description":"Queue a restart after this cell finishes, honoring the checkpoint policy.","params":job}),
         ]
     } else {
         Vec::new()

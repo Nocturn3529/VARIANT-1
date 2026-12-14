@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from typing import Any, Mapping, Sequence
 
+from file_paths import normalize_path
 from work_fabric.scope import WorkScope, coerce_work_scope
 
 from .checks import CheckRecipe, CheckService
@@ -150,9 +151,7 @@ class CodingRuntime:
             for change in list((arguments or {}).get("changes") or ()):
                 if not isinstance(change, Mapping):
                     continue
-                candidate = os.path.realpath(os.path.abspath(
-                    os.path.expandvars(str(change.get("path") or ""))
-                ))
+                candidate = normalize_path(str(change.get("path") or ""))
                 try:
                     relative = os.path.relpath(candidate, root).replace(os.sep, "/")
                 except ValueError:

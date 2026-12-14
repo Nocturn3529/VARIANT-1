@@ -82,6 +82,25 @@ impl Request<'_> {
         }
     }
 
+    fn navigation_constraints(&self, args: &Value) -> Result<()> {
+        let (persistent, headless) = match &self.binding {
+            None => (Some(false), Some(false)),
+            Some(binding) if matches!(self.kind(), "managed" | "personal") => {
+                (Some(true), Some(binding.selection["headed"] == false))
+            }
+            _ => (None, None),
+        };
+        ensure!(
+            args.get("profile_id").is_none_or(|id| id == self.profile_id())
+                && args.get("profile_name").is_none_or(|name| name == "")
+                && args.get("persistent_profile").is_none_or(|p| persistent.is_some_and(|v| p == v))
+                && args.get("headless").is_none_or(|h| headless.is_some_and(|v| h == v))
+                && args.get("metadata").is_none_or(|m| m.as_object().is_some_and(|m| m.is_empty())),
+            "The current browser cannot verify these navigation options. Check the selected session."
+        );
+        Ok(())
+    }
+
     pub(super) fn operation(&self) -> Result<(&str, &str, &Value)> {
         let args = &self.call.args;
         if self.call.alias == "browser" {
@@ -94,6 +113,11 @@ impl Request<'_> {
                     "target_id",
                     "session_id",
                     "kind",
+                    "profile_id",
+                    "profile_name",
+                    "persistent_profile",
+                    "headless",
+                    "metadata",
                     "max_chars",
                     "max_elements",
                 ],
@@ -107,12 +131,24 @@ impl Request<'_> {
                     "max_elements",
                 ],
                 "screenshot" => &["operation", "tab_id", "target_id", "session_id"],
-                "click" => &["operation", "target", "session_id"],
+                "click" => &["operation", "target", "session_id", "force"],
                 "fill" => &["operation", "target", "text", "session_id"],
                 "tabs" => &["operation"],
                 _ => bail!("unknown browser operation"),
             };
+            if name == "click" {
+                ensure!(
+                    args.get("force").is_none_or(|force| force == false)
+                        && ["position", "timeout_ms", "timeout"]
+                            .iter()
+                            .all(|key| args.get(*key).is_none()),
+                    "Click the observed element without force, position or timeout overrides."
+                );
+            }
             super::options::parse(name, args, allowed)?;
+            if name == "navigate" {
+                self.navigation_constraints(args)?;
+            }
             ensure!(
                 args.get("session_id")
                     .is_none_or(|s| s == self.session_id().as_str())

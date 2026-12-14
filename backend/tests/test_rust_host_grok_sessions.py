@@ -24,6 +24,15 @@ log = home / "operations"
 def record(kind, value):
     with log.open('a') as f:
         print(json.dumps([kind, value, os.getpid()]), file=f)
+if args[0] == '--leader':
+    assert args[1] == '--leader-socket' and args[3] == '--resume'
+    assert args[5:] == ['--cwd',str(pathlib.Path.cwd())]
+    terminal = socket.socket(socket.AF_UNIX)
+    terminal.connect(args[2])
+    assert os.environ['TERM'] == 'xterm-256color'
+    record("terminal", args[4])
+    time.sleep(60)
+    sys.exit(4)
 if args[:2] == ['agent', 'leader']:
     assert args[2] == '--leader-socket'
     assert args[4:] == ['--relay-on-demand', '--no-auto-update', '--no-exit-on-disconnect']
@@ -67,7 +76,21 @@ for line in sys.stdin:
                 row['title'] = 'Private\u202e.txt'
             if mode == 'id':
                 row['sessionId'] = '../arbitrary'
+            if mode == 'dash':
+                row['sessionId'] = '-option'
+            if mode == 'changed':
+                row['title'] = 'Changed after review'
+            if mode == 'other':
+                row['cwd'] = str(home)
             result = {'sessions':[row, row] if mode == 'duplicate' else [row], 'nextCursor':'opaque-upstream-token'}
+    elif method in ('session/new', 'session/resume'):
+        expected = {'cwd':str(pathlib.Path.cwd()), 'mcpServers':[]}
+        if method == 'session/resume':
+            expected['sessionId'] = 'native-1'
+        assert params == expected
+        if mode == 'drop':
+            break
+        result = {'sessionId':'wrong' if mode == 'mismatch' else expected.get('sessionId','created-1')}
     else:
         raise AssertionError(method)
     print(json.dumps({'jsonrpc':'2.0','id':command['id'],'result':result}),flush=True)

@@ -557,6 +557,10 @@ impl Layout {
     pub(super) fn browser_elements(&self, row: &Value) -> bool {
         [
             (
+                "variant1.browser.native.v6",
+                "variant1.browser.native-handler.v6",
+            ),
+            (
                 "variant1.browser.native.v5",
                 "variant1.browser.native-handler.v5",
             ),

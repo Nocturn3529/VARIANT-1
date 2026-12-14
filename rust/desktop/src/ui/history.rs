@@ -1,5 +1,5 @@
 use super::*;
-use crate::deck::history::Action;
+use crate::deck::history::{Action, Header, MatchWindow};
 use std::time::Instant;
 
 impl Desktop {
@@ -11,7 +11,9 @@ impl Desktop {
         if status.waiting {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
-        let height = 32_f32.min(bounds.height());
+        let two_lines =
+            status.offer_match && status.viewing && status.earlier && bounds.width() < 340.;
+        let height = bounds.height().min(if two_lines { 56. } else { 32. });
         let bar = Rect::from_min_size(bounds.min, vec2(bounds.width(), height));
         ui.painter().rect_filled(bar, 0., PANEL);
         ui.painter()
@@ -19,43 +21,232 @@ impl Desktop {
         let mut strip = sub(
             ui,
             bar.shrink2(vec2(8., 4.)),
-            ("history-bar", &self.deck.active),
+            ("history-bar", &self.deck.active, status.inspecting),
         );
-        let mut action = None;
-        let enabled = self.deck.ready() && !status.waiting;
-        strip.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.;
-            let mut button = |ui: &mut Ui, label: &str, kind| {
-                let response = ui.add_enabled(
-                    enabled,
-                    Button::new(RichText::new(label).size(12.)).corner_radius(2),
-                );
-                self.manager.watch(label, &response);
-                if response.clicked() {
-                    action = Some(kind);
-                }
-            };
-            if status.earlier {
-                button(ui, "Earlier messages", Action::Earlier);
-            }
-            if status.viewing {
-                button(ui, "Back to latest", Action::Latest);
-            }
-            if status.stale {
-                button(ui, "Reload history", Action::Reload);
-            }
-            if ui.available_width() > 35. {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add(
-                        Label::new(RichText::new(status.label).color(MUTED).size(12.)).truncate(),
-                    );
-                });
-            }
-        });
-        if let Some(action) = action {
+        if let Some(action) = controls(&mut strip, &status, self.deck.ready(), &mut self.manager) {
             let cmd = self.deck.history_action(action, now);
             self.post(cmd);
         }
         Rect::from_min_max(pos2(bounds.left(), bar.bottom()), bounds.max)
+    }
+}
+
+fn controls(
+    strip: &mut Ui,
+    status: &Header,
+    ready: bool,
+    manager: &mut sidebar::Manager,
+) -> Option<Action> {
+    let mut action = None;
+    let enabled = ready && !status.waiting;
+    let bounds = strip.max_rect();
+    let rows = if bounds.height() > 24. { 2 } else { 1 };
+    for row in 0..rows {
+        let mut rect = bounds;
+        rect.min.y += row as f32 * 24.;
+        rect.max.y = rect.bottom().min(rect.top() + 24.);
+        sub(strip, rect, row).with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.;
+            let mut button = |ui: &mut Ui, label: &str, kind| {
+                let response = ui.add_enabled(
+                    enabled || kind == Action::CloseMatch,
+                    Button::new(RichText::new(label).size(12.)).corner_radius(2),
+                );
+                manager.watch(label, &response);
+                if response.clicked() {
+                    action = Some(kind);
+                }
+            };
+            if row == 0 && status.earlier {
+                button(ui, "Earlier messages", Action::Earlier);
+            }
+            if row == 0 && status.viewing {
+                button(ui, "Back to latest", Action::Latest);
+            }
+            if row + 1 != rows {
+                return;
+            }
+            if status.stale {
+                button(ui, "Reload history", Action::Reload);
+            }
+            if status.offer_match {
+                button(ui, "View match", Action::ViewMatch);
+            }
+            if status.inspecting {
+                button(ui, "Close match", Action::CloseMatch);
+            }
+            if ui.available_width() > 35. {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        Label::new(RichText::new(&status.label).color(MUTED).size(12.)).truncate(),
+                    )
+                    .on_hover_text(&status.label);
+                });
+            }
+        });
+    }
+    action
+}
+
+pub(super) fn show_match(ui: &mut Ui, bounds: Rect, window: &MatchWindow) {
+    let mut area = sub(ui, bounds, ("match-window", &window.request));
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(&mut area, |ui| {
+            let width = ui.available_width().min(760.);
+            let inset = ((ui.available_width() - width) * 0.5).max(8.);
+            ui.add_space(8.);
+            ui.horizontal_top(|ui| {
+                ui.add_space(inset);
+                ui.vertical(|ui| {
+                    ui.set_width((width - 24.).max(1.));
+                    if window.before {
+                        ui.weak("Earlier messages omitted");
+                    }
+                    for (index, row) in window.rows.iter().enumerate() {
+                        let selected = index == window.focus;
+                        let role = if row.user { "You" } else { "Assistant" };
+                        ui.separator();
+                        let marker = if selected {
+                            ui.label(
+                                RichText::new(format!("{role}   ·   Match"))
+                                    .strong()
+                                    .color(Color32::from_rgb(162, 195, 222)),
+                            )
+                        } else {
+                            ui.weak(role)
+                        };
+                        if selected {
+                            let key = ui.scope_id().with("match-position");
+                            let first = ui.data_mut(|data| {
+                                let first = data.get_temp::<bool>(key).is_none();
+                                data.insert_temp(key, true);
+                                first
+                            });
+                            if first {
+                                marker.scroll_to_me(Some(Align::Min));
+                            }
+                        }
+                        let length = row.text.chars().count() as u64;
+                        if row.text.is_empty() {
+                            ui.weak("No text in this message");
+                        } else {
+                            if row.offset != 0 || length < row.total {
+                                ui.weak(format!(
+                                    "Characters {}–{} of {}",
+                                    row.offset + 1,
+                                    row.offset + length,
+                                    row.total
+                                ));
+                            }
+                            ui.add(
+                                Label::new(RichText::new(&row.text).color(if selected {
+                                    PAPER
+                                } else {
+                                    Color32::from_gray(192)
+                                }))
+                                .wrap()
+                                .selectable(true),
+                            );
+                        }
+                        ui.add_space(10.);
+                    }
+                    if window.after {
+                        ui.separator();
+                        ui.weak("Later messages omitted");
+                    }
+                });
+            });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_and_search_actions_fit_narrow_and_wide_timelines() {
+        for width in [260., 550.] {
+            for inspecting in [false, true] {
+                let status = Header {
+                    label: if inspecting {
+                        "Loading search match…"
+                    } else {
+                        "102–201 of 1201"
+                    }
+                    .into(),
+                    earlier: !inspecting,
+                    viewing: !inspecting,
+                    stale: false,
+                    waiting: inspecting,
+                    offer_match: !inspecting,
+                    inspecting,
+                };
+                let ctx = Context::default();
+                let height = if width < 340. && !inspecting {
+                    48.
+                } else {
+                    24.
+                };
+                let rect = Rect::from_min_size(pos2(8., 8.), vec2(width - 16., height));
+                let mut hit = None;
+                for _ in 0..2 {
+                    let mut input = RawInput::default();
+                    if let Some(pos) = hit {
+                        input.events.push(Event::PointerMoved(pos));
+                        for pressed in [true, false] {
+                            input.events.push(Event::PointerButton {
+                                pos,
+                                button: PointerButton::Primary,
+                                pressed,
+                                modifiers: Modifiers::NONE,
+                            });
+                        }
+                    }
+                    let mut action = None;
+                    let mut output = ctx.run_ui(input, |ui| {
+                        action = controls(
+                            &mut sub(ui, rect, "test"),
+                            &status,
+                            true,
+                            &mut sidebar::Manager::default(),
+                        );
+                    });
+                    output.textures_delta.clear();
+                    if hit.is_some() {
+                        assert!(
+                            action
+                                == Some(if inspecting {
+                                    Action::CloseMatch
+                                } else {
+                                    Action::ViewMatch
+                                })
+                        );
+                        break;
+                    }
+                    assert!(action.is_none());
+                    for shape in output.shapes {
+                        if let Shape::Text(text) = shape.shape {
+                            let label = text.galley.text();
+                            let center = text.visual_bounding_rect().center();
+                            assert!(
+                                rect.contains(center),
+                                "{label} at {center:?}, bounds {rect:?}"
+                            );
+                            if label
+                                == if inspecting {
+                                    "Close match"
+                                } else {
+                                    "View match"
+                                }
+                            {
+                                hit = Some(center);
+                            }
+                        }
+                    }
+                    assert!(hit.is_some());
+                }
+            }
+        }
     }
 }

@@ -7,6 +7,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod matches;
+pub(crate) use matches::MatchWindow;
+
 const SCHEMA: &str = "variant1.history-page.v1";
 const LIMIT: usize = 4 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(15);
@@ -14,7 +17,10 @@ const CHANGED: &str = "History changed";
 const UNAVAILABLE: &str = "Earlier messages unavailable";
 
 #[derive(Default)]
-pub(crate) struct History(Option<Box<State>>);
+pub(crate) struct History {
+    pages: Option<Box<State>>,
+    inspection: Option<Box<matches::Inspection>>,
+}
 struct State {
     owner: String,
     epoch: u64,
@@ -39,6 +45,8 @@ pub(crate) enum Action {
     Earlier,
     Latest,
     Reload,
+    ViewMatch,
+    CloseMatch,
 }
 
 pub(crate) struct Header {
@@ -47,6 +55,8 @@ pub(crate) struct Header {
     pub viewing: bool,
     pub stale: bool,
     pub waiting: bool,
+    pub offer_match: bool,
+    pub inspecting: bool,
 }
 
 fn rows_ok(rows: &[Value]) -> bool {
@@ -142,10 +152,11 @@ impl State {
 
 impl History {
     pub(crate) fn clear(&mut self) {
-        self.0 = None;
+        *self = Self::default();
     }
     pub(super) fn invalidate(&mut self) {
-        if let Some(state) = &mut self.0 {
+        self.inspection = None;
+        if let Some(state) = &mut self.pages {
             state.invalidate(CHANGED);
         }
     }
@@ -158,7 +169,7 @@ impl History {
         if page.as_ref().is_some_and(|p| p.before.is_none()) {
             return;
         }
-        self.0 = Some(Box::new(State {
+        self.pages = Some(Box::new(State {
             epoch,
             owner: owner.to_owned(),
             page,
@@ -167,7 +178,13 @@ impl History {
         }));
     }
     pub(super) fn failed(&mut self, cmd: &Value) -> bool {
-        let Some(state) = self.0.as_mut() else {
+        if cmd["type"] == "chat:history:around" {
+            return self
+                .inspection
+                .as_mut()
+                .is_some_and(|view| view.failed(cmd));
+        }
+        let Some(state) = self.pages.as_mut() else {
             return false;
         };
         let matches = match cmd["type"].as_str() {
@@ -194,7 +211,7 @@ impl Deck {
             && self.switching.is_none()
             && self
                 .history
-                .0
+                .pages
                 .as_ref()
                 .is_some_and(|p| p.owner == self.active && p.epoch == self.epoch)
             && self
@@ -205,21 +222,33 @@ impl Deck {
         if !self.history_owner() {
             return None;
         }
-        Some(self.history.0.as_ref()?.page.as_ref()?.total)
+        Some(self.history.pages.as_ref()?.page.as_ref()?.total)
     }
 
     pub(crate) fn earlier_lines(&self) -> Option<(&[Line], u64)> {
         if !self.history_owner() {
             return None;
         }
-        let page = self.history.0.as_ref()?.page.as_ref()?;
+        let page = self.history.pages.as_ref()?.page.as_ref()?;
         Some((page.lines.as_deref()?, page.start))
     }
     pub(crate) fn history_header(&mut self, now: Instant) -> Option<Header> {
-        if !self.history_owner() {
-            return None;
+        if let Some(header) = self.match_header(now) {
+            return Some(header);
         }
-        let s = self.history.0.as_mut()?;
+        let offer_match = self.can_inspect();
+        if !self.history_owner() {
+            return offer_match.then(|| Header {
+                label: "Search result".into(),
+                earlier: false,
+                viewing: false,
+                stale: false,
+                waiting: false,
+                offer_match: true,
+                inspecting: false,
+            });
+        }
+        let s = self.history.pages.as_mut()?;
         s.poll(now);
         let page = s.page.as_ref();
         let label = if let Some(flight) = &s.flight {
@@ -240,20 +269,33 @@ impl Deck {
             viewing: page.is_some_and(|p| p.lines.is_some()),
             stale: page.is_none(),
             waiting: s.flight.is_some(),
+            offer_match,
+            inspecting: false,
         })
     }
 
     pub(crate) fn history_action(&mut self, action: Action, now: Instant) -> Option<Value> {
-        if !self.ready() || !self.history_owner() {
+        if action == Action::CloseMatch {
+            self.history.inspection = None;
             return None;
         }
-        let state = self.history.0.as_mut()?;
+        if !self.ready() || self.history.inspection.is_some() {
+            return None;
+        }
+        if action == Action::ViewMatch {
+            return self.inspect_match(now);
+        }
+        if !self.history_owner() {
+            return None;
+        }
+        let state = self.history.pages.as_mut()?;
         state.poll(now);
         if state.flight.is_some() {
             return None;
         }
         let deadline = now + TTL;
         match action {
+            Action::ViewMatch | Action::CloseMatch => None,
             Action::Earlier => {
                 let proof = state.page.as_ref()?.before.as_ref()?;
                 let id = nonce();
@@ -290,11 +332,16 @@ impl Deck {
                 _ => (),
             }
         }
+        if matches!(kind, "chat:history:window" | "error")
+            && (self.match_event(msg, Instant::now()) || kind == "chat:history:window")
+        {
+            return true;
+        }
         let page = kind == "chat:history:page";
         if !self.history_owner() || (!page && kind != "error") {
             return page;
         }
-        let Some(state) = self.history.0.as_mut() else {
+        let Some(state) = self.history.pages.as_mut() else {
             return page;
         };
         if !state.waiting_for(msg) {
@@ -346,5 +393,7 @@ impl Deck {
     }
 }
 
+#[cfg(test)]
+mod match_tests;
 #[cfg(test)]
 mod tests;

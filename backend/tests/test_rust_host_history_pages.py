@@ -20,7 +20,7 @@ def _db(profile):
     return database(profile, "conversations", "conversations")
 
 
-def _seed(profile, count=1201, overrides=None):
+def _seed(profile, count=1201, overrides=None, *, indexed=False):
     with running(profile, mode="native") as host:
         with host.ws() as ws:
             sid = native_session(ws)
@@ -32,9 +32,14 @@ def _seed(profile, count=1201, overrides=None):
                           (sid,)).fetchone()
         for i in range(count):
             content = (overrides or {}).get(i, json.dumps(f"Line {i}"))
+            role = "assistant" if i % 2 else "user"
+            text = json.loads(content) if indexed else ""
             db.execute("INSERT INTO conversation_node(node_id,conversation_id,role,content_json,"
-                       "created_at) VALUES(?,?,?,?,?)",
-                       (f"m{i}", cid, "assistant" if i % 2 else "user", content, i + 1))
+                       "created_at,content_text) VALUES(?,?,?,?,?,?)",
+                       (f"m{i}", cid, role, content, i + 1, text))
+            if indexed:
+                db.execute("INSERT INTO conversation_node_fts(node_id,conversation_id,role,content,preview) "
+                           "VALUES(?,?,?,?,?)", (f"m{i}", cid, role, text, text))
             if i:
                 db.execute("INSERT INTO conversation_edge(edge_id,conversation_id,from_node_id,"
                            "to_node_id,kind,created_at) VALUES(?,?,?,?,'continuation',?)",

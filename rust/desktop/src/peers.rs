@@ -1,11 +1,17 @@
+mod controller;
 mod data;
+mod launch;
+mod permission;
 mod sessions;
 mod setup;
 use crate::deck::Deck;
 use crate::host::Runtime;
+pub use controller::Controller;
 pub use data::{Connection, Data};
+pub use launch::Launch;
+pub use permission::Permission;
 use serde_json::{Value, json};
-pub use sessions::Sessions;
+pub use sessions::{Sessions, Source};
 pub use setup::Setup;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -15,6 +21,35 @@ const INVALID: &str = "Couldn’t verify this page. Refresh to try again.";
 const UNKNOWN: &str =
     "The delivery change wasn’t confirmed. Refresh to check the saved preference.";
 const REVIEW: Duration = Duration::from_secs(30);
+
+pub fn clear_private_fields(message: &mut Value) {
+    use zeroize::Zeroize;
+    let Some(result) = message.get_mut("result") else {
+        return;
+    };
+    for path in [
+        "/review_id",
+        "/cursor",
+        "/review/review_id",
+        "/controller_id",
+        "/permission_id",
+    ] {
+        if let Some(Value::String(token)) = result.pointer_mut(path) {
+            token.zeroize();
+        }
+    }
+    for field in ["items", "pending_permissions"] {
+        if let Some(rows) = result.get_mut(field).and_then(Value::as_array_mut) {
+            for row in rows {
+                for key in ["review_id", "controller_id", "permission_id", "tool_call"] {
+                    if let Some(Value::String(token)) = row.get_mut(key) {
+                        token.zeroize();
+                    }
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Query {
@@ -81,17 +116,45 @@ pub enum Action {
     ReviewSessions,
     ListSessions,
     CloseSessions,
+    ReviewLaunch(Option<usize>),
+    ConfirmLaunch,
+    ReviewController(usize),
+    Connect,
+    Disconnect,
+    ReviewPermission(usize),
+    ChoosePermission(usize),
+    ConfirmPermission,
     Cancel,
     Confirm,
 }
 
 enum Request {
-    Read,
+    Read(Instant),
     Delivery(Connection),
-    ReviewSetup { profile: String, started: Instant },
+    ReviewSetup {
+        profile: String,
+        started: Instant,
+    },
     ApplySetup(String),
     ReviewSessions(Instant),
     ListSessions,
+    ReviewLaunch {
+        target: Box<launch::Target>,
+        started: Instant,
+    },
+    ApplyLaunch {
+        profile: String,
+        session: String,
+    },
+    ReviewController {
+        target: controller::Target,
+        started: Instant,
+    },
+    ApplyController {
+        target: controller::Target,
+        connected: bool,
+    },
+    AnswerPermission(Box<permission::Receipt>),
 }
 
 struct Pending {
@@ -105,18 +168,23 @@ impl Pending {
         Self {
             id: Uuid::new_v4().to_string(),
             until: now + Duration::from_secs(15),
-            request: Request::Read,
+            request: Request::Read(now),
         }
     }
 
     fn error(&self) -> &'static str {
         match self.request {
-            Request::Read => INVALID,
+            Request::Read(_) => INVALID,
             Request::Delivery(_) => UNKNOWN,
             Request::ReviewSetup { .. } => setup::INVALID,
             Request::ApplySetup(_) => setup::UNCERTAIN,
             Request::ReviewSessions(_) => sessions::INVALID,
             Request::ListSessions => sessions::UNCONFIRMED,
+            Request::ReviewLaunch { .. } => launch::INVALID,
+            Request::ApplyLaunch { .. } => launch::UNCERTAIN,
+            Request::ReviewController { .. } => controller::INVALID,
+            Request::ApplyController { .. } => controller::UNCERTAIN,
+            Request::AnswerPermission(_) => permission::UNCERTAIN,
         }
     }
 }
@@ -130,6 +198,9 @@ pub struct Panel {
     source_controls: bool,
     setup: Option<Setup>,
     pub sessions: Option<Box<Sessions>>,
+    pub launch: Option<Box<Launch>>,
+    pub controller: Option<Box<Controller>>,
+    permission: Option<Box<Permission>>,
     pub page: Query,
     pub data: Option<Data>,
     pub search: String,
@@ -160,6 +231,9 @@ impl Panel {
             source_controls: !cfg!(feature = "bundled") && runtime == Runtime::Native && !trial,
             setup: None,
             sessions: None,
+            launch: None,
+            controller: None,
+            permission: None,
             page: Query::inbox(),
             data: None,
             search: String::new(),
@@ -190,9 +264,16 @@ impl Panel {
     }
 
     pub fn saving(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|p| matches!(p.request, Request::Delivery(_) | Request::ApplySetup(_)))
+        self.pending.as_ref().is_some_and(|p| {
+            matches!(
+                p.request,
+                Request::Delivery(_)
+                    | Request::ApplySetup(_)
+                    | Request::ApplyLaunch { .. }
+                    | Request::ApplyController { .. }
+                    | Request::AnswerPermission(_)
+            )
+        })
     }
 
     pub fn waiting_label(&self) -> &'static str {
@@ -201,6 +282,16 @@ impl Panel {
             Some(Request::ReviewSetup { .. }) => "Checking Grok setup…",
             Some(Request::ReviewSessions(_)) => "Checking the Grok session source…",
             Some(Request::ListSessions) => "Reading saved Grok sessions…",
+            Some(Request::ReviewLaunch { .. }) => "Checking Grok and the working directory…",
+            Some(Request::ApplyLaunch { .. }) => "Starting Grok in Terminal…",
+            Some(Request::ReviewController { .. }) => "Checking the live Grok session…",
+            Some(Request::AnswerPermission(_)) => "Sending the one-time decision to Grok…",
+            Some(Request::ApplyController {
+                connected: true, ..
+            }) => "Connecting this chat to Grok…",
+            Some(Request::ApplyController {
+                connected: false, ..
+            }) => "Disconnecting this chat from Grok…",
             _ if self.saving() => "Saving delivery preference…",
             _ => "Loading…",
         }
@@ -211,6 +302,9 @@ impl Panel {
         self.review = None;
         self.setup = None;
         self.sessions = None;
+        self.launch = None;
+        self.controller = None;
+        self.permission = None;
         self.bridge_until = None;
         self.data = None;
         self.next = None;
@@ -260,8 +354,23 @@ impl Panel {
             self.reset("Session review expired. Refresh to check Grok again.");
         } else if self.setup.as_ref().is_some_and(|r| now >= r.until) {
             self.reset("Setup review expired. Refresh to check Grok again.");
+        } else if self
+            .launch
+            .as_deref()
+            .and_then(Launch::deadline)
+            .is_some_and(|until| now >= until)
+        {
+            self.reset("Launch review expired. Refresh the bridge to start again.");
+        } else if self
+            .controller
+            .as_ref()
+            .is_some_and(|state| now >= state.until)
+        {
+            self.reset("Connection review expired. Refresh the bridge to review it again.");
+        } else if self.permission.as_ref().is_some_and(|p| now >= p.until) {
+            self.reset("Grok permission expired. Refresh to check for pending requests.");
         } else if self.bridge_until.is_some_and(|end| now >= end) {
-            self.reset("The connection details expired. Refresh before reviewing delivery.");
+            self.reset("The connection details expired. Refresh to check the bridge again.");
         }
     }
 
@@ -272,6 +381,15 @@ impl Panel {
         }
         if self.sessions.is_some() {
             return self.session_action(action, now);
+        }
+        if self.launch.is_some() {
+            return self.launch_action(action, now);
+        }
+        if self.controller.is_some() {
+            return self.controller_action(action, now);
+        }
+        if self.permission_review().is_some() {
+            return self.permission_action(action, now);
         }
         if self.setup.is_some() {
             return match action {
@@ -314,12 +432,19 @@ impl Panel {
                 };
                 if bridge.rows.get(index)?.editable() {
                     self.review = Some((index, self.bridge_until?));
+                    self.permission = None;
                     self.serial = self.serial.wrapping_add(1);
                 }
                 return None;
             }
             Action::ReviewSetup => return self.request_setup(now),
             Action::ReviewSessions => return self.start_sessions(now),
+            Action::ReviewLaunch(None) => return self.review_launch(None, now),
+            Action::ReviewLaunch(Some(_)) | Action::ConfirmLaunch => return None,
+            Action::ReviewController(index) => return self.review_controller(index, now),
+            Action::ReviewPermission(index) => return self.review_permission(index),
+            Action::ChoosePermission(_) | Action::ConfirmPermission => return None,
+            Action::Connect | Action::Disconnect => return None,
             Action::ListSessions | Action::CloseSessions => return None,
             Action::Cancel | Action::Confirm | Action::ConfirmSetup => return None,
             Action::Show(page) => {
@@ -384,18 +509,26 @@ impl Panel {
         }
         let pending = self.pending.take()?;
         let operation = match pending.request {
-            Request::Read => self.page.operation(),
+            Request::Read(_) => self.page.operation(),
             Request::Delivery(_) => "grok:delivery",
             Request::ReviewSetup { .. } | Request::ApplySetup(_) => "grok:setup",
             Request::ReviewSessions(_) | Request::ListSessions => "grok:sessions",
+            Request::ReviewLaunch { .. } | Request::ApplyLaunch { .. } => "grok:launch",
+            Request::ReviewController { .. } | Request::ApplyController { .. } => "grok:connect",
+            Request::AnswerPermission(_) => "grok:permission",
         };
         let valid = message["type"] == "peers:result"
             && message["operation"] == operation
             && message["chat_id"] == self.chat
             && message.get("session_id").is_none_or(|id| id == &self.chat);
-        if !valid || message["ok"] != true {
+        let strict = matches!(
+            operation,
+            "grok:launch" | "grok:connect" | "grok:permission"
+        );
+        if !valid || message["ok"] != true || (strict && !message["error"].is_null()) {
             let refused = valid
                 && message["ok"] == false
+                && (!strict || message["result"].is_null())
                 && message["error"]["commit_state"] == "not_committed";
             self.reset(match pending.request {
                 Request::Delivery(_) if refused => {
@@ -407,8 +540,35 @@ impl Panel {
                 Request::ListSessions if refused => {
                     "The Grok helper didn’t start. Refresh the bridge and review the source again."
                 }
+                Request::ApplyLaunch { .. } if refused => {
+                    "Grok didn’t start. Check the adapter and working directory before a new review."
+                }
+                Request::ApplyController { .. } if refused => {
+                    "Grok declined this connection change. Refresh to check the current status."
+                }
+                Request::AnswerPermission(_) if refused => {
+                    "Grok didn’t accept the decision. Refresh the bridge to check the request."
+                }
                 _ => pending.error(),
             });
+            return None;
+        }
+        if let Request::AnswerPermission(receipt) = pending.request {
+            self.permission_response(&receipt, &message["result"]);
+            return None;
+        }
+        if matches!(
+            pending.request,
+            Request::ReviewController { .. } | Request::ApplyController { .. }
+        ) {
+            self.controller_response(pending.request, &message["result"]);
+            return None;
+        }
+        if matches!(
+            pending.request,
+            Request::ReviewLaunch { .. } | Request::ApplyLaunch { .. }
+        ) {
+            self.launch_response(pending.request, &message["result"]);
             return None;
         }
         if matches!(
@@ -438,12 +598,20 @@ impl Panel {
             return None;
         };
         if let Data::Bridge(bridge) = &data
-            && bridge.rows.iter().any(Connection::editable)
+            && bridge
+                .rows
+                .iter()
+                .any(|row| row.editable() || (self.source_controls && row.control.is_some()))
         {
             self.bridge_until = Some(now + REVIEW);
         }
         self.data = Some(data);
         self.next = next;
+        if let Request::Read(started) = pending.request
+            && let Some(bridge) = self.source_bridge()
+        {
+            self.permission = Permission::read(bridge, &message["result"], started, now);
+        }
         None
     }
 }

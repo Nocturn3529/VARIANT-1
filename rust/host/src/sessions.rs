@@ -78,6 +78,17 @@ fn trimmed(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
+fn search_results(query: &str, items: Vec<Value>, request: &Value) -> Value {
+    let mut frame = json!({"type":"chat:search:results","query":query,"items":items});
+    if let Some(id) = request
+        .as_str()
+        .filter(|v| !v.is_empty() && v.chars().count() <= 512)
+    {
+        frame["request_id"] = json!(id);
+    }
+    frame
+}
+
 fn limit(value: &Value) -> usize {
     let n = match value {
         Value::Number(n) if n.as_f64() != Some(0.0) => n.as_f64().map(|v| v as i64),
@@ -166,22 +177,29 @@ impl SessionReader {
         let reader = self.clone();
         let query = field(msg, "query");
         if kind == "chat:search" {
+            let key = &msg["request_id"];
             if trimmed(&query).is_empty() {
-                return Some(json!({"type":"chat:search:results","query":query,"items":[]}));
+                return Some(search_results(&query, vec![], key));
             }
             let cap = limit(&msg["limit"]);
             let owner = pinned_chat_id.map(str::to_owned);
-            let result = tokio::task::spawn_blocking(move || -> Result<Value> {
+            let result = tokio::task::spawn_blocking(move || -> Result<_> {
                 let term = trimmed(&query);
                 ensure!(
                     term.chars().count() <= 1000 && !term.contains('\0'),
                     "invalid query"
                 );
                 let items = reader.read(|db| db.search(term, cap, owner.as_deref()))?;
-                Ok(json!({"type":"chat:search:results","query":query,"items":items}))
+                Ok((query, items))
             })
             .await;
-            return Some(result.ok().and_then(Result::ok).unwrap_or_else(error));
+            return Some(
+                result
+                    .ok()
+                    .and_then(Result::ok)
+                    .map(|(query, items)| search_results(&query, items, key))
+                    .unwrap_or_else(error),
+            );
         }
         let node = field(msg, "node_id");
         let mut reply = json!({"type":"chat:history:window", "session_id":sid, "request_id":request,
@@ -195,14 +213,18 @@ impl SessionReader {
             })
             .await;
             match result {
-                Ok(Ok(Some(window))) => {
+                Ok(Ok(Some(window)))
+                    if msg.get("expected_branch_id").is_none_or(|branch| {
+                        branch.as_str() == Some(&window.branch_id) && !window.branch_id.is_empty()
+                    }) =>
+                {
                     reply["branch_id"] = json!(window.branch_id);
                     reply["messages"] = Value::Array(window.messages);
                     reply["has_before"] = json!(window.has_before);
                     reply["has_after"] = json!(window.has_after);
                     return Some(reply);
                 }
-                Ok(Ok(None)) => {}
+                Ok(Ok(_)) => {}
                 _ => return Some(error()),
             }
         }

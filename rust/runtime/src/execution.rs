@@ -99,6 +99,17 @@ struct Job {
     wake: Condvar,
 }
 
+pub struct TerminalLease(std::sync::Weak<Job>);
+
+impl TerminalLease {
+    pub fn active(&self) -> bool {
+        self.0.upgrade().is_some_and(|job| {
+            let state = lock(&job.state);
+            !state.done && state.stop.is_none() && state.child.is_some()
+        })
+    }
+}
+
 impl Job {
     fn record(&self) -> Result<Value> {
         let current = self.store.get(self.key.kind, &self.key.id, None)?;
@@ -231,6 +242,27 @@ impl ExecutionService {
     ) -> Result<Value> {
         let plan = Plan::terminal(owner, args)?;
         Ok(self.launch(plan, &cancelled)?.0)
+    }
+
+    pub fn open_isolated_terminal(
+        &self,
+        owner: &Value,
+        args: &Value,
+        environment: std::collections::BTreeMap<String, String>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(Value, TerminalLease)> {
+        let mut plan = Plan::terminal(owner, args)?;
+        ensure!(
+            !args["argv"].is_null() && args["environment"].is_null() && plan.initial.is_empty(),
+            "an isolated terminal requires explicit argv and no input"
+        );
+        plan.spec.env = environment;
+        plan.spec.validate()?;
+        let key = plan.key.clone();
+        let (record, fresh) = self.launch(plan, &cancelled)?;
+        ensure!(fresh, "terminal already exists");
+        let job = self.job(&key)?;
+        Ok((record, TerminalLease(Arc::downgrade(&job))))
     }
 
     fn launch(&self, plan: Plan, cancelled: &impl Fn() -> bool) -> Result<(Value, bool)> {

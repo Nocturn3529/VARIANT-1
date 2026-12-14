@@ -222,6 +222,13 @@ def around(sid,node,query='',request='read'):
     return dict(type='chat:history:around',session_id=sid,node_id=node,query=query,request_id=request)
 
 async def main_cases():
+    for key, term in [('first', 'Shared'), ('clear', ' '), ('second', 'Shared'), ('x' * 513, 'Cedar')]:
+        frame = await capture(dict(type='chat:search',query=term,request_id=key))
+        assert frame.get('request_id') == (key if len(key) <= 512 else None)
+    selected = await capture(around(fork, public))
+    for branch in ['wrong', None, False, selected['branch_id']]:
+        page = await capture(dict(around(fork, public), expected_branch_id=branch))
+        assert bool(page['messages']) == (branch == selected['branch_id'])
     for term in ['  ', '  Shared  ', 'Cedar', 'capybara', 'privategoalwire','privatepeerwire',
                  'amber cobal','Café words','cafe 東京','%', '_', '\\', '100%_real\\path', 'main only',
                  'word','deleted','archived','-', '\x00','x'*1001]:

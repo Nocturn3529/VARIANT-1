@@ -50,6 +50,7 @@ from model_runtime.runtime_catalog import (
     set_selected_runtime as _set_selected_inference_runtime,
 )
 from model_providers import CredentialLease, CredentialPoolStore, RETIRED_GOOGLE_OAUTH_PROVIDERS, default_registry
+from model_runtime.context import NATIVE_ONLY_ACCOUNTS as _NATIVE_ONLY_ACCOUNTS
 from model_runtime.telemetry import LocalInferenceTelemetry
 from observability.cloud_usage import CloudUsageTelemetry
 from model_runtime.request_manifest import begin_model_call, end_model_call
@@ -80,7 +81,6 @@ from model_runtime.provider_recovery import (
 _BOUND_MODEL_ROUTE: ContextVar[dict | None] = ContextVar(
     "variant1_bound_model_route", default=None)
 
-_NATIVE_ONLY_ACCOUNTS = frozenset({"opencode-go-workspace", "google-antigravity-native"})
 _NATIVE_OAUTH_PROVIDERS = frozenset({
     "openai-codex", "xai", "minimax-oauth", "minimax-oauth-cn",
     "google-antigravity",

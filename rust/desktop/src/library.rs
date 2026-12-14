@@ -109,12 +109,52 @@ impl Edit {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct SearchMatch {
+    pub request: String,
+    pub branch: String,
+    pub node: String,
+    pub user: bool,
+    pub timestamp: f64,
+}
+
+fn reference(raw: &Value) -> Option<String> {
+    raw.as_str()
+        .filter(|s| {
+            !s.is_empty()
+                && s.trim() == *s
+                && !s.chars().any(char::is_control)
+                && s.chars().take(513).count() <= 512
+        })
+        .map(str::to_owned)
+}
+
+impl SearchMatch {
+    fn read(hit: &Value, request: &str) -> Option<Self> {
+        if hit["kind"] != "message" {
+            return None;
+        }
+        Some(Self {
+            request: request.into(),
+            branch: reference(&hit["branch_id"])?,
+            node: reference(&hit["node_id"])?,
+            user: match hit["role"].as_str()? {
+                "user" => true,
+                "assistant" => false,
+                _ => return None,
+            },
+            timestamp: hit["ts"].as_f64()?,
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Library {
     pub edit: Option<Edit>,
     pub query: String,
     pub archived_open: bool,
     pub snippets: HashMap<String, String>,
+    matches: HashMap<String, SearchMatch>,
     pub search_error: bool,
     term: String,
     changed: Option<Instant>,
@@ -122,12 +162,24 @@ pub struct Library {
 }
 
 impl Library {
-    fn reset_search(&mut self) {
+    pub(crate) fn reset_search(&mut self) {
         self.term.clear();
         self.changed = None;
         self.searching = None;
         self.snippets.clear();
+        self.matches.clear();
         self.search_error = false;
+    }
+
+    pub(crate) fn message_match(&self, chat: &str) -> Option<(&SearchMatch, &str)> {
+        if self.searching()
+            || self.search_error
+            || self.term.is_empty()
+            || self.query.trim() != self.term
+        {
+            return None;
+        }
+        Some((self.matches.get(chat)?, &self.term))
     }
 
     pub fn offline(&mut self) {
@@ -205,6 +257,8 @@ impl Library {
     }
 
     pub fn reconcile(&mut self, sessions: &[Summary]) {
+        self.matches
+            .retain(|id, _| sessions.iter().any(|s| s.id == *id));
         let Some(edit) = &mut self.edit else { return };
         let Some(latest) = sessions.iter().find(|s| s.id == edit.original.id) else {
             self.edit = None;
@@ -244,18 +298,31 @@ impl Library {
             {
                 return None;
             }
+            let request = (msg["request_id"] == *key
+                && msg.get("error").is_none()
+                && msg.get("ok").is_none_or(|v| v == true)
+                && msg["items"].as_array().is_some_and(|rows| rows.len() <= 30))
+            .then(|| key.clone());
             self.searching = None;
             self.snippets.clear();
+            self.matches.clear();
             for hit in msg["items"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(body)) =
                     (hit["session_id"].as_str(), hit["snippet"].as_str())
                     && !id.is_empty()
                     && !body.trim().is_empty()
                     && hit["kind"] != "title"
+                    && !self.snippets.contains_key(id)
                 {
-                    self.snippets
-                        .entry(id.into())
-                        .or_insert_with(|| body.split_whitespace().collect::<Vec<_>>().join(" "));
+                    self.snippets.insert(
+                        id.into(),
+                        body.split_whitespace().collect::<Vec<_>>().join(" "),
+                    );
+                    if let Some(key) = &request
+                        && let Some(target) = SearchMatch::read(hit, key)
+                    {
+                        self.matches.insert(id.into(), target);
+                    }
                 }
             }
             return None;
@@ -342,4 +409,4 @@ impl<'a> Group<'a> {
 
 #[cfg(test)]
 #[path = "library_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1,3 +1,5 @@
+mod launch;
+
 use super::{
     ensure, field, files, json, secret, Context, Instant, Native, Peer, Result, Value, Weak,
     LIFETIME,
@@ -8,8 +10,15 @@ use std::{collections::HashSet, path::PathBuf};
 pub(in crate::native) struct Inventory {
     pending: Option<Pending>,
     next: Option<Page>,
+    shown: Option<Shown>,
+    launch: Option<launch::Permit>,
 }
 
+struct Shown {
+    source: Selection,
+    rows: Vec<Value>,
+    cursor: Option<String>,
+}
 struct Pending {
     request: String,
     grant: String,
@@ -24,6 +33,7 @@ struct Page {
     source: Selection,
 }
 
+#[derive(Clone)]
 struct Selection {
     profile: String,
     chat: String,
@@ -47,7 +57,7 @@ fn safe(value: &str, limit: usize) -> bool {
         '\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'|'\u{feff}'))
 }
 
-fn id(value: &str) -> bool {
+pub(super) fn id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && value
@@ -124,6 +134,8 @@ impl Native {
         started: &mut bool,
     ) -> Result<Value> {
         let pending = peer.grok_sessions.pending.take();
+        peer.grok_sessions.launch = None;
+        peer.grok_sessions.shown = None;
         let request = field(msg, "request_id");
         let fields = msg.as_object().context("invalid request")?;
         let chat = &peer.viewed;
@@ -191,6 +203,7 @@ impl Native {
         peer.grok_sessions.next = None;
         let out = peer.out.clone();
         let stop = self.stopping.clone();
+        let query = prior.cursor.clone();
         *started = true;
         let (items, cursor) = tokio::task::spawn_blocking(move || {
             let s = prior.approved;
@@ -213,6 +226,11 @@ impl Native {
         let key = cursor.as_ref().map(|_| secret()).transpose()?;
         let result =
             json!({"viewer_chat_id":chat,"profile_id":selected.profile,"items":items,"cursor":key});
+        peer.grok_sessions.shown = Some(Shown {
+            source: selected.clone(),
+            rows: items,
+            cursor: query,
+        });
         if let (Some(raw), Some(key)) = (cursor, key) {
             peer.grok_sessions.next = Some(Page {
                 key,

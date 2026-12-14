@@ -308,6 +308,19 @@ def test_chat_search_protocol_over_ws(server):
         assert res["items"][0]["session_id"] == sid
         assert "quokka" in res["items"][0]["snippet"].lower()
 
+        ws.send_json({"type": "chat:search", "request_id": "new-search", "query": "quokka"})
+        hit = receive_until(ws, "chat:search:results")
+        assert hit["request_id"] == "new-search"
+        match = next(item for item in hit["items"] if item["session_id"] == sid and item["kind"] == "message")
+        for expected in ("outdated", None, match["branch_id"]):
+            ws.send_json({"type": "chat:history:around", "session_id": sid, "request_id": "match",
+                          "node_id": match["node_id"], "expected_branch_id": expected})
+            window = receive_until(ws, "chat:history:window")
+            if expected == match["branch_id"]:
+                assert window["branch_id"] == expected and window["messages"]
+            else:
+                assert window["error"] == "history_node_unavailable" and window["messages"] == []
+
         # Blank query returns no hits (client clears back to the session list).
         ws.send_json({"type": "chat:search", "query": "   "})
         empty = receive_until(ws, "chat:search:results")

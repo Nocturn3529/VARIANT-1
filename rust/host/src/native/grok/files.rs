@@ -14,7 +14,7 @@ const RECEIPT: &str = ".variant1-installation.json";
 const SCHEMA: &str = "variant1.peer-adapter-install.v1";
 const LOCK: &str = ".variant1-peer-install.lock";
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Snapshot {
     pub digest: String,
     pub previous: String,
@@ -87,7 +87,7 @@ fn read(dir: &Directory, name: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn publish(dir: &Directory, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
+pub(super) fn publish(dir: &Directory, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
     let mut stage = Stage::new(dir)?;
     stage.writer().write_all(bytes)?;
     stage.publish(dir, OsStr::new(name), replace)
@@ -142,6 +142,12 @@ fn define(dir: &Directory, value: &Value, new: bool) -> Result<()> {
 }
 
 impl Config {
+    pub(super) fn installed(&self, snapshot: &Snapshot, profile: &str) -> bool {
+        snapshot.previous == profile
+            && snapshot.target.is_some()
+            && snapshot.prior.as_ref() == Some(&self.definition(profile))
+    }
+
     pub(super) fn target(&self, target: &Path) -> Result<Directory> {
         text(target)?;
         let root = self.home.join("installed-plugins");

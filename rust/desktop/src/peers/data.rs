@@ -1,4 +1,4 @@
-use super::{PAGE, Query};
+use super::{PAGE, Query, controller::Control};
 use crate::local_models::hex;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -191,6 +191,7 @@ pub struct Bridge {
     pub(super) profile: String,
     pub(super) guarded_setup: bool,
     pub(super) guarded_sessions: bool,
+    pub(super) guarded_launch: bool,
     pub rows: Vec<Connection>,
 }
 
@@ -200,6 +201,7 @@ pub struct Connection {
     pub legacy: bool,
     pub conflicted: bool,
     pub revision: u64,
+    pub(super) control: Option<Control>,
     proof: Option<Zeroizing<String>>,
     profile: String,
 }
@@ -221,6 +223,9 @@ impl Bridge {
         };
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
+        let guarded = cfg!(unix) && published && raw["guarded_connect"] == true;
+        let mut attached = 0;
+        let mut uncertain = false;
         for item in items {
             let peer = id(&item["peer_id"])?;
             let session = id(&item["session_id"])?;
@@ -256,23 +261,38 @@ impl Bridge {
             } else {
                 None
             };
+            let control = (guarded && !conflicted)
+                .then(|| Control::read(item))
+                .flatten();
+            attached += usize::from(item["controller_connected"] == true);
+            uncertain |= !conflicted && item["controller_connected"].as_bool().is_none();
             rows.push(Connection {
                 peer: peer.into(),
                 epoch,
                 legacy,
                 conflicted,
                 proof,
+                control,
                 profile: profile.into(),
                 revision: item["revision"]
                     .as_u64()
                     .filter(|r| *r <= i64::MAX as u64)?,
             });
         }
+        for row in &mut rows {
+            if attached > 1
+                || ((attached == 1 || uncertain)
+                    && !row.control.as_ref().is_some_and(Control::attached))
+            {
+                row.control = None;
+            }
+        }
         Some(Self {
             published,
             profile: profile.to_owned(),
             guarded_setup: raw["guarded_setup"] == true,
             guarded_sessions: raw["guarded_sessions"] == true,
+            guarded_launch: raw["guarded_launch"] == true,
             rows,
         })
     }

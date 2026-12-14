@@ -936,18 +936,23 @@ assert (out/"fixture").read_text()=="local" and not (out.parent/"backend.json").
 path=(out.parent/"data"/"conversations"/"conversations.sqlite3").resolve(strict=True)
 assert path.is_relative_to(out.parent)
 sid=(out/"setup-chat").read_text()
+def line(i):
+    return "prefix " * 900 + "cobaltquokka 大阪" if i==10 else f"Line {i}"
 with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True)) as db,db:
     [(cid,head)]=db.execute("SELECT conversation_id,head_node_id FROM conversation_branch WHERE runtime_chat_id=?",(sid,))
     if sys.argv[2]=="seed":
         assert not head and db.execute("SELECT count(*) FROM conversation_node").fetchone()==(0,)
-        db.executemany("INSERT INTO conversation_node(node_id,conversation_id,role,content_json,created_at) VALUES(?,?,?,?,?)",
-                       ((f"m{i}",cid,"assistant" if i%2 else "user",json.dumps(f"Line {i}"),i+1) for i in range(1201)))
+        rows=[(f"m{i}",cid,"assistant" if i%2 else "user",json.dumps(line(i)),i+1,line(i)) for i in range(1201)]
+        db.executemany("INSERT INTO conversation_node(node_id,conversation_id,role,content_json,created_at,content_text) VALUES(?,?,?,?,?,?)", rows)
+        db.executemany("INSERT INTO conversation_node_fts(node_id,conversation_id,role,content,preview) VALUES(?,?,?,?,?)",
+                       ((node,cid,role,text,text) for node,cid,role,_,_,text in rows))
         db.executemany("INSERT INTO conversation_edge(edge_id,conversation_id,from_node_id,to_node_id,kind,created_at) VALUES(?,?,?,?,'continuation',?)",
                        ((f"e{i}",cid,f"m{i-1}",f"m{i}",i+1) for i in range(1,1201)))
         assert db.execute("UPDATE conversation_branch SET head_node_id='m1200' WHERE runtime_chat_id=?",(sid,)).rowcount==1
     else:
         assert head=="m1200" and db.execute("SELECT count(*) FROM conversation_node").fetchone()==(1201,)
-        assert [json.loads(r[0]) for r in db.execute("SELECT content_json FROM conversation_node ORDER BY created_at")]==[f"Line {i}" for i in range(1201)]
+        assert [(json.loads(body),text) for body,text in db.execute("SELECT content_json,content_text FROM conversation_node ORDER BY created_at")]==[(line(i),line(i)) for i in range(1201)]
+        assert list(db.execute("SELECT node_id FROM conversation_node_fts WHERE conversation_node_fts MATCH 'cobaltquokka'"))==[("m10",)]
 `, out, verify ? 'verify' : 'seed'], {env, cwd: root, timeout: 8000, windowsHide: true});
 }
 
@@ -1820,7 +1825,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of historyPages ? ['earlier.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -2014,7 +2019,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures:
+        captures: historyPages ? 4 :
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
