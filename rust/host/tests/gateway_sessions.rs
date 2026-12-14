@@ -50,6 +50,7 @@ fn turn(head: &SessionHead, message: &str) -> Turn {
             ticket_id: id.ticket_id(),
         },
         text: format!("question {message} Ω"),
+        attachments: Default::default(),
     }
 }
 
@@ -265,6 +266,7 @@ fn exact_sender_topic_and_run_are_proven_even_when_the_ticket_hash_is_unchanged(
     let duplicate = Turn {
         ticket: elsewhere.clone(),
         text: "same hash in other topic".into(),
+        attachments: Default::default(),
     };
     assert!(store.begin_gateway(&second, &duplicate, "run-2").is_err());
     assert_eq!(store.head(&second.session_id)?, second);

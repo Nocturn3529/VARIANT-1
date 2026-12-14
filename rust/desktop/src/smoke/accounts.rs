@@ -40,6 +40,10 @@ impl Fixture {
         let step = self.step;
         self.step += 1;
         let id = cmd["request_id"].as_str().unwrap();
+        #[cfg(not(feature = "bundled"))]
+        if step >= 12 {
+            return Some(self.personal(step, cmd, id));
+        }
         let global = "minimax-oauth";
         let china = "minimax-oauth-cn";
         let codex = "openai-codex";
@@ -107,6 +111,46 @@ impl Fixture {
             _ => panic!("Account action replayed"),
         }
     }
+
+    #[cfg(not(feature = "bundled"))]
+    fn personal(&mut self, step: u8, cmd: &Value, id: &str) -> Value {
+        use crate::accounts::personal_fixture;
+        match step {
+            12 | 15 | 17 => {
+                assert_eq!(cmd["type"], "config:get");
+                assert!(self.pending.is_none());
+                personal_fixture::config(id, step != 17)
+            }
+            13 => {
+                assert_eq!(
+                    cmd,
+                    &json!({"type":"cloud:oauth:start","provider":"xai",
+                    "request_id":id,"open_browser":false,"expected_revision":37,
+                    "expected_policy":"subscription_first","personal_use_confirmed":true})
+                );
+                assert!(self.pending.replace(id.to_owned()).is_none());
+                personal_fixture::pending(id)
+            }
+            14 => {
+                assert_eq!(
+                    cmd,
+                    &json!({"type":"cloud:oauth:cancel","provider":"xai",
+                    "request_id":self.pending.take().unwrap()})
+                );
+                json!({"type":"cloud:oauth:cancelled","provider":"xai","request_id":id,"cancelled":true})
+            }
+            16 => {
+                assert_eq!(
+                    cmd,
+                    &json!({"type":"cloud:oauth:disconnect","provider":"xai",
+                    "request_id":id,"expected_revision":37,"expected_policy":"subscription_first",
+                    "personal_use_confirmed":true,"accept_key_fallback":true})
+                );
+                json!({"type":"cloud:oauth:disconnected","provider":"xai","request_id":id})
+            }
+            _ => panic!("Personal account change replayed"),
+        }
+    }
 }
 
 impl Smoke {
@@ -119,7 +163,7 @@ impl Smoke {
         }
         let panel = app.accounts.as_ref();
         let ready = panel.is_some_and(|a| matches!(a.stage, Stage::Ready));
-        let waiting=panel.is_some_and(|a|matches!(&a.stage,Stage::Waiting{device:Some(device),..} if device.code.as_str()=="ABCD-1234"));
+        let waiting=panel.is_some_and(|a|matches!(&a.stage,Stage::Waiting{verification:Some(device),..} if device.code.as_ref().is_some_and(|code| code.as_str()=="ABCD-1234")));
         let hit = match (self.step, self.answer_step) {
             (_, 0) | (13, 11) => "Settings",
             (_, 1) | (13, 12) => "Account settings",
@@ -130,6 +174,10 @@ impl Smoke {
                         .status(provider)
                         .expect("Native provider status");
                     assert!(!status.stored && !status.connected);
+                    #[cfg(not(feature = "bundled"))]
+                    if provider == Provider::Xai {
+                        assert!(status.available && status.personal.is_some());
+                    }
                 }
                 if self.step == 32 {
                     "Close settings"
@@ -166,8 +214,29 @@ impl Smoke {
                 ""
             }
             (13, 18) if self.output.join("codex-device.png").is_file() => "Cancel sign-in",
+            #[cfg(not(feature = "bundled"))]
+            (13, 19) if ready => "xAI",
+            #[cfg(not(feature = "bundled"))]
+            (13, 20 | 24) if panel.is_some_and(|a| matches!(a.stage, Stage::Review(_))) => {
+                self.snapshot(ctx, if self.answer_step == 20 {"personal-review"} else {"personal-disconnect"});
+                ""
+            }
+            #[cfg(not(feature = "bundled"))]
+            (13, 21) if self.output.join("personal-review.png").is_file() => "Confirm account change",
+            #[cfg(not(feature = "bundled"))]
+            (13, 22) if panel.is_some_and(|a| matches!(&a.stage, Stage::Waiting{verification:Some(v),..} if v.code.is_none())) => "Cancel sign-in",
+            #[cfg(not(feature = "bundled"))]
+            (13, 23) if ready => "Disconnect xAI",
+            #[cfg(not(feature = "bundled"))]
+            (13, 25) if self.output.join("personal-disconnect.png").is_file() => "Confirm account change",
+            #[cfg(not(feature = "bundled"))]
+            (13, 26) if ready => {
+                assert!(!panel.unwrap().status(Provider::Xai).unwrap().stored);
+                "Close settings"
+            }
+            #[cfg(feature = "bundled")]
             (13, 19) if ready => "Close settings",
-            (13, 20) | (32, 3) if !app.settings.open && panel.is_none() => return false,
+            (13, 20 | 27) | (32, 3) if !app.settings.open && panel.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {

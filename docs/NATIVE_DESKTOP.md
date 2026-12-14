@@ -91,6 +91,14 @@ Open **Settings → Accounts** in the native app. MiniMax Global, MiniMax China 
 
 Choose **Connect…** and review the provider before selecting **Request code**. Open the displayed address yourself, check the one-time code and keep the panel open until sign-in finishes. Canceling, leaving Accounts or closing Settings dismisses the code and asks the host to cancel. After a lost connection, refresh the account status before trying again. **Disconnect…** requires separate confirmation and removes the saved sign-in for that provider from this profile.
 
+### Personal xAI sign-in
+
+When running the desktop from source, **Settings → Accounts** also shows xAI if the host allows a personal subscription and this profile has credential storage. This sign-in is for personal use only. Packaged builds omit this control.
+
+Review how this profile uses the subscription and any saved API key. Choose **Get my personal sign-in link** and open the entire private link yourself in a browser on the same computer. Keep the panel open while you finish. The link expires within five minutes. Closing the panel requests cancellation.
+
+Disconnecting removes the subscription sign-in. When the current policy allows a saved API key to take over, **Disconnect and allow API key** confirms that future xAI requests may incur charges.
+
 ## Connect an MCP server
 
 In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
@@ -151,7 +159,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
 | `--engine` | On supported platforms, inspect the pinned build, open and dismiss the review and check the configuration again after relaunch. The smoke driver blocks installation and cancellation requests. |
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
-| `--accounts` | Read the MiniMax and Codex status rows from a disposable native host. Test both MiniMax regions, the exact Codex verification address, cancellation, disconnect and relaunch with synthetic account replies. The smoke fixture intercepts account changes before socket dispatch and never visits a verification address. |
+| `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |

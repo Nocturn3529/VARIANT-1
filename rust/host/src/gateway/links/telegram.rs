@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::time::sleep;
 use zeroize::Zeroizing;
 
-fn url(link: &Link, method: &str) -> Zeroizing<String> {
+pub(super) fn url(link: &Link, method: &str) -> Zeroizing<String> {
     Zeroizing::new(format!(
         "{}/bot{}/{method}",
         link.endpoints.http("https://api.telegram.org"),
@@ -31,28 +31,19 @@ pub(super) async fn authenticate(link: &Link) -> Result<String> {
     positive(&body["result"]["id"])
 }
 
-pub(super) fn message(update: &Value) -> Option<Value> {
+pub(super) fn message(update: &Value) -> Option<(Value, Vec<super::media::Source>)> {
     let m = &update["message"];
     let user = &m["from"];
     let chat = &m["chat"];
-    if user["is_bot"] == true
-        || !m["text"].is_string()
-        || m.get("sender_chat").is_some()
-        || [
-            "photo",
-            "video",
-            "audio",
-            "document",
-            "animation",
-            "voice",
-            "video_note",
-            "sticker",
-        ]
-        .iter()
-        .any(|key| m.get(*key).is_some())
-    {
+    if user["is_bot"] == true || m.get("sender_chat").is_some() {
         return None;
     }
+    let files = super::media::telegram(m)?;
+    let body = if files.is_empty() {
+        m["text"].as_str()?
+    } else {
+        m["caption"].as_str().unwrap_or_else(|| text(m, "text"))
+    };
     let chat_id = chat["id"].as_i64().filter(|n| *n != 0)?;
     let mut meta = json!({"chat_type":text(chat,"type"),"attachment_count":0});
     if m["is_topic_message"] == true {
@@ -65,12 +56,13 @@ pub(super) fn message(update: &Value) -> Option<Value> {
             .unwrap_or(text(v, second))
             .to_owned()
     };
-    Some(
+    Some((
         json!({"adapter":"telegram","message_id":positive(&m["message_id"]).ok()?,
         "conversation_id":chat_id.to_string(),"user_id":positive(&user["id"]).ok()?,
-        "text":text(m,"text").trim(),"user_name":label(user,"username","first_name"),
+        "text":body.trim(),"user_name":label(user,"username","first_name"),
         "conversation_name":label(chat,"title","username"),"metadata":meta}),
-    )
+        files,
+    ))
 }
 
 pub(super) async fn poll(link: &Link, settings: &Value) -> Result<()> {
@@ -114,9 +106,7 @@ pub(super) async fn poll(link: &Link, settings: &Value) -> Result<()> {
             }
             let next = id.checked_add(1).context("invalid Telegram update")?;
             if let Some(envelope) = message(update) {
-                link.transport
-                    .receive_with_cursor(&*link.proof, &envelope, Some(next))
-                    .await?;
+                super::media::receive(link, envelope, Some(next)).await?;
             } else {
                 link.transport
                     .run(move |state, adapter| {

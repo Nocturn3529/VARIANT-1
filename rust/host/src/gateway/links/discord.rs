@@ -1,12 +1,13 @@
 use super::{delay, request, store, stored, Delivery, Link, SendResult, ONLINE};
 use crate::gateway::{identifier, text};
 use anyhow::{bail, ensure, Context, Result};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{stream::FuturesUnordered, SinkExt, StreamExt};
 use reqwest::{
     header::{HeaderValue, AUTHORIZATION},
     StatusCode,
 };
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use tokio::{
     net::TcpStream,
     time::{interval_at, timeout, Duration, Instant, MissedTickBehavior},
@@ -32,7 +33,7 @@ fn header(link: &Link) -> Result<HeaderValue> {
     Ok(header)
 }
 
-fn snowflake(value: &str) -> Result<&str> {
+pub(super) fn snowflake(value: &str) -> Result<&str> {
     ensure!(
         !value.is_empty()
             && !value.starts_with('0')
@@ -140,16 +141,14 @@ impl Resume {
     }
 }
 
-pub(super) fn message(data: &Value, bot: &str, mentions_only: bool) -> Option<Value> {
+pub(super) fn message(
+    data: &Value,
+    bot: &str,
+    mentions_only: bool,
+) -> Option<(Value, Vec<super::media::Source>)> {
     let author = &data["author"];
     let user = snowflake(text(author, "id")).ok()?;
-    if user == bot
-        || author["bot"] == true
-        || data.get("webhook_id").is_some()
-        || data
-            .get("attachments")
-            .is_some_and(|v| v.as_array().is_none_or(|list| !list.is_empty()))
-    {
+    if user == bot || author["bot"] == true || data.get("webhook_id").is_some() {
         return None;
     }
     let guild = if data["guild_id"].is_null() {
@@ -171,12 +170,13 @@ pub(super) fn message(data: &Value, bot: &str, mentions_only: bool) -> Option<Va
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or(text(author, "username"));
-    Some(
+    Some((
         json!({"adapter":"discord","message_id":snowflake(text(data,"id")).ok()?,
         "conversation_id":snowflake(text(data,"channel_id")).ok()?,"user_id":user,"user_name":name,
         "text":content.trim(),"reply_to":text(&data["message_reference"],"message_id"),
         "metadata":{"guild_id":guild,"attachment_count":0,"mentioned":mentioned,"reply_to_bot":reply}}),
-    )
+        super::media::discord(data)?,
+    ))
 }
 
 async fn send_frame(socket: &mut Socket, frame: Value) -> Result<()> {
@@ -239,6 +239,9 @@ pub(super) async fn session(link: &Link, settings: &Value, bot: &str) -> Result<
     };
     send_frame(&mut socket, auth).await?;
     let deadline = Instant::now() + WAIT;
+    let mut downloads = FuturesUnordered::new();
+    let mut backlog = VecDeque::<Vec<u8>>::new();
+    let mut queued = 0;
     loop {
         let pkt = tokio::select! {
             biased;
@@ -249,6 +252,16 @@ pub(super) async fn session(link: &Link, settings: &Value, bot: &str) -> Result<
                 awaiting=true;
                 continue
             },
+            Some(result)=downloads.next(),if !downloads.is_empty()=>{
+                resume.sequence=Some(result?);
+                resume.persist(link,false).await?;
+                continue;
+            },
+            _=std::future::ready(()),if downloads.is_empty() && !backlog.is_empty()=>{
+                let next=backlog.pop_front().context("missing deferred event")?;
+                queued-=next.len();
+                serde_json::from_slice(&next)?
+            }
             packet=event(&mut socket)=>packet?,
         };
         match pkt["op"].as_i64().context("invalid Discord event")? {
@@ -271,6 +284,16 @@ pub(super) async fn session(link: &Link, settings: &Value, bot: &str) -> Result<
             1 => send_frame(&mut socket, json!({"op":1,"d":resume.sequence})).await?,
             11 => awaiting = false,
             0 => {
+                if !downloads.is_empty() {
+                    let encoded = serde_json::to_vec(&pkt)?;
+                    queued += encoded.len();
+                    ensure!(
+                        queued <= 16 << 20 && backlog.len() < 64,
+                        "Discord media queue full"
+                    );
+                    backlog.push_back(encoded);
+                    continue;
+                }
                 let sequence = pkt["s"].as_u64().context("invalid Discord sequence")?;
                 let kind = text(&pkt, "t");
                 let data = &pkt["d"];
@@ -294,7 +317,14 @@ pub(super) async fn session(link: &Link, settings: &Value, bot: &str) -> Result<
                     if kind == "MESSAGE_CREATE" {
                         let cfg = link.settings().await?;
                         if let Some(input) = message(data, bot, cfg["mention_only"] == true) {
-                            link.transport.receive(&*link.proof, &input).await?;
+                            if !input.1.is_empty() {
+                                downloads.push(async move {
+                                    super::media::receive(link, input, None).await?;
+                                    Ok::<_, anyhow::Error>(sequence)
+                                });
+                                continue;
+                            }
+                            super::media::receive(link, input, None).await?;
                         }
                     }
                 }

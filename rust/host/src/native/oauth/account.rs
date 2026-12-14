@@ -18,13 +18,20 @@ pub(super) struct Original {
     generation: Weak<ModelCatalog>,
     previous: Value,
     revision: u64,
+    personal: Option<subscription::Personal>,
 }
 
 impl Original {
-    fn read(catalog: &Catalog, cloud: &Value, id: &str) -> Result<Self> {
-        ensure!(editable(cloud, id), FAILED);
+    fn read(
+        catalog: &Catalog,
+        cloud: &Value,
+        id: &str,
+        personal: Option<subscription::Personal>,
+    ) -> Result<Self> {
+        ensure!(personal.is_some() || editable(cloud, id), FAILED);
         Ok(Self {
             provider: id.into(),
+            personal,
             generation: catalog.model_generation(),
             previous: cloud["oauth"][id].clone(),
             revision: revision(cloud, id).context(FAILED)?,
@@ -33,7 +40,20 @@ impl Original {
 
     pub(super) fn request(catalog: &Catalog, request: &Request, disconnect: bool) -> Result<Self> {
         catalog.inspect_cloud(|settings| {
-            let original = Self::read(catalog, &settings["cloud"], &request.provider)?;
+            let cloud = &settings["cloud"];
+            let personal = if request.provider == "xai" {
+                let approved = subscription::personal(cloud).context(FAILED)?;
+                ensure!(
+                    request.policy == Some(approved.policy)
+                        && request.expected.is_some()
+                        && (!disconnect || request.fallback == Some(approved.key_after_disconnect)),
+                    FAILED
+                );
+                Some(approved)
+            } else {
+                None
+            };
+            let original = Self::read(catalog, cloud, &request.provider, personal)?;
             let stored = subscription::owned(&original.provider, &original.previous);
             ensure!(
                 request.expected == Some(original.revision)
@@ -55,12 +75,30 @@ impl Original {
             {
                 return Ok(None);
             }
-            Self::read(catalog, cloud, id).map(Some)
+            Self::read(catalog, cloud, id, None).map(Some)
         })
     }
 
     pub(super) fn current(&self, catalog: &Catalog) -> bool {
         self.generation.ptr_eq(&catalog.model_generation())
+    }
+
+    fn matches(&self, cloud: &Value) -> bool {
+        let valid = match self.personal {
+            Some(approved) => {
+                self.provider == "xai" && subscription::personal(cloud) == Some(approved)
+            }
+            None => editable(cloud, &self.provider),
+        };
+        valid
+            && cloud["oauth"][&self.provider] == self.previous
+            && revision(cloud, &self.provider) == Some(self.revision)
+    }
+
+    pub(super) fn permitted(&self, catalog: &Catalog) -> bool {
+        catalog
+            .inspect_cloud(|settings| Ok(self.current(catalog) && self.matches(&settings["cloud"])))
+            .unwrap_or(false)
     }
 
     pub(super) fn open(&self, catalog: &Catalog) -> Result<Account> {
@@ -90,13 +128,7 @@ impl Original {
         let provider = &self.provider;
         catalog.update_cloud(|settings| {
             let cloud = &mut settings["cloud"];
-            ensure!(
-                self.current(catalog)
-                    && editable(cloud, provider)
-                    && cloud["oauth"][provider] == self.previous
-                    && revision(cloud, provider) == Some(self.revision),
-                FAILED
-            );
+            ensure!(self.current(catalog) && self.matches(cloud), FAILED);
             if let Some(change) = change {
                 let row = change.finish(provider)?;
                 if renew {

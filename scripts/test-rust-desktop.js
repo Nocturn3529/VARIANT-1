@@ -1019,7 +1019,13 @@ async function main() {
     if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
     if (values.engine) env.VARIANT1_NATIVE_ENGINE = '1';
     if (values['local-models']) env.VARIANT1_NATIVE_LOCAL_MODELS = '1';
-    if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
+    if (values.accounts) {
+      env.VARIANT1_NATIVE_ACCOUNTS = '1';
+      if (!bundleBin) {
+        env.VARIANT1_RUST_MODEL_CREDENTIALS = path.join(profile.dataDir, 'private', 'secretstore.key');
+        env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
+      }
+    }
     if (checkChanges) env.VARIANT1_NATIVE_CHANGES = '1';
     if (values.terminal) {
       env.VARIANT1_NATIVE_TERMINAL = '1';
@@ -1259,6 +1265,7 @@ async function main() {
           ...(values.engine ? ['engine.png', 'engine-review.png'] : []),
           ...(values['local-models'] ? ['local-models.png', 'load-model.png'] : []),
           ...(values.accounts ? ['accounts.png', 'device.png', 'codex-device.png'] : []),
+          ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
@@ -1352,7 +1359,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 3 : values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

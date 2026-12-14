@@ -90,7 +90,7 @@ fn event_id(operation: &str, ticket: &Ticket) -> String {
     fixed_id("reflog", &format!("{operation}\0{}", ticket.ticket_id))
 }
 
-fn proof(ticket: &Ticket, run: &str, status: &str) -> Result<Value> {
+fn proof(ticket: &Ticket, run: &str, status: &str, source: Option<&Value>) -> Result<Value> {
     let mut hash = Sha256::new();
     serde_json::to_writer(
         &mut hash,
@@ -105,7 +105,22 @@ fn proof(ticket: &Ticket, run: &str, status: &str) -> Result<Value> {
             status,
         ),
     )?;
-    Ok(json!({"identity_sha256":format!("{:x}", hash.finalize()),"run_id":run,"status":status}))
+    let mut proof = json!({"run_id":run,"status":status});
+    if let Some(row) = source.filter(|row| row.get("attachments").is_some()) {
+        let mut labels = json!({});
+        super::attachments::metadata(row, &mut labels, false);
+        let files = labels["attachments"]
+            .as_array()
+            .context("missing gateway attachment labels")?;
+        ensure!(
+            status == "admitted" && (1..=8).contains(&files.len()),
+            "invalid gateway attachment labels"
+        );
+        serde_json::to_writer(&mut hash, &("gateway.media.v1", files))?;
+        proof["attachments"] = labels["attachments"].take();
+    }
+    proof["identity_sha256"] = format!("{:x}", hash.finalize()).into();
+    Ok(proof)
 }
 
 fn record(
@@ -114,6 +129,7 @@ fn record(
     ticket: &Ticket,
     run: &str,
     status: &str,
+    source: Option<&Value>,
 ) -> Result<SessionHead> {
     let operation = if status == "admitted" { ADMIT } else { FINISH };
     let next = resolve(db, &ticket.session_id)?;
@@ -123,7 +139,7 @@ fn record(
         params![
             event_id(operation, ticket), next.conversation_id, next.branch_id,
             previous.head_node_id, next.head_node_id, operation,
-            proof(ticket, run, status)?.to_string(), now()?
+            proof(ticket, run, status, source)?.to_string(), now()?
         ],
     )?;
     Ok(next)
@@ -157,10 +173,12 @@ fn admission(db: &Connection, head: &SessionHead, ticket: &Ticket) -> Result<Opt
         head.conversation_id == cid
             && head.branch_id == bid
             && !run.is_empty()
-            && data == proof(ticket, run, "admitted")?,
+            && data == proof(ticket, run, "admitted", Some(&data))?,
         "gateway ticket identity mismatch"
     );
-    let metadata = json!({"ticket_id": ticket.ticket_id, "transcript_id": format!("turn:{run}")});
+    let mut metadata =
+        json!({"ticket_id": ticket.ticket_id, "transcript_id": format!("turn:{run}")});
+    super::attachments::metadata(&data, &mut metadata, false);
     let (turn, assistant): (String, String) = db.query_row(
         "SELECT t.turn_id,t.assistant_node_id FROM conversation_turn t
           JOIN conversation_node u ON u.node_id=t.user_node_id AND u.turn_id=t.turn_id AND u.conversation_id=t.conversation_id
@@ -204,7 +222,7 @@ fn answer(
         .as_str()
         .context("missing gateway receipt status")?;
     ensure!(
-        data == proof(ticket, &admitted.run, status)?
+        data == proof(ticket, &admitted.run, status, None)?
             && serde_json::from_str::<String>(&content)? == text,
         "gateway receipt mismatch"
     );
@@ -247,12 +265,16 @@ impl SessionStore {
         self.mutate(&ticket.session_id, |tx, head| {
             ensure!(head == expected, "gateway session head changed");
             authorize(tx, head, ticket)?;
-            let user = json!({
+            let mut user = json!({
                 "role":"user", "text":turn.text, "ticket_id":ticket.ticket_id,
                 "transcript_id":format!("turn:{run_id}")
             });
-            append::segment(tx, head, &[user], self.fts)?;
-            record(tx, head, ticket, run_id, "admitted")
+            let labels = turn.attachments.labels();
+            if !labels.is_empty() {
+                user["attachments"] = Value::Array(labels);
+            }
+            append::segment(tx, head, std::slice::from_ref(&user), self.fts)?;
+            record(tx, head, ticket, run_id, "admitted", Some(&user))
         })
     }
 
@@ -310,7 +332,7 @@ impl SessionStore {
                 Some(&clean),
                 self.fts,
             )?;
-            let next = record(tx, head, ticket, &pending.run, status)?;
+            let next = record(tx, head, ticket, &pending.run, status, None)?;
             receipts::save(tx, &next, &clean)?;
             Ok(next)
         })

@@ -28,6 +28,56 @@ fn plugins_require_a_bounded_list_of_grants() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs the local CPython layout"]
 async fn isolated_text_tickets_refuse_tools_and_recover_without_replay() -> Result<()> {
+    exercise(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the local CPython layout"]
+async fn imported_gateway_media_reaches_only_the_original_model_turn() -> Result<()> {
+    exercise(true).await
+}
+
+fn seed_media(root: &Path, profile: &Path) -> Result<()> {
+    let backend = root.join("backend");
+    let python = backend.join(if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    });
+    image::DynamicImage::new_rgb8(24, 16).save(profile.join("example.png"))?;
+    let mut cmd = std::process::Command::new(python);
+    cmd.current_dir(profile).env_clear();
+    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    let output=cmd.env("HOME",profile).env("USERPROFILE",profile)
+        .env("VARIANT1_DATA_DIR",profile).env("VARIANT1_CONFIG",profile.join("config"))
+        .env("VARIANT1_SECRETSTORE_KEY",profile.join("key"))
+        .args(["-IB","-c",r#"
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+from messaging_gateway import MessageEnvelope, MessagingGateway
+from messaging_gateway.media import stage_attachment
+gateway=MessagingGateway(str(Path.cwd()/'config'/'messaging.json'),attachment_root=str(Path.cwd()/'data'/'attachments'/'messaging'))
+def media(name,mime,payload):
+    return stage_attachment(gateway.attachment_root,adapter='telegram',conversation_id='-9',message_id='3',
+        name=name,media_type=mime,payload=payload,source_id='private-fixture-id')
+items=(media('file.txt','text/plain',b'transient-fixture-content'),media('example.png','image/png',Path('example.png').read_bytes()))
+msg=MessageEnvelope('telegram','3','-9','7','! caption',metadata={'message_thread_id':12,'attachment_count':2},attachments=items)
+assert not gateway.ingress.admit(msg,'caption').duplicate
+"#]).arg(backend).output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+async fn exercise(with_media: bool) -> Result<()> {
     for key in [
         "VARIANT1_RUST_MESSAGING",
         "VARIANT1_RUST_MESSAGING_PLUGINS",
@@ -80,6 +130,9 @@ async fn isolated_text_tickets_refuse_tools_and_recover_without_replay() -> Resu
         "profile":"trusted-local.v1","provider":"custom-fixture","adapter":"openai.*",
         "model":"test-*","status":"developer"}));
     fs::write(config.join("llm_config.json"), serde_json::to_vec(&doc)?)?;
+    if with_media {
+        seed_media(&root, &profile)?;
+    }
     let host = Native::open(&root, &profile, "fixture-messaging", "1.0.0", None).await?;
     let desktop = host.store.active()?;
     let gateway = &host.messaging.gateway;
@@ -100,6 +153,49 @@ async fn isolated_text_tickets_refuse_tools_and_recover_without_replay() -> Resu
         json!({"message_id":id,"user_id":"7","conversation_id":"-9",
         "text":format!("! {text}"),"metadata":{"message_thread_id":12}})
     };
+    if with_media {
+        let pending = transport.pending(proof, 8).await?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].message_id, "3");
+        let dispatch = router.dispatch.clone();
+        let router = Router {
+            dispatch: Arc::new(move |turn| {
+                let dispatch = dispatch.clone();
+                Box::pin(async move { Ok(dispatch(turn).await.expect("media turn failed")) })
+            }),
+            ..router
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                transport.route(proof, &pending[0], &router).await?.status,
+                "routed"
+            );
+        }
+        let payload = calls.try_recv()?;
+        let raw = payload.to_string();
+        assert!(
+            raw.contains("transient-fixture-content")
+                && raw.contains("data:image/")
+                && raw.contains("caption")
+        );
+        assert!(!raw.contains("private-fixture-id") && !raw.contains(profile.to_str().unwrap()));
+        assert!(payload.get("tools").is_none() && calls.try_recv().is_err());
+        let next = transport
+            .receive(proof, &envelope("4", "follow-up"))
+            .await?;
+        assert_eq!(
+            transport.route(proof, &next.id, &router).await?.status,
+            "routed"
+        );
+        let later = calls.try_recv()?.to_string();
+        assert!(later.contains("caption") && later.contains("follow-up"));
+        assert!(!later.contains("transient-fixture-content") && !later.contains("data:image/"));
+        assert!(host.kernels.live_inventory()?.is_empty());
+        assert_eq!(host.store.active()?, desktop);
+        host.stop().await?;
+        server.abort();
+        return Ok(());
+    }
     let first = envelope("1", "hello");
     let received = transport.receive(proof, &first).await?;
     let real = router.dispatch.clone();

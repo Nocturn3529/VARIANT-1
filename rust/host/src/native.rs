@@ -161,6 +161,7 @@ impl Native {
         version: &str,
         installed_worker: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
+        let packaged = installed_worker.is_some();
         let desktop = Arc::new(
             variant1_desktop_control::DesktopControl::new(root, data, installed_worker.is_some())
                 .with_birth(variant1_runtime::identity::birth),
@@ -319,7 +320,7 @@ impl Native {
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
             desktop,
-            oauth: oauth::OAuth::new(),
+            oauth: oauth::OAuth::new(packaged),
             computer,
             inference: inference::Inference::new(&data.canonicalize()?),
             telemetry,

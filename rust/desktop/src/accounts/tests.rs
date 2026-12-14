@@ -84,7 +84,13 @@ fn requires_explicit_review_and_revision_for_each_request() {
         json!({"type":"cloud:oauth:start","request_id":command["request_id"],
         "provider":"minimax-oauth","expected_revision":0,"open_browser":false})
     );
-    assert!(matches!(panel.stage, Stage::Waiting { device: None, .. }));
+    assert!(matches!(
+        panel.stage,
+        Stage::Waiting {
+            verification: None,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -194,10 +200,16 @@ fn cancellation_clears_pending_code_and_has_exact_identity() {
     let mut stale = frame.clone();
     stale["request_id"] = json!(nonce());
     assert!(panel.receive(parse(stale, now).unwrap(), now).is_none());
-    assert!(matches!(panel.stage, Stage::Waiting { device: None, .. }));
+    assert!(matches!(
+        panel.stage,
+        Stage::Waiting {
+            verification: None,
+            ..
+        }
+    ));
     panel.receive(parse(frame.clone(), now).unwrap(), now);
     assert!(
-        matches!(&panel.stage,Stage::Waiting{device:Some(d),..} if d.code.as_str()=="ABCD-1234")
+        matches!(&panel.stage,Stage::Waiting{verification:Some(d),..} if d.code.as_ref().is_some_and(|code| code.as_str()=="ABCD-1234"))
     );
     let cancel = panel.cancel(now).unwrap();
     assert_eq!(
@@ -306,7 +318,7 @@ fn codex_prompt_pins_device_url_even_if_the_query_or_domain_looks_valid() {
     assert!(matches!(
         panel.stage,
         Stage::Waiting {
-            device: Some(_),
+            verification: Some(_),
             ..
         }
     ));
@@ -353,4 +365,33 @@ fn codex_rejects_an_external_or_unverified_login() {
         panel.review(Provider::MiniMaxGlobal, Action::Connect, now);
         assert!(panel.confirm(now).is_some());
     }
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn packaged_accounts_ignore_personal_xai_even_with_a_forged_capability() {
+    let now = Instant::now();
+    let (mut panel, get) = Accounts::open(now);
+    let mut frame = config(&get);
+    frame["providers"].as_array_mut().unwrap().push(json!({
+        "name":"xai","auth_methods":["oauth"],"custom":false,"origin":"builtin",
+        "auth_style":"oauth","api_style":"xai.responses"
+    }));
+    frame["oauth_by_provider"]["xai"] = json!({
+        "provider":"xai","stored":false,"usable":false,"connected":false,"needs_refresh":false,
+        "personal_pkce":true,"managed_external":false,"policy":"subscription_first",
+        "key_after_disconnect":false,"adapter":"xai.responses","transport":"responses","auth_flow":"pkce"
+    });
+    frame["credential_revision_by_provider"]["xai"] = json!(1);
+    panel.receive(parse(frame, now).unwrap(), now);
+    assert!(matches!(panel.stage, Stage::Ready));
+    assert!(!Provider::ALL.iter().any(|p| p.id() == "xai"));
+    assert!(
+        parse(
+            json!({"type":"cloud:oauth:pending","provider":"xai","request_id":nonce(),
+        "verification_url":"https://auth.x.ai/","expires_in":30,"auth_flow":"pkce"}),
+            now
+        )
+        .is_none()
+    );
 }

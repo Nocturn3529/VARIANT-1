@@ -42,8 +42,53 @@ pub fn permits_key(cloud: &Value, provider: &str) -> bool {
 }
 
 pub fn permitted(cloud: &Value, provider: &str) -> bool {
-    if !available(cloud, provider)
-        || !(cloud["oauth"].is_object() || cloud["oauth"].is_null())
+    available(cloud, provider) && allowed_options(cloud, provider)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Personal {
+    pub policy: &'static str,
+    pub key_after_disconnect: bool,
+}
+
+pub fn personal(cloud: &Value) -> Option<Personal> {
+    let policy = match &cloud["xai_credential_policy"] {
+        Value::Null => "subscription_first",
+        Value::String(name) => match name.as_str() {
+            "" | "subscription_first" => "subscription_first",
+            "subscription_only" => "subscription_only",
+            "try_both" => "try_both",
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let saved = &cloud["oauth"]["xai"];
+    if !allowed_options(cloud, "xai")
+        || revision(cloud, "xai").is_none()
+        || !(saved.is_null()
+            || saved.as_object().is_some_and(|map| map.is_empty())
+            || owned("xai", saved))
+    {
+        return None;
+    }
+    let stored_key = match &cloud["keys"]["xai"] {
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        _ => return None,
+    };
+    let pooled_key = match &cloud["credential_pools"]["xai"] {
+        Value::Null => false,
+        Value::Array(entries) => !entries.is_empty(),
+        _ => return None,
+    };
+    Some(Personal {
+        policy,
+        key_after_disconnect: policy != "subscription_only" && (stored_key || pooled_key),
+    })
+}
+
+fn allowed_options(cloud: &Value, provider: &str) -> bool {
+    if !(cloud["oauth"].is_object() || cloud["oauth"].is_null())
         || (provider != "xai"
             && ["keys", "credential_pools"]
                 .iter()
@@ -284,6 +329,7 @@ pub struct Pending {
 enum Grant {
     UserCode(minimax::Grant),
     Device(codex::Grant),
+    Personal(Box<xai::pkce::Pending>),
 }
 
 pub struct Change {
@@ -326,6 +372,17 @@ impl Account {
         Ok(Pending {
             account: self,
             grant,
+        })
+    }
+
+    pub async fn start_personal(self) -> Result<Pending> {
+        ensure!(self.provider == "xai", INVALID);
+        self.verify()?;
+        let grant = xai::pkce::Pending::start().await?;
+        self.verify()?;
+        Ok(Pending {
+            account: self,
+            grant: Grant::Personal(Box::new(grant)),
         })
     }
 
@@ -376,6 +433,7 @@ impl Account {
         let previous = login_id(&self.provider, &row);
         row["access_token"] = self.store.seal(access)?.encoded().into();
         if self.provider != "xai"
+            || !sealed(&row["refresh_token"])
             || !secret(&self.store, &row["refresh_token"], |value| value == refresh)?
         {
             row["refresh_token"] = if refresh.is_empty() {
@@ -429,6 +487,7 @@ impl Account {
 impl Pending {
     pub fn verification(&self) -> (&str, &str, u64) {
         match &self.grant {
+            Grant::Personal(grant) => (grant.url(), "", grant.expires()),
             Grant::Device(grant) => (grant.verification_uri, &grant.user_code, grant.expires_in()),
             Grant::UserCode(grant) => (
                 &grant.verification_uri,
@@ -439,8 +498,15 @@ impl Pending {
     }
 
     pub async fn poll(self) -> Result<Change> {
+        ensure!(!matches!(self.grant, Grant::Personal(_)), INVALID);
+        self.poll_checked(|| true).await
+    }
+
+    pub async fn poll_checked(self, current: impl Fn() -> bool + Send) -> Result<Change> {
+        ensure!(current(), INVALID);
         let mut row = json!({"token_type":"Bearer","managed_external":false,"provider":self.account.provider});
         match self.grant {
+            Grant::Personal(grant) => xai::authorize(*grant, self.account, current).await,
             Grant::Device(grant) => {
                 row["client_id"] = codex::CLIENT_ID.into();
                 row["auth_flow"] = DEVICE.into();

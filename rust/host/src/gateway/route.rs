@@ -34,6 +34,7 @@ impl Ticket {
 pub struct Turn {
     pub ticket: Ticket,
     pub text: String,
+    pub attachments: super::Attachments,
 }
 
 pub type Callback<T, R> = Arc<dyn Fn(T) -> BoxFuture<'static, Result<R>> + Send + Sync>;
@@ -81,12 +82,6 @@ fn prepare(state: &mut State, id: &MessageId, session: Option<&str>, lane: &str)
         _ => bail!("unsupported messaging status"),
     };
     ensure!(record.route.key() == lane, "messaging route changed");
-    ensure!(
-        record.payload["attachments"]
-            .as_array()
-            .is_some_and(Vec::is_empty),
-        "messaging attachments unavailable"
-    );
     ensure!(
         config::enabled(&cfg, &id.adapter),
         "messaging adapter is disabled"
@@ -142,6 +137,7 @@ fn prepare(state: &mut State, id: &MessageId, session: Option<&str>, lane: &str)
     };
     let text = text(&record.payload, "text").to_owned();
     ensure!(!text.is_empty(), "empty message");
+    let attachments = super::Attachments::from_payload(state, id, &record.payload)?;
     state.writer()?.write(|db|{
         let saved=required(db,id)?;
         ensure!(saved.fingerprint==record.fingerprint && saved.payload==record.payload,"message changed before dispatch");
@@ -157,7 +153,7 @@ fn prepare(state: &mut State, id: &MessageId, session: Option<&str>, lane: &str)
         }
         if fresh {
             transition(db,id,prior,"routing","")?;
-            Ok(Action::Dispatch(Turn{ticket,text}))
+            Ok(Action::Dispatch(Turn{ticket,text,attachments}))
         } else {
             transition(db,id,prior,"reconciling","")?;
             Ok(Action::Lookup(ticket))

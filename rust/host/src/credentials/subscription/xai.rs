@@ -1,3 +1,6 @@
+mod callback;
+pub(super) mod pkce;
+
 use super::{now, sealed, Account, Change, INVALID};
 use anyhow::{anyhow, ensure, Context, Result};
 use axum::body::Bytes;
@@ -171,31 +174,57 @@ impl Reply {
         };
         let expiry = now()?.checked_add(lifetime).context(INVALID)?;
         ensure!(lifetime > 0 && expiry <= MAX_EXPIRY, INVALID);
-        if let Some(id) = self.account_id.filter(|s| !s.0.is_empty()) {
-            ensure!(
-                valid_account(&id.0) && row["account_id"] == id.0.as_str(),
-                INVALID
-            );
-        }
         let refresh = self
             .refresh_token
             .as_ref()
             .map(|s| s.0.as_str())
             .filter(|s| !s.is_empty())
             .unwrap_or(previous);
-        ensure!(token(refresh), INVALID);
-        if let Some(scope) = self.scope.filter(|s| !s.0.is_empty()) {
+        let login = previous.is_empty();
+        ensure!(token(refresh) || login && refresh.is_empty(), INVALID);
+        let clean = |value: &str| {
+            [previous, refresh, self.access_token.0.as_str()]
+                .iter()
+                .all(|v| v.is_empty() || !value.contains(v))
+        };
+        if let Some(id) = self.account_id.filter(|s| !s.0.is_empty()) {
             ensure!(
-                valid_scope(&scope.0)
-                    && [previous, refresh, self.access_token.0.as_str()]
-                        .iter()
-                        .all(|v| !scope.0.contains(v)),
+                valid_account(&id.0)
+                    && clean(&id.0)
+                    && (login || row["account_id"] == id.0.as_str()),
                 INVALID
             );
+            if login {
+                row["account_id"] = id.0.as_str().into();
+            }
+        }
+        if let Some(scope) = self.scope.filter(|s| !s.0.is_empty()) {
+            ensure!(valid_scope(&scope.0) && clean(&scope.0), INVALID);
             row["scope"] = scope.0.as_str().into();
         }
         account.seal_tokens(&self.access_token.0, refresh, expiry, row)
     }
+}
+
+fn complete(reply: Reply, account: Account) -> Result<Change> {
+    let row = serde_json::json!({
+        "provider":"xai","client_id": CLIENT_ID,"auth_flow":"pkce",
+        "token_type":"Bearer","managed_external":false,"account_id":"",
+        "scope":"","expires_at":0,"access_token":"","refresh_token":""
+    });
+    reply.finish(account, row, "")
+}
+
+pub(super) async fn authorize(
+    pending: pkce::Pending,
+    account: Account,
+    current: impl Fn() -> bool + Send,
+) -> Result<Change> {
+    let proof = &account;
+    let reply = pending
+        .poll(move || current() && proof.verify().is_ok())
+        .await?;
+    complete(reply, account)
 }
 
 fn form(previous: &str) -> Bytes {
@@ -548,7 +577,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn vault() -> (tempfile::TempDir, std::path::PathBuf) {
+    pub(super) fn vault() -> (tempfile::TempDir, std::path::PathBuf) {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let dir = tempfile::tempdir().unwrap();
@@ -688,5 +717,52 @@ mod tests {
         let change = reply.finish(pending, row, OLD).unwrap();
         std::fs::write(&key, fernet::Fernet::generate_key()).unwrap();
         rejected(change.finish(PROVIDER));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_grants_seal_only_valid_metadata_and_do_not_inherit_an_old_identity() {
+        let (_dir, key) = vault();
+        let login = |body: &Value| {
+            let account = Account::open(PROVIDER, &key).unwrap();
+            let reply = serde_json::from_value(body.clone()).unwrap();
+            complete(reply, account).and_then(|change| change.finish(PROVIDER))
+        };
+        let plain = json!({"access_token":MARKER,"expires_in":60,"account_id":"synthetic-user","scope":"openid"});
+        let first = login(&plain).unwrap();
+        assert_eq!(first["account_id"], "synthetic-user");
+        assert_eq!(first["refresh_token"], "");
+        assert!(active(PROVIDER, &first, now().unwrap()));
+        assert!(!Account::due(PROVIDER, &first, now().unwrap()));
+        assert!(!first.to_string().contains(MARKER));
+        let mut grant = plain.clone();
+        grant["refresh_token"] = "fixture-rotation-only".into();
+        let other = login(&grant).unwrap();
+        assert!(sealed(&other["refresh_token"]));
+        assert!(Account::due(PROVIDER, &other, now().unwrap()));
+        assert_ne!(principal(PROVIDER, &first), principal(PROVIDER, &other));
+        assert_ne!(
+            principal(PROVIDER, &other),
+            principal(PROVIDER, &login(&grant).unwrap())
+        );
+        for (field, value) in [
+            ("expires_in", json!(0)),
+            ("expires_in", json!(-1)),
+            ("expires_in", json!(MAX_EXPIRY)),
+            ("token_type", json!("Other")),
+            ("scope", json!("fixture-rotation-only")),
+            ("account_id", json!(MARKER)),
+            ("account_id", json!("bad\nuser")),
+            ("access_token", json!("")),
+            ("refresh_token", json!("\n")),
+            ("error", json!("declined")),
+        ] {
+            let mut bad = grant.clone();
+            bad[field] = value;
+            let outcome = serde_json::from_value(bad)
+                .ok()
+                .and_then(|reply| complete(reply, Account::open(PROVIDER, &key).unwrap()).ok());
+            assert!(outcome.is_none(), "{field}");
+        }
     }
 }

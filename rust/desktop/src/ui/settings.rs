@@ -482,7 +482,9 @@ impl Desktop {
                         self.settings.control.is_some(),
                         self.settings.browser,
                         self.settings.mcp.is_some(),
-                        self.settings.accounts,
+                        self.accounts
+                            .as_ref()
+                            .map(|panel| std::mem::discriminant(&panel.stage)),
                         self.settings.local.as_ref().map(|l| {
                             (
                                 l.review().is_some(),

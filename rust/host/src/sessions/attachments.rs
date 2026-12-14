@@ -351,6 +351,39 @@ impl Composer {
 }
 
 impl SessionStore {
+    pub fn gateway_content(&self, turn: &crate::gateway::Turn) -> Result<Value> {
+        let mut composer = Composer::default();
+        turn.attachments.visit(|item, bytes| {
+            let name = field(item, "name");
+            let mime = field(item, "mime");
+            if item["kind"] == "image" {
+                if composer.originals >= MAX_USER_IMAGES {
+                    composer.omit(name);
+                } else if let Ok(pixels) = images::prepare(bytes, mime, composer.images.is_empty())
+                {
+                    composer.pixels(name, pixels);
+                } else {
+                    composer
+                        .suffix
+                        .push_str(&format!("\n\n[Attached image unavailable: {name}]"));
+                }
+            } else if let Some(body) = (bytes.len() as u64 <= files::INLINE)
+                .then(|| std::str::from_utf8(bytes).ok())
+                .flatten()
+                .filter(|body| !body.contains('\0'))
+            {
+                composer
+                    .suffix
+                    .push_str(&format!("\n\n[Attached file: {name}]\n{body}"));
+            } else {
+                composer.suffix.push_str(&format!(
+                    "\n\n[Attachment stored locally, contents unavailable in messaging: {name}]"
+                ));
+            }
+        })?;
+        Ok(composer.finish(&turn.ticket.session_id, &turn.text).content)
+    }
+
     pub fn prepare_chat_input(
         &self,
         head: &SessionHead,

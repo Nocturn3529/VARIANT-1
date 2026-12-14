@@ -245,7 +245,12 @@ impl Plugin {
         Ok(args)
     }
 
-    async fn invoke(&self, arguments: Value, key: String) -> Result<Value> {
+    async fn invoke(
+        &self,
+        arguments: Value,
+        key: String,
+        poll_shutdown: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<Value> {
         let mut args = self.authorized(true).await?;
         args.as_object_mut()
             .unwrap()
@@ -258,12 +263,23 @@ impl Plugin {
             "request_id":crate::sessions::id("messaging")?,
         });
         let context = json!({"surface":"messaging","adapter":grant.adapter,"package_digest":grant.package_digest});
-        let receipt = self
-            .workers
-            .invoke_messaging("", &request, &context)
-            .await
-            .ok()
-            .context("messaging plugin operation unavailable")?;
+        let call = self.workers.invoke_messaging("", &request, &context);
+        tokio::pin!(call);
+        let receipt = if let Some(stop) = poll_shutdown {
+            ensure!(!*stop.borrow(), "messaging adapter stopping");
+            tokio::select! {
+                biased;
+                receipt = &mut call => receipt,
+                _ = stop.changed() => {
+                    let _ = tokio::time::timeout(Duration::from_secs(1), call).await;
+                    anyhow::bail!("messaging adapter stopping")
+                }
+            }
+        } else {
+            call.await
+        }
+        .ok()
+        .context("messaging plugin operation unavailable")?;
         ensure!(
             receipt["schema"] == "variant1.plugin-invocation.v1"
                 && receipt["package_id"] == grant.package_id
@@ -281,7 +297,7 @@ impl Plugin {
         Ok(receipt)
     }
 
-    async fn poll(&self) -> Result<(Owner, bool)> {
+    async fn poll(&self, shutdown: &mut watch::Receiver<bool>) -> Result<(Owner, bool)> {
         let grant = self.grant.clone();
         let owner = self
             .transport
@@ -291,22 +307,25 @@ impl Plugin {
             .invoke(
                 json!({"operation":"poll","cursor":owner.cursor}),
                 owner.key(),
+                Some(shutdown),
             )
             .await?;
         let replay = receipt["replayed"] == true;
         let result = receipt["result"].take();
         let revision = self.settings.revision;
         let binding = self.transport.binding.clone();
+        let stop = shutdown.clone();
         let current = self
             .transport
             .run(move |state, adapter| {
                 ensure!(
-                    state
-                        .credential_revisions
-                        .get(adapter)
-                        .copied()
-                        .unwrap_or_default()
-                        == revision
+                    !*stop.borrow()
+                        && state
+                            .credential_revisions
+                            .get(adapter)
+                            .copied()
+                            .unwrap_or_default()
+                            == revision
                         && binding.health.phase.load(Ordering::SeqCst) != STOPPING,
                     "stale messaging plugin poll"
                 );
@@ -348,6 +367,7 @@ impl Plugin {
                     "reply_to":reply_to,"text":delivery.text
                 }),
                 format!("messaging:{}:send:{hash:x}", id.adapter),
+                None,
             )
             .await?;
         let result = &receipt["result"];
@@ -367,33 +387,42 @@ impl Plugin {
         Ok(())
     }
 
-    async fn connect(&self) -> Result<()> {
-        loop {
-            let (owner, replay) = self.poll().await?;
-            if replay {
-                continue;
-            }
-            self.transport.binding.health.set(ONLINE);
-            for id in self.transport.pending(&*self.auth, 32).await? {
-                self.authorized(false).await?;
-                self.transport.route(&*self.auth, &id, &self.router).await?;
-            }
-            for _ in 0..32 {
-                self.authorized(false).await?;
-                let Some(delivery) = self.transport.next_delivery(&*self.auth).await? else {
-                    break;
-                };
-                if let Err(error) = self.send(&owner, &delivery).await {
-                    self.transport
-                        .binding
-                        .health
-                        .uncertain
-                        .store(true, Ordering::SeqCst);
-                    return Err(error);
+    async fn connect(&self, shutdown: &mut watch::Receiver<bool>) -> Result<()> {
+        while !*shutdown.borrow() {
+            let (owner, replay) = self.poll(shutdown).await?;
+            if !replay {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.changed() => break,
+                    result = self.forward(&owner) => result?,
                 }
             }
-            sleep(self.interval).await;
         }
+        Ok(())
+    }
+
+    async fn forward(&self, owner: &Owner) -> Result<()> {
+        self.transport.binding.health.set(ONLINE);
+        for id in self.transport.pending(&*self.auth, 32).await? {
+            self.authorized(false).await?;
+            self.transport.route(&*self.auth, &id, &self.router).await?;
+        }
+        for _ in 0..32 {
+            self.authorized(false).await?;
+            let Some(delivery) = self.transport.next_delivery(&*self.auth).await? else {
+                break;
+            };
+            if let Err(error) = self.send(owner, &delivery).await {
+                self.transport
+                    .binding
+                    .health
+                    .uncertain
+                    .store(true, Ordering::SeqCst);
+                return Err(error);
+            }
+        }
+        sleep(self.interval).await;
+        Ok(())
     }
 
     async fn monitor(&self) -> Result<()> {
@@ -407,10 +436,9 @@ impl Plugin {
         let health = &self.transport.binding.health;
         let failed = tokio::select! {
             biased;
-            _=shutdown.changed()=>false,
             _=health.stop.notified()=>false,
             _=self.monitor()=>true,
-            _=self.connect()=>true,
+            result=self.connect(&mut shutdown)=>result.is_err() && !*shutdown.borrow(),
         };
         if failed {
             health.set(FAILED);

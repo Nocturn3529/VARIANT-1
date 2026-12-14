@@ -30,7 +30,8 @@ def test_rejects_missing_gate_and_bad_grants_before_consumer_start(tmp_path, pro
     assert not provider.calls
 
 
-def test_local_messaging_adapter_uses_separate_text_only_route_and_never_resends(tmp_path, provider, selected):
+@pytest.mark.parametrize("poll_delay", [0, 0.4])
+def test_local_messaging_adapter_uses_separate_text_only_route_and_never_resends(tmp_path, provider, selected, poll_delay):
     package = "local.test-inbox"
     adapter = "fixture-inbox"
     folder = tmp_path / "source"
@@ -47,7 +48,7 @@ def test_local_messaging_adapter_uses_separate_text_only_route_and_never_resends
     }))
     (folder / "fixture.py").write_text(f'''
 from pathlib import Path
-import json,os
+import json,os,time
 target = Path({str(replies)!r})
 resumed = Path({str(cursor)!r})
 
@@ -58,6 +59,7 @@ def inbox(arguments, context):
     if arguments["operation"] == "poll":
         if arguments["cursor"] != 0:
             resumed.write_text("cursor")
+            time.sleep({poll_delay})
         msg = dict(user_id="u", conversation_id="room", message_id="m", text="! offline event")
         return dict(principal_id="one", cursor=1, messages=[msg, msg] if arguments["cursor"] == 0 else [])
     assert arguments["operation"] == "send_text"

@@ -26,6 +26,7 @@ fn append(
     settings: &Value,
     id: &str,
     endpoint: Option<&Value>,
+    personal: bool,
 ) {
     let cloud = &settings["cloud"];
     let (base, view) = match credentials::account(settings, id) {
@@ -89,7 +90,7 @@ fn append(
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(u64::MAX, |t| t.as_secs());
-        let status = subscription::status(id, &cloud["oauth"][id], now);
+        let mut status = subscription::status(id, &cloud["oauth"][id], now);
         if subscription::available(cloud, id) {
             let ready = subscription::permitted(cloud, id)
                 && status["connected"] == true
@@ -108,6 +109,21 @@ fn append(
             provider["description"] = detail.into();
             provider["connection"] =
                 json!({"state":if ready {"saved"}else{"unchecked"},"detail":detail,"checked_at":0});
+        }
+        if let Some(allowed) = subscription::personal(cloud).filter(|_| personal && !custom) {
+            status["personal_pkce"] = true.into();
+            status["auth_flow"] = "pkce".into();
+            status["policy"] = allowed.policy.into();
+            status["key_after_disconnect"] = allowed.key_after_disconnect.into();
+            provider["auth_methods"]
+                .as_array_mut()
+                .unwrap()
+                .push("oauth".into());
+            if !configured && status["stored"] == false {
+                let detail = "Connect a personal xAI subscription to use this provider.";
+                provider["description"] = detail.into();
+                provider["connection"]["detail"] = detail.into();
+            }
         }
         result["oauth_by_provider"][id] = status;
     }
@@ -160,7 +176,7 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
     output["credential_revision_by_provider"][id] = subscription::revision(cloud, id).into();
 }
 
-pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
+pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
     let current = || config(&catalog.default_route(), catalog.local.prewarm());
     if !main {
         return current();
@@ -183,18 +199,32 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool) -> Value {
                     output["cloud_model"] = selected_name(cloud, provider).into();
                 }
             }
-            for id in ChatProfile::builtin_providers() {
-                append(&mut output, catalog, settings, id, None);
-            }
             let storage = catalog.credential_path().is_some_and(|key| {
                 key.symlink_metadata().is_ok_and(|meta| meta.is_file())
                     && CredentialStore::open(key).is_ok()
             });
+            for id in ChatProfile::builtin_providers() {
+                append(
+                    &mut output,
+                    catalog,
+                    settings,
+                    id,
+                    None,
+                    personal && storage,
+                );
+            }
             for id in ChatProfile::subscription_providers() {
                 subscription_row(&mut output, catalog, cloud, id, storage);
             }
             for row in custom.as_array().into_iter().flatten() {
-                append(&mut output, catalog, settings, field(row, "id"), Some(row));
+                append(
+                    &mut output,
+                    catalog,
+                    settings,
+                    field(row, "id"),
+                    Some(row),
+                    false,
+                );
             }
             output["custom_endpoints"] = custom;
             Ok(output)

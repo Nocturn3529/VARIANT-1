@@ -594,6 +594,43 @@ async fn lost_poll_stays_unknown_when_worker_ledger_reopens() -> Result<()> {
 }
 
 #[tokio::test]
+async fn graceful_exit_retains_an_inflight_poll_receipt_without_forwarding() -> Result<()> {
+    let Some(mut f) = Fixture::new().await? else {
+        return Ok(());
+    };
+    let links = f.start().await?;
+    let (first, reply) = f.next("poll").await?;
+    assert_eq!(first["cursor"], 0);
+    let (shutdown, _) = tokio::join!(biased; links.shutdown(), async {
+        sleep(Duration::from_millis(100)).await;
+        reply.send(batch(6, json!([inbound("pending")]))).unwrap();
+    });
+    shutdown?;
+    f.workers.shutdown().await;
+    assert!(f.cursor().is_err());
+    assert!(f.messages.lock().unwrap().is_empty());
+    assert!(f.inbox.try_recv().is_err());
+    let receipts = f.workers.operations(100)?;
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["status"], "succeeded");
+    assert_eq!(receipts[0]["attempt_count"], 1);
+    f.gateway = Gateway::open(f.temp.path())?.with_credentials(f.credentials.operator())?;
+    drop(f.workers);
+    f.workers = PluginWorkers::open(f.extensions.clone())?;
+    let next = f.start().await?;
+    f.poll(6, 1, batch(7, json!([]))).await?;
+    let (send, receipt) = f.next("send_text").await?;
+    assert_eq!(send["message_id"], "pending");
+    receipt.send(confirm("pending")).unwrap();
+    f.delivered(1).await?;
+    next.shutdown().await?;
+    assert_eq!(*f.messages.lock().unwrap(), ["hello pending Ω"]);
+    assert_eq!(f.cursor()?, 7);
+    f.workers.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn joined_gateway_stops_return_before_a_held_poll_completes() -> Result<()> {
     let Some(mut f) = Fixture::new().await? else {
         return Ok(());

@@ -2,6 +2,18 @@
 
 The native host uses a separate Python 3.13 process for each active chat. The same executable can run an isolated tool candidate, an extension handler, the extension installer or the Edge speech client. The Rust host owns admission, process lifetime and the tool broker. Agent cells retain the Python interface described in [the host guide](NATIVE_HOST.md).
 
+## Verify a source environment
+
+`npm run setup:backend` verifies the data profile once after installing the Python dependencies. It checks the pinned versions, imports each package in a temporary working directory and verifies the loaded versions. This catches incompatible native libraries during setup. A new copy of the environment can incur the same first-load cost on macOS.
+
+For a freshly copied source checkout, run the same offline verification once after preparing the environment. On Windows use `backend\.venv\Scripts\python.exe` for the interpreter.
+
+```sh
+backend/.venv/bin/python -I -B scripts/verify-backend-data.py
+```
+
+The host and test runner leave the normal worker startup and cell time limits unchanged.
+
 ## Build in a private directory
 
 Use the target platform and architecture. These shell commands start at the checkout root. The supported Python build for the current kernel profiles is 3.13.15. The worker has its own pinned dependency list. A local wheel mirror can supply the packages with pip's `--no-index --find-links` options.

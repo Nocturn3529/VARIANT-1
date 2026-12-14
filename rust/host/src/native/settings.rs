@@ -55,8 +55,10 @@ impl Native {
 
     async fn configuration(self: &Arc<Self>, main: bool) -> Result<Value> {
         let host = self.clone();
-        let mut status =
-            tokio::task::spawn_blocking(move || providers::snapshot(&host.catalog, main)).await?;
+        let mut status = tokio::task::spawn_blocking(move || {
+            providers::snapshot(&host.catalog, main, host.oauth.personal)
+        })
+        .await?;
         status["local"] = self.catalog.local.status();
         status["voice"] = self.speech.state().await?;
         Ok(status)

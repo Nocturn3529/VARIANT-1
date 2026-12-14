@@ -19,10 +19,24 @@ fn rows(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
-    ui.weak("These accounts are shared by chats in this profile.");
+    let refresh = ui
+        .horizontal_wrapped(|ui| {
+            ui.weak("Shared by chats in this profile.");
+            let refresh = ui.button("Refresh accounts");
+            manager.watch("Refresh accounts", &refresh);
+            refresh.clicked()
+        })
+        .inner;
+    if refresh {
+        return panel.reload(now);
+    }
     let mut disabled = false;
     for provider in Provider::ALL {
         let status = panel.status(provider);
+        #[cfg(not(feature = "bundled"))]
+        if provider == Provider::Xai && status.is_none() {
+            continue;
+        }
         let (label, color) = status_text(status);
         ui.add_space(5.);
         ui.separator();
@@ -32,9 +46,8 @@ fn rows(
                 ui.colored_label(color, label);
             });
         });
-        ui.small(provider.domain());
         if let Some(status) = status.filter(|s| s.available) {
-            ui.horizontal_wrapped(|ui| {
+            let buttons = |ui: &mut Ui| {
                 let connect = ui.button(if status.stored {
                     "Sign in again…"
                 } else {
@@ -51,8 +64,18 @@ fn rows(
                         panel.review(provider, Action::Disconnect, now);
                     }
                 }
-            });
+            };
+            if ui.available_width() >= 480. {
+                ui.horizontal(|ui| {
+                    ui.small(provider.domain());
+                    ui.with_layout(Layout::right_to_left(Align::Center), buttons);
+                });
+            } else {
+                ui.small(provider.domain());
+                ui.horizontal_wrapped(buttons);
+            }
         } else {
+            ui.small(provider.domain());
             disabled = true;
         }
     }
@@ -63,12 +86,42 @@ fn rows(
             "Sign-in requires a supported host and credential storage enabled for this profile.",
         );
     }
-    let refresh = ui.button("Refresh accounts");
-    manager.watch("Refresh accounts", &refresh);
-    if refresh.clicked() {
-        return panel.reload(now);
-    }
     None
+}
+
+fn review_text(ui: &mut Ui, review: &crate::accounts::Review) -> &'static str {
+    let disconnect = review.action == Action::Disconnect;
+    #[cfg(not(feature = "bundled"))]
+    if let Some(personal) = review.status.personal {
+        ui.label("For personal use only. This affects all chats using xAI in this profile.");
+        ui.label(personal.description());
+        if disconnect {
+            ui.label("Remove your saved xAI subscription sign-in from this profile.");
+            if personal.key_after_disconnect {
+                ui.colored_label(Color32::LIGHT_RED, "After disconnecting, xAI requests can use your saved API key and incur charges.");
+                return "Disconnect and allow API key";
+            }
+            return "Disconnect subscription";
+        }
+        ui.label("Request a private link and complete sign-in on this computer. The app will listen for the reply on this computer for up to five minutes.");
+        if review.status.stored {
+            ui.label("Signing in will replace the saved subscription.");
+        }
+        return "Get my personal sign-in link";
+    }
+    if disconnect {
+        ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
+        return "Disconnect account";
+    }
+    if review.provider == Provider::Codex {
+        ui.label("Request a code from OpenAI to sign in with ChatGPT. This sign-in is shared by chats in this profile. Your Codex CLI sign-in stays separate.");
+    } else {
+        ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
+    }
+    if review.status.stored {
+        ui.label("Signing in will replace the saved account for this provider.");
+    }
+    "Request code"
 }
 
 fn actions(
@@ -103,38 +156,20 @@ fn actions(
             ui.strong(format!("{title} {}?", provider.label()));
             ui.small(provider.domain());
             ui.add_space(6.);
-            if disconnect {
-                ui.label("This removes the saved sign-in from this profile. All chats using this account will need to sign in again.");
-            } else {
-                if provider == Provider::Codex {
-                    ui.label("Request a code from OpenAI to sign in with ChatGPT. This sign-in is shared by chats in this profile. Your Codex CLI sign-in stays separate.");
-                } else {
-                    ui.label("Request a device code from MiniMax. Use the address and code in your browser to save the sign-in for all chats in this profile.");
-                }
-                if panel.status(provider).is_some_and(|s| s.stored) {
-                    ui.label("Signing in will replace the saved account for this provider.");
-                }
-            }
+            let confirm_text = review_text(ui, review);
             ui.add_space(10.);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Cancel").clicked() {
                     command = panel.cancel(now);
                 }
                 let confirm = ui.add(
-                    Button::new(
-                        RichText::new(if disconnect {
-                            "Disconnect account"
+                    Button::new(RichText::new(confirm_text).color(INK).strong()).fill(
+                        if disconnect {
+                            Color32::LIGHT_RED
                         } else {
-                            "Request code"
-                        })
-                        .color(INK)
-                        .strong(),
-                    )
-                    .fill(if disconnect {
-                        Color32::LIGHT_RED
-                    } else {
-                        PAPER
-                    }),
+                            PAPER
+                        },
+                    ),
                 );
                 manager.watch("Confirm account change", &confirm);
                 if confirm.clicked() {
@@ -144,7 +179,7 @@ fn actions(
         }
         Stage::Waiting {
             review,
-            device,
+            verification,
             deadline,
             ..
         } => {
@@ -153,12 +188,16 @@ fn actions(
                 ui.weak("Disconnecting account…");
                 return None;
             }
-            if let Some(device) = device {
-                ui.label("Open this address in your browser and verify the code.");
+            if let Some(verification) = verification {
+                ui.label(if verification.code.is_some() {
+                    "Open this address in your browser and verify the code."
+                } else {
+                    "Select the full link and open it in a browser on this computer. Keep the link private."
+                });
                 ui.add_space(4.);
                 ui.add(
                     Label::new(
-                        RichText::new(device.address.as_str())
+                        RichText::new(verification.address.as_str())
                             .monospace()
                             .color(PAPER),
                     )
@@ -166,22 +205,21 @@ fn actions(
                     .selectable(true),
                 );
                 ui.add_space(6.);
-                Frame::new()
-                    .fill(INK)
-                    .corner_radius(6.)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.add(
-                            Label::new(
-                                RichText::new(device.code.as_str())
-                                    .monospace()
-                                    .size(20.)
-                                    .strong(),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    });
+                if let Some(code) = &verification.code {
+                    Frame::new()
+                        .fill(INK)
+                        .corner_radius(6.)
+                        .inner_margin(10)
+                        .show(ui, |ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(code.as_str()).monospace().size(20.).strong(),
+                                )
+                                .wrap()
+                                .selectable(true),
+                            );
+                        });
+                }
                 let left = deadline
                     .saturating_duration_since(now)
                     .as_millis()
@@ -193,7 +231,7 @@ fn actions(
                 ));
                 ui.add_space(5.);
             } else {
-                ui.weak("Requesting a device code…");
+                ui.weak("Requesting sign-in details…");
             }
             let cancel = ui.button("Cancel sign-in");
             manager.watch("Cancel sign-in", &cancel);

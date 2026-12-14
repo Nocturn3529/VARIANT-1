@@ -8,7 +8,7 @@ fn request(provider: &str, id: &str) -> Request {
 #[tokio::test]
 async fn only_the_owning_socket_can_cancel_and_an_old_guard_cannot_retire_its_successor() {
     let (out, _rx) = mpsc::channel(1);
-    let oauth = OAuth::new();
+    let oauth = OAuth::new(false);
     let owners = &oauth.owners;
     let first = request("minimax-oauth", "first");
     let next = request("minimax-oauth", "next");
@@ -107,5 +107,45 @@ fn codex_requests_require_a_display_only_device_flow_and_an_explicit_revision() 
         let mut forged = start.clone();
         forged[key] = value;
         assert!(!Request::read(&forged).accepts(&forged));
+    }
+}
+
+#[test]
+fn only_unbundled_personal_controls_accept_an_exact_billing_and_revision_review() {
+    let source = OAuth::new(false);
+    let installed = OAuth::new(true);
+    let start = json!({"type":"cloud:oauth:start","provider":"xai","request_id":"personal",
+        "expected_revision":0,"open_browser":false,"expected_policy":"subscription_first",
+        "personal_use_confirmed":true});
+    let disconnect = json!({"type":"cloud:oauth:disconnect","provider":"xai","request_id":"personal",
+        "expected_revision":0,"accept_key_fallback":false,"expected_policy":"subscription_only",
+        "personal_use_confirmed":true});
+    let cancel = json!({"type":"cloud:oauth:cancel","provider":"xai","request_id":"personal"});
+    for valid in [&start, &disconnect, &cancel] {
+        let parsed = Request::read(valid);
+        assert!(source.accepts(&parsed, valid));
+        assert!(!installed.accepts(&parsed, valid));
+        assert!(!OAuth::default().accepts(&parsed, valid));
+        for key in valid.as_object().unwrap().keys() {
+            let mut packet = valid.clone();
+            packet.as_object_mut().unwrap().remove(key);
+            assert!(!source.accepts(&Request::read(&packet), &packet), "{key}");
+        }
+        for (key, value) in [
+            ("expected_policy", json!("api_key_only")),
+            ("expected_policy", json!("unknown")),
+            ("expected_revision", json!("0")),
+            ("personal_use_confirmed", json!(false)),
+            ("personal_use_confirmed", json!(1)),
+            ("open_browser", json!(true)),
+            ("accept_key_fallback", json!(0)),
+            ("client_id", json!("untrusted")),
+            ("verification_url", json!("http://127.0.0.1")),
+            ("provider", json!("XAI")),
+        ] {
+            let mut packet = valid.clone();
+            packet[key] = value;
+            assert!(!source.accepts(&Request::read(&packet), &packet), "{key}");
+        }
     }
 }

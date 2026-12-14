@@ -229,27 +229,140 @@ pub(super) fn receive(
     raw: &Value,
     cursor: Option<i64>,
 ) -> Result<Admission> {
+    match authorize(state, adapter, raw, cursor, false)? {
+        Ok((id, input)) => commit(state, id, input, cursor),
+        Err(rejected) => Ok(rejected),
+    }
+}
+
+fn authorize(
+    state: &mut State,
+    adapter: &str,
+    raw: &Value,
+    cursor: Option<i64>,
+    media: bool,
+) -> Result<Result<(MessageId, Value), Admission>> {
     let mut cfg = config::load(&state.config)?;
     let (id, input) = payload(adapter, raw, text(&cfg["adapters"][adapter], "prefix"))?;
-    state.increment("received");
     ensure!(
         config::enabled(&cfg, adapter),
         "messaging adapter is disabled"
     );
     let allowed = config::allowed(&cfg, &input);
-    if !allowed || text(&input, "text").is_empty() {
+    if !allowed || (!media && text(&input, "text").is_empty()) {
         if !allowed {
             config::request_pairing(&state.config, &mut cfg, &input)?;
         }
+        state.increment("received");
         state.increment("rejected");
         state.writer()?.write(|db| advance(db, adapter, cursor))?;
-        return Ok(Admission {
+        return Ok(Err(Admission {
             id,
             status: "rejected".into(),
             attempts: 0,
             duplicate: false,
-        });
+        }));
     }
+    Ok(Ok((id, input)))
+}
+
+fn source_hash(sources: &[Value]) -> Result<String> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(sources)?)
+    ))
+}
+
+pub(super) fn preflight(
+    state: &mut State,
+    adapter: &str,
+    raw: &Value,
+    cursor: Option<i64>,
+    sources: &[Value],
+) -> Result<Option<super::media::Destination>> {
+    let Ok((id, input)) = authorize(state, adapter, raw, cursor, true)? else {
+        return Ok(None);
+    };
+    if let Some(prior) = load(&state.writer()?.db, &id)? {
+        let stored = &prior.payload;
+        let rows = stored["attachments"]
+            .as_array()
+            .context("invalid message attachments")?;
+        ensure!(
+            prior.route == route_key(&id, &input["metadata"])?
+                && [
+                    "user_id",
+                    "original_text",
+                    "original_discord_authorization",
+                    "reply_to"
+                ]
+                .iter()
+                .all(|key| stored[key] == input[key])
+                && stored["metadata"]["guild_id"] == input["metadata"]["guild_id"]
+                && if let Some(omitted) = stored["metadata"].get("unavailable_media_digest") {
+                    *omitted == source_hash(sources)?
+                } else {
+                    rows.len() == sources.len()
+                        && rows.iter().zip(sources).all(|(row, source)| {
+                            row["source_id"] == source["source_id"]
+                                && row["name"] == source["name"]
+                                && (source["size"].is_null() || row["size"] == source["size"])
+                                && (source["mime"] == "" || row["mime"] == source["mime"])
+                        })
+                },
+            "message identity was reused with different media"
+        );
+        state.writer()?.write(|db| advance(db, adapter, cursor))?;
+        state.increment("received");
+        state.increment("duplicates");
+        return Ok(None);
+    }
+    Ok(Some(super::media::Destination::new(state, &id)?))
+}
+
+const OMITTED: &str = "[One or more attachments were unavailable.]";
+
+pub(super) fn receive_media(
+    state: &mut State,
+    adapter: &str,
+    raw: &Value,
+    cursor: Option<i64>,
+    items: Vec<Value>,
+    omitted: Option<&[Value]>,
+) -> Result<()> {
+    let Ok((id, mut input)) = authorize(state, adapter, raw, cursor, true)? else {
+        return Ok(());
+    };
+    ensure!(
+        items.len() <= super::media::LIMIT && (!items.is_empty() || omitted.is_some()),
+        "invalid media admission"
+    );
+    let mut body = text(&input, "text").to_string();
+    if let Some(sources) = omitted {
+        input["metadata"]["unavailable_media_digest"] = source_hash(sources)?.into();
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(OMITTED);
+    } else if body.is_empty() {
+        body = "Please inspect the attached item or items.".into();
+    }
+    ensure!(body.len() <= 1 << 20, "message too large");
+    input["text"] = body.into();
+    input["metadata"]["attachment_count"] = items.len().into();
+    input["attachments"] = Value::Array(items);
+    commit(state, id, input, cursor)?;
+    Ok(())
+}
+
+fn commit(
+    state: &mut State,
+    id: MessageId,
+    input: Value,
+    cursor: Option<i64>,
+) -> Result<Admission> {
+    state.increment("received");
+    let adapter = id.adapter.clone();
     let hash = fingerprint(&input)?;
     let result=state.writer()?.write(|db|{
         let admission=if let Some(mut prior)=load(db,&id)?{
@@ -264,7 +377,7 @@ pub(super) fn receive(
                 VALUES(?,?,?,?,?,'admitted',?,?)",params![adapter,id.conversation_id,id.message_id,hash,raw,at,at])?;
             Admission{id,status:"admitted".into(),attempts:0,duplicate:false}
         };
-        advance(db,adapter,cursor)?;
+        advance(db,&adapter,cursor)?;
         Ok(admission)
     })?;
     if result.duplicate {

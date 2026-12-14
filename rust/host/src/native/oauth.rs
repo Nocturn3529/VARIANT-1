@@ -16,6 +16,7 @@ const INVALID: &str = "Interactive sign-in is unavailable for this provider or r
 #[derive(Default)]
 pub(super) struct OAuth {
     owners: Owners,
+    pub(super) personal: bool,
     global: Mutex<()>,
     china: Mutex<()>,
     codex: Mutex<()>,
@@ -23,9 +24,17 @@ pub(super) struct OAuth {
 }
 
 impl OAuth {
-    pub(super) fn new() -> Self {
-        Self::default()
+    pub(super) fn new(packaged: bool) -> Self {
+        Self {
+            personal: !packaged,
+            ..Self::default()
+        }
     }
+
+    fn accepts(&self, request: &Request, msg: &Value) -> bool {
+        (request.provider != "xai" || self.personal) && request.accepts(msg)
+    }
+
     pub(super) fn disconnect(&self, peer: &str) {
         self.owners.end(Some(peer))
     }
@@ -39,6 +48,8 @@ struct Request {
     provider: String,
     id: String,
     expected: Option<u64>,
+    policy: Option<&'static str>,
+    fallback: Option<bool>,
 }
 
 fn code(v: &str) -> bool {
@@ -78,10 +89,31 @@ impl Request {
             provider: text("provider").to_ascii_lowercase(),
             id: text("request_id"),
             expected: msg["expected_revision"].as_u64(),
+            policy: ["subscription_first", "subscription_only", "try_both"]
+                .into_iter()
+                .find(|v| msg["expected_policy"] == *v),
+            fallback: msg["accept_key_fallback"].as_bool(),
         }
     }
 
     fn accepts(&self, msg: &Value) -> bool {
+        if self.provider == "xai" {
+            if self.id.is_empty() || msg["provider"] != "xai" {
+                return false;
+            }
+            let Some(map) = msg.as_object() else {
+                return false;
+            };
+            if msg["type"] == "cloud:oauth:cancel" {
+                return map.len() == 3;
+            }
+            return map.len() == 7
+                && self.expected.is_some()
+                && self.policy.is_some()
+                && msg["personal_use_confirmed"] == true
+                && (msg["type"] == "cloud:oauth:start" && msg["open_browser"] == false
+                    || msg["type"] == "cloud:oauth:disconnect" && self.fallback.is_some());
+        }
         subscription::supported(&self.provider)
             && !self.id.is_empty()
             && (self.provider != "openai-codex"
@@ -123,17 +155,38 @@ impl Native {
     ) -> Result<Change> {
         ensure!(ticket.live(), FAILED);
         let account = original.open(&self.catalog)?;
-        let pending = account.start().await?;
+        let personal = request.provider == "xai";
+        let pending = if personal {
+            ensure!(
+                self.oauth.personal && original.permitted(&self.catalog),
+                FAILED
+            );
+            account.start_personal().await?
+        } else {
+            account.start().await?
+        };
         ensure!(ticket.live() && original.current(&self.catalog), FAILED);
         let (url, code, expires) = pending.verification();
         ensure!(expires > 0, FAILED);
         let mut reply = request.reply("pending");
         reply["verification_url"] = url.into();
-        reply["user_code"] = code.into();
+        if personal {
+            ensure!(
+                code.is_empty() && expires <= 300 && original.permitted(&self.catalog),
+                FAILED
+            );
+            reply["auth_flow"] = "pkce".into();
+        } else {
+            reply["user_code"] = code.into();
+        }
         reply["expires_in"] = expires.into();
         send(&ticket.out, reply).await?;
         ensure!(ticket.live() && original.current(&self.catalog), FAILED);
-        pending.poll().await
+        pending
+            .poll_checked(|| {
+                ticket.live() && !*self.stopping.borrow() && original.permitted(&self.catalog)
+            })
+            .await
     }
 
     async fn account_update(
@@ -206,13 +259,14 @@ impl Native {
         let kind = field(msg, "type");
         if kind == "cloud:oauth:cancel" {
             let mut reply = request.reply("cancelled");
-            reply["cancelled"] =
-                (request.accepts(msg) && self.oauth.owners.cancel(&peer.id, &request)).into();
+            reply["cancelled"] = (self.oauth.accepts(&request, msg)
+                && self.oauth.owners.cancel(&peer.id, &request))
+            .into();
             return send(out, reply).await;
         }
         let disconnect = kind == "cloud:oauth:disconnect";
         if !(disconnect || kind == "cloud:oauth:start")
-            || !request.accepts(msg)
+            || !self.oauth.accepts(&request, msg)
             || self.catalog.credential_path().is_none()
         {
             return send(out, request.error(disconnect, INVALID)).await;

@@ -172,7 +172,9 @@ impl Native {
                     .model_route(&head.session_id)?
                     .context("no messaging model")?;
                 let mut history = store.provider_history(&head)?;
-                history.push(json!({"role":"user","content":turn.text}));
+                let mut user = json!({"role":"user"});
+                user["content"] = store.gateway_content(&turn)?;
+                history.push(user);
                 let pending = store.begin_gateway(&head, &turn, &run)?;
                 Ok((pending, route, history))
             })

@@ -1,11 +1,11 @@
-use super::{Device, PREFIX, Provider, Status};
+use super::{PREFIX, Provider, Status, Verification};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub(crate) enum Body {
     Config([Option<Status>; Provider::ALL.len()]),
-    Challenge(Device),
+    Challenge(Verification),
     Complete,
     Disconnected,
     Canceled(bool),
@@ -38,7 +38,6 @@ fn status(frame: &Value, provider: Provider) -> Option<Status> {
     let row = providers.next()?;
     if providers.next().is_some()
         || row.get("custom").is_some_and(|v| v != false)
-        || row.get("auth_style").is_some_and(|v| v != "oauth")
         || row.get("origin").is_some_and(|v| v != "builtin")
     {
         return None;
@@ -60,7 +59,19 @@ fn status(frame: &Value, provider: Provider) -> Option<Status> {
     {
         return None;
     }
+    match provider {
+        #[cfg(not(feature = "bundled"))]
+        Provider::Xai => {}
+        _ if row.get("auth_style").is_some_and(|v| v != "oauth") => return None,
+        _ => {}
+    }
     let status = Status {
+        #[cfg(not(feature = "bundled"))]
+        personal: if provider == Provider::Xai {
+            Some(super::personal::Personal::parse(row, view)?)
+        } else {
+            None
+        },
         revision: frame["credential_revision_by_provider"][id].as_u64()?,
         available: methods.iter().any(|method| method == "oauth"),
         stored: view["stored"].as_bool()?,
@@ -81,11 +92,29 @@ fn take_string(frame: &mut Value, key: &str) -> Option<Zeroizing<String>> {
     }
 }
 
-fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Device> {
+fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Verification> {
     let address = take_string(frame, "verification_url");
-    let code = take_string(frame, "user_code")?;
+    #[cfg(not(feature = "bundled"))]
+    let has_code = frame.get("user_code").is_some();
+    let code = take_string(frame, "user_code");
     let address = address?;
     let seconds = frame["expires_in"].as_u64()?;
+    #[cfg(not(feature = "bundled"))]
+    if provider == Provider::Xai {
+        if has_code
+            || frame["auth_flow"] != "pkce"
+            || !(1..=300).contains(&seconds)
+            || !super::personal::valid_address(&address)
+        {
+            return None;
+        }
+        return Some(Verification {
+            code: None,
+            address,
+            expires: now + Duration::from_secs(seconds),
+        });
+    }
+    let code = code?;
     if !(1..=86400).contains(&seconds)
         || !(1..=64).contains(&code.len())
         || !code
@@ -119,8 +148,8 @@ fn challenge(frame: &mut Value, provider: Provider, now: Instant) -> Option<Devi
             return None;
         }
     }
-    Some(Device {
-        code,
+    Some(Verification {
+        code: Some(code),
         address,
         expires: now + Duration::from_secs(seconds),
     })

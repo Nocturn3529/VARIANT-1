@@ -1,3 +1,9 @@
+#[cfg(not(feature = "bundled"))]
+mod personal;
+#[cfg(all(not(feature = "bundled"), any(test, feature = "smoke")))]
+pub(crate) mod personal_fixture;
+#[cfg(all(test, not(feature = "bundled")))]
+mod personal_tests;
 mod wire;
 pub(crate) use wire::{Reply, intercept, parse};
 
@@ -18,9 +24,19 @@ pub(crate) enum Provider {
     MiniMaxGlobal,
     MiniMaxChina,
     Codex,
+    #[cfg(not(feature = "bundled"))]
+    Xai,
 }
 
 impl Provider {
+    #[cfg(not(feature = "bundled"))]
+    pub const ALL: [Self; 4] = [
+        Self::MiniMaxGlobal,
+        Self::MiniMaxChina,
+        Self::Codex,
+        Self::Xai,
+    ];
+    #[cfg(feature = "bundled")]
     pub const ALL: [Self; 3] = [Self::MiniMaxGlobal, Self::MiniMaxChina, Self::Codex];
 
     fn id(self) -> &'static str {
@@ -28,6 +44,8 @@ impl Provider {
             Self::MiniMaxGlobal => "minimax-oauth",
             Self::MiniMaxChina => "minimax-oauth-cn",
             Self::Codex => "openai-codex",
+            #[cfg(not(feature = "bundled"))]
+            Self::Xai => "xai",
         }
     }
 
@@ -36,6 +54,8 @@ impl Provider {
             Self::MiniMaxGlobal => "MiniMax Global",
             Self::MiniMaxChina => "MiniMax China",
             Self::Codex => "OpenAI Codex",
+            #[cfg(not(feature = "bundled"))]
+            Self::Xai => "xAI",
         }
     }
 
@@ -44,12 +64,16 @@ impl Provider {
             Self::MiniMaxGlobal => "api.minimax.io",
             Self::MiniMaxChina => "api.minimaxi.com",
             Self::Codex => "auth.openai.com",
+            #[cfg(not(feature = "bundled"))]
+            Self::Xai => "auth.x.ai · accounts.x.ai",
         }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Status {
+    #[cfg(not(feature = "bundled"))]
+    pub personal: Option<personal::Personal>,
     revision: u64,
     pub available: bool,
     pub stored: bool,
@@ -58,8 +82,8 @@ pub(crate) struct Status {
     pub needs_refresh: bool,
 }
 
-pub(crate) struct Device {
-    pub code: Zeroizing<String>,
+pub(crate) struct Verification {
+    pub code: Option<Zeroizing<String>>,
     pub address: Zeroizing<String>,
     pub expires: Instant,
 }
@@ -74,7 +98,7 @@ pub(crate) enum Action {
 pub(crate) struct Review {
     pub provider: Provider,
     pub action: Action,
-    revision: u64,
+    pub status: Status,
     expires: Instant,
 }
 
@@ -89,7 +113,7 @@ pub(crate) enum Stage {
         id: String,
         review: Review,
         deadline: Instant,
-        device: Option<Device>,
+        verification: Option<Verification>,
     },
     Canceling {
         id: String,
@@ -151,7 +175,7 @@ impl Accounts {
         self.stage = Stage::Review(Review {
             provider,
             action,
-            revision: status.revision,
+            status,
             expires: now + Duration::from_secs(120),
         });
     }
@@ -160,14 +184,14 @@ impl Accounts {
         let Stage::Review(review) = self.stage else {
             return None;
         };
-        if review.expires <= now {
+        if review.expires <= now || self.status(review.provider) != Some(review.status) {
             return Some(self.refresh(
                 now,
                 Some("Review expired. Check the current account first."),
             ));
         }
         let id = nonce();
-        let mut command = json!({"provider":review.provider.id(),"request_id":id,"expected_revision":review.revision});
+        let mut command = json!({"provider":review.provider.id(),"request_id":id,"expected_revision":review.status.revision});
         match review.action {
             Action::Connect => {
                 command["type"] = "cloud:oauth:start".into();
@@ -175,11 +199,20 @@ impl Accounts {
             }
             Action::Disconnect => command["type"] = "cloud:oauth:disconnect".into(),
         }
+        #[cfg(not(feature = "bundled"))]
+        if review.provider == Provider::Xai {
+            let personal = review.status.personal?;
+            command["personal_use_confirmed"] = true.into();
+            command["expected_policy"] = personal.policy.into();
+            if review.action == Action::Disconnect {
+                command["accept_key_fallback"] = personal.key_after_disconnect.into();
+            }
+        }
         self.stage = Stage::Waiting {
             id,
             review,
             deadline: now + Duration::from_secs(30),
-            device: None,
+            verification: None,
         };
         Some(command)
     }
@@ -279,15 +312,15 @@ impl Accounts {
             Stage::Waiting {
                 review,
                 deadline,
-                device,
+                verification,
                 ..
             } if reply.provider == Some(review.provider) => {
                 let notice = match (review.action, reply.body) {
                     (Action::Connect, Body::Challenge(challenge))
-                        if device.is_none() && challenge.expires > now =>
+                        if verification.is_none() && challenge.expires > now =>
                     {
                         *deadline = challenge.expires;
-                        *device = Some(challenge);
+                        *verification = Some(challenge);
                         return None;
                     }
                     (Action::Connect, Body::Complete) => {
