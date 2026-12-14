@@ -65,6 +65,20 @@ When an agent is waiting for an unavailable browser, a prompt appears above the 
 
 When paired with a host that supports page controls, the built-in browser can wait up to 20 seconds for a CSS selector in the current document. Back, Forward and Reload act on the requested tab and leave the visible tab selected. A select control accepts option values or labels from the observed page. Read the page again to refresh element references after navigation or a rejected action.
 
+## Manage local models
+
+Open **Settings → Local models** to see installed GGUF files, available memory and the current engine state. **Refresh** checks the profile again. Select **Load…** to review the model file, its vision projector if present and any running model that will stop. **Eject…** stops the shared engine and keeps the files and selection. Each chat keeps its model choice. To change that choice, use the model picker in the chat.
+
+The app checks the model file and running engine against the reviewed details. If either changes, refresh and review the new selection. Older hosts and externally managed engines allow browsing only.
+
+## Run a saved recipe
+
+In **Settings → Recipes**, choose **New recipe…**, give it a name and select an installed GGUF model. Review the file before saving. Saving, editing and removing a recipe leave the model files on disk. Private launch options stay hidden and survive edits.
+
+**Launch…** uses the profile’s managed llama.cpp engine and its current settings. The engine ignores extra arguments and environment variables saved on the recipe. Stop a running recipe before launching another. If a model was loaded directly, eject it from **Local models** first. **Cancel launch…** targets the pending job. **Restart…** and **Stop…** target the running process you reviewed. Another chat using that process can be interrupted.
+
+Refresh after a lost connection or an unexpected change. The app checks status without repeating the action. Remote recipes, recipes with automatic startup enabled and recipes on older hosts are read-only.
+
 ## Connect a subscription
 
 Open **Settings → Accounts** in the native app. MiniMax Global, MiniMax China and OpenAI Codex have separate sign-ins. Each applies to chats using that provider in the current profile. The Codex device flow leaves your existing Codex CLI account alone. The host enables the controls when credential storage is available for the provider.
@@ -128,6 +142,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
+| `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
+| `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
 | `--accounts` | Read the MiniMax and Codex status rows from a disposable native host. Test both MiniMax regions, the exact Codex verification address, cancellation, disconnect and relaunch with synthetic account replies. The smoke fixture intercepts account changes before socket dispatch and never visits a verification address. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
@@ -236,6 +252,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - Choose **…** or right-click a chat to rename, pin, archive or restore it. You can manage a different chat without switching away from the one you’re reading.
 - Use **Choose project folder** for the current chat or open another chat’s **Manage chat** dialog. Enter an absolute folder path or choose **Browse…** on macOS. Review the path, then select **Apply folder**. Changing or removing a project folder can restart that chat’s Python session and clear variables in memory.
 - Open the model picker above the composer. Search by model or provider, then use the arrow keys and Enter or click a row. Select the star to save a favorite. The desktop keeps favorites and the last ten confirmed model choices in this profile.
+- With the native host, switching to a model with less room can take a few minutes. If needed, the current model makes one attempt to summarize older replies. That request can use provider tokens. The full transcript stays in the chat. If the conversation still won’t fit, the current model stays selected. The desktop never retries a switch automatically.
 - Use the reasoning control beside a model to choose an effort level or turn reasoning on or off if the provider supports it. **Managed** and **Always on** indicate models without an adjustable control.
 - Select **Change** next to **New chats** or **Automatic** to set the default for future chats. Existing chats keep their model. A local default requires a loaded local model.
 - Enter sends a message. Shift+Enter inserts a newline. The stop control targets the active chat's run.

@@ -19,6 +19,7 @@ pub enum RequestKind {
     PlainChat,
     Worker,
     Gateway,
+    Compaction,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -200,10 +201,11 @@ impl RequestPolicy {
             RequestKind::PlainChat => 1_536,
             RequestKind::Worker => 1_024,
             RequestKind::Gateway => self.gateway_tokens,
+            RequestKind::Compaction => 1_900,
         };
         let output_reserve = u64::from(requested).min(context_limit / 2).max(1) as u32;
         let prompt_limit = context_limit.saturating_sub(FRAME_RESERVE + u64::from(output_reserve));
-        let ipython = kind != RequestKind::Gateway;
+        let ipython = !matches!(kind, RequestKind::Gateway | RequestKind::Compaction);
         let input_size = estimate(history, ipython);
         let prompt_tokens = exact.unwrap_or_else(|| input_size.total());
         let exact = exact.is_some();
@@ -222,7 +224,11 @@ impl RequestPolicy {
             input_size,
             options: ChatOptions {
                 max_tokens: output_reserve,
-                temperature: self.temperature,
+                temperature: if kind == RequestKind::Compaction {
+                    0.2
+                } else {
+                    self.temperature
+                },
                 top_p: self.top_p,
                 reasoning_budget: (!local).then_some(self.reasoning_tokens),
                 ipython,

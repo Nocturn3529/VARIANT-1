@@ -2,6 +2,7 @@ pub mod credentials;
 mod file_lock;
 pub mod gateway;
 pub mod identity;
+pub mod installer;
 pub mod models;
 pub mod peers;
 pub mod sessions;

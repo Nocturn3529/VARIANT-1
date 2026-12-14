@@ -19,7 +19,14 @@ function openActions(name){
 dom.window.HTMLDialogElement.prototype.showModal = function () {this.open = true;};
 dom.window.HTMLDialogElement.prototype.close = function () {this.open = false;};
 const React = require("react"), {createRoot} = require("react-dom/client");
-const output = buildSync({stdin: {contents: 'export * from "./store"; export {ProviderAccounts, ProviderKeys} from "./ProviderCenter"; export {Overlay} from "./ui/Overlay";', resolveDir: path.join(root, "frontend/main-deck/src"), loader: "ts"},
+const output = buildSync({stdin: {contents: `
+  export * from "./store";
+  export {ProviderAccounts, ProviderKeys, LocalRuntimePanel} from "./ProviderCenter";
+  export {LocalSetup} from "./onboarding/LocalSetup";
+  export {setModelSetup} from "./state/modelSetup";
+  export * from "./localModelsStore";
+  export {Overlay} from "./ui/Overlay";
+`, resolveDir: path.join(root, "frontend/main-deck/src"), loader: "ts"},
   bundle: true, platform: "node", format: "cjs", jsx: "automatic", external: ["react", "react-dom"], write: false, logLevel: "silent"}).outputFiles[0].text;
 const compiled = new Module(__filename + ".bundle", module); compiled.filename = __filename; compiled.paths = module.paths; compiled._compile(output, __filename);
 const api = compiled.exports, sent = [];
@@ -288,10 +295,60 @@ function checkGoogleAccounts() {
   assert.equal(document.querySelector(".provider-account-guidance"), null);
 }
 
+function checkLocalEngineRequests() {
+  const ids = new Set();
+  const job = {id: "install-one", runtime_id: "llamacpp", status: "running", progress: 40};
+  const update = (jobs, installed = false) => React.act(() => api.ingest({type: "inference:platform",
+    local_runtime: {supported: true, installed, managed_installed: installed, update_available: installed},
+    install_jobs: jobs}));
+  const click = text => {
+    const button = [...document.querySelectorAll("button")].find(b => b.textContent.trim() === text);
+    assert.ok(button && !button.disabled, text);
+    React.act(() => button.click());
+  };
+  const request = (text, expected) => {
+    const before = sent.length;
+    click(text);
+    assert.equal(sent.length, before + 1);
+    const {request_id, ...body} = sent.at(-1);
+    assert.deepEqual(body, expected);
+    assert.equal(typeof request_id, "string");
+    assert.match(request_id, /^[a-zA-Z0-9_-]{1,128}$/);
+    assert.ok(!ids.has(request_id));
+    ids.add(request_id);
+  };
+  const start = {type: "inference:install", runtime_id: "llamacpp", target_id: "managed-binary:llamacpp",
+    operation: "install", backend: "auto"};
+  const cancel = {type: "inference:install:cancel", id: job.id};
+  update([]);
+  React.act(() => mount.render(React.createElement(api.LocalRuntimePanel)));
+  request("Install the local engine", start);
+  update([job]);
+  request("Cancel", cancel);
+  update([], true);
+  request("Update the local engine", {...start, operation: "update"});
+  update([]);
+  api.setLocalModelsContext({send: payload => {sent.push(payload); return true;}});
+  api.setLocalModelsConnection("connected");
+  api.setModelSetup({open: true});
+  React.act(() => mount.render(React.createElement(api.LocalSetup)));
+  const get = sent.findLast(value => value.type === "local-models:get");
+  React.act(() => api.ingestLocalModels({type: "local-models:result", operation: "get", request_id: get.request_id,
+    ok: true, result: {revision: 1, installed: [{id: "one", name: "Demo.gguf", path: "Demo.gguf"}],
+      jobs: [], supported_actions: []}}));
+  React.act(() => document.querySelector('input[name="setup-model"]').click());
+  click("Use installed model");
+  request("Install llama.cpp", start);
+  update([job]);
+  request("Cancel installation", cancel);
+  React.act(() => api.setLocalModelsConnection("offline"));
+}
+
 try {
   checkOpenCodeGo();
   checkGoogleAccounts();
-  console.log("Provider sign-in, Antigravity and retired Google accounts, API keys, cancellation, retries and credential pools passed.");
+  checkLocalEngineRequests();
+  console.log("Local engine request IDs, provider sign-in, Antigravity and retired Google accounts, API keys, cancellation, retries and credential pools passed.");
 } finally {
   React.act(() => {api.setPlatformConnection("offline"); mount.unmount();});
   dom.window.close();

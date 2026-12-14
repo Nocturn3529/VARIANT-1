@@ -11,6 +11,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use variant1_host::models::ToolCall;
@@ -18,6 +19,7 @@ use variant1_host::models::{
     AssistantTurn, ChatClient, Disposition, ModelEvent, PreparedChatRequest, RequestKind,
     ResponseError, ResponsesReplay,
 };
+use variant1_host::sessions::ModelSwitch;
 use variant1_runtime::kernel::CellRequest;
 
 pub(super) struct Worker {
@@ -43,6 +45,7 @@ struct ModelCall<'a> {
     source: &'a str,
     cancel: &'a watch::Sender<bool>,
     chat: Option<&'a Admission>,
+    switch: Option<&'a Arc<ModelSwitch>>,
 }
 
 impl ModelCall<'_> {
@@ -63,6 +66,18 @@ impl ModelCall<'_> {
                 .map(|_| ())
                 .map_err(|_| ResponseError::Configuration)
         };
+        if let Some(switch) = self.switch {
+            let switch = switch.clone();
+            if !self
+                .native
+                .db(move |s| s.model_switch_current(&switch))
+                .await
+                .unwrap_or(false)
+                || *self.cancel.borrow()
+            {
+                return Err(ResponseError::Cancelled);
+            }
+        }
         current()?;
         let (tx, mut rx) = mpsc::channel(32);
         let mut cancel = self.cancel.subscribe();
@@ -175,6 +190,10 @@ impl ModelCall<'_> {
                 admitted: &admitted,
             })
             .await;
+        ensure!(
+            kind != RequestKind::Compaction || record.has_receipt(),
+            "summary request already used or usage unavailable"
+        );
         self.native.notify(self.sid, record.manifest(), None);
         let tick = Instant::now();
         let mut summary =
@@ -244,6 +263,49 @@ impl ModelCall<'_> {
 }
 
 impl Native {
+    pub(super) async fn summarize_for_switch(
+        &self,
+        guard: &Admission,
+        switch: &Arc<ModelSwitch>,
+        request: &str,
+        route: &Value,
+        pin: &RoutePin,
+        prompt: &[Value],
+    ) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        let sid = switch.head().session_id.as_str();
+        let mut digest = Sha256::new();
+        digest.update(b"variant1.model_switch.summary.v1\0");
+        serde_json::to_writer(&mut digest, &(sid, request))?;
+        let signature = format!("{:x}", digest.finalize());
+        let operation = format!("compact_{}", &signature[..32]);
+        let policy = self.recovery.policy();
+        let replay = ResponsesReplay::default();
+        let call = ModelCall {
+            native: self,
+            pin,
+            replay: &replay,
+            policy: &policy,
+            sid,
+            run_id: &operation,
+            source: "compaction",
+            cancel: &guard.run.cancel,
+            chat: None,
+            switch: Some(switch),
+        };
+        let mut totals = Totals::default();
+        let response = call
+            .complete(route, prompt, &mut totals, RequestKind::Compaction, None)
+            .await?;
+        ensure!(
+            response.disposition == Disposition::Stop
+                && response.tool_calls.is_empty()
+                && !response.text.trim().is_empty(),
+            "incomplete model summary"
+        );
+        Ok(response.text)
+    }
+
     pub(super) async fn gateway_completion(
         &self,
         chat: &str,
@@ -266,6 +328,7 @@ impl Native {
             source: "gateway",
             cancel,
             chat: None,
+            switch: None,
         };
         let response = request
             .complete(route, history, totals, RequestKind::Gateway, None)
@@ -587,6 +650,7 @@ impl<'a> Driver<'a> {
                 },
                 cancel: self.cancel,
                 chat: self.chat(),
+                switch: None,
             }
             .complete(route, history, totals, kind, Some(&mut calls))
             .await?;

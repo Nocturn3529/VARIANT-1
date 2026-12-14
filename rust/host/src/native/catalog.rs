@@ -2,7 +2,7 @@ mod cloud;
 pub(super) mod document;
 mod local;
 mod selection;
-pub(super) use selection::RoutePin;
+pub(super) use selection::{RoutePin, SwitchTarget};
 #[cfg(test)]
 mod tests;
 

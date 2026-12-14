@@ -10,6 +10,7 @@ mod benchmark;
 mod doctor;
 mod hardware;
 mod http;
+mod install;
 mod inventory;
 mod launch;
 mod management;
@@ -51,17 +52,34 @@ impl Inference {
     }
 
     async fn install_jobs(&self) -> Result<Value> {
-        let result = self
-            .work
-            .handle(
-                &json!({"type":"work:jobs","kind":"inference.runtime.install.v1","limit":30}),
-                "",
-                None,
-            )
-            .await
-            .context("missing work reader")?;
-        let jobs = result["jobs"].as_array().context("invalid work snapshot")?;
-        Ok(Value::Array(jobs.iter().map(install_job).collect()))
+        use variant1_host::workspace::WorkService;
+        let mut jobs = vec![];
+        for kind in [WorkService::PYTHON_INSTALL, WorkService::RUNTIME_INSTALL] {
+            let result = self
+                .work
+                .handle(
+                    &json!({"type":"work:jobs","kind":kind,"limit":30}),
+                    "",
+                    None,
+                )
+                .await
+                .context("missing work reader")?;
+            jobs.extend(
+                result["jobs"]
+                    .as_array()
+                    .context("invalid work snapshot")?
+                    .iter()
+                    .map(install_job),
+            );
+        }
+        jobs.sort_by(|a, b| {
+            b["created_at"]
+                .as_f64()
+                .unwrap_or_default()
+                .total_cmp(&a["created_at"].as_f64().unwrap_or_default())
+        });
+        jobs.truncate(30);
+        Ok(Value::Array(jobs))
     }
 
     async fn inspect(&self, msg: &Value, engine: Value, telemetry: &Telemetry) -> Result<Value> {
@@ -206,6 +224,9 @@ impl Native {
             match kind {
                 "doctor:run" => doctor::run(self).await,
                 "local:prewarm:set" => return self.set_local_prewarm(peer, msg).await,
+                "inference:install" | "inference:install:cancel" => {
+                    return self.install_request(peer, msg).await
+                }
                 "inference:node:probe" => return self.probe(peer, msg).await,
                 "inference:benchmark:start" | "inference:benchmark:cancel" => {
                     return self.benchmark(peer, msg).await
@@ -233,7 +254,7 @@ impl Native {
                         kind,
                         "inference:operations" | "inference:platform:get" | "inference:doctor"
                     ) {
-                        self.catalog.local.status()
+                        self.runtime_status()
                     } else {
                         Value::Null
                     };
@@ -262,6 +283,15 @@ impl Native {
                 .take(512)
                 .collect::<String>()
                 .into();
+        }
+        if let Some(jobs) = reply
+            .get("install_jobs")
+            .or_else(|| (kind == "inference:install:jobs").then_some(&reply["items"]))
+            .and_then(Value::as_array)
+        {
+            for job in jobs {
+                self.watch_install(peer, job)
+            }
         }
         send(&peer.out, reply).await
     }

@@ -7,7 +7,10 @@ use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const FIELD: &str = "context_projection";
+#[cfg(test)]
+mod model_switch_tests;
+
+pub(super) const FIELD: &str = "context_projection";
 
 struct Record {
     role: String,
@@ -199,6 +202,24 @@ fn text_messages(raw: &[Value]) -> Result<Vec<Value>> {
     Ok(messages)
 }
 
+pub(super) fn text_projection(
+    db: &Connection,
+    head: &SessionHead,
+    messages: &[Value],
+    source_cursor: &Value,
+    context_limit_tokens: u64,
+) -> Result<Option<Value>> {
+    let mut clean = text_messages(messages)?;
+    let canonical = Canonical::read(db, head, source_cursor)?;
+    if *source_cursor != canonical.cursor || canonical.overlay(&mut clean, true).is_err() {
+        return Ok(None);
+    }
+    let mut raw = json!({"coverage":canonical.cursor, "source_message_count":canonical.records.len(),
+        "context_limit_tokens":context_limit_tokens,"updated_at":super::now()?});
+    raw["messages"] = clean.into();
+    Ok(Some(raw))
+}
+
 impl SessionStore {
     fn canonical(&self, head: &SessionHead) -> Result<Canonical> {
         self.read(|snapshot| {
@@ -244,18 +265,15 @@ impl SessionStore {
         source_cursor: &Value,
         context_limit_tokens: u64,
     ) -> Result<bool> {
-        let mut clean = text_messages(messages)?;
         self.mutate(&head.session_id, |tx, owner| {
             if head != owner {
                 return Ok(false);
             }
-            let canonical = Canonical::read(tx, owner, source_cursor)?;
-            if *source_cursor != canonical.cursor || canonical.overlay(&mut clean, true).is_err() {
+            let Some(raw) =
+                text_projection(tx, owner, messages, source_cursor, context_limit_tokens)?
+            else {
                 return Ok(false);
-            }
-            let mut raw = json!({"coverage":canonical.cursor, "source_message_count":canonical.records.len(),
-                "context_limit_tokens":context_limit_tokens,"updated_at":super::now()?});
-            raw["messages"] = clean.into();
+            };
             state::set(tx, owner, FIELD, &raw)?;
             Ok(true)
         })

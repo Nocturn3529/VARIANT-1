@@ -9,8 +9,10 @@ mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
+mod local_models;
 mod mcp;
 mod picker;
+mod recipes;
 mod review;
 mod settings;
 mod sidebar;
@@ -322,6 +324,35 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if matches!(
+                        value["type"].as_str(),
+                        Some(
+                            "local-models:result"
+                                | "inference:recipes"
+                                | "inference:recipe:saved"
+                                | "inference:recipe:removed"
+                                | "inference:recipe:cancelled"
+                                | "inference:runtime:process"
+                        )
+                    ) && let Some(panel) = self.settings.recipes.as_mut()
+                    {
+                        let cmd = panel.receive(&value, std::time::Instant::now());
+                        self.post(cmd);
+                        continue;
+                    }
+                    if value["type"] == "local-models:result" {
+                        let refresh = self
+                            .settings
+                            .local
+                            .as_mut()
+                            .and_then(|p| p.receive(&value, std::time::Instant::now()));
+                        if refresh.is_some() && self.deck.ready() {
+                            let options = self.deck.refresh_models();
+                            self.post(Some(options));
+                        }
+                        self.post(refresh);
+                        continue;
+                    }
                     if self
                         .console
                         .receive(&self.deck, &value, std::time::Instant::now())
@@ -548,7 +579,7 @@ impl Desktop {
                 .values()
                 .any(|chat| chat.mutation.waiting() || chat.controls_waiting())
         {
-            let command = self.deck.expire();
+            let command = self.deck.expire(self.config.runtime == Runtime::Native);
             self.post(command);
             ctx.request_repaint_after(Duration::from_millis(400));
         }
@@ -788,6 +819,8 @@ impl Desktop {
             MUTED,
         );
         let status = match self.deck.current().filter(|c| c.pending.is_some()) {
+            None if self.deck.setting.as_ref().is_some_and(|s| s.future) => "Saving default…",
+            None if self.deck.setting.is_some() => "Switching model…",
             None => "Ready",
             Some(c) if c.pending.as_ref().is_some_and(|t| t.stopping) => "Stopping",
             Some(_) if self.browser_waiting() => "Waiting",
@@ -1061,13 +1094,10 @@ impl Desktop {
         if let Some(text) = notice {
             let line = Rect::from_min_size(pos2(box_rect.left(), top - 28.), vec2(w, 31.));
             ui.painter().rect_filled(line, 5., Color32::from_gray(26));
-            fit(
-                ui.painter(),
-                Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.)),
-                text,
-                12.,
-                PAPER,
-            );
+            let message = Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.));
+            fit(ui.painter(), message, text, 12., PAPER);
+            ui.interact(message, Id::unique("composer notice"), Sense::hover())
+                .on_hover_text(text);
             top = line.top() - 6.;
             let retry = self.failure.is_some();
             if self.deck.epoch != 0 || retry {

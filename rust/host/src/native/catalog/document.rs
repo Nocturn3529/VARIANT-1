@@ -92,6 +92,14 @@ pub(in crate::native) fn inspect<T>(
     dir: &Path,
     read_settings: impl FnOnce(&Value) -> Result<T>,
 ) -> Result<T> {
+    inspect_then(dir, read_settings, Ok)
+}
+
+pub(super) fn inspect_then<T, R>(
+    dir: &Path,
+    read_settings: impl FnOnce(&Value) -> Result<T>,
+    finish: impl FnOnce(T) -> Result<R>,
+) -> Result<R> {
     let _guard = lock(dir)?;
     let path = dir.join("llm_config.json");
     let before = read(&path)?.context("missing settings")?;
@@ -100,12 +108,20 @@ pub(in crate::native) fn inspect<T>(
         directory(dir)? && read(&path)?.as_ref() == Some(&before),
         "settings changed"
     );
-    Ok(value)
+    finish(value)
 }
 
 pub(in crate::native) fn update<T>(
     dir: &Path,
     apply: impl FnOnce(&mut Value) -> Result<T>,
+) -> Result<T> {
+    update_then(dir, apply, || Ok(()))
+}
+
+pub(super) fn update_then<T>(
+    dir: &Path,
+    apply: impl FnOnce(&mut Value) -> Result<T>,
+    finish: impl FnOnce() -> Result<()>,
 ) -> Result<T> {
     let _guard = lock(dir)?;
     let path = dir.join("llm_config.json");
@@ -114,19 +130,28 @@ pub(in crate::native) fn update<T>(
     ensure!(settings.is_object(), "invalid model settings");
     let result = apply(&mut settings)?;
     let bytes = Zeroizing::new(serde_json::to_vec_pretty(&settings)?);
+    replace(dir, &path, &before, &bytes)?;
+    if let Err(error) = finish() {
+        replace(dir, &path, &bytes, &before).context("could not restore model settings")?;
+        return Err(error);
+    }
+    Ok(result)
+}
+
+fn replace(dir: &Path, path: &Path, before: &[u8], bytes: &[u8]) -> Result<()> {
     ensure!(
         bytes.len() as u64 <= MAX_SIZE && directory(dir)?,
         "invalid model settings"
     );
     let mut pending = NamedTempFile::new_in(dir)?;
-    pending.write_all(&bytes)?;
+    pending.write_all(bytes)?;
     pending.as_file().sync_all()?;
     ensure!(
-        directory(dir)? && read(&path)?.as_ref() == Some(&before),
+        directory(dir)? && read(path)?.is_some_and(|current| current.as_slice() == before),
         "settings changed"
     );
     pending.persist(path)?;
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|file| file.sync_all());
-    Ok(result)
+    Ok(())
 }

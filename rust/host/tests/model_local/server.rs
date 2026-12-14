@@ -68,6 +68,11 @@ fn gateway(mut socket: TcpStream, case: &str) {
 
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--version") {
+        println!("version: 10679 (local test server)");
+        return;
+    }
+    let record = !Path::new("../manifest.json").is_file();
     if args.first().is_some_and(|arg| arg == "--child") {
         sleep(Duration::from_secs(90));
         return;
@@ -92,13 +97,15 @@ fn main() {
         .unwrap();
     assert!(env::vars_os().all(|(k, _)| !k.to_string_lossy().starts_with("VARIANT1_")));
     let pid = process::id();
-    fs::write(format!("{pid}.argv"), args.join("\n")).unwrap();
-    let mut log = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("starts")
-        .unwrap();
-    writeln!(log, "{pid}\t{port}\t{name}").unwrap();
+    if record {
+        fs::write(format!("{pid}.argv"), args.join("\n")).unwrap();
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("starts")
+            .unwrap();
+        writeln!(log, "{pid}\t{port}\t{name}").unwrap();
+    }
     if name == "abort.gguf" {
         process::exit(8)
     }
@@ -112,7 +119,9 @@ fn main() {
         .arg("--child")
         .spawn()
         .unwrap();
-    fs::write(format!("{pid}.child"), child.id().to_string()).unwrap();
+    if record {
+        fs::write(format!("{pid}.child"), child.id().to_string()).unwrap();
+    }
     if name == "drain.gguf" {
         std::io::stdout().write_all(&vec![b'x'; 524288]).unwrap();
         std::io::stderr().write_all(&vec![b'y'; 524288]).unwrap();
@@ -149,6 +158,11 @@ fn main() {
         match url {
             "/health" if name == "wait.gguf" => send(socket, r#"{"status":"loading"}"#, json),
             "/health" => send(socket, r#"{"status":"ok"}"#, json),
+            "/props" if name == "tiny.gguf" => send(
+                socket,
+                r#"{"default_generation_settings":{"n_ctx":2048}}"#,
+                json,
+            ),
             "/props" => send(
                 socket,
                 r#"{"chat_template":"enable_thinking","n_ctx":99999,"default_generation_settings":{"n_ctx":9216}}"#,

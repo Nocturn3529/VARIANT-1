@@ -75,3 +75,42 @@ fn shared_model_and_service_writes_remain_ordered_and_visible() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn dependent_selection_failure_restores_exact_settings_without_overwriting_later_edits(
+) -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().canonicalize()?;
+    let path = dir.join("llm_config.json");
+    let old = br#"{"local": {"model":"a"},"keep":1}"#;
+    fs::write(&path, old)?;
+    let edit = |s: &mut Value| {
+        s["local"]["model"] = "b".into();
+        Ok(())
+    };
+    let failed = update_then(&dir, edit, || {
+        assert_eq!(load(&dir)?["local"]["model"], "b");
+        assert!(lock(&dir).is_err());
+        anyhow::bail!("synthetic failed transaction")
+    });
+    assert!(failed.is_err());
+    assert_eq!(fs::read(&path)?, old);
+    let newer = br#"{"local":{"model":"c"}}"#;
+    assert!(update_then(&dir, edit, || {
+        fs::write(&path, newer)?;
+        anyhow::bail!("synthetic concurrent change")
+    })
+    .is_err());
+    assert_eq!(fs::read(&path)?, newer);
+    assert!(inspect_then(
+        &dir,
+        |_| {
+            fs::write(&path, old)?;
+            Ok(())
+        },
+        |_| -> Result<()> { panic!("stale selection reached session store") }
+    )
+    .is_err());
+    assert_eq!(fs::read(&path)?, old);
+    Ok(())
+}

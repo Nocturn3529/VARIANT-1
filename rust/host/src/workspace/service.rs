@@ -1,5 +1,6 @@
 mod automations;
 mod inference;
+mod installation;
 mod outbox;
 mod scheduler;
 mod scoped;

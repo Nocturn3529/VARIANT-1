@@ -1,6 +1,7 @@
 mod deletion;
 mod receipt;
 pub use deletion::DeletionPlan;
+pub use receipt::ModelSwitch;
 
 use super::{append, gateway, has_fts, schema, state, trimmed, SessionReader, Snapshot};
 use crate::gateway::{bound_sessions, RouteKey};
@@ -405,24 +406,38 @@ impl SessionStore {
     }
 
     fn save_model(&self, sid: &str, record: &Value, evidence: Option<&Value>) -> Result<()> {
-        self.mutate(sid, |tx, head| {
+        self.mutate(sid, |tx, head| self.write_model(tx, head, record, evidence))
+    }
+
+    fn write_model(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        head: &SessionHead,
+        record: &Value,
+        evidence: Option<&Value>,
+    ) -> Result<()> {
+        ensure!(
+            !self.gateway_owned(tx, head)?,
+            "gateway settings are pinned"
+        );
+        let token = evidence
+            .map(|data| receipt::sign(&self.profile, head, record, data))
+            .transpose()?;
+        state::set_model(tx, head, record, token.as_deref())?;
+        if let Some(token) = token {
             ensure!(
-                !self.gateway_owned(tx, head)?,
-                "gateway settings are pinned"
+                state::signed_model(tx, head)?
+                    .is_some_and(|(stored, proof)| stored == *record && proof == token),
+                "model receipt was not saved"
             );
-            let token = evidence
-                .map(|data| receipt::sign(&self.profile, head, record, data))
-                .transpose()?;
-            state::set_model(tx, head, record, token.as_deref())?;
-            if let Some(token) = token {
-                ensure!(
-                    state::signed_model(tx, head)?
-                        .is_some_and(|(stored, proof)| stored == *record && proof == token),
-                    "model receipt was not saved"
-                );
-            }
-            Ok(())
-        })
+        } else {
+            ensure!(
+                state::field(tx, head, "model_route")?.as_ref() == Some(record)
+                    && state::field(tx, head, "_checked_model_v1")?.is_none(),
+                "model route was not saved"
+            );
+        }
+        Ok(())
     }
 
     pub fn reserved_custom_providers(&self) -> Result<Vec<String>> {

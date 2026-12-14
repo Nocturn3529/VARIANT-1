@@ -1,11 +1,16 @@
-use super::{canonical_route, model_record, resolve, state, trimmed, SessionHead, SessionStore};
+use super::super::context;
+use super::{
+    canonical_route, model_record, resolve, state, trimmed, SessionHead, SessionStore, Writer,
+};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
 use variant1_runtime::artifacts::files::{Directory, Stage};
 use zeroize::Zeroizing;
 
@@ -13,6 +18,68 @@ const KEY: &str = ".model-selection.key";
 const PURPOSE: &[u8] = b"variant1.session.checked-model.v1\0";
 const UNAVAILABLE: &str = "model selection key unavailable";
 const LIMIT: usize = 16 * 1024;
+const STALE: &str = "session changed during model selection";
+
+pub struct ModelSwitch {
+    writer: Weak<Mutex<Writer>>,
+    head: SessionHead,
+    previous: Option<Value>,
+    stamp: Option<StateStamp>,
+}
+
+impl ModelSwitch {
+    pub fn head(&self) -> &SessionHead {
+        &self.head
+    }
+
+    pub fn previous(&self) -> Option<&Value> {
+        self.previous.as_ref()
+    }
+}
+
+#[derive(PartialEq)]
+struct StateStamp {
+    version: i64,
+    updated: u64,
+    digest: [u8; 32],
+    verified: bool,
+}
+
+fn stamp(db: &Connection, owner: &SessionHead, profile: &Path) -> Result<Option<StateStamp>> {
+    let row = db
+        .query_row(
+            "SELECT version, updated_at, state_json, branch_id=?2 AND version>=1
+            AND json_type(state_json)='object'
+            AND NOT EXISTS (SELECT 1 FROM json_each(state_json)
+              WHERE key IN ('model_route','_checked_model_v1','context_projection')
+              GROUP BY key HAVING count(*)>1)
+            AND NOT EXISTS (SELECT 1 FROM json_each(state_json,'$.model_route')
+              GROUP BY key HAVING count(*)>1)
+         FROM conversation_session_state WHERE runtime_chat_id=?1",
+            params![owner.session_id, owner.branch_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, f64>(1)?.to_bits(),
+                    Sha256::digest(row.get_ref(2)?.as_str()?.as_bytes()).into(),
+                    row.get::<_, bool>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((version, updated, digest, valid)) = row else {
+        return Ok(None);
+    };
+    ensure!(valid, "invalid model selection state");
+    let verified = state::signed_model(db, owner)?
+        .is_some_and(|(record, token)| verify(profile, owner, &record, &token).is_some());
+    Ok(Some(StateStamp {
+        version,
+        updated,
+        digest,
+        verified,
+    }))
+}
 
 fn key(profile: &Path, create: bool) -> Result<Zeroizing<[u8; 32]>> {
     let dir = Directory::open(&profile.join("data/conversations"), create)?;
@@ -140,20 +207,100 @@ fn normalized(route: &Value) -> bool {
         })
 }
 
+fn checked_record(sid: &str, route: &Value, evidence: Option<&Value>) -> Result<Value> {
+    ensure!(
+        trimmed(sid) == sid
+            && normalized(route)
+            && (evidence.is_none() || route["mode"] == "cloud"),
+        "invalid checked model route"
+    );
+    model_record(route)
+}
+
 impl SessionStore {
+    pub fn begin_model_switch(&self, sid: &str) -> Result<ModelSwitch> {
+        ensure!(trimmed(sid) == sid, "invalid session");
+        let mut writer = self.lock()?;
+        let tx = writer.db.transaction()?;
+        let head = resolve(&tx, sid)?;
+        ensure!(
+            !self.gateway_owned(&tx, &head)?,
+            "gateway settings are pinned"
+        );
+        let stamp = stamp(&tx, &head, &self.profile)?;
+        let previous = state::field(&tx, &head, "model_route")?
+            .as_ref()
+            .map(canonical_route)
+            .transpose()?;
+        tx.commit()?;
+        Ok(ModelSwitch {
+            writer: Arc::downgrade(&self.writer),
+            head,
+            previous,
+            stamp,
+        })
+    }
+
+    pub fn model_switch_current(&self, switch: &ModelSwitch) -> Result<bool> {
+        if !Weak::ptr_eq(&switch.writer, &Arc::downgrade(&self.writer)) {
+            return Ok(false);
+        }
+        let mut writer = self.lock()?;
+        let tx = writer.db.transaction()?;
+        let head = match resolve(&tx, &switch.head.session_id) {
+            Ok(head) => head,
+            Err(error) if error.is::<rusqlite::Error>() => return Err(error),
+            Err(_) => return Ok(false),
+        };
+        let current = head == switch.head
+            && !self.gateway_owned(&tx, &head)?
+            && stamp(&tx, &head, &self.profile)? == switch.stamp;
+        tx.commit()?;
+        Ok(current)
+    }
+
+    pub fn commit_model_switch(
+        &self,
+        switch: &ModelSwitch,
+        route: &Value,
+        evidence: Option<&Value>,
+        projection: Option<(&[Value], &Value, u64)>,
+    ) -> Result<()> {
+        ensure!(
+            Weak::ptr_eq(&switch.writer, &Arc::downgrade(&self.writer)),
+            STALE
+        );
+        let sid = &switch.head.session_id;
+        let record = checked_record(sid, route, evidence)?;
+        self.mutate(sid, |tx, owner| {
+            ensure!(
+                owner == &switch.head && stamp(tx, owner, &self.profile)? == switch.stamp,
+                STALE
+            );
+            let expected = if let Some((messages, cursor, limit)) = projection {
+                let projected = context::text_projection(tx, owner, messages, cursor, limit)?
+                    .context("invalid model selection projection")?;
+                state::set(tx, owner, context::FIELD, &projected)?;
+                Some(projected)
+            } else {
+                state::field(tx, owner, context::FIELD)?
+            };
+            self.write_model(tx, owner, &record, evidence)?;
+            ensure!(
+                state::field(tx, owner, context::FIELD)? == expected && resolve(tx, sid)? == *owner,
+                STALE
+            );
+            Ok(())
+        })
+    }
+
     pub fn set_model_route_checked(
         &self,
         sid: &str,
         route: &Value,
         evidence: Option<&Value>,
     ) -> Result<()> {
-        ensure!(
-            trimmed(sid) == sid
-                && normalized(route)
-                && (evidence.is_none() || route["mode"] == "cloud"),
-            "invalid checked model route"
-        );
-        self.save_model(sid, &model_record(route)?, evidence)
+        self.save_model(sid, &checked_record(sid, route, evidence)?, evidence)
     }
 
     pub fn retain_checked_models(&self, provider: &str, models: &[Value]) -> Result<()> {

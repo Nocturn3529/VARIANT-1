@@ -59,6 +59,7 @@ _SUPPORTED = {
     },
 }
 RUNTIME_INSTALL_JOB = "inference.runtime.install.v1"
+_NATIVE_INSTALL_JOB = "inference.runtime.install.native.v1"
 
 
 def _run_text(args: list[str], timeout: float = 4.0) -> tuple[int, str]:
@@ -421,13 +422,29 @@ class RuntimeInstaller:
             running_binary=str(getattr(engine, "running_binary", "") or ""),
         )
 
+    @staticmethod
+    def _native_install(record) -> bool:
+        return (
+            record.kind == _NATIVE_INSTALL_JOB
+            and record.owner_kind == "inference_runtime"
+            and record.owner_id == "managed-binary:llamacpp"
+            and record.scope == WorkScope()
+            and record.input_manifest.get("target_id") == record.owner_id
+            and record.input_manifest.get("runtime_id") == "llamacpp"
+        )
+
     def jobs_snapshot(self) -> dict:
         if self._work is None:
             return {"type": "inference:install:jobs", "items": []}
-        rows = self._work.jobs.list(kind=RUNTIME_INSTALL_JOB, limit=30)
+        rows = list(self._work.jobs.list(kind=RUNTIME_INSTALL_JOB, limit=30))
+        rows.extend(
+            job for job in self._work.jobs.list(kind=_NATIVE_INSTALL_JOB, limit=30)
+            if self._native_install(job)
+        )
+        rows.sort(key=lambda job: job.created_at, reverse=True)
         return {
             "type": "inference:install:jobs",
-            "items": [self._job_projection(row) for row in rows],
+            "items": [self._job_projection(row) for row in rows[:30]],
         }
 
     @staticmethod
@@ -541,7 +558,12 @@ class RuntimeInstaller:
         if self._work is None:
             return False
         record = self._work.jobs.get(job_id)
-        if record is None or record.kind != RUNTIME_INSTALL_JOB or record.terminal:
+        if record is None or record.terminal:
+            return False
+        if self._native_install(record):
+            self._work.jobs.cancel(job_id, reason="cancelled by user")
+            return True
+        if record.kind != RUNTIME_INSTALL_JOB:
             return False
         self._work.jobs.cancel(job_id, reason="cancelled by user")
         process = self._processes.get(job_id)

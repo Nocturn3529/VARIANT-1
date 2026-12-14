@@ -34,6 +34,8 @@ const {values} = parseArgs({
     manage: {type: 'boolean'},
     files: {type: 'boolean'},
     summaries: {type: 'boolean'},
+    recipes: {type: 'boolean'},
+    'local-models': {type: 'boolean'},
     accounts: {type: 'boolean'},
     changes: {type: 'boolean'},
     terminal: {type: 'boolean'},
@@ -897,11 +899,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['summaries', 'accounts', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'summaries', 'accounts', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.summaries && !values.accounts && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1013,6 +1015,8 @@ async function main() {
     await fs.mkdir(out, {recursive: true});
     const checkChanges = values.changes ? await require('./test-native-changes-fixture')(out) : null;
     if (values.summaries) env.VARIANT1_NATIVE_SUMMARIES = '1';
+    if (values.recipes) env.VARIANT1_NATIVE_RECIPES = '1';
+    if (values['local-models']) env.VARIANT1_NATIVE_LOCAL_MODELS = '1';
     if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
     if (checkChanges) env.VARIANT1_NATIVE_CHANGES = '1';
     if (values.terminal) {
@@ -1106,6 +1110,8 @@ async function main() {
         tts: {kokoro: {base_url: 'http://127.0.0.1:' + probe.address().port + '/v1'}}};
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
+    const checkInference = values['local-models'] || values.recipes
+      ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
     if (values.runtime) {
       const file = path.join(profile.dataDir, 'config', 'llm_config.json');
       const config = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -1191,6 +1197,7 @@ async function main() {
       }
       await patches?.check();
       await checkChanges?.();
+      if (checkInference) await checkInference();
       if (values.files) {
         const project = path.join(out, 'Field notes');
         assert.deepEqual(await fs.readdir(project), ['Notes 東京.md']);
@@ -1241,6 +1248,8 @@ async function main() {
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
+          ...(values.recipes ? ['recipes.png', 'recipe-review.png'] : []),
+          ...(values['local-models'] ? ['local-models.png', 'load-model.png'] : []),
           ...(values.accounts ? ['accounts.png', 'device.png', 'codex-device.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
@@ -1324,6 +1333,8 @@ async function main() {
         mcpGrant,
         files: !!values.files,
         summaries: !!values.summaries,
+        recipes: !!values.recipes,
+        localModels: !!values['local-models'],
         accounts: !!values.accounts,
         changes: !!values.changes,
         terminal: !!values.terminal,
@@ -1332,7 +1343,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 3 : values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? 3 : values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

@@ -131,6 +131,18 @@ pub(super) struct Recording {
 }
 
 impl Recording {
+    pub(super) fn has_receipt(&self) -> bool {
+        self.ordinal.is_some()
+    }
+
+    fn counts(&self, sample: &Usage, metadata: &Value, partial: bool) -> Value {
+        let mut counts = manifest::normalize(sample, metadata, self.split, partial);
+        if counts.is_object() {
+            counts["call_category"] = self.manifest["call_category"].clone();
+        }
+        counts
+    }
+
     pub(super) fn first_token(&mut self) {
         self.first_token_ms
             .get_or_insert_with(|| self.created.elapsed().as_secs_f64() * 1000.);
@@ -149,7 +161,7 @@ impl Recording {
         {
             return;
         }
-        let counts = manifest::normalize(sample, &self.receipt.borrow(), self.split, true);
+        let counts = self.counts(sample, &self.receipt.borrow(), true);
         if counts.is_null() {
             return;
         }
@@ -200,13 +212,16 @@ impl Telemetry {
         let ordinal = tokio::task::spawn_blocking(move || {
             let mut inner = state.lock().ok()?;
             let ordinal = match inner.ledger.as_mut().map(|ledger| ledger.record(&pending)) {
-                Some(Ok(id)) => Some(id),
+                Some(Ok(id)) => id,
                 Some(Err(_)) => {
                     inner.failures += 1;
                     None
                 }
                 None => None,
             };
+            if ordinal.is_none() && pending["call_category"] == "compaction" {
+                return None;
+            }
             if inner.items.len() >= 32 {
                 inner.items.pop_front();
             }
@@ -244,7 +259,7 @@ impl Telemetry {
         }
         let mut identity = manifest::identity(&observed["identity"]);
         identity["disposition"] = json!(disposition);
-        let counts = manifest::normalize(measured, &observed, record.split, outcome != "succeeded");
+        let counts = record.counts(measured, &observed, outcome != "succeeded");
         let mut frame = record.manifest;
         if let Some(bytes) = observed["wire_body_bytes"].as_u64() {
             frame["request"]["wire_body_bytes"] = bytes.into();

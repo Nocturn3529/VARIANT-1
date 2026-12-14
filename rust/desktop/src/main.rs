@@ -11,9 +11,11 @@ mod deck;
 mod goals;
 mod host;
 mod library;
+mod local_models;
 mod models;
 mod mutation;
 mod questions;
+mod recipes;
 mod review;
 #[cfg(feature = "smoke")]
 mod smoke;

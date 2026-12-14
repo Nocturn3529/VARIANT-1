@@ -581,7 +581,7 @@ impl Deck {
         }
         self.notice = "The connection is busy. Please retry.".into();
     }
-    pub fn expire(&mut self) -> Option<Value> {
+    pub fn expire(&mut self, native: bool) -> Option<Value> {
         let now = Instant::now();
         for (owner, c) in &mut self.chats {
             if let Some(cmd) = c
@@ -610,7 +610,7 @@ impl Deck {
         if self
             .setting
             .as_ref()
-            .is_some_and(|change| change.sent.elapsed() > Duration::from_secs(15))
+            .is_some_and(|change| change.expired(native, now))
         {
             self.setting = None;
             self.notice = "Model change was not confirmed. Checking the saved route.".into();
@@ -618,13 +618,14 @@ impl Deck {
         }
         None
     }
-    fn refresh(&mut self) -> Vec<Value> {
+    pub fn refresh_models(&mut self) -> Value {
         self.catalog_id = nonce();
+        json!({"type":"model:options","id":self.active,"request_id":self.catalog_id})
+    }
+    fn refresh(&mut self) -> Vec<Value> {
+        let options = self.refresh_models();
         let chat = self.chats.entry(self.active.clone()).or_default();
-        let mut requests = vec![
-            json!({"type":"model:options","id":self.active,"request_id":self.catalog_id}),
-            chat.usage.refresh(&self.active),
-        ];
+        let mut requests = vec![options, chat.usage.refresh(&self.active)];
         requests.extend(self.questions.refresh(&self.active));
         requests
     }
@@ -723,6 +724,10 @@ impl Deck {
                         string(&msg["active_id"])
                     };
                     if !target.is_empty() {
+                        if self.setting.as_ref().is_some_and(|s| s.owner != target) {
+                            self.setting = None;
+                            self.clear_catalog();
+                        }
                         self.active = target;
                         return vec![json!({"type":"chat:session:get","id":self.active})];
                     }
@@ -803,6 +808,11 @@ impl Deck {
                     } else {
                         let chat = self.chats.entry(id).or_default();
                         chat.set_route(&msg["route"]);
+                        if msg["context_compacted"] == true {
+                            chat.usage = Default::default();
+                            chat.notice =
+                                "Older replies were summarized for this model. Your full chat is saved.".into();
+                        }
                         self.applied = Some(change.target);
                     }
                 } else {

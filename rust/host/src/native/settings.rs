@@ -1,4 +1,6 @@
+mod compaction;
 mod providers;
+mod switch;
 
 use super::{catalog::SAVE_FAILED, field, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
@@ -146,72 +148,37 @@ impl Native {
         }
     }
 
-    async fn apply_session_model(
+    async fn apply_effort(
         self: &Arc<Self>,
-        peer: &Peer,
         msg: &Value,
         id: &str,
         guard: Admission,
     ) -> Result<Value> {
         let id = id.to_owned();
-        if field(msg, "type") == "reasoning:effort:set" {
-            let effort = field(msg, "effort").to_ascii_lowercase();
-            ensure!(
-                !effort.is_empty()
-                    && effort.len() <= 24
-                    && msg.get("scope").is_none_or(|scope| scope == "session")
-                    && [
-                        "model",
-                        "mode",
-                        "provider",
-                        "reasoning_effort",
-                        "reasoning_enabled"
-                    ]
-                    .iter()
-                    .all(|key| msg.get(key).is_none()),
-                "invalid reasoning choice"
-            );
-            let host = self.clone();
-            return self
-                .db(move |store| {
-                    let _guard = guard;
-                    ensure!(!store.is_gateway(&id)?, "gateway settings are pinned");
-                    let mut pinned = store.model_route(&id)?.context("no model selected")?;
-                    ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
-                    pinned["reasoning_effort"] = effort.into();
-                    host.catalog.save_session(&store, &id, &pinned)
-                })
-                .await;
-        }
-        let sid = id.clone();
-        self.db(move |s| {
-            s.head(&sid)?;
-            ensure!(!s.is_gateway(&sid)?, "gateway settings are pinned");
-            Ok(())
-        })
-        .await?;
-        if msg["mode"] == "local" {
-            let host = self.clone();
-            let request = msg.clone();
-            let target =
-                tokio::task::spawn_blocking(move || host.catalog.requested_local(&request))
-                    .await?
-                    .context("missing local model")?;
-            if self.catalog.normalized_route(msg).is_none() {
-                ensure!(
-                    peer.pinned.is_none(),
-                    "select a local model from the main window"
-                );
-                self.catalog
-                    .select_local(field(&target, "path"), field(&target, "mmproj"))
-                    .await?;
-            }
-        }
+        let effort = field(msg, "effort").to_ascii_lowercase();
+        ensure!(
+            !effort.is_empty()
+                && effort.len() <= 24
+                && msg.get("scope").is_none_or(|scope| scope == "session")
+                && [
+                    "model",
+                    "mode",
+                    "provider",
+                    "reasoning_effort",
+                    "reasoning_enabled"
+                ]
+                .iter()
+                .all(|key| msg.get(key).is_none()),
+            "invalid reasoning choice"
+        );
         let host = self.clone();
-        let request = msg.clone();
-        self.db(move |s| {
+        self.db(move |store| {
             let _guard = guard;
-            host.catalog.save_session(&s, &id, &request)
+            ensure!(!store.is_gateway(&id)?, "gateway settings are pinned");
+            let mut pinned = store.model_route(&id)?.context("no model selected")?;
+            ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
+            pinned["reasoning_effort"] = effort.into();
+            host.catalog.save_session(&store, &id, &pinned)
         })
         .await
     }
@@ -237,10 +204,22 @@ impl Native {
                 .all(|key| msg.get(key).is_none_or(|v| v == "" || v == id))
         {
             if let Ok(guard) = Admission::reserve(self, id, peer, "") {
-                if let Ok(route) = self.apply_session_model(peer, msg, id, guard).await {
-                    if !effort {
-                        self.usage.lock().unwrap().remove(id);
-                    }
+                if !effort {
+                    let Ok(permit) = self.waiters.clone().try_acquire_owned() else {
+                        ack["error"] = "session_busy".into();
+                        drop(guard);
+                        return send(out, ack).await;
+                    };
+                    let native = self.clone();
+                    let main = peer.pinned.is_none();
+                    let choice = msg.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = native.finish_switch(guard, main, choice, ack).await;
+                    });
+                    return Ok(());
+                }
+                if let Ok(route) = self.apply_effort(msg, id, guard).await {
                     ack["status"] = "applied".into();
                     ack["route"] = route;
                     ack.as_object_mut().unwrap().remove("error");

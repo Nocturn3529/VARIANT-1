@@ -1,6 +1,8 @@
 """Native inference settings use an isolated profile and never launch a target."""
 
 import json
+import sys
+import tempfile
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -188,3 +190,29 @@ def test_node_changed_during_probe_discards_the_old_report(tmp_path):
             assert frame(ws, "error", request_id="pending")["error"] == "inference_operation_unavailable"
             assert ask(editor, "inference:nodes")["items"] == []
             assert seen == [("/v1/models", None)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS system temporary directory alias")
+def test_alias_profile_updates_recipes_without_following_inventory_links():
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="recipe-alias-") as root:
+        profile = Path("/tmp") / Path(root).name
+        resolved = profile.resolve()
+        assert profile != resolved
+        with running(profile, mode="native") as host, host.ws() as ws:
+            native_session(ws)
+            _, rows = edit(ws, "recipe:save", "recipe",
+                           recipe={"runtime_id": "mlx", "model": "fixture/id", "name": "Original"})
+            original, = rows
+            assert ask(ws, "inference:recipes")["items"] == rows
+            _, rows = edit(ws, "recipe:save", "recipe", recipe=dict(original, name="Alias update"),
+                           expected_updated_at=original["updated_at"])
+            assert rows[0]["name"] == "Alias update"
+            folder = resolved / "data/inference"
+            retained = resolved / "elsewhere"
+            folder.rename(retained)
+            before = (retained / "recipes.json").read_bytes()
+            folder.symlink_to(retained, target_is_directory=True)
+            rejected = ask(ws, "inference:recipe:save", "error", recipe=dict(rows[0], name="Rejected"),
+                           expected_updated_at=rows[0]["updated_at"])
+            assert rejected["error"] == "inference_change_rejected"
+            assert (retained / "recipes.json").read_bytes() == before

@@ -42,7 +42,13 @@ def test_fresh_inspection_no_probes_or_mutation(tmp_path):
             page = ask(ws, "inference:platform:get", "inference:platform")
             assert page["read_only"] and not page["gateway"]["enabled"]
             assert page["install_jobs"] == [] and page["local_runtime"]["installed_builds"] == []
-            assert all(not target["manageable"] for target in page["targets"])
+            local = page["local_runtime"]
+            target, = page["targets"]
+            assert target["id"] == "managed-binary:llamacpp"
+            assert target["manageable"] == local["supported"] == local["native_install"]
+            if local["supported"]:
+                assert local["recommended_backend"] in local["available_backends"]
+                assert local["tag"] == LLAMA_TAG
             for key in ("recipes", "nodes", "benchmarks"):
                 assert page[key]["items"] == []
             sample = ask(ws, "hardware:telemetry")

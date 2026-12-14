@@ -33,6 +33,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 sha2 = "0.10"
 subtle = "2"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+tar = { version = "0.4.46", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
@@ -41,6 +42,7 @@ variant1-kernel-supervisor = { path = "../kernel-supervisor" }
 variant1-runtime = { path = "../runtime" }
 variant1-workbench-files = { path = "../workbench-files" }
 zeroize = "1"
+zip = { version = "4", default-features = false, features = ["deflate"] }
 
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
 sha2 = { version = "0.10", features = ["asm-aarch64"] }

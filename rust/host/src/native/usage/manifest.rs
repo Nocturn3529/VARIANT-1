@@ -59,9 +59,8 @@ pub(super) fn route_name(raw: &str, local: bool) -> &str {
 
 pub(super) fn source(raw: &str) -> &str {
     match raw {
-        "automation" | "child" | "chat" | "gateway" | "messaging" | "worker" | "agent" | "goal" => {
-            raw
-        }
+        "automation" | "child" | "chat" | "gateway" | "messaging" | "worker" | "agent" | "goal"
+        | "compaction" => raw,
         _ => "",
     }
 }
@@ -148,8 +147,20 @@ pub(super) fn build(input: &Request<'_>) -> Value {
         "model":model,"api_style":input.profile.api_style(),"transport":transport,"adapter":input.profile.adapter(),
         "provider_returned_model_id":"revision_unavailable","model_revision":"revision_unavailable",
         "system_fingerprint":"revision_unavailable","endpoint_path":"","retry_kind":"initial"});
-    json!({"type":"model:request_manifest","schema":SCHEMA,"manifest_id":id("mreq"),"logical_call_id":id("mcall"),
-        "attempt":1,"call_category":"agent","captured_at":now(),"run":run,"route":route,
+    let compact = input.source == "compaction";
+    let manifest_id = if compact {
+        format!(
+            "mreq_{}",
+            input
+                .run_id
+                .strip_prefix("compact_")
+                .unwrap_or(input.run_id)
+        )
+    } else {
+        id("mreq")
+    };
+    json!({"type":"model:request_manifest","schema":SCHEMA,"manifest_id":manifest_id,"logical_call_id":id("mcall"),
+        "attempt":1,"call_category":if compact {"compaction"} else {"agent"},"captured_at":now(),"run":run,"route":route,
         "request":{"payload_basis":"prepared_payload","payload_keys":keys,"wire_body_bytes":0},
         "messages":{"source":{"count":input.history.len(),"images":source_images},
             "rendered":{"count":rendered.len(),"images":rendered_images}},

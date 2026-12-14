@@ -9,6 +9,8 @@ pub(crate) struct Settings {
     control: Option<Control>,
     browser: bool,
     pub(super) accounts: bool,
+    pub(crate) local: Option<crate::local_models::Library>,
+    pub(crate) recipes: Option<crate::recipes::Panel>,
     pub(super) mcp: Option<mcp::Panel>,
 }
 
@@ -175,6 +177,8 @@ impl Settings {
 
     pub(super) fn disconnect(&mut self) {
         self.accounts = false;
+        self.local = None;
+        self.recipes = None;
         self.mcp = None;
         if let Some(c) = &mut self.control {
             *c = Control::default();
@@ -192,7 +196,10 @@ impl Settings {
     }
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
-        if self.mcp.as_mut().is_some_and(|p| p.failed(value)) {
+        if self.local.as_mut().is_some_and(|p| p.failed(value))
+            || self.recipes.as_mut().is_some_and(|p| p.failed(value))
+            || self.mcp.as_mut().is_some_and(|p| p.failed(value))
+        {
             return true;
         }
         if let Some(c) = &mut self.control
@@ -344,8 +351,8 @@ impl Desktop {
                     .stroke((1., EDGE)),
             )
             .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 456.));
-                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 420.));
+                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 598.));
+                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 460.));
                 ui.horizontal(|ui| {
                     ui.heading("Settings");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -362,25 +369,28 @@ impl Desktop {
                             !active
                                 && !self.settings.browser
                                 && self.settings.mcp.is_none()
-                                && !self.settings.accounts,
+                                && !self.settings.accounts
+                                && self.settings.local.is_none()
+                                && self.settings.recipes.is_none(),
                             "General",
                         )
                         .clicked()
                     {
-                        self.settings.accounts = false;
-                        self.settings.control = None;
-                        self.settings.browser = false;
-                        self.settings.mcp = None;
+                        self.settings = Settings {
+                            open: true,
+                            ..Default::default()
+                        };
                     }
                     #[cfg(target_os = "macos")]
                     if self.config.runtime == Runtime::Native {
                         let browser = ui.selectable_label(self.settings.browser, "Browser");
                         self.manager.watch("Browser settings", &browser);
                         if browser.clicked() && !self.settings.browser {
-                            self.settings.accounts = false;
-                            self.settings.control = None;
-                            self.settings.browser = true;
-                            self.settings.mcp = None;
+                            self.settings = Settings {
+                                open: true,
+                                browser: true,
+                                ..Default::default()
+                            };
                             self.browser.preferences.confirm_default = false;
                             self.browser.preferences.confirm_managed = false;
                             command = self.browser.preferences.refresh(&self.deck, Instant::now());
@@ -393,10 +403,11 @@ impl Desktop {
                         );
                         self.manager.watch("MCP settings", &tab);
                         if tab.clicked() && self.settings.mcp.is_none() {
-                            self.settings.accounts = false;
-                            self.settings.control = None;
-                            self.settings.browser = false;
-                            self.settings.mcp = mcp::Panel::open(&self.deck);
+                            self.settings = Settings {
+                                open: true,
+                                mcp: mcp::Panel::open(&self.deck),
+                                ..Default::default()
+                            };
                         }
                     }
                     if self.config.runtime == Runtime::Native {
@@ -413,13 +424,46 @@ impl Desktop {
                             };
                         }
                     }
+                    if self.config.runtime == Runtime::Native {
+                        let tab = ui.add_enabled(
+                            self.deck.epoch > 0,
+                            Button::selectable(self.settings.local.is_some(), "Local models"),
+                        );
+                        self.manager.watch("Local models", &tab);
+                        if tab.clicked() && self.settings.local.is_none() {
+                            let mut local = crate::local_models::Library::default();
+                            command = local.refresh(Instant::now());
+                            self.settings = Settings {
+                                open: true,
+                                local: Some(local),
+                                ..Default::default()
+                            };
+                        }
+                    }
+                    if self.config.runtime == Runtime::Native {
+                        let tab = ui.add_enabled(
+                            self.deck.epoch > 0,
+                            Button::selectable(self.settings.recipes.is_some(), "Recipes"),
+                        );
+                        self.manager.watch("Recipes", &tab);
+                        if tab.clicked() && self.settings.recipes.is_none() {
+                            let mut recipes = crate::recipes::Panel::default();
+                            command = recipes.refresh(Instant::now());
+                            self.settings = Settings {
+                                open: true,
+                                recipes: Some(recipes),
+                                ..Default::default()
+                            };
+                        }
+                    }
                     let control = ui.selectable_label(active, "Desktop control");
                     self.manager.watch("Desktop control", &control);
                     if !active && control.clicked() {
-                        self.settings.browser = false;
-                        self.settings.accounts = false;
-                        self.settings.control = Some(Control::default());
-                        self.settings.mcp = None;
+                        self.settings = Settings {
+                            open: true,
+                            control: Some(Control::default()),
+                            ..Default::default()
+                        };
                     }
                 });
                 ui.separator();
@@ -430,6 +474,11 @@ impl Desktop {
                         self.settings.browser,
                         self.settings.mcp.is_some(),
                         self.settings.accounts,
+                        self.settings.local.as_ref().map(|l| l.review().is_some()),
+                        self.settings
+                            .recipes
+                            .as_ref()
+                            .map(|p| (p.draft.is_some(), p.review().is_some())),
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
@@ -438,6 +487,14 @@ impl Desktop {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
+                        } else if let Some(panel) = self.settings.local.as_mut() {
+                            if let Some(cmd) = local_models::draw(ui, panel, &mut self.manager) {
+                                command = Some(cmd);
+                            }
+                        } else if let Some(panel) = self.settings.recipes.as_mut() {
+                            if let Some(cmd) = recipes::draw(ui, panel, &mut self.manager) {
+                                command = Some(cmd);
+                            }
                         } else if self.settings.accounts {
                             command = self.account_settings(ui);
                         } else if self.settings.browser {

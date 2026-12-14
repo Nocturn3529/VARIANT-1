@@ -241,7 +241,7 @@ fn failed_enqueue_and_expiry_release_only_the_pending_operation() {
     d.failed_send(&next);
     d.navigate(None);
     d.switching.as_mut().unwrap().1 = Instant::now() - Duration::from_secs(20);
-    assert_eq!(d.expire().unwrap()["type"], "chat:sessions");
+    assert_eq!(d.expire(true).unwrap()["type"], "chat:sessions");
     assert!(d.ready());
 }
 

@@ -175,7 +175,7 @@ fn only_loaded_local_model_can_become_the_default_and_rejections_allow_retry() {
     assert!(deck.ready());
     let latest = deck.select(8, Pick::Default).unwrap();
     deck.setting.as_mut().unwrap().sent = Instant::now() - std::time::Duration::from_secs(20);
-    assert_eq!(deck.expire().unwrap()["type"], "chat:session:get");
+    assert_eq!(deck.expire(true).unwrap()["type"], "chat:session:get");
     assert!(deck.ingest(json!({"type":"mode:ack","request_id":latest["request_id"],"status":"applied","route":{"mode":"local","model":"loaded.gguf"}})).is_empty());
     assert_eq!(deck.default_model["model"], "alpha");
 }
@@ -226,4 +226,118 @@ fn a_reply_for_the_same_model_on_a_different_provider_is_not_a_confirmed_choice(
     assert!(!deck.notice.is_empty());
     assert_eq!(deck.current().unwrap().route["model"], "alpha");
     assert_eq!(refresh[0]["type"], "model:options");
+}
+
+#[test]
+fn only_native_session_choices_wait_for_history_and_local_startup() {
+    for (index, pick, native, seconds) in [
+        (0, Pick::Session, true, 150),
+        (9, Pick::Session, true, 330),
+        (0, Pick::Default, true, 15),
+        (8, Pick::Default, true, 15),
+        (0, Pick::Session, false, 15),
+        (9, Pick::Session, false, 15),
+    ] {
+        let mut deck = loaded();
+        let command = deck.select(index, pick).unwrap();
+        let change = deck.setting.as_mut().unwrap();
+        let deadline = change.sent + Duration::from_secs(seconds);
+        assert!(!change.expired(native, deadline - Duration::from_secs(1)));
+        assert!(change.expired(native, deadline));
+        change.sent -= Duration::from_secs(seconds);
+        assert_eq!(
+            deck.expire(native),
+            Some(json!({"type":"chat:session:get","id":"first"}))
+        );
+        assert!(deck.expire(native).is_none());
+        assert!(
+            deck.ingest(json!({"type":"session:settings:ack","operation":"mode:set",
+            "session_id":"first","status":"applied","request_id":command["request_id"],
+            "route":{"mode":"cloud","provider":"go","model":"kimi-k3.1-pro"},
+            "context_compacted":true}))
+                .is_empty()
+        );
+        assert!(deck.applied.is_none());
+        assert_eq!(deck.current().unwrap().route["model"], "alpha");
+    }
+}
+
+#[test]
+fn prepared_model_switch_preserves_transcript_and_refreshes_only_its_meter() {
+    let mut deck = loaded();
+    deck.ingest(json!({"type":"chat:session","session":{"id":"first",
+        "messages":[{"role":"user","text":"What about 東京?"},{"role":"assistant","text":"Original reply"}],
+        "model_route":{"mode":"cloud","provider":"go","model":"alpha"}}}));
+    deck.chats.get_mut("first").unwrap().draft = "Next question".into();
+    let cmd = deck.select(0, Pick::Session).unwrap();
+    deck.setting.as_mut().unwrap().sent -= Duration::from_secs(121);
+    assert!(deck.expire(true).is_none());
+    assert!(deck.select(1, Pick::Session).is_none() && deck.submit().is_none());
+    let mut ack = json!({"type":"session:settings:ack","operation":"mode:set",
+        "request_id":cmd["request_id"],"session_id":"other","status":"applied",
+        "route":{"mode":"cloud","provider":"go","model":"kimi-k3.1-pro"},"context_compacted":true});
+    assert!(deck.ingest(ack.clone()).is_empty());
+    assert!(!deck.ready() && deck.current().unwrap().notice.is_empty());
+    ack["session_id"] = json!("first");
+    let refresh = deck.ingest(ack.clone());
+    assert!(deck.ready() && deck.ingest(ack).is_empty());
+    assert_eq!(deck.applied.take(), Some(deck.catalog[0].key.clone()));
+    assert!(refresh.iter().all(|item| item["type"] != "mode:set"));
+    let meter = refresh
+        .iter()
+        .find(|item| item["type"] == "chat:context")
+        .unwrap();
+    assert_eq!(meter["id"], "first");
+    let mut usage = json!({"type":"chat:context","session_id":"first","model":"kimi-k3.1-pro",
+        "provider":"go","route":"cloud","measurement":"estimated_projection",
+        "used_tokens":271,"captured_at":8});
+    deck.ingest(usage.clone());
+    assert_eq!(deck.current().unwrap().usage.projection, Some(271));
+    usage["model"] = json!("alpha");
+    usage["used_tokens"] = json!(8580);
+    deck.ingest(usage);
+    let chat = deck.current().unwrap();
+    assert_eq!(chat.usage.projection, Some(271));
+    assert_eq!(chat.lines[0].text, "What about 東京?");
+    assert_eq!(chat.lines[1].text, "Original reply");
+    assert_eq!(chat.draft, "Next question");
+    assert!(chat.notice.contains("summarized"));
+}
+
+#[test]
+fn a_chat_that_cannot_fit_keeps_its_model_without_resubmission() {
+    let mut deck = loaded();
+    let cmd = deck.select(9, Pick::Session).unwrap();
+    deck.setting.as_mut().unwrap().sent -= Duration::from_secs(301);
+    assert!(deck.expire(true).is_none());
+    let error = "Keep the current model or choose a larger context window.";
+    let ack = json!({"type":"session:settings:ack","operation":"mode:set",
+        "request_id":cmd["request_id"],"session_id":"first","status":"rejected",
+        "code":"context_compaction_failed","error":error});
+    let refresh = deck.ingest(ack.clone());
+    assert!(deck.ready() && deck.applied.is_none());
+    assert_eq!(deck.notice, error);
+    assert_eq!(deck.current().unwrap().route["model"], "alpha");
+    assert!(
+        refresh
+            .iter()
+            .all(|item| item["type"] != "mode:set" && item["type"] != "chat")
+    );
+    assert!(deck.ingest(ack).is_empty());
+}
+
+#[test]
+fn losing_the_owner_during_preparation_releases_the_new_chat() {
+    let mut deck = loaded();
+    let cmd = deck.select(0, Pick::Session).unwrap();
+    let next =
+        deck.ingest(json!({"type":"chat:sessions","active_id":"second","items":[{"id":"second"}]}));
+    assert_eq!(next, [json!({"type":"chat:session:get","id":"second"})]);
+    assert!(deck.setting.is_none() && deck.catalog.is_empty());
+    deck.ingest(json!({"type":"chat:session","session":{"id":"second","messages":[]}}));
+    assert!(deck.ready());
+    let ack = json!({"type":"session:settings:ack","operation":"mode:set",
+        "request_id":cmd["request_id"],"session_id":"first","status":"rejected",
+        "code":"context_compaction_failed","error":"Old model"});
+    assert!(deck.ingest(ack).is_empty() && deck.notice.is_empty());
 }

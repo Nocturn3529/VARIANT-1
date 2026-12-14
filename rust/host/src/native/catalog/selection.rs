@@ -1,3 +1,6 @@
+mod switch;
+pub(in crate::native) use switch::SwitchTarget;
+
 use super::{
     cloud::Generation, document, field, local, Catalog, ChatProfile, ModelCatalog, Snapshot,
 };

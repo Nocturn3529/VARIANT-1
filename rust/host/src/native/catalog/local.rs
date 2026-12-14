@@ -186,3 +186,44 @@ impl Catalog {
         self.local.delete_download(id, move || writer("", "")).await
     }
 }
+
+impl Catalog {
+    pub(in crate::native) fn install_binding(&self) -> Result<String> {
+        self.inspect_runtime(|settings| Ok(format!("{:x}", Sha256::digest(digest(settings)?))))
+    }
+
+    pub(in crate::native) fn save_install(&self, binding: &str, installed: &Value) -> Result<()> {
+        let _writer = self.writer.lock().ok().context("settings busy")?;
+        let mut current = self
+            .local_settings
+            .lock()
+            .ok()
+            .context("local settings unavailable")?;
+        *current = document::update(&self.dir, |settings| {
+            ensure!(
+                *current == digest(settings)?
+                    && format!("{:x}", Sha256::digest(*current)) == binding,
+                "local settings changed"
+            );
+            if settings.get("local").is_none() {
+                settings["local"] = json!({});
+            }
+            let local = settings["local"]
+                .as_object_mut()
+                .context("invalid local settings")?;
+            for (src, dst) in [
+                ("binary", "binary"),
+                ("backend", "backend"),
+                ("tag", "runtime_tag"),
+            ] {
+                let value = installed[src]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .context("invalid runtime receipt")?;
+                local.insert(dst.into(), json!(value));
+            }
+            digest(settings)
+        })?;
+        Ok(())
+    }
+}

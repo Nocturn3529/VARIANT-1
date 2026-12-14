@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, io, path::Path, time::Instant};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::Path,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const RECENT: usize = 10;
@@ -249,6 +254,23 @@ pub struct Change {
     pub sent: Instant,
     pub target: ModelKey,
     pub future: bool,
+}
+
+impl Change {
+    pub fn expired(&self, native: bool, now: Instant) -> bool {
+        let limit = if self.future || !native {
+            Duration::from_secs(15)
+        } else {
+            let preparation = Duration::from_secs(120);
+            let activation = if self.target.mode == "local" {
+                Duration::from_secs(180)
+            } else {
+                Duration::ZERO
+            };
+            preparation + activation + Duration::from_secs(30)
+        };
+        now.duration_since(self.sent) >= limit
+    }
 }
 
 impl Choice {

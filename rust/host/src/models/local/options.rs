@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub(super) struct Options {
     pub address: SocketAddr,
     pub binary: PathBuf,
@@ -12,7 +13,7 @@ pub(super) struct Options {
     pub budget: i64,
     pub context: i64,
     pub floor: i64,
-    backend: String,
+    pub(super) backend: String,
     device: String,
     gpu: Option<i64>,
     threads: i64,

@@ -39,6 +39,7 @@ def test_launch_receipt_and_status_are_shared_with_the_main_window(tmp_path, sim
         assert control(ws, "recipe:launch", spec["request_id"], id=key)["job_id"] == job
         assert len((directory / "starts").read_text().splitlines()) == 1
         page = request(host, "/recipes").json()
+        assert page["guarded_controls"] is True
         assert page["active_recipe_id"] == key and page["items"][0]["status"] == "running"
         instance = page["process"]["instance_id"]
         assert len(instance) == 64

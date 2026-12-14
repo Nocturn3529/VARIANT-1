@@ -7,7 +7,9 @@ mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
+mod local_models;
 mod mcp;
+mod recipes;
 mod review;
 #[cfg(target_os = "macos")]
 mod speech;
@@ -30,6 +32,8 @@ pub struct Smoke {
     second: String,
     target: Option<Pos2>,
     answer_step: usize,
+    prior_recipe: Option<crate::recipes::Panel>,
+    current_recipe_pid: Option<u64>,
     review_project_for: String,
     desktop_review_ready: Option<Instant>,
     catalog_revision: u64,
@@ -683,6 +687,14 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SUMMARIES").as_deref() == Ok("1") && self.summaries(app, ctx) {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_RECIPES").as_deref() == Ok("1") && self.recipes(app, ctx) {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_LOCAL_MODELS").as_deref() == Ok("1")
+            && self.local_models(app, ctx)
+        {
             return;
         }
         if env::var("VARIANT1_NATIVE_ACCOUNTS").as_deref() == Ok("1") && self.accounts(app, ctx) {

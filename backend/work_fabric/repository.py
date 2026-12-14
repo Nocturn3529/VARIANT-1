@@ -1077,6 +1077,12 @@ class WorkRepository:
                         raise WorkConflict(
                             "This extension request was already recorded. Check the original job before retrying."
                         )
+            if clean_kind == "inference.runtime.install.v1" and clean_owner_kind == "inference_runtime" and conn.execute(
+                "SELECT 1 FROM work_job WHERE owner_kind=? AND owner_id=? AND kind IN (?,?) "
+                "AND status IN ('queued','leased','running','waiting') LIMIT 1",
+                (clean_owner_kind, clean_owner_id, clean_kind, "inference.runtime.install.native.v1"),
+            ).fetchone():
+                raise WorkConflict("another installation is already using this target")
             if clean_kind == "inference.runtime.recipe.launch.v1" and conn.execute(
                 "SELECT 1 FROM work_job WHERE kind IN (?,?) "
                 "AND status IN ('queued','leased','running','waiting') LIMIT 1",

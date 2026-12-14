@@ -691,6 +691,17 @@ impl Desktop {
                     .inner_margin(11)
                     .show(ui, |ui| {
                         ui.set_width(w - 24.);
+                        let mut height = height;
+                        if self.config.runtime == Runtime::Native
+                            && !self.models.future
+                            && !matches!(self.models.page, Page::Providers)
+                            && self.deck.current().is_some_and(|chat| !chat.lines.is_empty())
+                        {
+                            let note = ui.label(RichText::new(
+                                "If this chat won’t fit, your current model may summarize older replies."
+                            ).size(12.).color(MUTED));
+                            height -= note.rect.height() + ui.spacing().item_spacing.y;
+                        }
                         choose = self.models.show(ui, &self.deck, height, &self.config.data);
                     });
             });

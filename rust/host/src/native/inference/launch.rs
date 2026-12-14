@@ -123,6 +123,7 @@ impl Native {
             _ => page,
         };
         page["active_recipe_id"] = process["recipe_id"].clone();
+        page["guarded_controls"] = true.into();
         page["launching_recipe_id"] = process["launching_recipe_id"].clone();
         page["launch_job_id"] = field(&pending, "job_id").into();
         for item in page["items"].as_array_mut().context("no recipes")? {

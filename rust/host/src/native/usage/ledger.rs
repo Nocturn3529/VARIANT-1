@@ -244,7 +244,7 @@ impl Ledger {
         Ok(Self { db, rollup })
     }
 
-    pub(super) fn record(&mut self, manifest: &Value) -> Result<i64> {
+    pub(super) fn record(&mut self, manifest: &Value) -> Result<Option<i64>> {
         let run = &manifest["run"];
         let route = &manifest["route"];
         let metadata = json!({"parent_run_id":"","thread_id":"","source":run["source"],"step_id":"",
@@ -262,6 +262,15 @@ impl Ledger {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if manifest["call_category"] == "compaction"
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM model_usage_request WHERE manifest_id=?1)",
+                [field(manifest, "manifest_id")],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(None);
+        }
         let ordinal=tx.query_row(
             "INSERT INTO model_usage_request(manifest_id,logical_call_id,attempt,session_id,goal_id,run_id,provider,model,started_at,metadata_json)
              VALUES(?,?,?,?,?,?,?,?,?,?) RETURNING ordinal",
@@ -269,7 +278,7 @@ impl Ledger {
                 field(run,"run_id"),scope.provider,scope.model,scope.started,metadata.to_string()],|r|r.get(0))?;
         scope.update(&tx, &self.rollup, true, &Value::Null, &Value::Null)?;
         tx.commit()?;
-        Ok(ordinal)
+        Ok(Some(ordinal))
     }
 
     pub(super) fn patch(
@@ -349,11 +358,16 @@ impl Ledger {
         if !goal.is_empty() {
             run["work_scope"]["goal_id"] = goal.into();
         }
+        let category = match field(&metadata, "call_category") {
+            "compaction" => "compaction",
+            "memory" => "memory",
+            _ => "agent",
+        };
         let mut usage = Value::Null;
         if let Some(bytes) = row.get::<_, Option<String>>(8)? {
             let raw = serde_json::from_str::<Value>(&bytes)?;
             if raw.is_object() {
-                usage = json!({"provider_reported":raw["provider_reported"]==true,"estimated":raw["estimated"]==true,
+                usage = json!({"call_category":category,"provider_reported":raw["provider_reported"]==true,"estimated":raw["estimated"]==true,
                   "reported_fields":COUNTS.iter().filter(|k|reported(&raw,k)!=0).collect::<Vec<_>>()});
                 for key in COUNTS {
                     if raw[key].as_f64().is_some_and(|n| (0.0..=1e12).contains(&n)) {
@@ -375,7 +389,7 @@ impl Ledger {
         Ok(Some(
             json!({"type":"model:request_manifest","schema":manifest::SCHEMA,"manifest_id":id,
             "logical_call_id":safe(0)?,"attempt":row.get::<_,i64>(1)?,"captured_at":row.get::<_,f64>(6)?,
-            "run":run,"route":route,"usage":usage,"outcome":outcome,"duration_s":row.get::<_,Option<f64>>(11)?,
+            "run":run,"route":route,"call_category":category,"usage":usage,"outcome":outcome,"duration_s":row.get::<_,Option<f64>>(11)?,
             "privacy":manifest::privacy(),"provenance":{"basis":"durable_metadata","usage_available":usage.is_object()}}),
         ))
     }

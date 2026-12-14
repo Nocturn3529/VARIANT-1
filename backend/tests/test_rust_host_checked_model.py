@@ -1,10 +1,14 @@
 """Only the owner's explicitly verified model survives a cold host restart."""
 
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
-from tests.test_rust_host import BINARY, finish, frame, native_session, provider, running, submit
+from tests.test_rust_host import (
+    BINARY, finish, frame, native_session, provider, running, runtime_status, submit, toggle_mutation,
+)
 from tests.test_rust_host_credentials import FIRST, command, options, safe, selected
 from tests.test_rust_host_endpoints import discovery
 from tests.test_rust_host_provider_setup import config, entry, group, setup
@@ -62,6 +66,65 @@ def test_checked_pick_restores_one_chat_without_another_probe_or_default_change(
         host.shutdown()
 
 
+def test_checked_model_mutation_controls_require_the_owners_valid_receipt(tmp_path, provider, discovery, selected):
+    path = setup(tmp_path, discovery)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            owner = admit(ws, discovery)
+            assert runtime_status(ws, owner)["mutation_toggle_available"]
+            ws.send('{"type":"chat:session:new","request_id":"sibling"}')
+            sibling = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert sibling != owner
+        host.shutdown()
+    before = path.read_bytes()
+    database = tmp_path / "data/conversations/conversations.sqlite3"
+    with closing(sqlite3.connect(database)) as db, db:
+        route, receipt = db.execute(
+            "SELECT state_json -> '$.model_route', json_extract(state_json, '$._checked_model_v1') "
+            "FROM conversation_session_state WHERE runtime_chat_id=?", (owner,)
+        ).fetchone()
+        assert json.loads(route)["model"] == "rack-model" and receipt
+        assert db.execute(
+            "UPDATE conversation_session_state SET state_json=json_set(state_json, "
+            "'$.model_route', json(?), '$._checked_model_v1', ?) WHERE runtime_chat_id=?",
+            (route, receipt, sibling),
+        ).rowcount == 1
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sibling
+            state = safe(runtime_status(ws, owner))
+            assert state["mutation_toggle_available"] and not state["mutation_enabled"], state
+            enabled = safe(toggle_mutation(ws, owner, True, 0, "done"))
+            assert enabled["effective_enabled"] and enabled["authority_revision"] == 1
+            assert runtime_status(ws, owner)["mutation_effective_enabled"]
+            other = safe(runtime_status(ws, sibling))
+            assert not other["mutation_toggle_available"] and not other["mutation_effective_enabled"]
+            assert "supported model" in toggle_mutation(ws, sibling, True, 0, "rejected")["error"]
+            assert runtime_status(ws, sibling)["mutation_authority_revision"] == 0
+            assert options(ws, sibling)["default"]["provider"] == "custom-fixture"
+            assert models(ws, sibling) == ["fixture-first"]
+        host.shutdown()
+    encoded, tag = receipt.split(".")
+    broken = encoded + "." + ("A" if tag[0] != "A" else "B") + tag[1:]
+    with closing(sqlite3.connect(database)) as db, db:
+        assert db.execute(
+            "UPDATE conversation_session_state SET state_json=json_set(state_json, '$._checked_model_v1', ?) "
+            "WHERE runtime_chat_id=? AND json_extract(state_json, '$._checked_model_v1')=?",
+            (broken, owner, receipt),
+        ).rowcount == 1
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sibling
+            state = safe(runtime_status(ws, owner))
+            assert state["mutation_enabled"] and not state["mutation_effective_enabled"], state
+            assert not toggle_mutation(ws, owner, False, 1, "done")["enabled"]
+            assert not runtime_status(ws, owner)["mutation_toggle_available"]
+            assert "supported model" in toggle_mutation(ws, owner, True, 2, "rejected")["error"]
+            assert path.read_bytes() == before
+            assert len(discovery.calls) == 1 and not discovery.posts and not provider.calls
+        host.shutdown()
+
+
 @pytest.mark.parametrize("change", ["revision", "endpoint", "allowlist", "support", "disabled"])
 def test_changed_authority_drops_restoration_without_probe(tmp_path, provider, discovery, selected, change):
     path = setup(tmp_path, discovery)
@@ -89,6 +152,7 @@ def test_changed_authority_drops_restoration_without_probe(tmp_path, provider, d
             assert native_session(ws) == sid
             shown = group(ws, sid)
             assert not shown or all(item["id"] != "rack-model" for item in shown["models"])
+            assert not runtime_status(ws, sid)["mutation_toggle_available"]
             assert choose(ws, sid, "stale")["status"] == "rejected"
             assert len(discovery.calls) == 1 and not discovery.posts and not provider.calls
         host.shutdown()

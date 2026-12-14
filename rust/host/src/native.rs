@@ -135,6 +135,7 @@ struct Listener {
 
 struct Peer {
     child_updates: child_inspection::Updates,
+    installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
     origin: Arc<turn::input::Origin>,
     id: String,
@@ -320,7 +321,7 @@ impl Native {
             desktop,
             oauth: oauth::OAuth::new(),
             computer,
-            inference: inference::Inference::new(data),
+            inference: inference::Inference::new(&data.canonicalize()?),
             telemetry,
             policy,
             recovery,
@@ -352,6 +353,7 @@ impl Native {
         });
         native.register_workers()?;
         native.register_recipe_launches()?;
+        native.register_installs()?;
         native.register_children()?;
         native.register_extension_jobs()?;
         native.recover_deletions().await?;
@@ -539,6 +541,7 @@ impl Native {
         );
         let mut peer = Peer {
             child_updates: Default::default(),
+            installs: Default::default(),
             speech: self.speech.session(out.clone()),
             origin,
             id,

@@ -37,6 +37,15 @@ fn runtime_gate(auth: &Value, qualified: bool, settled: bool) -> Option<&'static
 }
 
 impl Native {
+    fn mutation_model_available(&self, sid: &str, route: &Value) -> bool {
+        if route["mode"] == "local" {
+            return self.catalog.profile_for(route).is_some();
+        }
+        self.catalog
+            .for_session(&self.store, sid, route)
+            .is_ok_and(|view| view.projection_route(route).is_some())
+    }
+
     pub(super) async fn snapshot(&self, sid: &str) -> Value {
         let tools = self.tools.clone();
         let chat = sid.to_string();
@@ -51,9 +60,18 @@ impl Native {
         let available = result.is_ok();
         let (status, route, settled) = result.unwrap_or_default();
         let authority = &status["authority"];
-        let qualified = route
-            .as_ref()
-            .is_some_and(|r| self.catalog.profile_for(r).is_some());
+        let qualify = || {
+            route
+                .as_ref()
+                .is_some_and(|r| self.mutation_model_available(sid, r))
+        };
+        let qualified = if tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(qualify)
+        } else {
+            qualify()
+        };
         let runtime = self.kernels.status(sid).unwrap_or_default();
         let active = self.active.lock().unwrap();
         let turn = active.get(sid).filter(|r| !r.ticket.is_empty());
@@ -120,7 +138,7 @@ impl Native {
                 let qualified = store
                     .model_route(&chat)
                     .context(ROUTE)?
-                    .is_some_and(|route| host.catalog.profile_for(&route).is_some());
+                    .is_some_and(|route| host.mutation_model_available(&chat, &route));
                 if let Some(blocker) =
                     runtime_gate(auth, qualified, store.mutation_preflight(&chat).is_ok())
                 {

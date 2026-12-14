@@ -1,4 +1,5 @@
 mod hub;
+mod installation;
 mod library;
 mod options;
 mod prewarm;
@@ -25,7 +26,7 @@ struct State {
 }
 
 struct Inner {
-    options: Option<Options>,
+    options: Mutex<Option<Arc<Options>>>,
     library: Library,
     downloads: Arc<hub::Downloads>,
     state: Mutex<State>,
@@ -198,7 +199,7 @@ impl LocalEngine {
         let projector = local["mmproj"].as_str().unwrap_or_default().trim();
         let selected = library.configured(model, projector).unwrap_or_default();
         Ok(Self(Arc::new(Inner {
-            options,
+            options: Mutex::new(options.map(Arc::new)),
             downloads,
             library,
             state: Mutex::new(State {
@@ -217,11 +218,13 @@ impl LocalEngine {
         self.0.state.lock().unwrap()
     }
 
-    fn options(&self) -> Result<&Options> {
+    fn options(&self) -> Result<Arc<Options>> {
         ensure!(!self.0.slot.is_closed(), "local engine closed");
         self.0
             .options
-            .as_ref()
+            .lock()
+            .unwrap()
+            .clone()
             .context("local llama.cpp unavailable")
     }
 
@@ -266,10 +269,11 @@ impl LocalEngine {
         ChatProfile::local(&base, "", Some(options.budget)).ok()
     }
 
-    pub fn projection_route(&self, model: &str) -> Option<Value> {
-        let selection = self.checked(model)?;
-        let options = self.options().ok()?;
-        let profile = self.profile_for(&selection.path)?;
+    fn projection(
+        profile: &ChatProfile,
+        selection: &Selection,
+        options: &Options,
+    ) -> Option<Value> {
         let mut route = profile.projection_route("local", "");
         if options.managed {
             let identity = format!(
@@ -286,11 +290,52 @@ impl LocalEngine {
             )
             .into();
         }
-        if self.state().selected != selection {
+        route["model"] = selection.path.as_str().into();
+        Some(route)
+    }
+
+    pub fn projection_route(&self, model: &str) -> Option<Value> {
+        let selection = self.checked(model)?;
+        let options = self.options().ok()?;
+        let profile = self.profile_for(&selection.path)?;
+        let route = Self::projection(&profile, &selection, &options)?;
+        (self.state().selected == selection).then_some(route)
+    }
+
+    pub fn prospective_projection(&self, model: &str) -> Option<(Value, u64)> {
+        if model.is_empty() || !self.available() {
             return None;
         }
-        route["model"] = selection.path.into();
-        Some(route)
+        let options = self.options().ok()?;
+        let configured = u64::try_from(options.context)
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(8192);
+        if let Some(route) = self.projection_route(model) {
+            let status = self.status();
+            if status["model"] != route["model"] || status["switching"] == true {
+                return None;
+            }
+            let limit = status["effective_context"]
+                .as_u64()
+                .filter(|n| *n > 0 && status["ready"] == true)
+                .unwrap_or(configured);
+            return Some((route, limit));
+        }
+        if !options.managed || self.state().switching.is_some() {
+            return None;
+        }
+        let selection = self.0.library.find(model).ok()?.selection;
+        let profile = ChatProfile::local(
+            &format!("http://{}", options.address),
+            "",
+            Some(options.budget),
+        )
+        .ok()?;
+        Some((
+            Self::projection(&profile, &selection, &options)?,
+            configured,
+        ))
     }
 
     pub fn status(&self) -> Value {
@@ -304,7 +349,7 @@ impl LocalEngine {
                 status["instance_id"] = server.instance_id().into();
                 status
             })
-            .or_else(|| self.0.options.as_ref().map(Options::status))
+            .or_else(|| self.options().ok().map(|o| o.status()))
             .unwrap_or_else(|| json!({"ready":false,"pid":null,"managed":false}));
         let selected = state.selected.visible();
         if selected.path.is_empty() {
@@ -435,9 +480,14 @@ impl LocalEngine {
     }
 
     async fn start(&self, selected: &Selection) -> Result<Arc<Server>> {
+        let options = self.options()?;
+        self.start_with(&options, selected).await
+    }
+
+    async fn start_with(&self, options: &Options, selected: &Selection) -> Result<Arc<Server>> {
         let probe = self.0.probe.clone().lock_owned().await;
         let mut closed = self.0.shutdown.subscribe();
-        let options = self.options()?;
+        ensure!(!*closed.borrow(), "local engine closed");
         tokio::select! {
             biased;
             _=closed.changed()=>anyhow::bail!("local engine closed"),
@@ -517,8 +567,15 @@ impl LocalEngine {
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
     ) -> Result<LocalInstance> {
         let guard = expected_instance.map_or(SelectionGuard::Any, SelectionGuard::Restart);
-        self.select_checked(path, mmproj, guard, expected_files, cancel, commit)
-            .await
+        self.select_checked(
+            path,
+            mmproj,
+            guard,
+            expected_files,
+            cancel,
+            move |model, projector, _| commit(model, projector),
+        )
+        .await
     }
 
     pub async fn activate(
@@ -527,6 +584,24 @@ impl LocalEngine {
         mmproj: &str,
         review: &Value,
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        self.activate_checked(
+            path,
+            mmproj,
+            review,
+            Cancellation::default(),
+            move |model, projector, _| commit(model, projector),
+        )
+        .await
+    }
+
+    pub async fn activate_checked(
+        &self,
+        path: &str,
+        mmproj: &str,
+        review: &Value,
+        cancel: Cancellation,
+        commit: impl FnOnce(&str, &str, &Value) -> Result<()> + Send + 'static,
     ) -> Result<()> {
         let field = |key: &str| review[key].as_str().context("incomplete model review");
         let guard = SelectionGuard::Activate {
@@ -538,7 +613,7 @@ impl LocalEngine {
             mmproj,
             guard,
             Some(field("expected_file_identity")?),
-            Cancellation::default(),
+            cancel,
             commit,
         )
         .await
@@ -552,7 +627,7 @@ impl LocalEngine {
         guard: SelectionGuard,
         expected_files: Option<&str>,
         cancel: Cancellation,
-        commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+        commit: impl FnOnce(&str, &str, &Value) -> Result<()> + Send + 'static,
     ) -> Result<LocalInstance> {
         ensure!(!cancel.is_cancelled(), "model launch cancelled");
         let requested = self.0.library.find(path)?.selection;
@@ -571,7 +646,7 @@ impl LocalEngine {
             if matches!(guard, SelectionGuard::Activate { .. }) {
                 ensure!(state.switching.is_none(), "model selection in progress");
             }
-            guard.validate(&state, self.options()?, &requested)?;
+            guard.validate(&state, self.options()?.as_ref(), &requested)?;
             state.sequence += 1;
             state.switching = Some(requested.path.clone());
             Pending(self.clone(), state.sequence)
@@ -590,7 +665,7 @@ impl LocalEngine {
             let (previous, rollback) = {
                 let state = engine.state();
                 ensure!(state.sequence == pending.1, "model selection superseded");
-                guard.validate(&state, options, &requested)?;
+                guard.validate(&state, &options, &requested)?;
                 let live = state.live.as_ref().filter(|server| server.alive());
                 (
                     state.selected.clone(),
@@ -619,10 +694,11 @@ impl LocalEngine {
                 engine.options()?;
                 requested.stamps()?;
                 let selected = requested.clone();
+                let status = live.status.clone();
                 tokio::task::spawn_blocking(move || {
                     ensure!(!cancel.is_cancelled(), "model launch cancelled");
                     selected.stamps()?;
-                    commit(&selected.path, &selected.projector)
+                    commit(&selected.path, &selected.projector, &status)
                 })
                 .await??;
                 Ok::<_, anyhow::Error>(live)

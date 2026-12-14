@@ -742,7 +742,7 @@ export function LocalRuntimePanel() {
           <span>{detailsOpen ? "Hide technical details" : "Technical details"}</span>
           {jobLogs.length ? <span className="provider-runtime__log-count">({jobLogs.length})</span> : null}
         </button>
-        <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", id: activeJob.id})}>Cancel</Button>
+        <Button tone="quiet" onClick={() => send({type: "inference:install:cancel", request_id: crypto.randomUUID(), id: activeJob.id})}>Cancel</Button>
       </div>
       {detailsOpen && jobLogs.length ? <pre className="provider-runtime__log" aria-label="Engine install output"><code>{jobLogs.join("\n")}</code></pre> : null}
     </div> : known && supported ? <div className="provider-runtime__actions">
@@ -780,7 +780,7 @@ export function LocalRuntimePanel() {
         {backends.map(value => <option key={value} value={value}>{backendLabel(value)}</option>)}
       </select></label> : null}
       <Button tone="primary" onClick={() => send({
-        type: "inference:install",
+        type: "inference:install", request_id: crypto.randomUUID(),
         runtime_id: "llamacpp",
         target_id: "managed-binary:llamacpp",
         operation,
