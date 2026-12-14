@@ -1,6 +1,6 @@
 use super::projection::{excerpt, expression, terms, DISPLAY};
 use super::{Snapshot, ANCESTRY};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
@@ -59,15 +59,17 @@ fn order(
                 ..Node::default()
             });
         }
-        if let Some(parent) = row.get::<_, Option<String>>(2)?.filter(|s| !s.is_empty()) {
+        if let Some(parent) = row.get::<_, Option<String>>(2)? {
             edges.push((parent, nodes.len() - 1));
         }
     }
+    ensure!(indices.contains_key(head), "missing conversation head");
     for (parent, child) in edges {
-        if let Some(&index) = indices.get(&parent) {
-            nodes[index].children.push(child);
-            nodes[child].incoming += 1;
-        }
+        let &index = indices
+            .get(&parent)
+            .context("missing conversation parent")?;
+        nodes[index].children.push(child);
+        nodes[child].incoming += 1;
     }
     let mut ready: BinaryHeap<_> = nodes
         .iter()

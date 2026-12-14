@@ -74,6 +74,8 @@ Keep custom database names separate from other services, their lock files, profi
 
 Startup stops before publishing a connection if a database or SQLite sidecar is redirected through a link, shared between writers, or left behind without its database. Exit code 78 identifies this storage check. Keep the files together and let the previous host finish any pending recovery.
 
+The upgrade check also opens the transcript of every live branch on the temporary database. It follows the parent links and reads the saved message content and metadata, including messages older than the display limit. A missing head, a link to another conversation, a cycle or an unreadable message can cause `conversation_upgrade_failed`. The report contains no message text. Keep the original profile and backup intact while investigating. A failed switch in the native host leaves the previous chat selected.
+
 ### Review what can run after startup
 
 The stopped-profile check and copy commands report `enabled_automations` when saved tasks are enabled. The count includes tasks waiting for a trigger. The host checks the task file with the scheduler’s validation rules before copying anything. A malformed task list blocks the operation with `automation_settings_unavailable`. The report omits task names, prompts and destinations.

@@ -16,3 +16,4 @@ export {ComposerTools} from "../chat/ComposerTools";
 export {default as ModelPickerMenu} from "../chat/ModelPickerMenu";
 export {PaneMenu} from "../workbench/PaneMenu";
 export {TerminalPanel} from "../context/TerminalPanel";
+export {ClarificationForm} from "../chat/ClarificationForm";

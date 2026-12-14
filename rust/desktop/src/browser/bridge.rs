@@ -14,7 +14,7 @@ mod document;
 #[path = "history.rs"]
 mod history;
 #[path = "snapshot.rs"]
-mod snapshot;
+pub(super) mod snapshot;
 
 pub(super) struct Meta {
     pub id: String,
@@ -347,6 +347,10 @@ pub(super) struct Bridge {
 }
 
 impl Browser {
+    pub fn registered(&self) -> bool {
+        self.bridge.registered
+    }
+
     pub fn register(&mut self, recovery: bool) -> Value {
         self.disconnect();
         let key = Uuid::new_v4().to_string();

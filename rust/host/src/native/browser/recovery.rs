@@ -54,6 +54,7 @@ impl Browser {
     pub(in crate::native) fn navigate(&self, peer: &str, chat: &str) {
         let mut host = self.inside.lock().unwrap();
         if host.owner == peer {
+            host.capture = None;
             host.viewed = chat.into();
             host.choices.retain(|k, _| k == chat);
         }

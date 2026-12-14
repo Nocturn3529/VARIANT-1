@@ -15,7 +15,7 @@ use tungstenite::Message;
 mod window;
 
 pub enum Event {
-    Online(u64, String, bool),
+    Online(u64, String, bool, bool),
     Frame(Value),
     Account(crate::accounts::Reply),
     Offline,
@@ -65,6 +65,7 @@ impl Drop for Outbound {
             "review_id",
             "expected_review_id",
             "expected_pairing_guard",
+            "proof",
         ] {
             if let Some(Value::String(token)) = self.0.get_mut(key) {
                 token.zeroize();
@@ -90,6 +91,13 @@ pub struct Link {
     out: SyncSender<(u64, Outbound)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+}
+
+fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
+    cfg!(target_os = "macos")
+        && runtime == Runtime::Native
+        && hello["view_role"] == "main"
+        && hello["managed_tab_capture"] == true
 }
 
 fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
@@ -360,7 +368,13 @@ impl Link {
                                     frame["submission_origin"].as_str().unwrap_or_default();
                                 chat_windows =
                                     config.runtime == Runtime::Native && window::supports(&frame);
-                                if !notify(Event::Online(epoch, origin.to_owned(), chat_windows)) {
+                                let managed = managed_capture_supported(config.runtime, &frame);
+                                if !notify(Event::Online(
+                                    epoch,
+                                    origin.to_owned(),
+                                    chat_windows,
+                                    managed,
+                                )) {
                                     return;
                                 }
                             } else if let Some(event) = incoming(config.runtime, frame)
@@ -418,6 +432,26 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn managed_capture_requires_explicit_main_native_support() {
+        let hello = json!({"view_role":"main","managed_tab_capture":true});
+        assert_eq!(
+            managed_capture_supported(Runtime::Native, &hello),
+            cfg!(target_os = "macos")
+        );
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!managed_capture_supported(runtime, &hello));
+        }
+        for other in [
+            json!({"view_role":"detached_chat","managed_tab_capture":true}),
+            json!({"view_role":"main"}),
+            json!({"view_role":"main","managed_tab_capture":"true"}),
+            json!({"managed_tab_capture":true}),
+        ] {
+            assert!(!managed_capture_supported(Runtime::Native, &other));
+        }
+    }
+
     #[test]
     fn messaging_drops_adapter_values_and_unrelated_profile_fields_before_the_ui_queue() {
         let event = json!({"type":"messaging:gateway","client_request_id":"session","config_error":"","pairing_guard":"a".repeat(64),

@@ -153,6 +153,14 @@ pub(super) fn cdp_authority(endpoint: &str) -> Result<String> {
     url::authority(endpoint)
 }
 
+pub(super) fn origin(address: &str) -> Option<String> {
+    let origin = url::navigation(address)
+        .ok()??
+        .origin()
+        .ascii_serialization();
+    (origin.len() <= 512).then_some(origin)
+}
+
 pub(super) fn navigation(address: &str) -> Result<()> {
     url::navigation(address).map(|_| ())
 }

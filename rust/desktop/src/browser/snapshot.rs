@@ -10,15 +10,17 @@ use serde_json::{Value, json};
 use std::{cell::OnceCell, rc::Rc};
 use wry::WebViewExtMacOS;
 
-const MAX_BYTES: usize = 6_000_000;
+const MAX_BYTES: usize = crate::deck::attachments::MAX_BYTES;
 const MAX_WIDTH: u32 = 3840;
 const MAX_HEIGHT: u32 = 2160;
+
+pub(crate) type PendingImage = Rc<OnceCell<Option<Vec<u8>>>>;
 
 pub(super) struct Capture {
     document: u64,
     url: String,
     size: (u32, u32),
-    output: Rc<OnceCell<Option<Vec<u8>>>>,
+    output: PendingImage,
 }
 
 fn encode(image: &NSImage) -> Option<Vec<u8>> {
@@ -112,7 +114,18 @@ pub(super) fn poll(
     if let Some(capture) = pending {
         return finish(capture, target, size);
     }
-    let document = tab.document.get();
+    *pending = Some(Capture {
+        document: tab.document.get(),
+        url: field(&target, "url").to_owned(),
+        size,
+        output: request(view, ctx),
+    });
+    None
+}
+
+pub(in crate::browser) fn request(view: &wry::WebView, ctx: &Context) -> PendingImage {
+    let native = view.webview();
+    let bounds = native.bounds().size;
     let output = Rc::new(OnceCell::new());
     let weak = Rc::downgrade(&output);
     let repaint = ctx.clone();
@@ -140,13 +153,7 @@ pub(super) fn poll(
         }
         native.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &callback);
     }
-    *pending = Some(Capture {
-        document,
-        url: field(&target, "url").to_owned(),
-        size,
-        output,
-    });
-    None
+    output
 }
 
 #[cfg(test)]

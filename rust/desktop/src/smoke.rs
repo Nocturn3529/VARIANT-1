@@ -21,6 +21,8 @@ mod google;
 mod helper;
 mod keys;
 mod local_models;
+#[cfg(target_os = "macos")]
+mod managed_image;
 mod mcp;
 mod messaging;
 mod peers;
@@ -32,6 +34,8 @@ mod setup;
 #[cfg(target_os = "macos")]
 mod speech;
 mod summaries;
+#[cfg(target_os = "macos")]
+mod tab_image;
 mod tool_catalog;
 mod voice;
 mod windows;
@@ -780,6 +784,10 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if env::var("VARIANT1_NATIVE_TAB_IMAGE").as_deref() == Ok("1") && self.tab_image(app, ctx) {
             return;
         }
         if env::var("VARIANT1_NATIVE_CHECKPOINT_RESTORE").as_deref() == Ok("1") && self.step != 22 {

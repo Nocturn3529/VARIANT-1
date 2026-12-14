@@ -435,3 +435,80 @@ fn unsupported_list_checks_are_optional_but_user_errors_still_surface() {
     deck.ingest(error);
     assert_eq!(deck.notice, "unsupported_operation");
 }
+
+#[test]
+fn unreadable_history_keeps_the_draft_and_waits_for_the_same_chat_to_reload() {
+    let (mut deck, _) = ready();
+    deck.chats.get_mut("a").unwrap().draft = "local notes".into();
+    let error = json!({"type":"chat:session:error","session_id":"a","error":"session_unavailable"});
+    assert!(deck.ingest(error).is_empty());
+    assert!(deck.history_error().unwrap().contains("Reload"));
+    assert!(!deck.ready() && deck.submit().is_none() && !deck.can_attach());
+    assert!(
+        deck.ingest(json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"}]}))
+            .is_empty()
+    );
+    assert_eq!(
+        deck.reload_history(),
+        Some(json!({"type":"chat:session:get","id":"a"}))
+    );
+    deck.ingest(session("b"));
+    deck.ingest(json!({"type":"chat:session","session":{"id":"a"}}));
+    assert!(!deck.ready() && deck.submit().is_none());
+    assert!(
+        deck.ingest(session("a"))
+            .iter()
+            .all(|cmd| cmd["type"] != "chat")
+    );
+    assert!(deck.ready() && deck.history_error().is_none() && deck.reload_history().is_none());
+    assert_eq!(deck.current().unwrap().draft, "local notes");
+}
+
+#[test]
+fn failed_switch_or_other_history_error_keeps_the_previous_healthy_chat() {
+    let (mut deck, _) = ready();
+    deck.chats.get_mut("a").unwrap().draft = "first".into();
+    let change = deck.navigate(Some("b")).unwrap();
+    let mut rejection = json!({"type":"chat:switch:result","status":"rejected","request_id":"old","requested_id":"b","effective_id":"a","error":"session_unavailable"});
+    deck.ingest(rejection.clone());
+    assert!(deck.switching.is_some());
+    rejection["request_id"] = change["request_id"].clone();
+    deck.ingest(rejection);
+    assert!(deck.notice.contains("still open"));
+    deck.ingest(
+        json!({"type":"chat:session:error","session_id":"b","error":"session_unavailable"}),
+    );
+    assert_eq!(deck.active, "a");
+    assert!(deck.ready() && deck.history_error().is_none());
+    assert_eq!(deck.current().unwrap().draft, "first");
+}
+
+#[test]
+fn rejected_append_freezes_only_the_matching_draft_without_replay() {
+    let (mut deck, _) = ready();
+    let cmd = send(&mut deck, "unsent");
+    let mut rejection = json!({"type":"chat:rejected","session_id":"a","ticket_id":"wrong","error":"history_unavailable"});
+    deck.ingest(rejection.clone());
+    assert!(deck.current().unwrap().pending.is_some() && deck.history_error().is_none());
+    rejection["ticket_id"] = cmd["ticket_id"].clone();
+    assert!(deck.ingest(rejection).is_empty());
+    assert!(deck.history_error().is_some() && deck.submit().is_none());
+    assert_eq!(deck.current().unwrap().draft, "unsent");
+    deck.ingest(session("a"));
+    assert!(deck.ready() && deck.current().unwrap().pending.is_none());
+    assert_eq!(deck.current().unwrap().draft, "unsent");
+}
+
+#[test]
+fn first_load_failure_offers_a_read_without_creating_a_turn() {
+    let mut deck = Deck::default();
+    deck.online(1);
+    deck.ingest(json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"}]}));
+    deck.ingest(
+        json!({"type":"chat:session:error","session_id":"a","error":"session_unavailable"}),
+    );
+    assert!(!deck.ready());
+    assert_eq!(deck.reload_history().unwrap()["id"], "a");
+    deck.ingest(session("a"));
+    assert!(deck.ready() && deck.history_error().is_none());
+}

@@ -57,6 +57,9 @@ impl Native {
             request,
             requested: (!new).then_some(id),
         };
+        if !new {
+            return self.session(peer, id, Some(nav)).await;
+        }
         let key = request.to_string();
         let selected = id.to_owned();
         let default = self.catalog.new_chat_route();
@@ -66,9 +69,6 @@ impl Native {
                 if detached {
                     return s.head(&selected);
                 }
-                if !new {
-                    return s.select(&selected);
-                }
                 s.create_with_default("", &key, &default)
             })
             .await;
@@ -76,12 +76,8 @@ impl Native {
             return nav.reject(peer, "session_unavailable").await;
         };
         self.list(peer).await?;
-        self.session(
-            peer,
-            &next.session_id,
-            (!new || !request.is_empty()).then_some(nav),
-        )
-        .await
+        self.session(peer, &next.session_id, (!request.is_empty()).then_some(nav))
+            .await
     }
 
     pub(super) async fn model_configuration(self: &Arc<Self>) -> Result<Value> {

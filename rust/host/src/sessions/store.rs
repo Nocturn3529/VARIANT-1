@@ -278,14 +278,18 @@ impl SessionStore {
         }
     }
 
-    pub(super) fn read<T>(&self, action: impl FnOnce(&Snapshot<'_>) -> Result<T>) -> Result<T> {
-        let writer = self.lock()?;
-        action(&Snapshot {
-            db: &writer.db,
+    fn snapshot<'a>(&'a self, db: &'a Connection) -> Snapshot<'a> {
+        Snapshot {
+            db,
             peer_path: &self.peers,
             peers: OnceCell::new(),
             fts: self.fts,
-        })
+        }
+    }
+
+    pub(super) fn read<T>(&self, action: impl FnOnce(&Snapshot<'_>) -> Result<T>) -> Result<T> {
+        let writer = self.lock()?;
+        action(&self.snapshot(&writer.db))
     }
 
     pub fn create(&self, title: &str, request_id: &str) -> Result<SessionHead> {
@@ -344,6 +348,17 @@ impl SessionStore {
         let head = resolve(&writer.db, sid)?;
         writer.active.clone_from(&head.session_id);
         Ok(head)
+    }
+
+    pub fn select_session(&self, sid: &str) -> Result<Value> {
+        let mut writer = self.lock()?;
+        let sid = trimmed(sid);
+        let current = self
+            .snapshot(&writer.db)
+            .session(sid)?
+            .context("unknown session")?;
+        writer.active = sid.to_owned();
+        Ok(current)
     }
 
     pub fn head(&self, sid: &str) -> Result<SessionHead> {

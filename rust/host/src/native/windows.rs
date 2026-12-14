@@ -214,6 +214,7 @@ impl Native {
         let event = response(chat, request, id, state);
         sockets.get_mut(id).ok_or(STALE)?.window = next;
         self.detach_server_chat(chat);
+        self.browser.clear_capture(chat);
         parent.send(event.clone());
         detached.send(event);
         Ok(None)

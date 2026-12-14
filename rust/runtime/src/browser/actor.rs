@@ -17,7 +17,15 @@ use tokio::time::timeout;
 pub(super) fn validate(command: &Value) -> Result<()> {
     let action = field(command, "action");
     let extra: &[&str] = match action {
-        "tabs" | "cleanup_run" => &[],
+        "tabs" | "cleanup_run" | "inspect_tabs" => &[],
+        "inspect_tab" | "preview_tab" => {
+            ensure!(
+                command["document_epoch"].as_u64().is_some_and(|n| n > 0)
+                    && !field(command, "origin").is_empty(),
+                "Missing reviewed page."
+            );
+            &["document_epoch", "origin"]
+        }
         "new_page" | "navigate" => {
             settings::navigation(field(command, "url"))?;
             &["url"]
@@ -96,7 +104,7 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             "Missing browser document."
         );
     }
-    let tab = !matches!(action, "tabs" | "cleanup_run");
+    let tab = !matches!(action, "tabs" | "cleanup_run" | "inspect_tabs");
     ensure!(
         action != "new_page" || !field(command, "tab_id").starts_with("popup:"),
         "Reserved browser target."

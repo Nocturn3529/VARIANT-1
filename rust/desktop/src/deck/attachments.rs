@@ -102,12 +102,32 @@ impl File {
     }
 
     pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Self> {
+        Self::prepare(name, &bytes).map(|(file, _)| file)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn tab_image(name: &str, bytes: &[u8]) -> Result<(Self, image::DynamicImage)> {
+        if bytes.len() > MAX_BYTES || image::guess_format(bytes).ok() != Some(ImageFormat::Png) {
+            return Err(FORMAT);
+        }
+        let (width, height) = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
+            .into_dimensions()
+            .map_err(|_| FORMAT)?;
+        if !(1..=3840).contains(&width) || !(1..=2160).contains(&height) {
+            return Err(SIZE);
+        }
+        let (file, decoded) = Self::prepare(name, bytes)?;
+        Ok((file, decoded.ok_or(FORMAT)?))
+    }
+
+    fn prepare(name: &str, bytes: &[u8]) -> Result<(Self, Option<image::DynamicImage>)> {
         if !valid_name(name) || bytes.len() > MAX_BYTES {
             return Err(INVALID);
         }
-        let (mime, body, cost) = match image::guess_format(&bytes) {
+        let mut preview = None;
+        let (mime, body, cost) = match image::guess_format(bytes) {
             Ok(kind @ (ImageFormat::Png | ImageFormat::Jpeg)) => {
-                let mut reader = ImageReader::with_format(Cursor::new(&bytes), kind);
+                let mut reader = ImageReader::with_format(Cursor::new(bytes), kind);
                 let mut limits = Limits::default();
                 limits.max_image_width = Some(16384);
                 limits.max_image_height = Some(16384);
@@ -122,7 +142,7 @@ impl File {
                 {
                     return Err(SIZE);
                 }
-                image::DynamicImage::from_decoder(decoder).map_err(|_| FORMAT)?;
+                preview = Some(image::DynamicImage::from_decoder(decoder).map_err(|_| FORMAT)?);
                 let mime = if kind == ImageFormat::Png {
                     "image/png"
                 } else {
@@ -135,7 +155,7 @@ impl File {
                 if bytes.len() > 400_000 {
                     return Err(TOTAL);
                 }
-                let text = String::from_utf8(bytes).map_err(|_| FORMAT)?;
+                let text = std::str::from_utf8(bytes).map_err(|_| FORMAT)?.to_owned();
                 if text.trim().is_empty() || text.contains('\0') {
                     return Err("Choose a nonempty UTF-8 text file or a valid image.");
                 }
@@ -144,15 +164,18 @@ impl File {
                 (None, text, cost)
             }
         };
-        Ok(Self {
-            chip: Chip {
-                name: name.to_owned(),
-                image: mime.is_some(),
+        Ok((
+            Self {
+                chip: Chip {
+                    name: name.to_owned(),
+                    image: mime.is_some(),
+                },
+                mime,
+                body: Zeroizing::new(body),
+                cost,
             },
-            mime,
-            body: Zeroizing::new(body),
-            cost,
-        })
+            preview,
+        ))
     }
 
     fn payload(&self) -> Value {

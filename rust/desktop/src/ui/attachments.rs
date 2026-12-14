@@ -15,6 +15,12 @@ struct Batch {
 #[derive(Default)]
 pub(super) struct Picker {
     loading: Option<Batch>,
+    #[cfg(target_os = "macos")]
+    pub(super) tab: Option<Box<tab_image::Review>>,
+    #[cfg(target_os = "macos")]
+    pub(super) managed: Option<Box<tab_image::managed::Session>>,
+    #[cfg(target_os = "macos")]
+    pub(super) managed_available: bool,
 }
 
 fn read_files(paths: Vec<PathBuf>, tx: Sender<Selected>, ctx: Context) {
@@ -31,7 +37,18 @@ fn read_files(paths: Vec<PathBuf>, tx: Sender<Selected>, ctx: Context) {
 
 impl Picker {
     pub(super) fn busy(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.reviewing()
+    }
+
+    pub(super) fn reviewing(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.tab.is_some() || self.managed.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     fn begin(&mut self, deck: &Deck) -> Option<Sender<Selected>> {
@@ -157,7 +174,7 @@ pub(super) fn chips(ui: &mut Ui, items: &[Chip], width: f32, standalone: bool) {
 }
 
 impl Desktop {
-    fn attachments_allowed(&self) -> bool {
+    pub(super) fn attachments_allowed(&self) -> bool {
         self.deck.can_attach()
             && !self.dictating()
             && !self.menu
@@ -265,6 +282,8 @@ impl Desktop {
                     if ui.button("Paste PNG image").clicked() && let Some(tx)=self.attachments.begin(&self.deck){
                         paste(tx,ui.ctx().clone());
                     }
+                    self.capture_tab_button(ui);
+                    self.managed_tab_button(ui);
                     ui.separator();
                 }
                 ui.weak("Drop text, PNG or JPEG files into this chat. You can attach up to eight files, including four images.");
@@ -281,6 +300,9 @@ impl Desktop {
         };
         let area = Rect::from_min_size(rect.min + vec2(13., 7.), vec2(rect.width() - 26., 50.));
         let mut strip = sub(ui, area, ("attachments", &self.deck.active));
+        if chat.history_unavailable {
+            strip.disable();
+        }
         let mut remove = None;
         let mut row = sub(
             &mut strip,

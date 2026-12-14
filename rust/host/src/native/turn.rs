@@ -175,6 +175,9 @@ impl Admission {
                     );
                 }
                 if let Some((command, display)) = direct {
+                    s.get(&sid)
+                        .context("history_unavailable")?
+                        .context("history_unavailable")?;
                     ensure!(!*run.cancel.borrow(), "request cancelled");
                     let user = json!({"role":"user","text":display,"ticket_id":ticket,
                         "transcript_id":format!("turn:{}",run.id)});
@@ -198,7 +201,9 @@ impl Admission {
                     direct_main.then_some(run.owner.as_str()),
                 )?;
                 let projection_route = pin.projection_route();
-                let mut projection = s.provider_projection(&head, &projection_route)?;
+                let mut projection = s
+                    .provider_projection(&head, &projection_route)
+                    .context("history_unavailable")?;
                 let Value::Array(mut history) = projection["messages"].take() else {
                     anyhow::bail!("invalid session projection");
                 };
@@ -281,6 +286,7 @@ impl Admission {
                 let mut rejected = self.event("chat:rejected");
                 let code = err.to_string();
                 let message = match code.as_str() {
+                    "history_unavailable" => Some("The saved chat could not be read. Check the profile before sending another message."),
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
                     "legacy_transcript_commit_required" => Some("Finish saving the interrupted reply using the previous Python host before sending another message."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),

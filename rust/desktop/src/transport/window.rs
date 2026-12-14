@@ -110,7 +110,7 @@ impl Link {
                                     break;
                                 };
                                 ready = true;
-                                if !notify(Event::Online(epoch, id.to_owned(), false)) {
+                                if !notify(Event::Online(epoch, id.to_owned(), false, false)) {
                                     break;
                                 }
                             } else if let Some(Event::Frame(frame)) =

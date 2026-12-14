@@ -8,6 +8,10 @@ impl Smoke {
         ctx: &Context,
         managed: bool,
     ) -> bool {
+        let managed_image = managed && env::var_os("VARIANT1_NATIVE_MANAGED_IMAGE").is_some();
+        if managed_image && self.step == 12 && self.answer_step >= 14 {
+            return self.managed_image(app, ctx);
+        }
         let prefs = &app.browser.preferences;
         assert!(
             prefs.error.is_empty() && app.deck.notice.is_empty(),
@@ -94,12 +98,21 @@ impl Smoke {
                 let status = prefs.current.as_ref().unwrap();
                 assert!(!status.inherited && status.selection.managed && !app.settings.open);
                 assert!(!app.browser.has_group(&self.second));
-                "Cancel"
+                if managed_image { "Retry" } else { "Cancel" }
             }
             (12, 10) => return true,
             (12, 11..=13) if managed => return true,
             (13, _) if app.deck.ready() && app.deck.active == self.first => {
-                assert_eq!(self.answer_step, if managed { 14 } else { 11 });
+                assert_eq!(
+                    self.answer_step,
+                    if managed_image {
+                        25
+                    } else if managed {
+                        14
+                    } else {
+                        11
+                    }
+                );
                 assert!(prefs.prompt().is_none());
                 assert!(app.browser.has_group(&self.first));
                 assert!(!app.browser.has_group(&self.second));

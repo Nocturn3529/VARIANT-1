@@ -611,6 +611,7 @@ impl Native {
                 "engine_ready":local["ready"]==true,
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
                 "chat_windows":true,"view_handoff":handoff,
+                "managed_tab_capture":peer.pinned.is_none(),
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -665,16 +666,39 @@ impl Native {
         navigation: Option<settings::Navigation<'_>>,
     ) -> Result<()> {
         let id = sid.to_owned();
-        let Some(mut current) = self.db(move |s| s.get(&id)).await? else {
+        let switching = navigation
+            .as_ref()
+            .is_some_and(|nav| nav.requested.is_some());
+        let select = switching && peer.pinned.is_none();
+        let loaded = self
+            .db(move |s| {
+                if select {
+                    s.select_session(&id).map(Some)
+                } else {
+                    s.get(&id)
+                }
+            })
+            .await;
+        let Ok(Some(mut current)) = loaded else {
             if let Some(nav) = navigation {
                 return nav.reject(peer, "session_unavailable").await;
             }
+            let error = if loaded.is_err() {
+                "session_unavailable"
+            } else {
+                "unknown_session"
+            };
             return send(
                 &peer.out,
-                json!({"type":"chat:session:error","session_id":sid,"error":"unknown_session"}),
+                json!({"type":"chat:session:error","session_id":sid,"error":error}),
             )
             .await;
         };
+        if switching {
+            self.list(peer).await?;
+        }
+        let session_id = field(&current, "id").to_owned();
+        let sid = session_id.as_str();
         current["session_controls"] = self.policy.snapshot();
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
@@ -792,6 +816,12 @@ impl Native {
         }
         if kind == "cloud:custom-endpoints:list" || kind.starts_with("cloud:custom-endpoint:") {
             return self.model_endpoints(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "browser:managed:tabs:get" | "browser:managed:capture" | "browser:managed:confirm"
+        ) {
+            return self.managed_capture(peer, msg).await;
         }
         if let Some(owner) = pinned {
             if kind.starts_with("automation:") || kind == "automations:history" {

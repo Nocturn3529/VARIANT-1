@@ -1,5 +1,6 @@
 use crate::{art::*, widgets::*};
 mod bridge;
+pub(crate) mod manual;
 pub(crate) mod preferences;
 mod store;
 use self::store::Saved;

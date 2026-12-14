@@ -1,9 +1,9 @@
 use super::project::stored as project;
 use super::projection::DISPLAY;
-use super::Snapshot;
 use super::{display, history, peer};
+use super::{SessionStore, Snapshot};
 use anyhow::{ensure, Result};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -56,6 +56,46 @@ pub(super) fn decode(encoded: &str) -> Result<String> {
         return Ok(String::new());
     }
     Ok(encoded.to_owned())
+}
+
+impl SessionStore {
+    pub fn verify_transcripts(db: &Connection) -> Result<()> {
+        let snapshot = Snapshot {
+            db,
+            peer_path: std::path::Path::new(""),
+            peers: std::cell::OnceCell::from(Ok(None)),
+            fts: false,
+        };
+        let mut branches = db.prepare(
+            "SELECT b.runtime_chat_id FROM conversation_branch b
+             JOIN conversation c ON c.conversation_id=b.conversation_id
+             WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL",
+        )?;
+        let mut rows = branches.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str()?;
+            ensure!(snapshot.session(id)?.is_some(), "unreadable conversation");
+        }
+        let mut nodes = db.prepare(
+            "WITH RECURSIVE live(cid,node) AS (
+               SELECT b.conversation_id,b.head_node_id FROM conversation_branch b
+               JOIN conversation c ON c.conversation_id=b.conversation_id
+               WHERE b.tombstoned_at IS NULL AND c.tombstoned_at IS NULL AND b.head_node_id<>''
+               UNION
+               SELECT l.cid,e.from_node_id FROM live l CROSS JOIN conversation_edge e
+               WHERE e.conversation_id=l.cid AND e.to_node_id=l.node AND e.from_node_id IS NOT NULL
+             )
+             SELECT n.content_json,n.metadata_json FROM live l
+             JOIN conversation_node n ON n.node_id=l.node AND n.conversation_id=l.cid",
+        )?;
+        let mut rows = nodes.query([])?;
+        while let Some(row) = rows.next()? {
+            for column in [0, 1] {
+                serde_json::from_str::<Value>(row.get_ref(column)?.as_str()?)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Snapshot<'_> {

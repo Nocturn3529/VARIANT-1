@@ -58,6 +58,7 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<Option<serde_json
     let queries: &[(&str, &str)] = match key {
         "conversations" => {
             SessionStore::migrate_schema(&mut copy)?;
+            SessionStore::verify_transcripts(&copy)?;
             &[
                 ("conversation", "* FROM conversation ORDER BY conversation_id"),
                 ("conversation_branch", "branch_id,conversation_id,head_node_id,base_node_id FROM conversation_branch ORDER BY branch_id"),

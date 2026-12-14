@@ -34,6 +34,14 @@ Choose up to eight files with distinct names, including up to four images of 6 M
 
 This requires a native host that advertises inline attachments for the session. Send files in a new turn. Local commands, queued messages and steering do not accept them.
 
+### Add an image from a browser tab
+
+On macOS, open **Browser** next to its chat in the main window. Wait for the page to load. In the composer, choose **+ → Capture visible tab…**. Review the site, chat and visible page image. **Add to draft** attaches the PNG without sending it. Select **Cancel** to discard it. The preview expires after one minute and closes if the tab, page or chat changes.
+
+For a managed browser on macOS, use **+ → Review managed tabs…** in the idle chat that owns the browser. The list shows the site for each open web page. Opening the list leaves the browser as it is. **Preview…** captures that tab’s visible page. **Add to draft** checks the tab and image again. The tab list and preview each expire after 30 seconds. If the page or chat changes, start a new review.
+
+The filename contains no page title or address. Check for sensitive information visible in the image before sending. Capturing the tab does not take a desktop screenshot.
+
 ## Finish saving an interrupted reply
 
 If the host kept a completed reply after an interruption, open that chat and choose **Review reply**. The review explains whether the reply needs to be added to the conversation or is already visible. **Finish saving** completes the original save without resending your message or running tools. When the reply is already saved and only its completion status is missing, choose **Refresh status**. The existing reply and usage record stay intact. **Later** leaves the review pending. You can keep editing a draft during review.
@@ -327,6 +335,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--reply-confirmation` | Interrupt the completion status update after the answer and usage are saved. Defer the review, then refresh the status and verify a single charge and answer. |
 | `--reply-recovery` | Interrupt the transcript write in one chat and final settlement in another. Relaunch, defer both offers and confirm each fresh review. Verify one copy of each answer and one usage record per original turn with no extra provider request. |
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
+| `--managed-image` | With the optional Playwright runtime staged, preview only a local Chromium test page. Verify the image, cancel once, add it to the owning draft and remove it. Check that the page loaded once. |
+| `--tab-image` | Capture a local WebKit page, cancel, invalidate the review by switching tabs, add to the draft and remove the image after checking chat isolation. No image is sent. |
 | `--attachments` | Drop text and a PNG, remove one file, send a separate file without a prompt and check chat isolation and restored labels. The fixtures run against a local synthetic provider without file picker or clipboard access. |
 | `--google-account` | On Unix source builds, read passive Google client metadata, verify separate enrollment choices, cancel a private link and review model listing and local disconnect. All account actions use synthetic replies. No links are opened. |
 | `--workspace-account` | Check the workspace sign-in review, device code, cancellation, disconnect and unconfirmed revocation. Source builds read passive metadata from a disposable host. Account actions are intercepted and the test never opens a sign-in address. |
@@ -363,6 +373,9 @@ To test the interactive paths with the native service, run each scenario separat
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --questions --browser --relaunch
+node scripts/test-rust-desktop.js --tab-image --relaunch
+# Requires the optional Playwright runtime
+node scripts/test-rust-desktop.js --managed-image --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
@@ -500,7 +513,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies and browsing on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and detached panel layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies, browsing and reviewed tab images on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and detached panel layouts, agent control of desktop apps, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

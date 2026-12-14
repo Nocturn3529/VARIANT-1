@@ -266,6 +266,11 @@ impl BrowserRuntime {
         let selection = Self::normalize(&selection)?;
         actor::validate(&command)?;
         ensure!(
+            !matches!(action, "inspect_tabs" | "inspect_tab" | "preview_tab")
+                || selection["mode"] == "managed",
+            "Preview requires a managed browser."
+        );
+        ensure!(
             action != "hover" || selection["mode"] == "managed",
             "Hover requires a managed page."
         );
@@ -290,7 +295,7 @@ impl BrowserRuntime {
             let mut table = self.lock();
             ensure!(!table.closed, "Browser runtime has shut down.");
             if !table.slots.contains_key(chat) {
-                if matches!(action, "cleanup_run" | "tabs") {
+                if matches!(action, "cleanup_run" | "tabs" | "inspect_tabs") {
                     return Ok(json!({"ok":true,"tabs":[]}));
                 }
                 ensure!(action == "new_page", "Stale browser reference.");

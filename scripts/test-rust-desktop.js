@@ -28,8 +28,10 @@ const {values} = parseArgs({
     'browser-history': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
+    'managed-image': {type: 'boolean'},
     'mcp-grant': {type: 'boolean'},
     screenshots: {type: 'boolean'},
+    'tab-image': {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
     questions: {type: 'boolean'},
@@ -95,7 +97,9 @@ if (toolCatalog) {
   values.capabilities = true;
   values.relaunch = true;
 }
-const managedBrowser = !!values['managed-browser'];
+const managedImage = !!values['managed-image'];
+const managedBrowser = !!values['managed-browser'] || managedImage;
+const tabImage = !!values['tab-image'];
 const browserSelection = !!values['browser-selection'] || managedBrowser;
 const browserNavigation = !!values['browser-navigation'];
 const pageActions = browserNavigation || !!values['page-actions'];
@@ -866,7 +870,12 @@ db.close()
     'else:',
     '    raise AssertionError("cancelled selection dispatched")',
   ];
-  return [check, cancel, check];
+  const preview = [
+    "page = browser.new_page(url='http://127.0.0.1:" + env.VARIANT1_NATIVE_MANAGED_IMAGE + "/two')",
+    "assert 'Fixture' in [e.metadata['name'] for e in page.observe().elements]",
+    'page.mark("handoff")',
+  ];
+  return [check, managedImage ? preview : cancel, check];
 }
 
 function workerFixture(out, env, category) {
@@ -1193,7 +1202,7 @@ async function main() {
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
   const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1203,6 +1212,7 @@ async function main() {
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
   }
+  if (tabImage) values.browser = true;
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
   const out = path.join(profile.dataDir, 'native-smoke');
@@ -1309,8 +1319,8 @@ async function main() {
     const changes = browserHistory
       ? 'html:not([data-edited]) {background:#3355ee} html[data-clicked] {background:#f4c425}'
       : '';
-    const style = values.screenshots ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
-    const form = browserNavigation && request.url === '/clicked'
+    const style = values.screenshots || tabImage || managedImage ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
+    const form = managedImage ? '<button>Fixture</button>' : browserNavigation && request.url === '/clicked'
       ? '<button aria-label="Advance" onkeydown="if(event.key===\'Enter\')location.assign(\'/keyed\')">Advance</button>'
       : browserStates && request.url === '/other' ? stateFixture()
       : browserNavigation && request.url === '/keyed' ? keyboardFixture()
@@ -1332,12 +1342,18 @@ async function main() {
       if (spokenReplies) env.VARIANT1_NATIVE_SPEECH = '1';
       if (voiceSettings) env.VARIANT1_NATIVE_VOICE_SETTINGS = '1';
     }
+    if (managedImage) {
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      env.VARIANT1_NATIVE_MANAGED_IMAGE = String(probe.address().port);
+    }
     if (values.browser || values.docking || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
       if (browserNavigation) env.VARIANT1_NATIVE_NAVIGATION = '1';
+      if (tabImage) env.VARIANT1_NATIVE_TAB_IMAGE = '1';
     }
     await fs.mkdir(out, {recursive: true});
     const checkChanges = values.changes || values.docking ? await require('./test-native-changes-fixture')(out) : null;
@@ -1433,7 +1449,7 @@ async function main() {
       probeName = 'agent-browser';
     } else if (browserSelection) {
       cells = await browserSelectionFixture(out, env, true);
-      probeName = scenario;
+      probeName = managedImage ? 'managed-browser' : scenario;
     }
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
@@ -1690,6 +1706,7 @@ async function main() {
       if (values.automations)
         assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
           'The paused schedule should run only once on explicit request with its saved model');
+      if (managedImage) assert.deepEqual(pages, [['/two', false]], 'Managed preview must not navigate or reload a tab');
       if (values.browser || values.docking || agentBrowser) {
         const expected = agentBrowser
           ? [
@@ -1738,6 +1755,7 @@ async function main() {
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.attachments ? ['attachments.png', 'attachment-only.png'] : []),
+          ...(tabImage ? ['tab-image.png', 'tab-draft.png'] : []),
           ...(values['google-account'] ? ['google-review.png', 'google-disconnect.png'] : []),
           ...(values['workspace-account'] ? ['workspace-review.png', 'workspace-device.png'] : []),
           ...(values['custom-endpoints'] ? ['endpoint-review.png', 'endpoint-key.png'] : []),
@@ -1753,6 +1771,7 @@ async function main() {
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
+          ...(managedImage ? ['managed-tabs.png', 'managed-image.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
@@ -1762,6 +1781,18 @@ async function main() {
         ]) {
           const capture = path.join(out, name);
           assert.ok((await fs.stat(capture)).size > 4000, 'Empty native screenshot');
+          if (name === 'tab-image.png' || name === 'managed-image.png') {
+            const check = `
+from PIL import Image
+import sys
+with Image.open(sys.argv[1], formats=['PNG']) as preview:
+    r, g, b = preview.convert('RGB').getpixel((preview.width // 2, preview.height // 2))
+    assert b > max(r, g) + 50, (r, g, b)
+`;
+            execFileSync(interpreter, ['-I', '-B', '-c', check, capture], {
+              env: {PATH: process.env.PATH}, timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'],
+            });
+          }
           if (values.captures) {
             await fs.mkdir(values.captures, {recursive: true});
             await fs.copyFile(capture, path.join(values.captures, name));
@@ -1842,7 +1873,9 @@ async function main() {
         browserNavigation,
         browserSelection,
         managedBrowser,
+        managedImage,
         screenshots: !!values.screenshots,
+        tabImage,
         manage: !!values.manage,
         automations: !!values.automations,
         workerReview: !!values['worker-review'],
@@ -1888,8 +1921,8 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
+          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

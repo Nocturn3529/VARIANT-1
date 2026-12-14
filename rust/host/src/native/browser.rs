@@ -3,6 +3,7 @@ mod controls;
 mod elements;
 mod external;
 mod journal;
+mod manual;
 mod pages;
 mod preferences;
 mod recovery;
@@ -36,6 +37,7 @@ struct Host {
     out: Option<mpsc::Sender<Value>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
     recovery: bool,
+    capture: Option<manual::Review>,
     controls: controls::Controls,
     viewed: String,
     choices: HashMap<String, recovery::Choice>,

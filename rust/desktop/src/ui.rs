@@ -25,6 +25,8 @@ mod settings;
 mod sidebar;
 #[cfg(target_os = "macos")]
 mod speech;
+#[cfg(target_os = "macos")]
+mod tab_image;
 mod tools;
 mod turns;
 mod voice;
@@ -243,6 +245,9 @@ impl Desktop {
                     | "kernel:capsule:restore"
                     | "terminal:write"
                     | "peers:grok:delivery"
+                    | "browser:managed:tabs:get"
+                    | "browser:managed:capture"
+                    | "browser:managed:confirm"
                     | "inference:attachment:get"
                     | "inference:attachment:connect"
                     | "inference:attachment:disconnect"
@@ -259,7 +264,9 @@ impl Desktop {
                 && !self.console.failed(&receipt)
             {
                 #[cfg(target_os = "macos")]
-                if self.dictation.as_mut().is_some_and(|p| p.failed(&receipt)) {
+                if self.managed_failed(&receipt)
+                    || self.dictation.as_mut().is_some_and(|p| p.failed(&receipt))
+                {
                     return;
                 }
                 self.settings.failed(&receipt);
@@ -372,7 +379,7 @@ impl Desktop {
                 break;
             };
             match event {
-                Wire::Online(epoch, origin, supports_windows) => {
+                Wire::Online(epoch, origin, supports_windows, _managed) => {
                     self.windows.supported = supports_windows;
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
@@ -391,6 +398,8 @@ impl Desktop {
                     }
                     #[cfg(target_os = "macos")]
                     {
+                        self.attachments.managed_available = _managed;
+                        self.attachments.managed = None;
                         let register = self
                             .browser
                             .register(self.config.runtime == Runtime::Native);
@@ -408,6 +417,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    #[cfg(target_os = "macos")]
+                    if self.managed_response(ctx, &mut value) {
+                        continue;
+                    }
                     if value["type"] == "chat:window:state" {
                         self.windows.receive(&value);
                         continue;
@@ -695,7 +708,11 @@ impl Desktop {
                     self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
-                    self.browser.disconnect();
+                    {
+                        self.attachments.managed = None;
+                        self.attachments.managed_available = false;
+                        self.browser.disconnect();
+                    }
                     self.deck.offline();
                     self.menu = false
                 }
@@ -708,7 +725,11 @@ impl Desktop {
                     self.accounts = None;
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
-                    self.browser.disconnect();
+                    {
+                        self.attachments.managed = None;
+                        self.attachments.managed_available = false;
+                        self.browser.disconnect();
+                    }
                     self.failure = Some(reason);
                     self.deck.offline();
                     self.menu = false
@@ -803,7 +824,7 @@ impl Desktop {
         if self.files.quitting {
             return;
         }
-        if self.dictating() {
+        if self.dictating() || self.attachments.reviewing() {
             return;
         }
         if self.computer.pending.is_some()
@@ -1266,9 +1287,11 @@ impl Desktop {
                 MUTED,
             );
         }
+        let history_error = self.deck.history_error();
         let notice = self
             .failure
             .as_deref()
+            .or(history_error)
             .or_else(|| (!self.deck.notice.is_empty()).then_some(self.deck.notice.as_str()))
             .or_else(|| {
                 self.deck
@@ -1304,26 +1327,38 @@ impl Desktop {
             );
             top = line.top() - 6.;
             let retry = self.failure.is_some();
-            if self.deck.epoch != 0 || retry {
+            let reload = !retry && history_error.is_some();
+            if retry || (self.deck.epoch != 0 && (!reload || self.deck.switching.is_none())) {
                 let action =
                     Rect::from_center_size(line.right_center() - vec2(39., 0.), vec2(68., 23.));
                 if ui
                     .put(
                         action,
-                        Button::new(if retry { "Retry" } else { "Dismiss" }).small(),
+                        Button::new(if retry {
+                            "Retry"
+                        } else if reload {
+                            "Reload"
+                        } else {
+                            "Dismiss"
+                        })
+                        .small(),
                     )
                     .clicked()
                 {
-                    if retry {
-                        self.link.take();
-                        self.link = Some(Link::launch(self.config.clone(), ui.ctx().clone()));
-                        self.failure = None
-                    }
-                    self.deck.notice.clear();
-                    if let Some(c) = self.deck.chats.get_mut(&active) {
-                        c.notice.clear();
-                        c.mutation.notice = "";
-                        c.controls.error = "";
+                    if reload {
+                        self.post(self.deck.reload_history());
+                    } else {
+                        if retry {
+                            self.link.take();
+                            self.link = Some(Link::launch(self.config.clone(), ui.ctx().clone()));
+                            self.failure = None
+                        }
+                        self.deck.notice.clear();
+                        if let Some(c) = self.deck.chats.get_mut(&active) {
+                            c.notice.clear();
+                            c.mutation.notice = "";
+                            c.controls.error = "";
+                        }
                     }
                 }
             }
@@ -1463,6 +1498,7 @@ impl Desktop {
                 .show(&mut editor, |ui| {
                     ui.add(
                         TextEdit::multiline(&mut chat.draft)
+                            .interactive(!chat.history_unavailable)
                             .id(focus)
                             .font(FontId::proportional(15.))
                             .desired_width(f32::INFINITY)
@@ -1801,7 +1837,7 @@ impl eframe::App for Desktop {
         let quitting = self.files.quitting;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         let quitting = false;
-        if reviewing || quitting || self.dictating() {
+        if reviewing || quitting || self.dictating() || self.attachments.reviewing() {
             self.menu = false;
             ui.disable();
         }
@@ -1822,7 +1858,11 @@ impl eframe::App for Desktop {
             self.history(ui, Rect::from_min_max(top.left_bottom(), side.max));
         }
         self.top(ui, top);
-        let _browser = self.docked(ui, mid, reviewing || quitting);
+        let _browser = self.docked(
+            ui,
+            mid,
+            reviewing || quitting || self.attachments.reviewing(),
+        );
         self.footer(ui, foot);
         #[cfg(target_os = "macos")]
         {
@@ -1834,6 +1874,7 @@ impl eframe::App for Desktop {
                     &self.deck.active,
                     reviewing
                         || self.dock.dragging()
+                        || self.hide_for_image()
                         || self.dictating()
                         || quitting
                         || self.settings.open
@@ -1861,6 +1902,10 @@ impl eframe::App for Desktop {
         }
         #[cfg(target_os = "macos")]
         self.dictation_modal(&ctx);
+        #[cfg(target_os = "macos")]
+        self.tab_image_modal(&ctx, quitting || reviewing);
+        #[cfg(target_os = "macos")]
+        self.managed_modal(&ctx, quitting || reviewing);
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);

@@ -209,7 +209,7 @@ impl Window {
                 Err(_) => Wire::Offline,
             };
             match event {
-                Wire::Online(epoch, id, false)
+                Wire::Online(epoch, id, false, false)
                     if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) =>
                 {
                     self.view.deck.online(epoch);

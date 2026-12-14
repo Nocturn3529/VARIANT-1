@@ -218,6 +218,7 @@ pub struct Chat {
     pub goals: crate::goals::Goals,
     pub generation: Option<u64>,
     pub loaded: bool,
+    pub history_unavailable: bool,
     completed: FinishedTurn,
     ended: VecDeque<String>,
 }
@@ -319,7 +320,15 @@ impl Chat {
         }
     }
 
+    fn unreadable(&mut self) {
+        self.history_unavailable = true;
+        self.loaded = false;
+    }
+
     fn hydrate(&mut self, s: &Value) {
+        if self.history_unavailable && !s["messages"].is_array() {
+            return;
+        }
         let mut current = string(&s["runtime"]["active_run_id"]);
         if !current.is_empty() && (self.ended.contains(&current) || current == self.completed.run) {
             if self.loaded {
@@ -402,6 +411,7 @@ impl Chat {
         }
         self.lines = lines;
         self.loaded = true;
+        self.history_unavailable = false;
         self.controls.bind(self.pending.as_ref());
         self.set_route(&s["model_route"]);
         self.runtime(&string(&s["id"]), &s["runtime"], None);
@@ -443,6 +453,15 @@ impl Deck {
             .iter()
             .find(|s| s.id == self.active)
             .map_or("New chat", |s| &s.title)
+    }
+    pub fn history_error(&self) -> Option<&'static str> {
+        self.current().is_some_and(|c| c.history_unavailable).then_some(
+            "Couldn’t read this chat’s history. Reload it to edit or send. Your draft stays here."
+        )
+    }
+    pub fn reload_history(&self) -> Option<Value> {
+        (self.epoch > 0 && self.switching.is_none() && self.history_error().is_some())
+            .then(|| json!({"type":"chat:session:get","id":self.active}))
     }
     pub fn ready(&self) -> bool {
         self.epoch > 0
@@ -831,7 +850,9 @@ impl Deck {
                     } else {
                         string(&msg["active_id"])
                     };
-                    if !target.is_empty() {
+                    if !target.is_empty()
+                        && (target != self.active || self.history_error().is_none())
+                    {
                         if self.setting.as_ref().is_some_and(|s| s.owner != target) {
                             self.setting = None;
                             self.clear_catalog();
@@ -882,7 +903,13 @@ impl Deck {
                     .as_ref()
                     .is_some_and(|(key, _)| msg["request_id"] == *key)
                 {
-                    self.notice = string(&msg["error"]);
+                    self.notice = if kind == "chat:switch:result"
+                        && msg["error"] == "session_unavailable"
+                    {
+                        "Couldn’t open the selected chat. Your current chat is still open.".into()
+                    } else {
+                        string(&msg["error"])
+                    };
                     self.switching = None;
                 }
             }
@@ -969,6 +996,10 @@ impl Deck {
             }
             "chat:session:error" if id == self.active => {
                 self.recovery.reset();
+                if msg["error"] == "session_unavailable" {
+                    self.chats.entry(id).or_default().unreadable();
+                    return vec![];
+                }
                 self.notice = string(&msg["error"]);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.loaded = false;
@@ -1127,6 +1158,13 @@ impl Deck {
                             && self.switching.is_none()
                         {
                             self.recovery.unknown();
+                        }
+                        if kind == "chat:rejected" && msg["error"] == "history_unavailable" {
+                            chat.unreadable();
+                            chat.recover(
+                                "Message declined. Review the restored draft before sending.",
+                            );
+                            return vec![];
                         }
                         chat.recover(
                             msg["text"]

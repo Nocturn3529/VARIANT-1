@@ -1,4 +1,5 @@
 mod popups;
+mod preview;
 
 use super::connect::milliseconds;
 use super::elements::{capture, stale, Observation};
@@ -163,6 +164,9 @@ impl Tabs {
 
     pub async fn execute(&mut self, wire: &mut Wire, cmd: &Value) -> Result<Value> {
         let action = field(cmd, "action");
+        if matches!(action, "inspect_tabs" | "inspect_tab" | "preview_tab") {
+            return self.inspect(wire, cmd).await;
+        }
         let managed_wait = action == "wait" && cmd["condition"] != "element";
         if managed_wait && (self.options["mode"] != "managed" || cmd["owner_chat_id"] != self.chat)
         {
