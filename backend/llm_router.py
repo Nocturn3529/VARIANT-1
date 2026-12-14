@@ -584,6 +584,9 @@ class LLMRouter:
 
     def clear_provider_recovery_cooldown(self, provider):
         name = self._kn(provider)
+        if name == "lmstudio":
+            from model_runtime.provider_accounts import invalidate_account
+            invalidate_account(self, name)
         if not hasattr(self, "_recovery_credential_revisions"):
             self._recovery_credential_revisions = {}
         if not hasattr(self, "_recovery_cooldowns"):
@@ -890,7 +893,7 @@ class LLMRouter:
                 "origin": self.provider_registry.origin(name),
                 "credential_strategy": self.credential_pools.strategy(name),
                 "base_url_editable": name not in {
-                    "ollama", "hermes", "openai-codex", "google-antigravity", *_MINIMAX_OAUTH_PROVIDERS,
+                    "ollama", "hermes", "lmstudio", "openai-codex", "google-antigravity", *_MINIMAX_OAUTH_PROVIDERS,
                 },
                 "custom": name.startswith("custom-"),
             })
@@ -1788,6 +1791,9 @@ class LLMRouter:
             endpoint = next((row for row in endpoint_records(self.cfg) if row["id"] == prov), None)
             if endpoint is not None and not endpoint["discover_models"]:
                 return list(dict.fromkeys([endpoint["model"], *endpoint["models"]]))
+        if prov == "lmstudio":
+            from model_runtime.lmstudio import list_models
+            return await list_models(self)
         if prov == "ollama":
             from model_runtime.ollama_cloud import (
                 OllamaCloudError,
@@ -1934,6 +1940,8 @@ class LLMRouter:
         await self.engine.start()
 
     async def stop(self) -> None:
+        from model_runtime.lmstudio import shutdown
+        await shutdown(self)
         await self._manifest_bus.stop()
         await self.engine.stop()
 

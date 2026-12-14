@@ -116,6 +116,9 @@ fn rows(
     if refresh {
         return panel.reload(now);
     }
+    if panel.keys.is_empty() {
+        ui.weak("For provider keys, check Credential access → Model providers. Reopen VARIANT-1 after changing access.");
+    }
     if panel.foundry.is_some() && foundry::row(ui, panel, manager, now) {
         return None;
     }

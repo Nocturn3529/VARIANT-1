@@ -176,7 +176,8 @@ impl Tabs {
         {
             return Ok(json!({"ok":false,"phase":"admission","code":"UNSUPPORTED_VIEWPORT"}));
         }
-        let managed_wait = action == "wait" && cmd["condition"] != "element";
+        let managed_wait =
+            action == "wait" && (cmd["condition"] != "element" || cmd.get("backend_ref").is_some());
         if managed_wait && (self.options["mode"] != "managed" || cmd["owner_chat_id"] != self.chat)
         {
             return Ok(json!({"ok":false,"phase":"admission","code":"UNSUPPORTED_WAIT"}));
@@ -267,7 +268,7 @@ impl Tabs {
                 )
                 .await?;
             }
-            "wait" => value = super::controls::wait(wire, &tab.page, cmd).await?,
+            "wait" => value = super::controls::wait(wire, &tab.page, &tab.observed, cmd).await?,
             "set_viewport" => {
                 let viewport = super::controls::viewport(cmd)?;
                 tab.observed.expire(wire).await?;

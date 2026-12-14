@@ -54,13 +54,23 @@ async function macDevelopmentExecutable(electron) {
 }
 
 const root = path.resolve(__dirname, '..');
-const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY].';
+const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY]. Use cargo native --help for offline profile checks and copies.';
+const nativeOptions = new Set([
+  'native', 'trial-profile', 'trail-profile', 'profile-dir',
+  'check-profile', 'copy-profile', 'check-electron-profile', 'copy-electron-profile',
+  'check-development-profile', 'copy-development-profile', 'verify-upgrade', 'verify-model-key',
+  'verify-copy', 'verify-history', 'check-installation', 'verify-installation', 'desktop-sha256',
+]);
+
+function nativeOption(name) {
+  return nativeOptions.has(name.toLowerCase().replaceAll('_', '-'));
+}
 
 function launchPlan(argv, env) {
   const mode = argv[0];
   const build = mode === '--start' || mode === '--dev';
   const args = build ? argv.slice(1) : argv;
-  if (build && ['native', 'trial_profile', 'profile_dir'].some(key => env['npm_config_' + key] !== undefined)) {
+  if (build && Object.keys(env).some(key => /^npm_config_/i.test(key) && nativeOption(key.slice(11)))) {
     throw new Error(usage);
   }
   if (args[0] === '--native') {
@@ -78,7 +88,10 @@ function launchPlan(argv, env) {
     }
     return {kind: 'native', args: ['native', ...args.slice(1)]};
   }
-  if (args.some(arg => /^--(?:native|trial-profile|profile-dir|check|release)(?:=|$)/.test(arg))) {
+  if (args.some(arg => {
+    const name = arg.split('=', 1)[0];
+    return /^--(?:check|release)$/i.test(name) || (name.startsWith('-') && nativeOption(name.replace(/^--?/, '')));
+  })) {
     throw new Error(usage);
   }
   if (!build) return {kind: 'electron', build, args};

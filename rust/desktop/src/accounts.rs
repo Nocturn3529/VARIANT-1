@@ -484,10 +484,12 @@ impl Accounts {
             Stage::ReadingAccess { expected, .. } => {
                 if let Body::Access(status) = reply.body {
                     if let Some(scopes) = expected {
-                        self.notice = Some(if *scopes == status.saved && !status.review_required {
-                            "Credential access saved."
-                        } else {
+                        self.notice = Some(if *scopes != status.saved {
                             "The saved settings changed. Review the current choices."
+                        } else if status.review_required {
+                            "Saved access is off. Credential storage still needs attention."
+                        } else {
+                            "Credential access saved."
                         });
                     }
                     self.stage = Stage::EditAccess(access::Selection {

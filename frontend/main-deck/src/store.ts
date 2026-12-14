@@ -14,7 +14,7 @@ const oauthRequestId = createRequestIdFactory("oauth-flow");
 const unsentOAuthCancellations = new Map<string, WsCommand>();
 const credentialRequestId = createRequestIdFactory("credential-list");
 const credentialRequests = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
-const providerChecks = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>}>();
+const providerChecks = new Map<string, {id: string; timer: ReturnType<typeof setTimeout>; revision?: number}>();
 const providerCheckId = createRequestIdFactory("provider-check");
 const defaultModelListeners = new Set<(message: Record<string,unknown>) => void>();
 export function onDefaultModelResult(listener: (message: Record<string,unknown>) => void) {
@@ -29,12 +29,25 @@ export function onMessagingWriteResult(listener: (message: Record<string,unknown
   return () => { messagingWriteListeners.delete(listener); };
 }
 
-export function checkProviderConnection(provider: string) {
-  if (!store.getState().connected || providerChecks.has(provider)) return false;
+export function checkProviderConnection(provider: string, lmStudio?: "anonymous" | number) {
+  const {connected, config, configLoaded} = store.getState();
+  if (!connected || providerChecks.has(provider)) return false;
   const id = providerCheckId(provider);
+  const request: WsCommand = {type: "cloud:provider:check", provider, request_id: id};
+  let revision: number | undefined;
+  if (provider === "lmstudio") {
+    if (!configLoaded || detachedChatId() || lmStudio === undefined) return false;
+    request.check_desktop = true;
+    revision = config.credential_revision_by_provider?.lmstudio;
+    if (lmStudio !== "anonymous") {
+      if (!Number.isSafeInteger(lmStudio) || lmStudio < 0 || revision !== lmStudio) return false;
+      request.use_saved_key = true;
+      request.expected_revision = lmStudio;
+    }
+  }
   const timer = setTimeout(() => providerChecks.delete(provider), 45000);
-  providerChecks.set(provider, {id, timer});
-  if (!send({type: "cloud:provider:check", provider, request_id: id})) {
+  providerChecks.set(provider, {id, timer, revision});
+  if (!send(request)) {
     clearTimeout(timer); providerChecks.delete(provider); return false;
   }
   return true;
@@ -240,6 +253,7 @@ export function ingest(message: Record<string, unknown>) {
     const provider = String(message.provider || ""), pending = providerChecks.get(provider);
     if (!pending || pending.id !== message.request_id) return;
     clearTimeout(pending.timer); providerChecks.delete(provider);
+    if (provider === "lmstudio" && pending.revision !== state.config.credential_revision_by_provider?.lmstudio) return;
     const connection = message.connection as NonNullable<PlatformState["config"]["providers"]>[number]["connection"];
     if (!connection) return;
     store.setState({config: {...state.config, providers: state.config.providers?.map(item => item.name === provider ? {...item, connection} : item)}});

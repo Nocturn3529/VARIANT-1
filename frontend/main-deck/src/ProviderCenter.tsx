@@ -3,7 +3,6 @@ import {notifyToast} from "./state/toastStore";
 import {selectSettingsCategory} from "./state/appStore";
 import {
   beginOAuthFlow,
-  checkProviderConnection,
   clearCustomEndpointFeedback,
   cancelOAuthFlow,
   send,
@@ -24,6 +23,7 @@ import {Icon} from "./ui/Icon";
 import {Overlay} from "./ui/Overlay";
 import {BrailleSpinner} from "./motion/BrailleSpinner";
 import {activeEngineJob} from "./localEngine";
+import {useProviderCheck} from "./useProviderCheck";
 import {useSaveRecovery} from "./state/useSaveRecovery";
 
 
@@ -183,6 +183,7 @@ function ProviderAccountRow({
 
 export function ProviderAccounts() {
   const {config} = usePlatformState();
+  const {check, dialog} = useProviderCheck(notifyToast);
   const savedGoogleAccounts = [...retiredGoogleAccounts].filter(([id]) => config.oauth_by_provider?.[id]?.stored);
   const [showAll, setShowAll] = useState(false);
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -246,10 +247,6 @@ export function ProviderAccounts() {
     return "Not checked";
   }
 
-  function check(provider: ProviderInfo) {
-    if (!checkProviderConnection(provider.name)) notifyToast("Check already running or backend offline");
-  }
-
   return <section className="provider-simple-page">
     <header className="provider-section-heading">
       <div><span className="deck-instrument__eyebrow">ACCOUNTS</span><h3>Connect an account</h3></div>
@@ -301,6 +298,7 @@ export function ProviderAccounts() {
         {showAll ? "Collapse" : "Connect another provider"} <span aria-hidden="true">⌄</span>
       </button> : null}
     </div>
+    {dialog}
     <OAuthDialog providers={accountProviders}/>
   </section>;
 }

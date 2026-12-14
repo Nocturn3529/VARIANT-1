@@ -662,10 +662,20 @@ async fn viewport_preserves_login_notice_and_checks_document_before_resizing() -
         let read = call(&rt, "a", json!({"action":"read"})).await?;
         assert_eq!(rt.state("a", &choice()).await?["state"], "login_required");
         let epoch = &read["state"]["document_epoch"];
+        let wait = json!({"action":"wait","condition":"element","timeout_ms":0,"state":"visible",
+            "backend_ref":entry(&read, "Fixture")?,"document_epoch":epoch});
+        assert_eq!(
+            call(&rt, "a", wait.clone()).await?["value"]["state"],
+            "visible"
+        );
         let resize =
             json!({"action":"set_viewport","width":501,"height":311,"document_epoch":epoch});
         let resized = call(&rt, "a", resize).await?;
         assert_eq!(resized["state"]["document_epoch"], *epoch);
+        let expired = rt
+            .execute(command("a", wait), choice(), Cancellation::default())
+            .await?;
+        assert_eq!(expired["code"], "STALE_ELEMENT_REFERENCE");
         assert_eq!(rt.state("a", &choice()).await?["state"], "login_required");
         let after = call(&rt, "a", json!({"action":"reload","document_epoch":epoch})).await?;
         assert_ne!(after["state"]["document_epoch"], *epoch);

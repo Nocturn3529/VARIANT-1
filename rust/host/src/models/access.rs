@@ -1,4 +1,6 @@
 mod desktop;
+mod desktop_session;
+pub use desktop_session::DesktopSession;
 mod subscriptions;
 
 use super::builtin::{XAI, XAI_BASE};
@@ -106,6 +108,7 @@ pub(super) struct Grant {
     consumed: Option<Arc<AtomicBool>>,
     subscription: Option<subscriptions::SubscriptionLease>,
     desktop: Option<Arc<desktop::DesktopLease>>,
+    pub(super) desktop_session: Option<DesktopSession>,
 }
 
 impl Grant {
@@ -121,6 +124,10 @@ impl Grant {
     pub(super) fn current_desktop(&self) -> bool {
         self.provider.as_ref() == super::lmstudio::PROVIDER
             && self.fixed
+            && self
+                .desktop_session
+                .as_ref()
+                .is_none_or(DesktopSession::live)
             && !self.retired.load(Ordering::Acquire)
             && self.identity.upgrade().is_some()
             && self
@@ -402,6 +409,7 @@ impl ModelAccess {
             consumed: None,
             subscription: None,
             desktop: None,
+            desktop_session: None,
         })
     }
 

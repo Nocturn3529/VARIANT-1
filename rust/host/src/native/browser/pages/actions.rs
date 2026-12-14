@@ -186,7 +186,14 @@ impl Request<'_> {
             ("page", "wait") if self.approved_managed() => (
                 method,
                 id,
-                &["selector", "state", "timeout_ms", "condition", "url"],
+                &[
+                    "selector",
+                    "state",
+                    "timeout_ms",
+                    "condition",
+                    "url",
+                    "backend_ref",
+                ],
             ),
             ("page", "wait") => {
                 ensure!(

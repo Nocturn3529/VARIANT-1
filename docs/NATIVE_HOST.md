@@ -207,6 +207,10 @@ Repeat `--trial-profile` on every trial launch. This option does not change save
 
 ### Compare chat history after a trial
 
+The comparison includes a separate `trial_profile` report for the stopped trial. If it has warnings, the overall status changes to `review` and includes `trial_needs_review`. Check the trial's own task counts, startup settings and pending work before opening it normally. The top-level store counts still describe the original. The optional credential check applies only to the original.
+
+On either profile, `absolute_local_model_path` means a saved GGUF or projector path stays fixed when you move the directory. Select the model in the copy if necessary. `review_local_server` means the settings refer to a separately running server or an alternative runtime. Confirm the target in the app before sending text. These checks read settings only and never probe a model server.
+
 Keep the original profile unchanged. After using the trial copy, quit both apps and run the following command. Put the original first and the trial second.
 
 ```sh
@@ -392,6 +396,10 @@ After a lost response, request `chat:window:get` with the session ID and a fresh
 When the main window receives `local_default_guard: true` in `model:options`, use the exact nonempty `local_model` from the reviewed list as `expected_local_model` on a local `mode:set` with `scope: "default"`. Omit `model`. This operation selects the current local model for future chats and never loads a file. If another window changes the model first, the host rejects the write with `local_model_changed`. Refresh the list and let the user choose again. Older clients that omit the field continue to select whichever model is current when the host receives the request.
 
 By default, native mode accepts qualified endpoints on explicit loopback addresses. Supported transports include OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini. The fixtures in [test_rust_host.py](../backend/tests/test_rust_host.py) and [test_native_host_providers.py](../backend/tests/test_native_host_providers.py) show the model entries and trusted-local support matrix. Built-in provider fixtures use explicit loopback overrides and `synthetic_auth: true` with a fixed test credential.
+
+For the built-in desktop providers, the main window sends `cloud:provider:check` with the canonical `provider`, a fresh `request_id` and `check_desktop: true`. A saved LM Studio key requires separate approval. Show the fixed destination `http://127.0.0.1:1234/v1` and add `use_saved_key: true` and the current `credential_revision_by_provider.lmstudio` as `expected_revision`. A keyed listing and subsequent requests use the same HTTP/1.1 connection. A new connection needs another explicit check, even at the same address. The Python host also requires this approval for a saved key. Keep just one usable LM Studio credential in that profile.
+
+Ollama Desktop Cloud, Hermes and keyless LM Studio requests verify the selected model on the connection carrying each prompt. This check does not establish the identity of the application that first accepted the connection. Verify the local server before approving access. A failed check stops that request.
 
 Changing the default affects future chats and sends no prompt. Existing chats keep their pinned models. When a chat changes models, the host checks the target context limit before changing the saved route. A chat that fits sends no preparation request. A longer chat may require one billed summary request to its current model. That call has no tools or replay context. If the current route is unavailable, the summary fails, or the target still cannot fit the chat, the switch is rejected. Read the correlated `session:settings:ack` and refresh the saved route if the connection closes during preparation. Never automatically repeat the action. Run the native desktop fixture with `--catalog --manage --relaunch` to check search, favorites, recent models, the saved default and separate routes across a restart.
 

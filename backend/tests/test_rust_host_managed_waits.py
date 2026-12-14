@@ -21,6 +21,20 @@ def transitions():
         "/finish": "<p id='ready'>Finished</p>",
         "/frame": "<p>Child</p>",
         "/other": "<p>Other page</p>",
+        "/replace": """
+          <button id="original" disabled>Original</button>
+          <button id="stay">Stay</button>
+          <button onclick="switchNodes()">Change</button>
+          <script>
+            function switchNodes(){
+                const old = document.querySelector('#original');
+                const next = old.cloneNode(true);
+                next.textContent = 'Replacement';
+                old.replaceWith(next);
+                document.querySelector('#stay').style.visibility = 'hidden';
+            }
+          </script>
+        """,
     }
 
     class Page(BaseHTTPRequestHandler):
@@ -119,3 +133,67 @@ assert 'Other page' in other.observe().text
 print('verified')
 """)
     assert sorted(events) == ["/frame", "/other", "/start"]
+
+
+def test_reference_wait_keeps_the_observed_node_when_a_selector_finds_a_replacement(tmp_path, provider, transitions):
+    site, events = transitions
+    execute(tmp_path, provider, site, """
+page = browser.new_page(url=site+'/replace')
+view = page.observe()
+assert 'backend_ref' in str(page.describe()['method_signatures']['wait'])
+old, stay, change = view.elements
+ref = old.metadata['backend_ref']
+assert old.metadata['disabled'] and not old.metadata['actions']
+assert page.wait(backend_ref=ref,timeout_ms=0).value == {'condition':'element','state':'visible'}
+assert page.wait(backend_ref=ref,state='attached').value['state'] == 'attached'
+change.click()
+assert page.wait(backend_ref=ref,state='detached').value['state'] == 'detached'
+assert page.wait(backend_ref=ref,state='hidden',timeout_ms=0).value['state'] == 'hidden'
+assert page.wait('#original',timeout_ms=0).value['state'] == 'visible'
+assert page.wait(condition='element',backend_ref=stay.metadata['backend_ref'],state='hidden').value['state'] == 'hidden'
+assert page.wait(backend_ref=stay.metadata['backend_ref'],state='attached').value['state'] == 'attached'
+for stale, wanted in [(ref,'visible'),(ref,'attached'),(stay.metadata['backend_ref'],'detached')]:
+    try:
+        page.wait(backend_ref=stale, state=wanted, timeout_ms=40)
+    except Exception as error:
+        assert error.receipt['status'] == 'failed', error.receipt
+    else:
+        raise AssertionError(wanted)
+assert page.observe().elements[0].metadata['name'] == 'Replacement'
+print('verified')
+""")
+    assert events == ["/replace"]
+
+
+def test_reference_wait_rejects_changed_observations_and_other_pages(tmp_path, provider, transitions):
+    site, events = transitions
+    execute(tmp_path, provider, site, """
+page = browser.new_page(url=site+'/replace')
+other = browser.new_page(url=site+'/replace')
+prior = page.observe().elements[0].metadata['backend_ref']
+ref = page.observe().elements[0].metadata['backend_ref']
+foreign = other.observe().elements[0].metadata['backend_ref']
+def denied(**args):
+    try:
+        page.wait(timeout_ms=0, **args)
+    except Exception:
+        return
+    raise AssertionError(args)
+for invalid in ['',False,123,foreign,prior,ref+'9','foreign:'+ref,ref+' ']:
+    denied(backend_ref=invalid,state='detached')
+denied(backend_ref=ref,selector='button')
+denied(backend_ref=ref,condition='timeout')
+denied(backend_ref=ref,condition='load_state')
+denied(backend_ref=ref,condition='url',url=site+'/replace')
+assert page.wait(backend_ref=ref).value['state'] == 'visible'
+assert other.wait(backend_ref=foreign).value['state'] == 'visible'
+assert browser.tabs()['current'].id == other.id
+page.set_viewport(777,456)
+denied(backend_ref=ref,state='detached')
+fresh = page.observe().elements[0].metadata['backend_ref']
+page.reload()
+denied(backend_ref=fresh,state='hidden')
+assert page.wait(backend_ref=page.observe().elements[0].metadata['backend_ref']).value['state'] == 'visible'
+print('verified')
+""")
+    assert events == ["/replace"] * 3

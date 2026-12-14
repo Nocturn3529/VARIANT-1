@@ -58,8 +58,7 @@ impl Guard {
     }
 
     pub(super) async fn revoked(&self) {
-        let mut changes = self.connection.state.subscribe();
-        let _ = changes.wait_for(|s| *s == State::Revoked).await;
+        self.connection.revoked().await;
     }
 
     pub(super) fn validate(&self, request: &PreparedChatRequest) -> bool {
@@ -92,6 +91,11 @@ impl SingleConnection {
 
     pub(super) fn live(&self) -> bool {
         *self.state.borrow() == State::Connected
+    }
+
+    pub(super) async fn revoked(&self) {
+        let mut changes = self.state.subscribe();
+        let _ = changes.wait_for(|s| *s == State::Revoked).await;
     }
 
     pub(super) fn revoke(&self) {
@@ -259,13 +263,12 @@ fn advertised(bytes: &[u8], model: &str) -> bool {
     })
 }
 
-fn reusable(response: &Response, address: SocketAddr) -> bool {
+pub(super) fn reusable(response: &Response, limit: usize) -> bool {
     let headers = response.headers();
     let length = headers.contains_key(CONTENT_LENGTH);
     let chunked = headers.contains_key(TRANSFER_ENCODING);
     response.status() == StatusCode::OK
         && response.version() == Version::HTTP_11
-        && response.remote_addr() == Some(address)
         && !headers.contains_key(UPGRADE)
         && !headers.contains_key("proxy-connection")
         && headers
@@ -275,7 +278,7 @@ fn reusable(response: &Response, address: SocketAddr) -> bool {
         && length != chunked
         && if length {
             headers.get_all(CONTENT_LENGTH).iter().count() == 1
-                && response.content_length().is_some_and(|n| n <= LIMIT as u64)
+                && response.content_length().is_some_and(|n| n <= limit as u64)
         } else {
             headers.get_all(TRANSFER_ENCODING).iter().count() == 1
                 && headers[TRANSFER_ENCODING]
@@ -293,7 +296,10 @@ async fn listing(client: &Client, base: &str, address: SocketAddr, model: &str) 
         .await
         .ok()
         .context(UNAVAILABLE)?;
-    ensure!(reusable(&response, address), UNAVAILABLE);
+    ensure!(
+        response.remote_addr() == Some(address) && reusable(&response, LIMIT),
+        UNAVAILABLE
+    );
     let mut bytes = Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await.ok().context(UNAVAILABLE)? {
         ensure!(chunk.len() <= LIMIT - bytes.len(), UNAVAILABLE);

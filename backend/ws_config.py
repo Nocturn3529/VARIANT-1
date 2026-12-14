@@ -1241,7 +1241,11 @@ def register(on):
         provider = srv.router._kn(str(msg.get("provider") or ""))
         request_id = str(msg.get("request_id") or "")[:128]
         async def check():
-            result = await check_account(srv.router, provider)
+            if provider == "lmstudio":
+                review = msg if getattr(session, "view_role", None) == "main" else None
+                result = await check_account(srv.router, provider, review=review)
+            else:
+                result = await check_account(srv.router, provider)
             await websocket.send_json({"type": "cloud:provider:checked", "provider": provider,
                 "request_id": request_id, "connection": result})
             await _broadcast_config(srv)

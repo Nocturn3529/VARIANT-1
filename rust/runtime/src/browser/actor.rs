@@ -82,6 +82,7 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             super::controls::validate_wait(command)?;
             &[
                 "selector",
+                "backend_ref",
                 "condition",
                 "state",
                 "timeout_ms",
@@ -455,6 +456,11 @@ mod tests {
         let site = "http://127.0.0.1:1/start?step=1#top";
         for (args, condition) in [
             (json!({"selector":"#ready"}), "element"),
+            (json!({"backend_ref":"b42-12","timeout_ms":0}), "element"),
+            (
+                json!({"condition":"element","backend_ref":"b42-12","state":"hidden"}),
+                "element",
+            ),
             (
                 json!({"condition":"element","selector":"input","timeout_ms":0}),
                 "element",
@@ -502,6 +508,15 @@ mod tests {
             json!({"condition":"timeout","timeout_ms":20001}),
             json!({"condition":null}),
             json!({"condition":"url"}),
+            json!({"backend_ref":null}),
+            json!({"backend_ref":"b7-0"}),
+            json!({"backend_ref":"b7-01"}),
+            json!({"backend_ref":"b7-18446744073709551616"}),
+            json!({"backend_ref":"b8-1"}),
+            json!({"backend_ref":"b7-1","selector":"input"}),
+            json!({"backend_ref":"b7-1","condition":"timeout"}),
+            json!({"backend_ref":"b7-1","condition":"load_state"}),
+            json!({"backend_ref":"b7-1","condition":"url","url":"https://fixture.invalid/"}),
             json!({"url":"https://fixture.invalid/"}),
             json!({"condition":"url","url":"https://fixture.invalid/","state":"load"}),
             json!({"condition":"url","url":"file:///test"}),

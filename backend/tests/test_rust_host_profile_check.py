@@ -115,6 +115,24 @@ def test_config_only_offline_profile_never_opens_credentials(tmp_path):
     }
 
 
+@pytest.mark.parametrize("field", ["model", "mmproj"])
+def test_check_warns_of_fixed_model_paths_and_external_servers_without_opening_them(tmp_path, field):
+    config = tmp_path / "config"
+    config.mkdir()
+    outside = tmp_path.parent / "private-sentinel.gguf"
+    local = {field: str(outside), "autostart": False}
+    model = config / "llm_config.json"
+    model.write_text(json.dumps({"local": local}))
+    warnings = check(tmp_path)["warnings"]
+    assert {"review_local_server", "absolute_local_model_path"} <= set(warnings)
+    assert not outside.exists()
+    model.write_text(json.dumps({"local": {field: "models/user/file.gguf"}, "inference": {"runtime": "mlx"}}))
+    warnings = check(tmp_path)["warnings"]
+    assert "review_local_server" in warnings and "absolute_local_model_path" not in warnings
+    model.write_text('{"local":{"autostart":true},"inference":{"runtime":"llamacpp"}}')
+    assert "review_local_server" not in check(tmp_path)["warnings"]
+
+
 def test_stopped_profile_warns_before_enabled_tasks_or_services_can_start(tmp_path):
     root = tmp_path / "private-sentinel"
     config = root / "config"

@@ -25,7 +25,7 @@ mod response;
 mod tests;
 mod tools;
 
-pub use access::ModelAccess;
+pub use access::{DesktopSession, ModelAccess};
 pub use attachment::LocalAttachment;
 pub use attachments::without_attachments;
 pub use budget::{

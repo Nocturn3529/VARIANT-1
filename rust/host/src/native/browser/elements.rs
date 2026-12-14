@@ -3,6 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
+use variant1_runtime::browser::controls::reference_epoch as document;
 
 static METHODS: LazyLock<Value> = LazyLock::new(|| {
     super::pages::options::methods(json!([
@@ -53,19 +54,6 @@ pub(super) fn refusal(action: &str, result: &Value) -> Option<&'static str> {
     }
 }
 
-fn positive(s: &str) -> Option<u64> {
-    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok()
-}
-
-fn document(reference: &str) -> Option<u64> {
-    let (epoch, node) = reference.strip_prefix('b')?.split_once('-')?;
-    positive(node)?;
-    positive(epoch)
-}
-
 pub(super) fn split(id: &str) -> Result<(&str, &str)> {
     id.rsplit_once(':')
         .filter(|(tab, r)| !tab.is_empty() && document(r).is_some())
@@ -87,6 +75,7 @@ struct Observation {
     chat: String,
     tab: String,
     revision: u64,
+    wait_owner: Option<[u8; 32]>,
     actions: HashMap<String, u8>,
 }
 
@@ -100,6 +89,19 @@ impl Observations {
 
     fn forget(&mut self, chat: &str, tab: &str) {
         self.0.retain(|item| item.chat != chat || item.tab != tab);
+    }
+
+    fn check_wait(&self, chat: &str, tab: &str, owner: [u8; 32], reference: &str) -> Result<()> {
+        ensure!(
+            self.0.iter().any(|item| {
+                item.chat == chat
+                    && item.tab == tab
+                    && item.wait_owner == Some(owner)
+                    && item.actions.contains_key(reference)
+            }),
+            UnobservedAction
+        );
+        Ok(())
     }
 
     pub(super) fn authorize(
@@ -127,6 +129,29 @@ impl Observations {
 }
 
 impl Request<'_> {
+    fn wait_owner(&self) -> Result<[u8; 32]> {
+        use sha2::{Digest, Sha256};
+        Ok(Sha256::digest(serde_json::to_vec(&(
+            self.generation,
+            self.call.generation,
+            self.call.workspace_revision,
+            &self.call.workspace_root_ids,
+            &self.call.owner,
+        ))?)
+        .into())
+    }
+
+    pub(super) fn authorize_wait(&self, tab: &str, reference: &str) -> Result<()> {
+        let owner = self.wait_owner()?;
+        let host = self.browser.inside.lock().unwrap();
+        ensure!(
+            host.epoch == self.epoch && self.approved_managed(),
+            UnobservedAction
+        );
+        host.observations
+            .check_wait(&self.call.chat_id, tab, owner, reference)
+    }
+
     pub(super) fn forget_elements(&self, tab: &str) {
         let mut host = self.browser.inside.lock().unwrap();
         if host.epoch == self.epoch {
@@ -150,13 +175,14 @@ impl Request<'_> {
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).map_err(|_| anyhow::anyhow!("element identity unavailable"))?;
         let revision = (u64::from_le_bytes(nonce) >> 12) + 1;
+        let managed = self.managed_page(row);
         let mut observed = Observation {
             chat: self.call.chat_id.clone(),
             tab: tab.into(),
             revision,
-            actions: HashMap::new(),
+            wait_owner: managed.then(|| self.wait_owner()).transpose()?,
+            actions: HashMap::with_capacity(items.len()),
         };
-        let managed = self.managed_page(row);
         let mut handles = Vec::with_capacity(items.len());
         for item in items {
             let reference = field(item, "ref");
@@ -256,5 +282,37 @@ impl Request<'_> {
             _ => bail!("unsupported element action"),
         }
         Ok(command)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_requires_the_exact_observer_even_for_disabled_controls() -> Result<()> {
+        let mut index = Observations::default();
+        index.0.push_back(Observation {
+            chat: "a".into(),
+            tab: "active".into(),
+            revision: 1,
+            wait_owner: Some([1; 32]),
+            actions: HashMap::from([("b7-8".into(), 0)]),
+        });
+        let ok = [1; 32];
+        index.check_wait("a", "active", ok, "b7-8")?;
+        for (chat, tab, owner, reference) in [
+            ("b", "active", ok, "b7-8"),
+            ("a", "other", ok, "b7-8"),
+            ("a", "active", [2; 32], "b7-8"),
+            ("a", "active", ok, "b7-7"),
+        ] {
+            assert!(index.check_wait(chat, tab, owner, reference).is_err());
+        }
+        let input = json!({"action":"click", "target":"b7-8","tab_id":"active"});
+        assert!(index.authorize("a", &input, Some(1)).is_err());
+        index.0[0].wait_owner = None;
+        assert!(index.check_wait("a", "active", ok, "b7-8").is_err());
+        Ok(())
     }
 }

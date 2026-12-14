@@ -252,7 +252,7 @@ In **Settings → Accounts → LM Studio**, verify that your LM Studio server ow
 
 Without a saved key, choose **Check models**. With a saved LM Studio key, choose **Review key use…**. Selecting **Use saved key** sends the key to that server to list models. Chats using these models also send the key and their requests to the same server. Cancel to leave the key unused. Each new check requires another review.
 
-The picker shows exact model IDs, including quantization and instance suffixes. If a check fails or the saved settings change, refresh Accounts before checking again.
+The picker shows exact model IDs, including quantization and instance suffixes. With a saved key, chats share the connection you approved. If LM Studio closes that connection, the host restarts or you change the credentials, refresh Accounts and review the key again. A closed connection can first become apparent when you send a message. Check the chat before resending.
 
 ## View peers for the current chat
 

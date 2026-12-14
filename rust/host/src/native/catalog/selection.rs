@@ -326,6 +326,16 @@ impl Catalog {
             STALE
         );
         ensure!(pin.stamp.as_ref() == view.state.stamps.get(provider), STALE);
+        if provider == DesktopProvider::LmStudio.id() {
+            ensure!(
+                match (&pin.selected.lmstudio, &view.state.lmstudio) {
+                    (Some(earlier), Some(current)) => earlier.same(current) && current.live(),
+                    (None, None) => true,
+                    _ => false,
+                },
+                STALE
+            );
+        }
         if Arc::ptr_eq(&view.listing, &pin.listing) {
             if !Arc::ptr_eq(&pin.selected.models, &view.listing) {
                 view.owner = Some(pin.chat.clone().context(STALE)?);

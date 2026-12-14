@@ -245,7 +245,7 @@ impl Attempt {
     async fn consume(
         mut self,
         mut response: reqwest::Response,
-        attached: bool,
+        persistent: bool,
     ) -> Result<AssistantTurn, ResponseError> {
         receipt::status(&self.receipt, &response);
         if response.status() != reqwest::StatusCode::OK {
@@ -278,7 +278,7 @@ impl Attempt {
                 }
             }
         }
-        if attached {
+        if persistent {
             tokio::time::timeout(Duration::from_secs(2), async {
                 let mut remaining = 8192;
                 while let Some(bytes) = response
@@ -361,16 +361,17 @@ pub(super) async fn read_attached(
     {
         return Err(ResponseError::Transport);
     }
-    read_stream(
-        response,
-        Endpoint::Local,
-        sender,
-        cancelled,
-        receipt,
-        false,
-        true,
-    )
-    .await
+    read_persistent(response, Endpoint::Local, sender, cancelled, receipt).await
+}
+
+pub(super) async fn read_persistent(
+    response: reqwest::Response,
+    endpoint: Endpoint,
+    sender: Sender<ModelEvent>,
+    cancelled: impl Future<Output = ()>,
+    receipt: receipt::Receipt,
+) -> Result<AssistantTurn, ResponseError> {
+    read_stream(response, endpoint, sender, cancelled, receipt, false, true).await
 }
 
 async fn read_stream(

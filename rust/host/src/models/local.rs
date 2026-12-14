@@ -56,7 +56,7 @@ impl LocalLease {
     pub fn borrowed_client(&self) -> Option<super::ChatClient> {
         self.borrowed_transport()
             .cloned()
-            .map(super::ChatClient::from_transport)
+            .map(super::ChatClient::borrowed)
     }
 }
 

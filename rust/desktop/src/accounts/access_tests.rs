@@ -102,6 +102,54 @@ fn changes_need_fresh_review_and_recheck_the_saved_scopes_without_a_restart() {
 }
 
 #[test]
+fn resetting_a_copied_choice_never_grants_access_or_repeats_an_unavailable_reset() {
+    let now = Instant::now();
+    for available in [false, true] {
+        let mut panel = open(now, status("blocked"));
+        choose(&mut panel, now, false, false);
+        let cmd = panel.confirm_access(now).unwrap();
+        assert_eq!(cmd["mode"], "disable");
+        assert_eq!(cmd["models"], false);
+        assert_eq!(cmd["services"], false);
+        let receipt =
+            json!({"type":"credentials:access:saved","ok":true,"request_id":cmd["request_id"]});
+        let read = panel.receive(parse(receipt, now).unwrap(), now).unwrap();
+        let mut after = status(if available { "usable" } else { "blocked" });
+        after["can_edit"] = available.into();
+        after["revision"] = "b".repeat(64).into();
+        assert!(
+            panel
+                .receive(parse(result(&read, after), now).unwrap(), now)
+                .is_none()
+        );
+        let Stage::EditAccess(edit) = &panel.stage else {
+            panic!()
+        };
+        assert!(edit.next == Scopes::default() && edit.mode().is_none());
+        assert!(!edit.status.can_disable());
+        assert_eq!(edit.status.can_grant(), available);
+        if !available {
+            assert!(
+                panel
+                    .notice
+                    .is_some_and(|s| s.contains("still needs attention"))
+            );
+        }
+        choose(&mut panel, now, true, false);
+        let next = panel.confirm_access(now);
+        if available {
+            let cmd = next.unwrap();
+            assert_eq!(cmd["mode"], "use_existing");
+            assert_eq!(cmd["expected_revision"], "b".repeat(64));
+            assert_eq!(cmd["models"], true);
+            assert_eq!(cmd["services"], false);
+        } else {
+            assert!(next.is_none());
+        }
+    }
+}
+
+#[test]
 fn environment_and_untrusted_access_cannot_authorize_a_key() {
     let now = Instant::now();
     let mut environment = status("usable");

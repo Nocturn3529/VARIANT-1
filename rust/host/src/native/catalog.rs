@@ -410,6 +410,7 @@ impl Snapshot<'_> {
             .profile_for(route)
             .context("unavailable route")?;
         let access = self.state.access.clone();
+        let lmstudio = self.state.lmstudio.clone();
         let models = self.catalog.key.clone();
         let services = self.catalog.services.clone();
         let google = self.catalog.google.clone();
@@ -434,6 +435,12 @@ impl Snapshot<'_> {
                         .authenticate(settings, &route, profile, &chat)?
                 } else {
                     profile
+                };
+                let profile = match lmstudio {
+                    Some(link) if field(&route, "provider") == DesktopProvider::LmStudio.id() => {
+                        link.authorize(profile)?
+                    }
+                    _ => profile,
                 };
                 Ok(profile.with_source_checks(
                     settings,

@@ -37,6 +37,25 @@ def test_history_can_match_without_file_equality(profiles):
     assert counts["turns"] >= 2 and counts["nodes"] == 4 and counts["edges"] >= 2
 
 
+def test_history_comparison_reports_work_enabled_only_in_the_trial(profiles):
+    root, trial, _ = profiles
+    (trial / "config" / "automations.json").write_text(
+        '{"tasks":[{"id":"private-sentinel","enabled":true,"prompt":"private-sentinel"}]}'
+    )
+    (trial / "config" / "messaging.json").write_text('{"enabled":true,"token":"private-sentinel"}')
+    before = check(root, upgrade=True)
+    after = check(trial, upgrade=True)
+    assert "enabled_automations" not in before["warnings"]
+    assert {"enabled_automations", "messaging_enabled"} <= set(after["warnings"])
+    compared = check(root, history=trial, upgrade=True)
+    assert compared["verified_history"]["nodes"] == 4
+    assert compared["status"] == "review"
+    assert compared["warnings"] == [*before["warnings"], "trial_needs_review"]
+    assert compared["trial_profile"] == after
+    assert compared["trial_profile"]["enabled_automations"] == 1
+    assert "enabled_automations" not in compared
+
+
 @pytest.mark.parametrize("change", ["rewind", "removed", "owner", "receipt", "message", "new-parent"])
 def test_history_requires_lineage_and_unchanged_records(profiles, change):
     root, trial, chat = profiles

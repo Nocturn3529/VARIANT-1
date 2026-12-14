@@ -59,6 +59,7 @@ pub(super) async fn get_authorized<T: DeserializeOwned>(
         .map_err(|_| 0u16)?;
     let status = response.status().as_u16();
     if status != 200
+        || (bearer.is_some() && !super::attachment::reusable(&response, limit))
         || response.url().as_str() != url
         || response.content_length().is_some_and(|n| n > limit as u64)
     {
@@ -126,7 +127,7 @@ pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
 }
 
 pub(super) struct Contract {
-    row: Value,
+    pub(super) row: Value,
     levels: Vec<&'static str>,
     default: Option<&'static str>,
     nested: bool,

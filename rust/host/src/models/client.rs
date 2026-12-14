@@ -565,6 +565,7 @@ impl ChatProfile {
 pub struct ChatClient {
     client: Client,
     attached: Option<super::attachment::Guard>,
+    borrowed: bool,
     identity: Option<Weak<()>>,
 }
 
@@ -582,13 +583,19 @@ impl ChatClient {
             .read_timeout(Duration::from_secs(180))
             .build()
             .map_err(|_| ResponseError::Configuration)?;
-        Ok(Self::from_transport(client))
+        Ok(Self {
+            client,
+            attached: None,
+            borrowed: false,
+            identity: None,
+        })
     }
 
-    pub(super) fn from_transport(client: Client) -> Self {
+    pub(super) fn borrowed(client: Client) -> Self {
         Self {
             client,
             attached: None,
+            borrowed: true,
             identity: None,
         }
     }
@@ -597,6 +604,7 @@ impl ChatClient {
         Self {
             client,
             attached: Some(guard),
+            borrowed: false,
             identity: None,
         }
     }
@@ -625,6 +633,18 @@ impl ChatClient {
         current: impl FnOnce() -> Result<(), ResponseError>,
     ) -> Result<AssistantTurn, ResponseError> {
         let Some(guard) = &self.attached else {
+            if let Some(link) = request
+                .destination
+                .grant
+                .as_ref()
+                .and_then(|g| g.desktop_session.clone())
+            {
+                return tokio::select! {
+                    biased;
+                    _ = link.revoked() => Err(ResponseError::Configuration),
+                    result = self.send_request(request, events, cancelled, current) => result,
+                };
+            }
             return self.send_request(request, events, cancelled, current).await;
         };
         if !guard.validate(&request) {
@@ -664,7 +684,36 @@ impl ChatClient {
         let tools = request.requests_ipython()?;
         let mut prior = request.gemini_ids();
         let google = request.destination.google.is_some();
-        let builder = self.client.post(url).headers(request.headers);
+        tokio::pin!(cancelled);
+        let desktop = match (
+            request.destination.helper,
+            request.destination.grant.as_ref(),
+        ) {
+            (Some(DesktopProvider::LmStudio), Some(grant)) => {
+                let link = grant
+                    .desktop_session
+                    .as_ref()
+                    .ok_or(ResponseError::Configuration)?;
+                Some(tokio::select! {
+                    biased;
+                    _ = &mut cancelled => return Err(ResponseError::Cancelled),
+                    _ = events.closed() => return Err(ResponseError::Cancelled),
+                    lease = link.acquire(grant) => lease?,
+                })
+            }
+            (Some(_), Some(_)) => return Err(ResponseError::Configuration),
+            _ => None,
+        };
+        let transport = if let Some(approved) = &desktop {
+            approved.client()
+        } else if request.destination.helper.is_some() {
+            super::attachment::SingleConnection::new()
+                .client()
+                .map_err(|_| ResponseError::Transport)?
+        } else {
+            self.client.clone()
+        };
+        let builder = transport.post(url).headers(request.headers);
         let outbound = if let Some(wire) = request.destination.google {
             builder.body(wire.into_body()?)
         } else {
@@ -680,7 +729,6 @@ impl ChatClient {
                 data["wire_body_bytes"] = bytes.len().into();
             });
         }
-        tokio::pin!(cancelled);
         if let Some(helper) = request.destination.helper {
             let base = request
                 .url
@@ -696,7 +744,10 @@ impl ChatClient {
                 biased;
                 _ = &mut cancelled => return Err(ResponseError::Cancelled),
                 _ = events.closed() => return Err(ResponseError::Cancelled),
-                result=helper.require(&self.client,base,model,request.destination.contract.as_deref(),request.destination.headers.get(AUTHORIZATION))=>result?,
+                result = helper.require(
+                    &transport, base, model, request.destination.contract.as_deref(),
+                    request.destination.headers.get(AUTHORIZATION),
+                ) => result?,
             }
             if request
                 .destination
@@ -710,7 +761,7 @@ impl ChatClient {
         } else if google || self.attached.is_some() {
             current()?;
         }
-        let send = self.client.execute(outbound);
+        let send = transport.execute(outbound);
         let response = tokio::select! {
             biased;
             _ = &mut cancelled => return Err(ResponseError::Cancelled),
@@ -719,6 +770,15 @@ impl ChatClient {
         };
         let mut result = if self.attached.is_some() {
             response::read_attached(response, events, cancelled, request.receipt).await?
+        } else if self.borrowed || desktop.is_some() {
+            response::read_persistent(
+                response,
+                request.endpoint,
+                events,
+                cancelled,
+                request.receipt,
+            )
+            .await?
         } else if google {
             response::read_google(
                 response,
@@ -770,6 +830,15 @@ impl ChatClient {
             pending.record(&mut result)?;
         } else {
             result.strip_replay();
+        }
+        if let Some(approved) = desktop {
+            approved.finish(
+                request
+                    .destination
+                    .grant
+                    .as_ref()
+                    .ok_or(ResponseError::Configuration)?,
+            )?;
         }
         Ok(result)
     }

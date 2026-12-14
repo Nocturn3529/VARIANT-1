@@ -10,12 +10,28 @@ const {scripts} = require('../package.json');
 
 const profile = path.resolve('copy of profile & project');
 const plan = (...args) => launchPlan(args, {});
+const reserved = [
+  '--Native', '--trail-profile', '--Trial-profile', '--trial_profile', '-trial-profile',
+  '--profile_dir', '--check-profile', '--copy-profile', '--check-electron-profile',
+  '--copy-electron-profile', '--check-development-profile', '--copy-development-profile',
+  '--verify-upgrade', '--verify-model-key', '--verify-copy', '--verify-history',
+  '--check-installation', '--verify-installation', '--desktop-sha256',
+];
 
 assert.deepEqual(plan('.', '--debug'), {kind: 'electron', build: false, args: ['.', '--debug']});
 for (const [script, flag] of [['start', '--start'], ['dev', '--dev']]) {
   assert.equal(scripts[script], 'node scripts/start-desktop.js ' + flag);
   const flags = flag === '--dev' ? ['--enable-logging'] : [];
   assert.deepEqual(plan(flag, '--extra'), {kind: 'electron', build: true, args: ['.', ...flags, '--extra']});
+  for (const arg of ['--user-data-dir=/tmp/example', '--profile-directory=Default', '--native-window-open', 'trial-profile.txt']) {
+    assert.deepEqual(plan(flag, arg), {kind: 'electron', build: true, args: ['.', ...flags, arg]});
+  }
+  for (const arg of reserved) {
+    assert.throws(() => plan(flag, arg, profile), /npm start -- --native/);
+    assert.throws(() => plan(flag, '--extra', arg + '=' + profile), /npm start -- --native/);
+    const key = 'npm_config_' + arg.replace(/^-+/, '').replaceAll('-', '_');
+    assert.throws(() => launchPlan([flag], {[key]: profile}), /npm start -- --native/);
+  }
   assert.deepEqual(plan(flag, '--native'), {kind: 'native', args: ['native']});
   for (const selector of ['--profile-dir', '--trial-profile']) {
     const args = ['--check', '--release', selector, profile];
@@ -48,6 +64,13 @@ try {
   assert.equal(missing.status, 1, missing.stderr);
   assert.match(missing.stderr, /Cargo is unavailable/);
   assert.doesNotMatch(missing.stderr, /building deck|Cannot find module/);
+  for (const option of ['--Native', '--check-electron-profile', '--copy-profile', '--trail-profile']) {
+    const rejected = run('--start', option, profile);
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.match(rejected.stderr, /npm start -- --native/);
+    assert.doesNotMatch(rejected.stderr, /building deck|Cannot find module|Cargo is unavailable/);
+    assert.ok(!rejected.stderr.includes(profile));
+  }
   if (process.platform !== 'win32') {
     fs.writeFileSync(path.join(root, 'cargo'), '#!/bin/sh\nprintf "%s\\n" "$@"\nexit 19\n', {mode: 0o700});
     const failed = run('--dev', '--native', '--trial-profile', profile);

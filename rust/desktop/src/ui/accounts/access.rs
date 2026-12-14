@@ -47,7 +47,12 @@ fn options(ui: &mut Ui, manager: &mut sidebar::Manager, status: &Access, next: &
         );
     }
     if status.review_required || status.key_state == Key::Blocked {
-        ui.label("Credential storage could not be verified. Saved access is off. Check the profile permissions and original key before enabling access.");
+        if status.can_disable() {
+            ui.label("Saved access is off. Copying a profile or changing its key can invalidate the previous choice.");
+            ui.label("Check the original key and profile permissions. Reset the saved choice here, then review access again.");
+        } else {
+            ui.label("Saved access is off. Check the profile permissions and original key, then refresh access.");
+        }
         return;
     }
     if !status.can_grant() {
@@ -94,7 +99,7 @@ pub(super) fn actions(
             ui.add_space(8.);
             let allow = edit.status.can_grant() || edit.status.can_disable();
             let label = if !edit.status.can_grant() {
-                "Review disabling access…"
+                "Review reset…"
             } else {
                 "Review changes…"
             };
@@ -112,6 +117,10 @@ pub(super) fn actions(
                 Mode::UseExisting => (
                     "Use the existing key in this profile for the selected credentials.",
                     "Save access",
+                ),
+                Mode::Disable if edit.status.review_required => (
+                    "Clear the previous access choice for this profile. Both groups will stay off after relaunch. The key and saved credentials are unchanged. Enabling access requires a separate review.",
+                    "Reset saved access",
                 ),
                 Mode::Disable => (
                     "Turn off access for both groups. The key and stored credentials will stay in this profile.",

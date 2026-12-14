@@ -38,6 +38,8 @@ from model_runtime.prompt_cache import apply_prompt_cache_identity
 from model_runtime.native_openai import ChatStream, pending_tools
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 from model_runtime.context import context_limit_tokens as _context_limit_tokens
+from model_runtime.context import LocalModelMismatch
+from model_runtime.desktop_provider import check_wire, desktop_options
 from model_runtime.request_policy import (
     effective_reasoning_budget,
     project_reasoning_policy,
@@ -539,8 +541,9 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
                 "mode": "cloud", "provider": label, "model": model,
             }),
         )
+        options = desktop_options(router, label, model, key, url, payload.get("model"))
         async with httpx.AsyncClient(
-                timeout=STREAM_TIMEOUT, trust_env=False, event_hooks=event_hooks) as client:
+                timeout=STREAM_TIMEOUT, trust_env=False, event_hooks=event_hooks, **options) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp, ChatStream(
                     decoder, tool_call_sink, stream_diagnostics) as stream:
                 router._observe_cloud_response(label, model, resp)
@@ -630,7 +633,7 @@ async def call_openai(router, messages, sampling, key, json_mode=False, image_b6
     except GeneratorExit:
         decoder.end_reason = "closed"
         raise
-    except LocalEngineError:
+    except (LocalEngineError, LocalModelMismatch):
         if decoder.end_reason == "reading":
             decoder.end_reason = "provider_error"
         raise
@@ -1033,6 +1036,9 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                 except GeneratorExit:
                     summary_status = "cancelled"
                     raise
+                except LocalModelMismatch:
+                    await attempt_reasoning.finish("discarded")
+                    raise
                 except LocalEngineError as exc:
                     await attempt_reasoning.finish("discarded")
                     last_error = exc
@@ -1124,9 +1130,11 @@ async def call_cloud_once(router, profile, lease: CredentialLease, model: str,
                           tool_call_sink=None, stream_diagnostics=None,
                           prompt_cache_identity=None):
     """One provider/credential attempt; dispatches by api_style."""
+    provider = profile.name
     resolve = getattr(profile, "for_model", None)
     if callable(resolve):
         profile = resolve(model)
+    check_wire(provider, profile)
     if profile.name == "opencode-go" and lease.source == "oauth":
         base = router.provider_base_url(profile.name, lease, api_style=profile.api_style)
     else:

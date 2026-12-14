@@ -318,6 +318,25 @@ impl Observation {
         Ok(elements)
     }
 
+    fn target(&self, wire: &Wire, page: &str, epoch: u64, reference: &str) -> Option<&Element> {
+        let element = self.targets.get(reference)?;
+        (epoch == self.epoch
+            && wire.page(page).is_some_and(|p| p.epoch == epoch)
+            && wire.element(&element.handle))
+        .then_some(element)
+    }
+
+    pub(super) fn handle(
+        &self,
+        wire: &Wire,
+        page: &str,
+        epoch: u64,
+        reference: &str,
+    ) -> Option<&str> {
+        self.target(wire, page, epoch, reference)
+            .map(|element| element.handle.as_str())
+    }
+
     pub async fn input(
         &mut self,
         wire: &mut Wire,
@@ -325,15 +344,14 @@ impl Observation {
         command: &Value,
         timeout: u64,
     ) -> Result<Value> {
-        let Some(target) = self.targets.get(field(command, "target")) else {
+        let Some(target) = self.target(
+            wire,
+            page,
+            command["document_epoch"].as_u64().unwrap_or_default(),
+            field(command, "target"),
+        ) else {
             return Ok(stale());
         };
-        if command["document_epoch"] != self.epoch
-            || wire.page(page).is_none_or(|p| p.epoch != self.epoch)
-            || !wire.element(&target.handle)
-        {
-            return Ok(stale());
-        }
         if target.disabled {
             return Ok(refusal("ELEMENT_NOT_INTERACTABLE"));
         }

@@ -8,7 +8,10 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use variant1_host::{credentials::subscription, models::DesktopProvider};
+use variant1_host::{
+    credentials::subscription,
+    models::{DesktopProvider, DesktopSession},
+};
 
 fn binding(settings: &Value) -> Result<[u8; 32]> {
     let cloud = &settings["cloud"];
@@ -131,6 +134,7 @@ pub(super) struct Generation {
     pub(super) reported: Arc<BTreeMap<String, Vec<Value>>>,
     pub(super) connections: Arc<BTreeMap<String, Value>>,
     pub(super) client: ChatClient,
+    pub(super) lmstudio: Option<DesktopSession>,
     pub(super) configured: Value,
     fallback: Option<Value>,
     pub(super) policy: RequestPolicy,
@@ -176,6 +180,7 @@ impl Generation {
             selection: selection(settings)?,
             access,
             authority: models.clone(),
+            lmstudio: None,
             stamps: Arc::new(super::selection::stamps(settings)?),
             reported: Arc::default(),
             connections: Arc::default(),
@@ -213,6 +218,7 @@ impl Generation {
                 let mut next = Self::load(settings, key, google)?;
                 next.reported = self.reported.clone();
                 next.connections = self.connections.clone();
+                next.lmstudio = self.lmstudio.clone();
                 next.models = Arc::new(next.effective(settings)?);
                 next.fallback = fallback(settings, &next.models);
                 next.configured = next.models.default.clone();
@@ -301,6 +307,9 @@ impl Catalog {
             for (id, status) in previous.connections.iter() {
                 if next.stamps.contains_key(id) && next.stamps.get(id) == previous.stamps.get(id) {
                     Arc::make_mut(&mut next.connections).insert(id.clone(), status.clone());
+                    if id == DesktopProvider::LmStudio.id() {
+                        next.lmstudio = previous.lmstudio.clone();
+                    }
                     if let Some(rows) = previous.reported.get(id) {
                         Arc::make_mut(&mut next.reported).insert(id.clone(), rows.clone());
                     }
@@ -330,6 +339,7 @@ impl Catalog {
 
 pub(in crate::native) struct Probe {
     provider: String,
+    pub(in crate::native) lmstudio: Option<DesktopSession>,
     attempt: Arc<()>,
     authority: std::sync::Weak<ModelCatalog>,
 }
@@ -344,8 +354,14 @@ impl Catalog {
             .context("provider checks unavailable")?;
         active.retain(|_, value| value.strong_count() != 0);
         active.insert(provider.to_owned(), Arc::downgrade(&attempt));
+        if provider == DesktopProvider::LmStudio.id() {
+            if let Some(link) = &self.snapshot().state.lmstudio {
+                link.revoke();
+            }
+        }
         Ok(Probe {
             provider: provider.to_owned(),
+            lmstudio: None,
             attempt,
             authority: self.model_generation(),
         })
@@ -442,6 +458,13 @@ impl Catalog {
             } else {
                 status["state"] == "ready"
             };
+            if helper == Some(DesktopProvider::LmStudio) {
+                next.lmstudio = if ready && !details.is_empty() {
+                    probe.lmstudio.clone()
+                } else {
+                    None
+                };
+            }
             if !details.is_empty() && ready {
                 records.insert(probe.provider.clone(), details);
             } else if !subscription::chat_scoped(&probe.provider) {
@@ -478,6 +501,15 @@ impl Catalog {
 
 impl super::Snapshot<'_> {
     pub(in crate::native) fn connection(&self, provider: &str) -> Option<&Value> {
+        if provider == DesktopProvider::LmStudio.id()
+            && self
+                .state
+                .lmstudio
+                .as_ref()
+                .is_some_and(|link| !link.live())
+        {
+            return None;
+        }
         self.state.connections.get(provider).filter(|row| {
             let at = row["checked_at"].as_f64().unwrap_or(0.);
             let now = std::time::SystemTime::now()

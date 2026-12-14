@@ -23,7 +23,7 @@ export type ProviderInfo = {
   auth_methods?: Array<"oauth" | "api_key" | "external" | "custom">;
   base_url_editable?: boolean;
   custom?: boolean;
-  origin?: string;
+  origin?: string | {kind: string};
 };
 
 export type CredentialInfo = {

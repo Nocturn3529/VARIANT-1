@@ -244,6 +244,20 @@ impl Check {
                 if settings["local"]["prewarm"] == true {
                     self.warnings.push("local_model_prewarm");
                 }
+                if settings["local"]["autostart"] == false
+                    || settings["inference"]["runtime"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty() && !id.eq_ignore_ascii_case("llamacpp"))
+                {
+                    self.warnings.push("review_local_server");
+                }
+                if ["model", "mmproj"].iter().any(|field| {
+                    settings["local"][field]
+                        .as_str()
+                        .is_some_and(|name| Path::new(name).is_absolute())
+                }) {
+                    self.warnings.push("absolute_local_model_path");
+                }
                 let cloud = &settings["cloud"];
                 ensure!(
                     cloud.is_object() || cloud.is_null(),
@@ -358,12 +372,11 @@ impl Check {
                 compare_history: self.compare_history,
                 ..Check::default()
             };
-            if let Err(e) = other.run(path, None) {
+            let comparison = other.run(path, None).inspect_err(|_| {
                 if !self.compare_history && other.step == "coding_worktree_location_conflict" {
                     self.step = "copy_worktree_location_conflict";
                 }
-                return Err(e);
-            }
+            })?;
             if self.compare_history {
                 let before = self.history.as_ref().context("missing original history")?;
                 let after = other.history.as_ref().context("missing trial history")?;
@@ -371,6 +384,12 @@ impl Check {
                 report["verified_history"] = history::compare(before, after)?;
                 self.step = "receipts_unverified";
                 report["verified_receipts"] = receipts::compare(&self.ledgers, &other.ledgers)?;
+                if !other.warnings.is_empty() {
+                    self.warnings.push("trial_needs_review");
+                    report["warnings"] = json!(self.warnings);
+                    report["status"] = "review".into();
+                }
+                report["trial_profile"] = comparison;
             } else {
                 self.step = "copy_unverified";
                 report["verified_copy"] = copy::verify(root, path, self.scope)?;

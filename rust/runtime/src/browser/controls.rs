@@ -1,4 +1,9 @@
-use super::{elements::stale, field, protocol::Wire, settings};
+use super::{
+    elements::{stale, Observation},
+    field,
+    protocol::Wire,
+    settings,
+};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -27,6 +32,19 @@ pub fn viewport(args: &Value) -> Result<Value> {
     Ok(json!({"mode":"fixed","width":args["width"],"height":args["height"]}))
 }
 
+fn positive(s: &str) -> Option<u64> {
+    if s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+pub fn reference_epoch(reference: &str) -> Option<u64> {
+    let (epoch, node) = reference.strip_prefix('b')?.split_once('-')?;
+    positive(node)?;
+    positive(epoch)
+}
+
 pub fn wait_command(args: &Value, epoch: u64) -> Result<Value> {
     wait_options(args, epoch, "url")
 }
@@ -47,12 +65,17 @@ fn wait_options(args: &Value, epoch: u64, url_key: &str) -> Result<Value> {
     ensure!(args.is_object() && epoch != 0, INVALID);
     let selector = args.get("selector");
     let state = args.get("state");
+    let reference = args.get("backend_ref");
     let url = args.get(url_key);
     let condition = match args.get("condition") {
         Some(value) => value.as_str().context(INVALID)?,
-        None if selector.is_some() => "element",
+        None if selector.is_some() || reference.is_some() => "element",
         None => "timeout",
     };
+    ensure!(
+        reference.is_none() || condition == "element" && selector.is_none(),
+        INVALID
+    );
     let timeout = args
         .get("timeout_ms")
         .map_or(Some(5000), Value::as_u64)
@@ -62,11 +85,21 @@ fn wait_options(args: &Value, epoch: u64, url_key: &str) -> Result<Value> {
         json!({"action":"wait","condition":condition,"timeout_ms":timeout,"document_epoch":epoch});
     match condition {
         "element" if url.is_none() => {
-            command["selector"] = selector
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
-                .context("Invalid CSS selector.")?
-                .into();
+            if let Some(reference) = reference {
+                ensure!(
+                    reference
+                        .as_str()
+                        .is_some_and(|id| id.len() <= 42 && reference_epoch(id) == Some(epoch)),
+                    "Invalid or stale browser reference. Observe the tab again."
+                );
+                command["backend_ref"] = reference.clone();
+            } else {
+                command["selector"] = selector
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0'))
+                    .context("Invalid CSS selector.")?
+                    .into();
+            }
             command["state"] = state
                 .map_or(Some("visible"), Value::as_str)
                 .filter(|s| matches!(*s, "visible" | "hidden" | "attached" | "detached"))
@@ -117,15 +150,23 @@ pub fn selection_values(args: &Value) -> Result<Value> {
     Ok(Value::Array(values.to_owned()))
 }
 
-const PROBE: &str = r#"selector => {
-    let element;
-    try { element = document.querySelector(selector); } catch { return "invalid"; }
-    if (!element) return "detached";
+const PROBE: &str = r#"(candidate, selector) => {
+    let element = candidate;
+    if (selector !== null) {
+        try { element = document.querySelector(selector); } catch { return "invalid"; }
+    }
+    if (element && element.ownerDocument !== document) return "invalid";
+    if (!element || !element.isConnected) return "detached";
     const rect = element.getBoundingClientRect();
     return rect.width && rect.height && getComputedStyle(element).visibility === 'visible' ? "visible" : "hidden";
 }"#;
 
-pub(super) async fn wait(wire: &mut Wire, page: &str, cmd: &Value) -> Result<Value> {
+pub(super) async fn wait(
+    wire: &mut Wire,
+    page: &str,
+    observed: &Observation,
+    cmd: &Value,
+) -> Result<Value> {
     let current = wire.page(page).context("Missing page.")?;
     let epoch = current.epoch;
     let frame = current.frame.clone();
@@ -139,21 +180,36 @@ pub(super) async fn wait(wire: &mut Wire, page: &str, cmd: &Value) -> Result<Val
     if cmd["condition"] != "element" {
         return wait_for_frame(wire, page, &frame, cmd, deadline).await;
     }
+    let (receiver, probe) = if let Some(reference) = cmd["backend_ref"].as_str() {
+        let Some(handle) = observed.handle(wire, page, epoch, reference) else {
+            return Ok(stale());
+        };
+        (
+            handle,
+            json!({"expression":format!("el => ({PROBE})(el, null)"),
+            "arg":{"value":{"v":"null"},"handles":[]}}),
+        )
+    } else {
+        (
+            frame.as_str(),
+            json!({"expression":format!("selector => ({PROBE})(null, selector)"),
+            "arg":{"value":{"s":cmd["selector"]},"handles":[]}}),
+        )
+    };
     loop {
         let reply = wire
-            .call(
-                &frame,
-                "evaluateExpression",
-                json!({"expression":PROBE,
-            "arg":{"value":{"s":cmd["selector"]},"handles":[]}}),
-            )
+            .call(receiver, "evaluateExpression", probe.clone())
             .await?;
         if wire.page(page).is_none_or(|p| p.epoch != epoch) {
             return Ok(stale());
         }
         let state = field(&reply["value"], "s");
         if !matches!(state, "visible" | "hidden" | "detached") {
-            return Ok(json!({"ok":false,"phase":"wait","code":"INVALID_WAIT_SELECTOR"}));
+            return Ok(if cmd.get("backend_ref").is_some() {
+                stale()
+            } else {
+                json!({"ok":false,"phase":"wait","code":"INVALID_WAIT_SELECTOR"})
+            });
         }
         if state == wanted
             || wanted == "attached" && state != "detached"

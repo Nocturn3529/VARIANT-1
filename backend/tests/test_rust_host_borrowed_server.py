@@ -173,3 +173,38 @@ def test_changed_model_revokes_a_live_connection_even_if_the_old_name_returns(tm
         assert local.posts == [{"content": "first"}]
         local.replacement.idle()
         host.shutdown()
+
+
+def test_a_second_turn_reuses_the_borrowed_connection_after_a_chunked_reply(tmp_path):
+    import time
+
+    class Chunked(Borrowed):
+        def respond(self, status, mime, body):
+            if mime != "text/event-stream":
+                return super().respond(status, mime, body)
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(f"{len(body):x}\r\n".encode() + body + b"\r\n")
+            self.wfile.flush()
+            time.sleep(.15)
+            try:
+                self.wfile.write(b"2\r\n\r\n\r\n0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+
+    with borrowed(tmp_path, lost=False) as local:
+        local.RequestHandlerClass = Chunked
+        with running(tmp_path, mode="native") as host, host.ws() as ws:
+            sid = native_session(ws)
+            for ticket in ("first", "second"):
+                submit(ws, sid, ticket, f"only on the checked server {ticket}")
+                run = frame(ws, "start", session_id=sid, ticket_id=ticket)["run_id"]
+                result = frame(ws, "done", run_id=run)
+                frame(ws, "run:settled", run_id=run)
+                assert result["status"] == "ok" and result["text"] == ANSWER
+            assert len(local.posts) == 2
+            local.replacement.idle()
+            host.shutdown()

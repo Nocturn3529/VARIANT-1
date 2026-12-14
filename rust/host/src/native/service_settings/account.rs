@@ -172,7 +172,7 @@ impl Native {
             None => None,
         };
         let host = self.clone();
-        let (request, check) = tokio::task::spawn_blocking(move || {
+        let (request, mut check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
                 ensure!(
                     subscription::available(&settings["cloud"], &provider) == owner.is_some()
@@ -189,7 +189,8 @@ impl Native {
         if out.is_closed() || !self.catalog.current_probe(&check) {
             return Ok(unchecked());
         }
-        let response = request.fetch().await;
+        let (response, session) = request.fetch_reviewed().await;
+        check.lmstudio = session;
         let definitive = response.models.is_some() || matches!(response.status, 401 | 403 | 404);
         let status = if response.models.is_some_and(|names| !names.is_empty()) {
             if helper.is_some() {

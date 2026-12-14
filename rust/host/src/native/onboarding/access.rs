@@ -244,11 +244,11 @@ impl Access {
                 "may_use_existing":false,"current":self.current,"saved":Scopes::default(),
                 "restart_required":false,"review_required":true,"revision":"0".repeat(64)});
         };
-        let can_edit = !self.environment;
+        let can_edit = !self.environment && (may_create || status.key == "usable" || status.review);
         json!({"key_state":status.key,"source":source,"can_edit":can_edit,
             "may_create":may_create,"may_use_existing":can_edit && status.key=="usable",
-            "current":self.current,"saved":status.saved,"restart_required":can_edit && status.saved!=self.current,
-            "review_required":status.review || status.key=="blocked" || (status.key=="absent" && can_edit && !may_create),
+            "current":self.current,"saved":status.saved,"restart_required":!self.environment && status.saved!=self.current,
+            "review_required":status.review || status.key=="blocked" || (status.key=="absent" && !self.environment && !may_create),
             "revision":revision})
     }
 

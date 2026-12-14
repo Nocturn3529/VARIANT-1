@@ -118,11 +118,16 @@ impl Request<'_> {
             ensure!(
                 self.managed_page(row)
                     || (args.get("selector").is_some()
+                        && args.get("backend_ref").is_none()
                         && args.get("condition").is_none()
                         && args.get("url").is_none()),
                 "This wait requires a verified managed page."
             );
-            return wait_command(args, epoch);
+            let command = wait_command(args, epoch)?;
+            if let Some(reference) = command["backend_ref"].as_str() {
+                self.authorize_wait(id, reference)?;
+            }
+            return Ok(command);
         }
         ensure!(
             matches!(name, "back" | "forward" | "reload"),
@@ -150,13 +155,16 @@ impl Request<'_> {
                 && (condition == "url" || current["document_epoch"] == epoch),
             "Wait target changed."
         );
-        if condition != "element" {
+        if condition != "element" || command.get("backend_ref").is_some() {
             ensure!(
                 self.managed_page(prior)
                     && self.managed_page(current)
                     && result["target"] == result["state"],
                 "Unconfirmed managed wait."
             );
+        }
+        if let Some(reference) = command["backend_ref"].as_str() {
+            self.authorize_wait(field(current, "tab_id"), reference)?;
         }
         let expected = match condition {
             "url" => {

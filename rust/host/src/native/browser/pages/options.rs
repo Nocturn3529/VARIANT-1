@@ -85,7 +85,7 @@ pub(super) fn page(mut base: Value, managed: bool) -> Value {
         for method in list.as_array_mut().unwrap() {
             let note = match field(method, "name") {
                 "wait" => {
-                    method["description"] = "Wait for a CSS selector (visible, hidden, attached or detached), condition='url' with an exact loaded URL, or condition='load_state' with domcontentloaded (default), load, networkidle or commit. With no selector or condition, wait for timeout_ms. Maximum 20000 ms. Observe again after navigation.".into();
+                    method["description"] = "Wait for a CSS selector or the latest element.metadata['backend_ref'] on this tab (visible, hidden, attached or detached). An observed reference tracks only that node, even if a matching replacement appears. Alternatively use condition='url' with an exact loaded URL, or condition='load_state' with domcontentloaded (default), load, networkidle or commit. With no selector or condition, wait for timeout_ms. Maximum 20000 ms. Observe again after navigation.".into();
                     let params = method["params"].as_array_mut().unwrap();
                     for param in params.iter_mut() {
                         if matches!(field(param, "name"), "selector" | "state") {
@@ -96,6 +96,7 @@ pub(super) fn page(mut base: Value, managed: bool) -> Value {
                     params.extend([
                         json!({"name":"condition","type":"str","required":false,"default":null}),
                         json!({"name":"url","type":"str","required":false,"default":null}),
+                        json!({"name":"backend_ref","type":"str","required":false,"default":null}),
                     ]);
                     continue;
                 }
@@ -233,7 +234,8 @@ mod tests {
                 "include_screenshot",
                 "idempotency_key",
                 "condition",
-                "url"
+                "url",
+                "backend_ref"
             ]
         );
         assert!(params.iter().all(|p| p["required"] == false));

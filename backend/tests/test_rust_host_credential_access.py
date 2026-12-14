@@ -232,6 +232,33 @@ def test_key_loss_and_receipt_damage_never_restore_permission(tmp_path, fresh, d
     assert (key.read_bytes() if key.exists() else None) == original
 
 
+@pytest.mark.parametrize("keep_receipt", [False, True])
+def test_no_repeat_reset_for_missing_profile_key(tmp_path, fresh, keep_receipt):
+    key = tmp_path / "private/secretstore.key"
+    receipt = tmp_path / "private/credential-access"
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            save(ws, read(ws), "create", MODEL_ONLY)
+        host.shutdown()
+    key.unlink()
+    if not keep_receipt:
+        receipt.unlink()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            denied = read(ws)
+            assert denied["can_edit"] is keep_receipt
+            if keep_receipt:
+                save(ws, denied, "disable", OFF)
+                denied = read(ws)
+            assert denied["key_state"] == "blocked" and denied["review_required"]
+            assert not denied["can_edit"] and not denied["may_create"] and not denied["may_use_existing"]
+            assert denied["saved"] == denied["current"] == OFF
+        host.shutdown()
+    assert not key.exists() and receipt.exists() is keep_receipt
+
+
 def test_explicit_launch_selectors_take_precedence_and_are_read_only(tmp_path, fresh):
     key = tmp_path / "private/secretstore.key"
     with running(tmp_path, mode="native") as host:

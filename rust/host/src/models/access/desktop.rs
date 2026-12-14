@@ -13,9 +13,17 @@ pub(super) struct DesktopLease {
     selector: PathBuf,
     sealed: Zeroizing<String>,
     expiry: Option<u64>,
+    revision: u64,
 }
 
 impl DesktopLease {
+    pub(super) fn matches(&self, other: &Self) -> bool {
+        self.selector == other.selector
+            && self.revision == other.revision
+            && self.expiry == other.expiry
+            && self.sealed.as_str() == other.sealed.as_str()
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.expiry.is_none_or(|end| now().is_ok_and(|at| at < end))
             && self
@@ -99,6 +107,7 @@ impl ModelAccess {
             selector: self.selector.clone(),
             sealed: Zeroizing::new(sealed.as_str().ok_or(INVALID)?.to_owned()),
             expiry,
+            revision: self.pools.summary(provider, at)?.revision,
         };
         if !lease.valid() {
             return Err(CredentialError::StaleLease);

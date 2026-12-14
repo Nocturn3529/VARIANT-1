@@ -16,6 +16,8 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod google;
 #[cfg(test)]
+mod reconnect;
+#[cfg(test)]
 mod tests;
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
@@ -351,6 +353,16 @@ impl Discovery {
     }
 
     pub async fn fetch(self) -> DiscoveredModels {
+        self.fetch_reviewed().await.0
+    }
+
+    pub async fn fetch_reviewed(self) -> (DiscoveredModels, Option<super::DesktopSession>) {
+        let mut session = None;
+        let result = self.fetch_inner(&mut session).await;
+        (result, session)
+    }
+
+    async fn fetch_inner(self, session: &mut Option<super::DesktopSession>) -> DiscoveredModels {
         let mut result = DiscoveredModels {
             models: None,
             details: Vec::new(),
@@ -366,16 +378,6 @@ impl Discovery {
         {
             return result;
         }
-        let Ok(client) = Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(8))
-            .build()
-        else {
-            return result;
-        };
         if self
             .grant
             .as_ref()
@@ -392,8 +394,41 @@ impl Discovery {
             {
                 return result;
             }
-            return helper.discover(&client, &self.target, bearer).await;
+            let connection = super::attachment::SingleConnection::new();
+            let Ok(client) = connection.client() else {
+                return result;
+            };
+            let checked = helper.discover(&client, &self.target, bearer).await;
+            if let Some(grant) = &self.grant {
+                if checked
+                    .models
+                    .as_ref()
+                    .is_some_and(|items| !items.is_empty())
+                {
+                    *session = super::DesktopSession::verified(
+                        grant,
+                        &self.target,
+                        &checked.details,
+                        connection,
+                        client,
+                    );
+                    if session.is_none() {
+                        return result;
+                    }
+                }
+            }
+            return checked;
         }
+        let Ok(client) = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(20))
+            .connect_timeout(Duration::from_secs(8))
+            .build()
+        else {
+            return result;
+        };
         let Some(request) = self.request(&client) else {
             return result;
         };
