@@ -35,6 +35,7 @@ def cloud_path(root):
 @pytest.fixture
 def wire(tmp_path, provider):
     state = SimpleNamespace(sizes=[], partial=Event(), resume=Event(), block=False,
+                            initial_usage={"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}},
                             price={"cost": 0}, fail=False, malformed=False, events=None, requests=[])
 
     class Billing(BaseHTTPRequestHandler):
@@ -69,7 +70,7 @@ def wire(tmp_path, provider):
                 emit({"id": "chatcmpl-fixture", "system_fingerprint": "fp_fixture",
                       "model": "model-rev", "model_revision": "2026-01",
                       "metadata": {"hidden": HIDDEN}, "error_text": HIDDEN,
-                      "usage": {"prompt_tokens": 10, "prompt_tokens_details": {"cached_tokens": 4}},
+                      "usage": state.initial_usage,
                       "choices": [{"index": 0, "delta": {"content": HIDDEN}}]})
                 if state.block:
                     state.partial.set()

@@ -4,6 +4,16 @@ The native desktop is an opt-in Rust application. It uses egui, winit and wgpu f
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
+## Set up a model
+
+In an empty chat without an available model, choose **Set up a model**. You can return to **Settings → Get started** from the main window at any time. In a narrow window, use the menu at the top of Settings to switch sections.
+
+- For a provider account, choose **Open Accounts**. Review **Credential access** for models before saving a key or signing in. Restart the app if you change access.
+- For a model on this computer, choose **Browse local models** to review the engine and load an installed model.
+- Choose **Open model picker** to select a model for the current chat. Dock a detached chat first.
+
+Opening the guide uses the current chat’s model information. It does not sign in, download a model, change defaults or send your draft.
+
 ## Control a running chat
 
 In an idle chat, send `/system-status` to check the local system without selecting a model. `/remember` is retired. The app omits arguments to either command from the chat. If the host can’t confirm that a turn was saved, check its history before sending the message again. VARIANT-1 won’t automatically repeat the turn.
@@ -254,7 +264,7 @@ VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --capabilities --browser --relaunch
 ```
 
-The harness opens a real window. Give it control until the window closes. It supplies a temporary home, a fresh application profile, an HTTP model fixture on loopback and optional local web pages. It types into the model picker and composer, selects different models for two chats, checks their transcripts and inspects the host process tree. The smoke input driver is compiled only with the `smoke` feature and activated only for a marked test profile. The test harness uses Node and the project Python environment to exercise and inspect the app.
+The harness opens a real window. Give it control until the window closes. It supplies a temporary home and a fresh application profile. Most scenarios also use an HTTP model fixture on loopback to check two independent chats, their transcripts and the host process tree. The setup scenario runs without a model provider. The smoke input driver is compiled only with the `smoke` feature and activated only for a marked test profile. The test harness uses Node and the project Python environment to exercise and inspect the app.
 
 | Option | Coverage |
 | --- | --- |
@@ -289,6 +299,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
+| `--get-started` | Open the guide from an empty chat, visit Accounts and Local models, then open the picker. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
@@ -415,6 +426,8 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - On macOS, an explicit agent screenshot request captures the specified WebKit tab, including when hidden. The image can go to the selected model provider. The desktop checks tab ownership and rejects a page change or resize during capture. It limits PNG output to 3840 × 2160 pixels and 6 MB. The capture excludes the rest of the app and the desktop.
 
 ## Stage a private native build
+
+For a release build from the checkout, follow the [Cargo staging instructions](NATIVE_HOST.md#stage-a-private-native-application-with-cargo). Use the script below when selecting an existing desktop executable or including the optional desktop driver.
 
 The `bundled` feature loads the installed Rust host and frozen CPython worker. A normal development build keeps the host selection above. The local staging script creates a new directory and refuses to replace an existing one. It includes the public configuration defaults, the version, notices and the worker’s adjacent `_internal` directory and `variant1-worker.json`. Keep these three worker components together. Staging checks the worker digest, platform and app version. At startup the host verifies the worker build and the contents of `_internal` before running it. Keep the output private. Signing, installers and updates still use the existing release process.
 

@@ -55,6 +55,7 @@ const {values} = parseArgs({
     changes: {type: 'boolean'},
     docking: {type: 'boolean'},
     'chat-windows': {type: 'boolean'},
+    'get-started': {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
@@ -997,12 +998,13 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const setup = !!values['get-started'];
+  const scenario = ['get-started', 'recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1158,6 +1160,7 @@ async function main() {
       }
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (setup) env.VARIANT1_NATIVE_SETUP = '1';
     if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
     if (values.docking) env.VARIANT1_NATIVE_DOCK = '1';
     if (values.terminal) {
@@ -1211,7 +1214,7 @@ async function main() {
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
-    provider = await startChatFixture(profile.dataDir, {
+    provider = setup ? undefined : await startChatFixture(profile.dataDir, {
       streamPrelude: values.summaries ? async (body, emit) => {
         const color = body.model === scenarios[0].model ? 'amber' : 'indigo';
         const marker = path.join(out, 'summary-' + color);
@@ -1383,7 +1386,7 @@ async function main() {
       await checkChanges?.();
       if (checkInference) await checkInference();
       if (helperSettings) assert.ok(helperSettings.equals(await fs.readFile(settingsFile)), 'Desktop helper check changed the saved provider settings');
-      if (values['credential-access']) {
+      if (values['credential-access'] || setup) {
         for (const name of ['secretstore.key', 'secretstore.issued', 'credential-access'])
           assert.ok(!(await exists(path.join(profile.dataDir, 'private', name))), 'Unexpected change to profile credential storage');
       }
@@ -1406,7 +1409,13 @@ async function main() {
       if (values.summaries) {
         for (const name of ['amber', 'indigo']) assert.ok(await exists(path.join(out, 'summary-' + name)), 'Missing live summary for ' + name);
       }
-      if (preparing) assert.deepEqual(calls, []);
+      if (setup) {
+        const defaults = await fs.readFile(path.join(root, 'config', 'llm_config.default.json'));
+        assert.ok(defaults.equals(await fs.readFile(settingsFile)), 'Setup changed the host’s initial model settings');
+        assert.deepEqual(workers, []);
+        assert.equal(await fs.readFile(ready, 'utf8'), 'no provider configured');
+      }
+      if (preparing || setup) assert.deepEqual(calls, []);
       else if (turns) turns.verify();
       else if (!tools)
         assert.deepEqual(
@@ -1440,7 +1449,7 @@ async function main() {
         assert.deepEqual(pages, expected);
       }
       if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1535,7 +1544,8 @@ async function main() {
         bundled: !!values.bundled,
         service: health.service_runtime,
         adapters: adapters.length,
-        chats: 2,
+        chats: setup ? 1 : 2,
+        getStarted: setup,
         turns: tools ? 3 : calls.length,
         workers: workers.length,
         webPages: pages.length,

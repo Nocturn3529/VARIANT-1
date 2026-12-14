@@ -265,7 +265,14 @@ impl Tabs {
                 let max = cmd["max_chars"].as_u64().unwrap_or(200000) as usize;
                 value = tab
                     .observed
-                    .read(wire, &tab.page, max, nodes, cmd["include_html"] == true)
+                    .read(
+                        wire,
+                        &tab.page,
+                        max,
+                        nodes,
+                        cmd["include_html"] == true,
+                        self.options["mode"] == "managed",
+                    )
                     .await?;
             }
             "screenshot" => value = capture(wire, &tab.page, timeout).await?,
@@ -300,7 +307,9 @@ impl Tabs {
         {
             return Ok(stale());
         }
-        if matches!(action, "click" | "keys") && row["document_epoch"] != cmd["document_epoch"] {
+        if matches!(action, "click" | "keys" | "hover")
+            && row["document_epoch"] != cmd["document_epoch"]
+        {
             value["input_sent"] = true.into();
             value["navigated"] = true.into();
             value["input_receipt"] = json!({"action":action,"owner_chat_id":self.chat,

@@ -4,6 +4,8 @@ mod driver;
 mod install;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::verify_driver_signature;
 mod operations;
 mod projection;
 #[cfg(any(target_os = "macos", all(test, unix)))]
@@ -22,6 +24,8 @@ use std::{
 };
 #[cfg(any(target_os = "macos", test))]
 use {anyhow::ensure, std::thread};
+
+pub const DRIVER_VERSION: &str = "0.57.0";
 
 #[derive(Copy, Clone, Default, PartialEq, Debug)]
 struct Grants {

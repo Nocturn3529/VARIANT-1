@@ -110,7 +110,7 @@ fn status(view: &Snapshot<'_>, conn: &Value, source: &str) -> Result<Value> {
     )
 }
 
-pub(super) fn call(view: &Snapshot<'_>, conn: &Value, payload: &Value) -> Result<Value> {
+pub(super) fn call(view: &Snapshot<'_>, conn: &Value, payload: &Value) -> Result<(Value, bool)> {
     let source = conn["peer_id"].as_str().ok_or_else(invalid)?;
     let name = payload["name"].as_str().ok_or_else(invalid)?;
     let mut args = payload
@@ -121,7 +121,7 @@ pub(super) fn call(view: &Snapshot<'_>, conn: &Value, payload: &Value) -> Result
         return Err(failure("peer_connection_conflicted","This native session has multiple live runtimes. Resolve the competing connections before sending; inbox inspection remains available."));
     }
     validate(name, &args)?;
-    match name {
+    let result = match name {
         "peers_connection" => status(view, conn, source),
         "peers_list" => Ok(json!({"items":view.list(&args,100)?["items"]})),
         "peers_inbox" => {
@@ -145,8 +145,10 @@ pub(super) fn call(view: &Snapshot<'_>, conn: &Value, payload: &Value) -> Result
                 invalid()
             );
             args["type"] = if reply { "peers:reply" } else { "peers:send" }.into();
-            view.deliver_mailbox(source, &args).map(envelope)
+            let (row, created) = view.deliver_mailbox(source, &args)?;
+            return Ok((envelope(row), created));
         }
         _ => Err(invalid()),
-    }
+    }?;
+    Ok((result, false))
 }

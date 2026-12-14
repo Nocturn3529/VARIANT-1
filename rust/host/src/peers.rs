@@ -1,6 +1,8 @@
 mod agent;
 pub mod bridge;
+mod change;
 pub use agent::{descriptor, read_descriptor};
+pub use change::Change;
 mod discovery;
 mod messages;
 mod send;
@@ -10,7 +12,7 @@ use crate::sessions::SessionStore;
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -22,6 +24,7 @@ pub struct PeerService {
     database: PathBuf,
     sessions: SessionStore,
     writer: Arc<Mutex<Option<store::Writer>>>,
+    observer: Arc<OnceLock<change::Observer>>,
 }
 
 struct Snapshot<'a> {
@@ -120,6 +123,7 @@ impl PeerService {
             database,
             sessions: sessions.clone(),
             writer: Arc::default(),
+            observer: Arc::default(),
         })
     }
 

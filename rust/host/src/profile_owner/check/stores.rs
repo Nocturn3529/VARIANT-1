@@ -97,6 +97,33 @@ fn sessions(db: &Connection) -> Result<Value> {
         )?;
         report["pending_receipt_confirmations"] = confirmations.into();
     }
+    if scalar(
+        db,
+        "SELECT count(*) FROM sqlite_schema WHERE name='native_child_budget' COLLATE NOCASE",
+    )? > 0
+    {
+        require(db, &["native_child_budget"])?;
+        ensure!(
+            scalar(db, "SELECT NOT EXISTS(SELECT 1 FROM native_child_budget
+                        WHERE state IS NULL OR state NOT IN ('running','measured','charged','unknown'))")? == 1,
+            "unknown child accounting state"
+        );
+        report["unknown_child_usage"] = scalar(
+            db,
+            "SELECT count(*) FROM native_child_budget WHERE state='unknown'",
+        )?
+        .into();
+        report["pending_child_charges"] = scalar(
+            db,
+            "SELECT count(*) FROM native_child_budget WHERE state='measured'",
+        )?
+        .into();
+        report["unconfirmed_child_usage"] = scalar(
+            db,
+            "SELECT count(*) FROM native_child_budget WHERE state='running'",
+        )?
+        .into();
+    }
     Ok(report)
 }
 
@@ -172,6 +199,10 @@ impl Check {
             let valid: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(valid == "ok", "invalid sqlite");
             let report = probe(&db)?;
+            if self.verify_upgrade {
+                self.step = super::rehearsal::failure(key);
+                super::rehearsal::verify(&db, key)?;
+            }
             if report["unfinished"].as_i64().is_some_and(|n| n > 0)
                 && !self.warnings.contains(&"unfinished_work")
             {
@@ -187,6 +218,15 @@ impl Check {
                 .unwrap_or(0);
             if confirmations > 0 {
                 self.warnings.push("pending_receipt_confirmation");
+            }
+            for field in [
+                "pending_child_charges",
+                "unconfirmed_child_usage",
+                "unknown_child_usage",
+            ] {
+                if report[field].as_i64().is_some_and(|n| n > 0) {
+                    self.warnings.push(field);
+                }
             }
             if report["pending_replies"]
                 .as_i64()

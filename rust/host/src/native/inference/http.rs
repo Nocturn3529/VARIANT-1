@@ -166,7 +166,15 @@ impl Native {
                 )
                 .into_response();
             }
-            "/gpus" => return Json(json!([])).into_response(),
+            "/gpus" => {
+                return match self.hardware_telemetry().await {
+                    Ok(mut sample) => Json(sample["gpus"].take()).into_response(),
+                    Err(_) => failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Hardware sample unavailable",
+                    ),
+                };
+            }
             "/evict" => return self.http_evict(request).await,
             _ if path.starts_with("/launch/") => return self.http_launch(request).await,
             "/runtime/targets" | "/recipes" => {

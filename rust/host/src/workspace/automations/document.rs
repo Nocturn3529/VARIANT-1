@@ -101,9 +101,14 @@ impl Document {
             root.join(path.strip_prefix(base)?)
         };
         let doc = Self::load(root, path, "tasks")?;
+        Self::validate_tasks(doc.rows())?;
+        Ok(doc)
+    }
+
+    fn validate_tasks(tasks: &[Value]) -> Result<()> {
         let mut ids = HashSet::new();
         let mut receipts = HashSet::new();
-        for task in doc.rows() {
+        for task in tasks {
             let id = task["id"].as_str().context("missing automation ID")?;
             ensure!(
                 id.trim() == id && ids.insert(worker_runtime_id("automation", id)?),
@@ -124,11 +129,31 @@ impl Document {
                 "invalid trigger claims"
             );
         }
-        Ok(doc)
+        Ok(())
+    }
+
+    pub(super) fn enabled_tasks(data: &Value) -> Result<usize> {
+        let tasks = Self::validated_rows(data, "tasks")?;
+        Self::validate_tasks(tasks)?;
+        Ok(tasks
+            .iter()
+            .filter(|task| !super::empty(&task["enabled"]))
+            .count())
     }
 
     pub(super) fn history(root: &Path) -> Result<Self> {
         Self::load(root, root.join("data/automation_history/runs.json"), "runs")
+    }
+
+    fn validated_rows<'a>(data: &'a Value, key: &str) -> Result<&'a [Value]> {
+        let rows = data[key].as_array().context("missing automation rows")?;
+        ensure!(
+            rows.iter().all(Value::is_object)
+                && data.get("version").is_none()
+                && data.get("schema").is_none(),
+            "unsupported automation document"
+        );
+        Ok(rows)
     }
 
     fn load(root: &Path, path: PathBuf, key: &'static str) -> Result<Self> {
@@ -137,14 +162,7 @@ impl Document {
             None => json!({(key): []}),
             Some(bytes) => parse_payload(bytes)?,
         };
-        ensure!(
-            data[key]
-                .as_array()
-                .is_some_and(|rows| rows.iter().all(Value::is_object))
-                && data.get("version").is_none()
-                && data.get("schema").is_none(),
-            "unsupported automation document"
-        );
+        Self::validated_rows(&data, key)?;
         Ok(Self {
             path,
             root: root.to_owned(),

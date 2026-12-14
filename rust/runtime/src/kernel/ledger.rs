@@ -159,14 +159,7 @@ impl Ledger {
         conn.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
         )?;
-        conn.execute_batch(include_str!("ledger.sql"))?;
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS kernel_admission_origin ON kernel_cell_admission(
-                json_extract(payload_json,'$.chat_id'),
-                json_extract(payload_json,'$.run_id'),
-                json_extract(payload_json,'$.outer_tool_call_id')
-            )",
-        )?;
+        super::KernelManager::migrate_schema(&conn)?;
         let store = Self {
             db: Mutex::new(conn),
             checkpoint_enabled: config.checkpoint_enabled,
@@ -555,5 +548,19 @@ impl Ledger {
             "schema":"variant1.kernel-cell-ledger.v1", "runtime_chat_id":chat, "items":items,
             "after_sequence":after, "next_sequence":next, "limit":limit, "through_sequence":through,
         }))
+    }
+}
+
+impl super::KernelManager {
+    pub fn migrate_schema(conn: &Connection) -> Result<()> {
+        conn.execute_batch(include_str!("ledger.sql"))?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS kernel_admission_origin ON kernel_cell_admission(
+                json_extract(payload_json,'$.chat_id'),
+                json_extract(payload_json,'$.run_id'),
+                json_extract(payload_json,'$.outer_tool_call_id')
+            )",
+        )?;
+        Ok(())
     }
 }

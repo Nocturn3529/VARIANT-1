@@ -78,6 +78,22 @@ fn category(name: &str, empty: bool) -> Result<()> {
     Ok(())
 }
 
+struct Projection<'a> {
+    catalog: &'a Catalog,
+    receipt: Value,
+    index: Value,
+}
+
+fn visible(row: &Value) -> bool {
+    row["hidden"] != true
+        && row["enabled"] != false
+        && row["handler_enabled"] != false
+        && row["disabled_reason"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+}
+
 impl ToolRuntime {
     fn worker_parent(&self, owner: &str) -> Result<()> {
         ensure!(
@@ -105,15 +121,101 @@ impl ToolRuntime {
         if let Some(parent) = parent_chat_id {
             self.worker_parent(parent)?;
         }
-        let (_, receipt) = self.restricted(&chat, source, key, parent_chat_id, None)?;
-        Ok(receipt)
+        Ok(self
+            .restricted(&chat, source, key, parent_chat_id, None)?
+            .receipt)
     }
 
     pub fn worker_status(&self, source: &str, key: &str) -> Result<Option<Value>> {
         let chat = worker_runtime_id(source, key)?;
         Ok(self
             .worker_projection(&chat, source, key, WorkerAccess::Inspect, None)?
-            .map(|(_, receipt)| receipt))
+            .map(|view| view.receipt))
+    }
+
+    pub fn worker_prompt(
+        &self,
+        source: &str,
+        key: &str,
+        parent_chat_id: Option<&str>,
+        assignment: &Value,
+        web_search_available: bool,
+    ) -> Result<String> {
+        let chat = worker_runtime_id(source, key)?;
+        ensure!(
+            (source == "child") == parent_chat_id.is_some(),
+            "invalid worker owner"
+        );
+        let view = self
+            .worker_projection(
+                &chat,
+                source,
+                key,
+                WorkerAccess::Pinned(parent_chat_id),
+                None,
+            )?
+            .context("missing worker assignment")?;
+        ensure!(
+            view.receipt == *assignment && view.receipt["parent_chat_id"] == json!(parent_chat_id),
+            "worker assignment changed"
+        );
+        let selected = view.receipt["selected_category_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("none");
+        let mut prompt = format!(
+            "This {source} worker uses persistent local Python with the user's permissions. Stay within the assigned task. \
+             Use ipython with category, code, or both. Base calls stay available. Select one other category at a time. \
+             Use toolbelt.search(query) for signatures and check installed after toolbelt.mount(category). \
+             Current category is {selected}."
+        );
+        let rows = view.index.as_array().context("missing worker catalog")?;
+        for category in ["base", "build", "explore", "operate"] {
+            let mut names = Vec::new();
+            for row in rows
+                .iter()
+                .filter(|row| row["category_id"] == category && visible(row))
+            {
+                let alias = row["alias"].as_str().context("missing worker alias")?;
+                if (alias == "web_search" && !web_search_available)
+                    || (category != "base" && !allowed(row))
+                {
+                    continue;
+                }
+                let descriptor = self.descriptors().iter().find(|d| d["alias"] == alias);
+                if descriptor.is_some_and(|d| !visible(d)) {
+                    continue;
+                }
+                if let Some(methods) = row["methods"].as_array() {
+                    for method in methods.iter().filter(|m| visible(m)) {
+                        let name = method["alias"].as_str().context("missing worker method")?;
+                        if descriptor
+                            .and_then(|d| d["methods"].as_array())
+                            .is_some_and(|original| {
+                                original.iter().any(|m| {
+                                    (m["name"] == name || m["alias"] == name) && !visible(m)
+                                })
+                            })
+                        {
+                            continue;
+                        }
+                        names.push(format!("{alias}.{name}"));
+                    }
+                } else {
+                    names.push(format!("tools.{alias}"));
+                }
+            }
+            prompt.push_str(&format!(
+                "\n{category} provides {}.",
+                if names.is_empty() {
+                    "no available calls".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            ));
+        }
+        ensure!(prompt.len() <= 4096, "worker prompt too large");
+        Ok(prompt)
     }
 
     fn restricted(
@@ -123,7 +225,7 @@ impl ToolRuntime {
         key: &str,
         parent: Option<&str>,
         run: Option<&str>,
-    ) -> Result<(&Catalog, Value)> {
+    ) -> Result<Projection<'_>> {
         self.worker_projection(chat, source, key, WorkerAccess::Assign(parent), run)?
             .context("missing worker assignment")
     }
@@ -135,7 +237,7 @@ impl ToolRuntime {
         key: &str,
         access: WorkerAccess<'_>,
         run: Option<&str>,
-    ) -> Result<Option<(&Catalog, Value)>> {
+    ) -> Result<Option<Projection<'_>>> {
         ensure!(
             !self.0.closing.load(std::sync::atomic::Ordering::Acquire),
             "tool runtime closed"
@@ -173,7 +275,7 @@ impl ToolRuntime {
         } else {
             &self.0.headless
         };
-        let inspected = if matches!(access, WorkerAccess::Inspect) {
+        let inspected = if matches!(access, WorkerAccess::Inspect | WorkerAccess::Pinned(_)) {
             let Some(owner) =
                 self.0
                     .receipts
@@ -185,7 +287,7 @@ impl ToolRuntime {
         } else {
             None
         };
-        let status = catalog.peek(chat)?;
+        let mut status = catalog.peek(chat)?;
         ensure!(
             status["rebase_required"] == false
                 && status["mutation_enabled"] == false
@@ -224,7 +326,11 @@ impl ToolRuntime {
         profile["mount_revision"] = revision.into();
         profile["assignment_state"] = "pinned".into();
         profile["lifecycle_state"] = "active".into();
-        Ok(Some((catalog, profile)))
+        Ok(Some(Projection {
+            catalog,
+            receipt: profile,
+            index: status["catalog_index"].take(),
+        }))
     }
 
     pub fn select_worker(
@@ -236,7 +342,7 @@ impl ToolRuntime {
     ) -> Result<Value> {
         category(category_name, false)?;
         self.restricted(chat_id, source, key, None, None)?
-            .0
+            .catalog
             .select(chat_id, category_name)
     }
 
@@ -254,8 +360,8 @@ impl ToolRuntime {
                 && !request.run_id.chars().any(char::is_control),
             "invalid worker run identity"
         );
-        let (catalog, _) =
+        let projection =
             self.restricted(&request.chat_id, source, key, None, Some(&request.run_id))?;
-        self.prepare_in(request, category_name, catalog, Some(source))
+        self.prepare_in(request, category_name, projection.catalog, Some(source))
     }
 }

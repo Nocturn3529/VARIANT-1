@@ -53,6 +53,10 @@ variant1-host --check-profile "/absolute/path/to/profile-copy"
 
 The command takes existing host and kernel locks, reads the local configuration and checks the conversation, work, session and cell databases that exist. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
 
+For a closer check, append `--verify-upgrade`. The host copies each existing database into a separate temporary SQLite database, runs the same schema changes used during native startup and checks database integrity and references. It compares saved records including messages, branch heads, input tickets, job identities and states, settlement receipts and cell history. SQLite may use temporary disk space for large stores. The copies close and disappear before the command returns.
+
+The `verified_upgrades` list names the stores that passed. An empty list means the profile contains no databases to test. A failure such as `work_upgrade_failed` identifies the affected store without revealing its contents. Preserve the original profile for the previous host. A successful schema check still leaves startup recovery, account access and rollback to be tested separately.
+
 | Result | How to proceed |
 | --- | --- |
 | `ok` (exit 0) | The inspected files passed these checks. Verify the actual handoff and rollback separately. |
@@ -61,6 +65,14 @@ The command takes existing host and kernel locks, reads the local configuration 
 | Exit 2 | Check the options and supply absolute paths. |
 
 The check covers local data under the named profile. It does not assess external storage overrides, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
+
+### Review what can run after startup
+
+The stopped-profile check and copy commands report `enabled_automations` when saved tasks are enabled. The count includes tasks waiting for a trigger. The host checks the task file with the scheduler’s validation rules before copying anything. A malformed task list blocks the operation with `automation_settings_unavailable`. The report omits task names, prompts and destinations.
+
+Review `local_model_prewarm` and `managed_search_autostart` before opening the copy. These settings can start local processes. The `messaging_enabled` warning indicates a saved preference. Connecting still requires explicit activation and credentials.
+
+In a profile with child-task accounting, `pending_child_charges` counts recorded usage awaiting a parent budget update. `unconfirmed_child_usage` counts interrupted runs awaiting reconciliation. `unknown_child_usage` counts runs whose usage recovery could not confirm. A limited budget can remain on hold. Do not resubmit tasks to settle a budget.
 
 ### Create a trial copy
 
@@ -96,6 +108,22 @@ To check whether the old model credentials can be opened, explicitly add `--veri
 
 `model_key_check` reports `verified` if every stored token opens and `no_saved_tokens` when no tokens were available to test. A missing key, unreadable token or unsafe file blocks verification. A successful check still requires a separate review of credential access.
 
+## Stage a private native application with Cargo
+
+From the checkout, use a trusted [frozen CPython worker](NATIVE_WORKER.md) for this platform and version. Keep `variant1-worker.json` and the entire `_internal` directory beside the worker executable. Choose a new absolute output path under an existing private directory. On macOS the name must end in `.app`.
+
+```sh
+cargo native --stage "/absolute/path/to/VARIANT-1.app" --worker "/absolute/path/to/bin/variant1-worker"
+```
+
+Cargo builds the release host and the bundled desktop offline using their lockfiles. The host checks the worker manifest, copies the executables, runtime and required resources into a temporary directory, and verifies the copy before publishing it. An occupied output path stops the operation. No application, profile or service starts during staging.
+
+To include the managed browser, append `--managed-browser` to the command. The checkout must already contain the pinned Playwright wheel in `backend/.venv` and the matching browser files in `backend/.playwright-browsers`. The host checks the driver against the wheel’s `RECORD` and copies only the required platform directories for Chromium, the headless shell, ffmpeg and, on Windows, winldd. Missing or mismatched files stop the build. This option never downloads or launches the browser.
+
+To include a trusted local desktop driver, append `--desktop-driver`. This option works independently of `--managed-browser`. It requires `bin/cua-driver/VERSION` to match the pinned version. On macOS the host checks the full `CuaDriver.app` signature, identifier and signing team before and after copying. On other platforms it checks the executable and records its digest. Staging and installation inspection never start the driver or request OS permissions.
+
+Keep the `variant1.installation-stage.v1` JSON report with the build records. Compare all digests, including `managed_browser_sha256` and `desktop_driver_sha256` when selected, with trusted inputs and repeat the installation check after moving the application. Distribution signing, updates and OS permissions are separate steps.
+
 ## Inspect a staged installation
 
 Use the host inside the [staged native app](NATIVE_DESKTOP.md#stage-a-private-native-build). Run this from outside the installation before opening a profile. On macOS the host is under `Contents/Resources/bin`. On Linux and Windows it is under `bin`.
@@ -108,6 +136,8 @@ Use the host inside the [staged native app](NATIVE_DESKTOP.md#stage-a-private-na
 Use the lowercase SHA-256 of the desktop executable from the trusted build record. The first command reports `review` with the observed desktop digest. The second reports `ok` only when the expected desktop digest matches and the remaining checks pass. A mismatch, a missing component or a damaged worker blocks the check with exit code 1. Invalid arguments return 2.
 
 The `variant1.installation-check.v1` report includes the host, desktop, worker and runtime digests. Compare these against the build records. The host checks the bundled version, worker protocol, required roles, source contract, frozen payload and eight shipped resources. It never starts the UI, worker or server. Verify platform signatures separately and run a relocated launch test. Optional browser and desktop drivers have their own checks.
+
+For a bundled Playwright runtime, compare `managed_browser_sha256` against your trusted staging report. The check also verifies the local digest file created by Cargo staging. Earlier script-built bundles can lack that file. Treat a missing digest in the report as a missing browser when the build was supposed to include one.
 
 ## Exercise the host without an account
 
@@ -296,7 +326,9 @@ The main window can use `local-models:search`, `files`, `download`, `cancel` and
 
 Use `local-models:get` to recover a transfer after reconnecting. Reusing the same request ID and selection returns the retained job. Changed selections require a new ID. After restart a verified complete publication counts as done and unfinished work stays interrupted. Eject a running model before deletion. Only an owned download with a matching manifest and no unexpected files can be removed through this interface.
 
-`hardware:telemetry` samples CPU and memory on demand. It includes the Rust host, live Python workers and the managed local model process. It omits unrelated applications. CPU use requires two samples. The operations view keeps up to 180 samples in memory. Device temperatures, power draw and GPU statistics are unavailable.
+`hardware:telemetry` samples CPU and memory on demand. It includes the Rust host, live Python workers and the managed local model process. It omits unrelated applications. CPU use requires two samples. The operations view keeps up to 180 samples in memory.
+
+On Linux and Windows, an authenticated telemetry request or a request to `/gpus` can also collect NVIDIA device memory, utilization, temperature and power readings. The host looks for `nvidia-smi` in trusted system locations only when asked. Queries share a 1.5-second deadline and the host can reuse a sample for 750 ms. Unsupported metrics stay empty. A restricted `CUDA_VISIBLE_DEVICES` or `NVIDIA_VISIBLE_DEVICES` setting suppresses the probe. Per-process figures include only the app’s own processes.
 
 The native host scans the profile’s `models/user` folder. Use a managed installation or set `local.binary` in `config/llm_config.json` to a trusted llama-server executable. Qualify the model in `action_surface.support_matrix`. Changing a session to another installed model can start the server. The host verifies its model identity before accepting a reply, preserves other chats’ pinned routes and rolls back a failed switch. Eject stops a managed server and its children. An externally managed server with `autostart` disabled must report the configured model path on loopback. Its lifetime stays with its operator.
 

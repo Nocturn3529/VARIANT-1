@@ -1,3 +1,5 @@
+pub(super) mod child;
+
 use super::{id, now, schema, validate, Ledger};
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -58,6 +60,10 @@ impl Budget {
         self.limits[key].as_f64().unwrap_or_default() > 0.0
     }
 
+    fn stopped(&self, db: &Connection, chat: &str) -> Result<bool> {
+        Ok(self.exhausted() || child::waiting(db, chat, self, true)?)
+    }
+
     fn exhausted(&self) -> bool {
         self.state == EXHAUSTED
             || KEYS.iter().any(|key| {
@@ -69,8 +75,8 @@ impl Budget {
 }
 
 pub(super) fn blocked(db: &Connection, chat: &str) -> Option<&'static str> {
-    match Budget::load(db, chat) {
-        Ok(budget) => budget.exhausted().then_some(EXHAUSTED),
+    match Budget::load(db, chat).and_then(|budget| budget.stopped(db, chat)) {
+        Ok(stopped) => stopped.then_some(EXHAUSTED),
         Err(_) => Some(INVALID),
     }
 }
@@ -87,7 +93,7 @@ impl Ledger {
                 return Ok(json!({"budget_blocker":INVALID}));
             };
             Ok(json!({"budget_used":b.used,"budget_limits":b.limits,"continuation_state":b.state,
-                "budget_blocker":b.exhausted().then_some(EXHAUSTED)}))
+                "budget_blocker":b.stopped(db,chat)?.then_some(EXHAUSTED)}))
         })
     }
 }

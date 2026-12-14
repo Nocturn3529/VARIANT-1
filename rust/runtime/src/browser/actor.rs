@@ -93,7 +93,7 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             super::controls::selection_values(&command["values"])?;
             &["values", "target", "document_epoch"]
         }
-        "click" => &["target", "document_epoch"],
+        "click" | "hover" => &["target", "document_epoch"],
         "fill" => &["target", "document_epoch", "text"],
         "keys" => &["target", "document_epoch", "keys"],
         _ => bail!("Unsupported browser action."),
@@ -321,7 +321,7 @@ impl Owner {
             }
             let key = match field(&work.command, "action") {
                 "new_page" | "navigate" | "back" | "forward" | "reload" => "navigation_timeout_s",
-                "click" | "fill" | "keys" | "select" => "click_timeout_s",
+                "click" | "fill" | "keys" | "select" | "hover" => "click_timeout_s",
                 _ => "command_timeout_s",
             };
             let deadline = Duration::from_millis(

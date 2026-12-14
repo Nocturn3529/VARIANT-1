@@ -3,6 +3,7 @@ mod layout;
 mod tests;
 
 use anyhow::{anyhow, ensure, Context, Result};
+pub use layout::PlaywrightLayout;
 use layout::Runtime;
 use serde_json::Value;
 use std::{

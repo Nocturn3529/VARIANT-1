@@ -8,6 +8,7 @@ import psutil
 import pytest
 
 from tests.test_rust_host import BINARY, frame, native_session, provider, running, submit
+from tests.test_rust_host_reply_recovery import read_task, resume
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the native Rust host")
 PRIVATE = "private-fixture-argument"
@@ -128,9 +129,22 @@ def test_settlement_failure_is_unknown_without_retry(tmp_path, provider, failure
         with host.ws() as ws:
             assert native_session(ws) == sid
             unconfirmed(ws, sid, owner["run_id"])
-            utility(ws, sid, "direct", "/system-status invalid")
+            task = read_task(ws, sid)
+            assert task["status"] == "awaiting_settlement" and task["ticket_id"] == "lost"
+            submit(ws, sid, "direct", "/system-status invalid")
+            while True:
+                event = json.loads(ws.recv(timeout=5))
+                if event.get("ticket_id") == "direct" and event["type"] in ("chat:rejected", "run:settled"):
+                    break
+            current = read_task(ws, sid, "verify")
+            assert current and current["task_id"] == task["task_id"]
+            assert event["type"] == "chat:rejected" and event["error"] == "transcript_commit_required"
             submit(ws, sid, "lost", "one model call")
             assert frame(ws, "chat:execution", ticket_id="lost")["submission"]["status"] == "unknown"
+            assert resume(ws, current, "approved", "chat:recovered")["settled"]
+            submit(ws, sid, "lost", "one model call")
+            assert frame(ws, "chat:execution", ticket_id="lost")["submission"]["status"] == "settled"
+            utility(ws, sid, "after", "/system-status invalid")
             assert len(provider.calls) == 1
         host.shutdown()
 

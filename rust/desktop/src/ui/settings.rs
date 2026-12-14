@@ -1,4 +1,7 @@
+mod navigation;
+mod setup;
 use super::*;
+use navigation::Page;
 use serde_json::json;
 use std::time::Instant;
 use uuid::Uuid;
@@ -7,6 +10,7 @@ use uuid::Uuid;
 pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
+    guide: bool,
     browser: bool,
     pub(super) accounts: bool,
     pub(crate) local: Option<crate::local_models::Library>,
@@ -348,11 +352,47 @@ fn controls(
 }
 
 impl Desktop {
+    fn settings_page(&mut self, page: Page) -> Option<Value> {
+        if !page.enabled(&self.deck) || !page.visible(self.config.runtime == Runtime::Native) {
+            return None;
+        }
+        self.menu = false;
+        self.settings = Settings {
+            open: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        match page {
+            Page::General => (),
+            Page::Guide => self.settings.guide = true,
+            Page::Accounts => self.settings.accounts = true,
+            Page::Control => self.settings.control = Some(Control::default()),
+            Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck),
+            #[cfg(target_os = "macos")]
+            Page::Browser => {
+                self.settings.browser = true;
+                self.browser.preferences.confirm_default = false;
+                self.browser.preferences.confirm_managed = false;
+                return self.browser.preferences.refresh(&self.deck, now);
+            }
+            Page::Local => return self.settings.local.get_or_insert_default().refresh(now),
+            Page::Recipes => return self.settings.recipes.get_or_insert_default().refresh(now),
+            Page::Voice => {
+                let (panel, query) = crate::voice::Panel::open(&self.deck, now);
+                self.settings.voice = Some(panel);
+                return Some(query);
+            }
+        }
+        None
+    }
+
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
         }
         let mut close = false;
+        let mut next = None;
+        let mut pick = false;
         let mut command = None;
         let modal = Modal::new(Id::unique("preferences"))
             .frame(
@@ -363,8 +403,8 @@ impl Desktop {
                     .stroke((1., EDGE)),
             )
             .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 598.));
-                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 460.));
+                ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 780.));
+                ui.set_height((ctx.content_rect().height() - 76.).clamp(260., 536.));
                 ui.horizontal(|ui| {
                     ui.heading("Settings");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -374,137 +414,26 @@ impl Desktop {
                     });
                 });
                 ui.add_space(6.);
-                let active = self.settings.control.is_some();
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    ui.spacing_mut().button_padding.x = 6.;
-                    if ui
-                        .selectable_label(
-                            !active
-                                && !self.settings.browser
-                                && self.settings.mcp.is_none()
-                                && !self.settings.accounts
-                                && self.settings.local.is_none()
-                                && self.settings.recipes.is_none()
-                                && self.settings.voice.is_none(),
-                            "General",
-                        )
-                        .clicked()
-                    {
-                        self.settings = Settings {
-                            open: true,
-                            ..Default::default()
-                        };
-                    }
-                    #[cfg(target_os = "macos")]
-                    if self.config.runtime == Runtime::Native {
-                        let browser = ui.selectable_label(self.settings.browser, "Browser");
-                        self.manager.watch("Browser settings", &browser);
-                        if browser.clicked() && !self.settings.browser {
-                            self.settings = Settings {
-                                open: true,
-                                browser: true,
-                                ..Default::default()
-                            };
-                            self.browser.preferences.confirm_default = false;
-                            self.browser.preferences.confirm_managed = false;
-                            command = self.browser.preferences.refresh(&self.deck, Instant::now());
-                        }
-                    }
-                    if self.config.runtime == Runtime::Native {
-                        let tab = ui.add_enabled(
-                            self.deck.ready(),
-                            Button::selectable(self.settings.mcp.is_some(), "MCP"),
-                        );
-                        self.manager.watch("MCP settings", &tab);
-                        if tab.clicked() && self.settings.mcp.is_none() {
-                            self.settings = Settings {
-                                open: true,
-                                mcp: mcp::Panel::open(&self.deck),
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    if self.config.runtime == Runtime::Native {
-                        let tab = ui.add_enabled(
-                            self.deck.epoch > 0,
-                            Button::selectable(self.settings.accounts, "Accounts"),
-                        );
-                        self.manager.watch("Account settings", &tab);
-                        if tab.clicked() && !self.settings.accounts {
-                            self.settings = Settings {
-                                open: true,
-                                accounts: true,
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    if self.config.runtime == Runtime::Native {
-                        let tab = ui.add_enabled(
-                            self.deck.epoch > 0,
-                            Button::selectable(self.settings.local.is_some(), "Local models"),
-                        );
-                        self.manager.watch("Local models", &tab);
-                        if tab.clicked() && self.settings.local.is_none() {
-                            let mut local = crate::local_models::Library::default();
-                            command = local.refresh(Instant::now());
-                            self.settings = Settings {
-                                open: true,
-                                local: Some(local),
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    if self.config.runtime == Runtime::Native {
-                        let tab = ui.add_enabled(
-                            self.deck.epoch > 0,
-                            Button::selectable(self.settings.recipes.is_some(), "Recipes"),
-                        );
-                        self.manager.watch("Recipes", &tab);
-                        if tab.clicked() && self.settings.recipes.is_none() {
-                            let mut recipes = crate::recipes::Panel::default();
-                            command = recipes.refresh(Instant::now());
-                            self.settings = Settings {
-                                open: true,
-                                recipes: Some(recipes),
-                                ..Default::default()
-                            };
-                        }
-                    }
-                    if self.config.runtime == Runtime::Native {
-                        let tab = ui.add_enabled(
-                            self.deck.ready(),
-                            Button::selectable(self.settings.voice.is_some(), "Voice"),
-                        );
-                        self.manager.watch("Voice settings", &tab);
-                        if tab.clicked() && self.settings.voice.is_none() {
-                            let (panel, query) =
-                                crate::voice::Panel::open(&self.deck, Instant::now());
-                            self.settings = Settings {
-                                open: true,
-                                voice: Some(panel),
-                                ..Default::default()
-                            };
-                            command = Some(query);
-                        }
-                    }
-                    let control = ui.selectable_label(active, "Desktop control");
-                    self.manager.watch("Desktop control", &control);
-                    if !active && control.clicked() {
-                        self.settings = Settings {
-                            open: true,
-                            control: Some(Control::default()),
-                            ..Default::default()
-                        };
-                    }
-                });
                 ui.separator();
+                ui.add_space(7.);
+                let current = self.settings.page();
+                let (bounds, selected) = navigation::sections(
+                    ui,
+                    current,
+                    self.config.runtime == Runtime::Native,
+                    &self.deck,
+                    &mut self.manager,
+                );
+                if let Some(page) = selected {
+                    next = Some(page);
+                    return;
+                }
+                let ui = &mut sub(ui, bounds, "settings content");
                 ScrollArea::vertical()
                     .id_salt((
                         "preferences",
                         self.settings.voice.as_ref().map(|p| p.review().is_some()),
-                        self.settings.control.is_some(),
-                        self.settings.browser,
+                        current,
                         self.settings.mcp.is_some(),
                         self.accounts
                             .as_ref()
@@ -523,7 +452,13 @@ impl Desktop {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(5.);
-                        if let Some(c) = self.settings.control.as_mut() {
+                        if self.settings.guide {
+                            match self.setup_page(ui) {
+                                Some(setup::Action::Page(page)) => next = Some(page),
+                                Some(setup::Action::Choose) => pick = true,
+                                None => (),
+                            }
+                        } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
                         } else if let Some(mcp) = &mut self.settings.mcp {
                             command = mcp.draw(ui, &self.deck, &mut self.manager);
@@ -572,6 +507,17 @@ impl Desktop {
             });
         if close || modal.should_close() {
             self.settings.toggle();
+        } else if let Some(page) = next {
+            let query = self.settings_page(page);
+            self.post(query);
+            ctx.request_repaint();
+        } else if pick {
+            self.settings.toggle();
+            self.list_only = false;
+            self.dock.focus = Pane::Chat;
+            self.models.open();
+            self.menu = true;
+            ctx.request_repaint();
         } else {
             self.post(command);
         }

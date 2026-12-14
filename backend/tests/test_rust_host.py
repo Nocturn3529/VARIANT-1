@@ -39,6 +39,7 @@ def environment(profile, owner):
         "VARIANT1_DATA_DIR": str(profile), "VARIANT1_CONFIG": str(config),
         "VARIANT1_LLM_CONFIG": str(settings), "VARIANT1_SECRETSTORE_KEY": str(profile / "sk"),
         "VARIANT1_UI_PID": str(owner), "VARIANT1_BACKEND_INSTANCE_ID": secrets.token_hex(12),
+        "NVIDIA_VISIBLE_DEVICES": "void",
         "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1",
     }
 

@@ -415,6 +415,20 @@ class SessionRuntimeRepository(RunSettlementHistory):
             ).fetchone()
         return self._runtime_from_row(row)
 
+    def native_child_usage_pending(self, chat_id: str) -> bool:
+        with self._lock, self._transaction() as conn:
+            table = conn.execute(
+                "SELECT type FROM sqlite_schema WHERE name='native_child_budget' COLLATE NOCASE"
+            ).fetchone()
+            if table is None:
+                return False
+            if table[0] != "table":
+                raise RuntimeError("invalid native child usage ledger")
+            return bool(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM native_child_budget WHERE parent_chat_id=? "
+                "AND state IN ('running','measured'))", (chat_id,)
+            ).fetchone()[0])
+
     def get_runtime(
         self, chat_id: str, *, connection: sqlite3.Connection | None = None,
     ) -> ChatRuntimeRecord | None:

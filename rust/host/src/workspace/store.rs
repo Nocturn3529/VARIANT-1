@@ -214,13 +214,20 @@ pub(super) fn open(profile: &Path, path: &Path) -> Result<Writer> {
     db.busy_timeout(Duration::from_secs(30))?;
     compatible(&db)?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    compatible(&tx)?;
-    migrate(&tx)?;
-    super::validate_schema(&tx)?;
-    tx.commit()?;
+    super::WorkService::migrate_schema(&mut db)?;
     Ok(Writer {
         db,
         _ownership: lock,
     })
+}
+
+impl super::WorkService {
+    pub fn migrate_schema(db: &mut Connection) -> Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        compatible(&tx)?;
+        migrate(&tx)?;
+        super::validate_schema(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
 }

@@ -418,6 +418,7 @@ pub struct Deck {
     pub active: String,
     pub catalog: Vec<Choice>,
     pub catalog_revision: u64,
+    pub(crate) catalog_loaded: bool,
     pub notice: String,
     pub epoch: u64,
     client: String,
@@ -486,6 +487,7 @@ impl Deck {
     }
     fn clear_catalog(&mut self) {
         self.catalog.clear();
+        self.catalog_loaded = false;
         self.catalog_revision = self.catalog_revision.wrapping_add(1);
         self.default_model = Value::Null;
         self.local_model.clear();
@@ -719,6 +721,7 @@ impl Deck {
         None
     }
     pub fn refresh_models(&mut self) -> Value {
+        self.catalog_loaded = false;
         self.catalog_id = nonce();
         json!({"type":"model:options","id":self.active,"request_id":self.catalog_id})
     }
@@ -890,6 +893,7 @@ impl Deck {
                     self.notice = string(&msg["error"])
                 } else {
                     self.catalog = catalog(&msg);
+                    self.catalog_loaded = msg["providers"].is_array();
                     self.catalog_revision = self.catalog_revision.wrapping_add(1);
                     self.default_model = msg["default"].clone();
                     self.automatic_default = msg["default_source"] == "fallback";

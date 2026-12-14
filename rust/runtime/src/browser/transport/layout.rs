@@ -21,6 +21,57 @@ pub(super) struct Runtime {
     browsers: PathBuf,
 }
 
+pub struct PlaywrightLayout {
+    pub driver: PathBuf,
+    pub browsers: PathBuf,
+    pub required: Vec<&'static str>,
+    pub wheel_record: Option<String>,
+}
+
+impl PlaywrightLayout {
+    pub fn inspect(app_root: &Path, installed: bool) -> Result<Self> {
+        let runtime = Runtime::discover(app_root, installed)?;
+        ensure!(runtime.availability()? == (true, true, true), INVALID);
+        let package = Directory::open(&runtime.driver.join("package"), false)?;
+        for name in ["LICENSE", "NOTICE", "ThirdPartyNotices.txt"] {
+            ensure!(
+                checked(&package, name, false)?.metadata()?.len() != 0,
+                INVALID
+            );
+        }
+        let mut required = vec![
+            "chromium-1228",
+            "chromium_headless_shell-1228",
+            ffmpeg_location()?.0,
+        ];
+        if cfg!(windows) {
+            let root = Directory::open(&runtime.browsers, false)?;
+            ensure!(
+                self::installed(&root, "winldd-1007", "PrintDeps.exe")?,
+                INVALID
+            );
+            required.push("winldd-1007");
+        }
+        let wheel_record = if installed {
+            None
+        } else {
+            let site = runtime
+                .driver
+                .parent()
+                .and_then(Path::parent)
+                .context(INVALID)?;
+            let info = Directory::open(&site.join(format!("playwright-{WHEEL}.dist-info")), false)?;
+            Some(metadata(&info, "RECORD")?)
+        };
+        Ok(Self {
+            driver: runtime.driver,
+            browsers: runtime.browsers,
+            required,
+            wheel_record,
+        })
+    }
+}
+
 fn absolute(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute() && !path.components().any(|c| c == Component::ParentDir),

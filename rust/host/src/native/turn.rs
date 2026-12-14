@@ -145,7 +145,7 @@ impl Admission {
                 .native
                 .db(move |s| {
                     ensure!(!s.has_ticket(&chat, &key)?, "duplicate ticket");
-                    recovery::guard(&native, &s, &chat, false)?;
+                    recovery::guard(&native, &s, &chat)?;
                     super::execution::workspace(&s, &chat, &native.home)
                 })
                 .await?;
@@ -164,7 +164,7 @@ impl Admission {
             .db(move |s| {
                 let head = s.head(&sid)?;
                 ensure!(!s.has_ticket(&sid, &ticket)?, "duplicate ticket");
-                recovery::guard(&native, &s, &sid, direct.is_some())?;
+                recovery::guard(&native, &s, &sid)?;
                 if let Some(expected) = tab_workspace {
                     ensure!(
                         super::execution::workspace(&s, &sid, &native.home)? == expected,

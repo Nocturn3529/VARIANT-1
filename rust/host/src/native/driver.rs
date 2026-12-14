@@ -54,7 +54,6 @@ impl ModelCall<'_> {
         client: &ChatClient,
         route: &Value,
         request: PreparedChatRequest,
-        usage: &mut variant1_runtime::goals::GoalRequestUsage,
         record: &mut usage::Recording,
         summary: &mut summary::PublicSummary<'_>,
     ) -> Result<AssistantTurn, ResponseError> {
@@ -93,7 +92,6 @@ impl ModelCall<'_> {
             while let Some(event) = rx.recv().await {
                 if let ModelEvent::Usage(sample) = &event {
                     record.observe(sample);
-                    usage.observe_partial(&json!({"uncached_input_tokens":sample.input_tokens.map(|n|n.saturating_sub(sample.cached_tokens.unwrap_or(0))),"output_tokens":sample.output_tokens}));
                 } else {
                     record.output_started = true;
                 }
@@ -214,21 +212,13 @@ impl ModelCall<'_> {
         let tick = Instant::now();
         let mut summary =
             summary::PublicSummary::new(self.chat, route, &request.payload, totals.attempts + 1);
-        let mut usage = variant1_runtime::goals::GoalRequestUsage::default();
         let attempted = !*self.cancel.borrow();
         let result = if !attempted {
             Err(ResponseError::Cancelled)
         } else {
             totals.attempts += 1;
-            self.request(
-                &client,
-                route,
-                request,
-                &mut usage,
-                &mut record,
-                &mut summary,
-            )
-            .await
+            self.request(&client, route, request, &mut record, &mut summary)
+                .await
         };
         drop(lease);
         totals.inference_time += tick.elapsed().as_secs_f64();
@@ -250,7 +240,7 @@ impl ModelCall<'_> {
             let cost = frame["usage"]["cost_usd"]
                 .as_f64()
                 .or_else(|| (route["provider"] == "local").then_some(0.0));
-            totals.add(&measured, cost);
+            totals.add(&measured, &frame["usage"], cost);
         }
         if self.chat.is_some() && outcome.succeeded() {
             self.native.usage.lock().unwrap().insert(
@@ -266,15 +256,13 @@ impl ModelCall<'_> {
             self.chat.is_some() && totals.attempts == 1 && before_output && !*self.cancel.borrow(),
             history,
         );
+        let goal_tokens = variant1_runtime::goals::goal_tokens(&frame["usage"]);
         self.native.notify(self.sid, frame, None);
         if let Some(offer) = offer {
             self.native.notify(self.sid, offer, None);
         }
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
-            let final_usage=result.as_ref().ok().map(|turn|json!({"input_tokens":turn.usage.input_tokens,
-                "cached_input_tokens":turn.usage.cached_tokens,"output_tokens":turn.usage.output_tokens}));
-            chat.charge(&goal, totals.attempts, usage.settle(final_usage.as_ref()))
-                .await?;
+            chat.charge(&goal, totals.attempts, goal_tokens).await?;
         }
         let response = result.map_err(|_| anyhow::anyhow!("model request failed"))?;
         if !outcome.succeeded() {

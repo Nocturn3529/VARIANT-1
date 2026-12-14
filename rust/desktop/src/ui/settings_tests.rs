@@ -18,7 +18,7 @@ fn frame(
     })
 }
 
-fn render(
+pub(super) fn render(
     ctx: &Context,
     hit: Option<Pos2>,
     width: f32,
@@ -50,7 +50,11 @@ fn render(
     for shape in out.shapes {
         if let Shape::Text(text) = shape.shape {
             let center = text.visual_bounding_rect().center();
-            assert!(center.x >= 0. && center.x < width);
+            assert!(
+                center.x >= 0. && center.x < width,
+                "{:?} at {center:?}",
+                text.galley.text()
+            );
             assert!(shape.clip_rect.contains(center));
             labels.insert(text.galley.text().to_string(), center);
         }
@@ -249,5 +253,68 @@ fn unsupported_platforms_and_invalid_results_never_offer_a_permission_request() 
         assert!(cmd.is_none());
         c.confirm = true;
         assert!(c.query(now, true).is_none());
+    }
+}
+
+#[test]
+fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
+    let mut deck = Deck::default();
+    let ctx = Context::default();
+    let draw = |hit, native, deck: &Deck| {
+        let mut next = None;
+        let (labels, _) = render(&ctx, hit, 761., |ui| {
+            let (content, page) = navigation::sections(
+                ui,
+                Page::General,
+                native,
+                deck,
+                &mut sidebar::Manager::default(),
+            );
+            assert!(content.width() > 500. && content.left() >= 170.);
+            next = page;
+            None
+        });
+        (labels, next)
+    };
+    let (labels, next) = draw(None, false, &deck);
+    assert!(next.is_none());
+    assert!(labels.contains_key("General") && labels.contains_key("Desktop control"));
+    assert!(!labels.contains_key("Accounts") && !labels.contains_key("Get started"));
+    let (labels, _) = draw(None, true, &deck);
+    assert!(draw(Some(labels["Accounts"]), true, &deck).1.is_none());
+    deck.online(1);
+    for (title, page) in [
+        ("Get started", Page::Guide),
+        ("Accounts", Page::Accounts),
+        ("Local models", Page::Local),
+        ("Recipes", Page::Recipes),
+        ("Desktop control", Page::Control),
+    ] {
+        assert_eq!(draw(Some(labels[title]), true, &deck).1, Some(page));
+    }
+    assert!(!Page::Mcp.enabled(&deck) && !Page::Voice.enabled(&deck));
+    deck.active = "a".into();
+    deck.ingest(json!({"type":"chat:session","session":{"id":"a","messages":[]}}));
+    assert!(Page::Mcp.enabled(&deck) && Page::Voice.enabled(&deck));
+}
+
+#[test]
+fn narrow_windows_keep_the_current_section_and_use_the_full_body_width() {
+    let ctx = Context::default();
+    for width in [302., 424., 640.] {
+        let (labels, _) = render(&ctx, None, width, |ui| {
+            let (content, next) = navigation::sections(
+                ui,
+                Page::Guide,
+                true,
+                &Deck::default(),
+                &mut sidebar::Manager::default(),
+            );
+            assert!(content.width() >= width - 20. && content.top() > 24.);
+            assert!(next.is_none());
+            None
+        });
+        assert!(labels.contains_key("Get started"));
+        assert!(!labels.contains_key("General"));
     }
 }

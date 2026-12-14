@@ -10,6 +10,7 @@ fn can_capture(name: &str) -> bool {
             | "read"
             | "observe"
             | "click"
+            | "hover"
             | "fill"
             | "keys"
             | "select"

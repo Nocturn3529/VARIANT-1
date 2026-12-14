@@ -24,6 +24,7 @@ fn fingerprint(value: &Value) -> Result<String> {
 #[derive(Clone, Copy)]
 pub(super) enum WorkerAccess<'a> {
     Inspect,
+    Pinned(Option<&'a str>),
     Assign(Option<&'a str>),
 }
 
@@ -89,7 +90,7 @@ impl Receipts {
         let identity = serde_json::to_string(profile)?;
         let parent = match access {
             WorkerAccess::Inspect => None,
-            WorkerAccess::Assign(parent) => parent,
+            WorkerAccess::Pinned(parent) | WorkerAccess::Assign(parent) => parent,
         };
         let assigning = matches!(access, WorkerAccess::Assign(_))
             && (source == "automation" || parent.is_some());
@@ -146,6 +147,8 @@ impl Receipts {
                 "worker parent unavailable"
             );
             inherited.unwrap_or_default().to_owned()
+        } else if matches!(access, WorkerAccess::Pinned(_)) {
+            bail!("worker requires a verified assignment")
         } else {
             bail!("child requires a verified parent assignment")
         };

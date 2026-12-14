@@ -189,6 +189,7 @@ impl Observation {
         max: usize,
         limit: usize,
         include_html: bool,
+        managed: bool,
     ) -> Result<Value> {
         let query = node_query(limit)?;
         self.clear(wire).await?;
@@ -222,7 +223,9 @@ impl Observation {
             wire.page(page).is_some_and(|p| p.epoch == epoch),
             "Document changed."
         );
-        let elements = self.bind(epoch, properties, rows, |handle| wire.element(handle))?;
+        let elements = self.bind(epoch, properties, rows, managed, |handle| {
+            wire.element(handle)
+        })?;
         let mut result =
             json!({"text":content.chars().take(max).collect::<String>(),"elements":elements});
         if include_html {
@@ -236,6 +239,7 @@ impl Observation {
         epoch: u64,
         properties: &[Value],
         rows: &[Value],
+        managed: bool,
         live: impl Fn(&str) -> bool,
     ) -> Result<Vec<Value>> {
         ensure!(properties.len() == rows.len(), "Invalid browser targets.");
@@ -265,15 +269,18 @@ impl Observation {
             let editable = row["editable"] == true;
             let selectable = row["selectable"] == true;
             next.login |= input_type == "password";
-            let actions = if disabled {
-                json!([])
+            let mut actions = if disabled {
+                Vec::new()
             } else if selectable {
-                json!(["click", "keys", "select"])
+                vec!["click", "keys", "select"]
             } else if editable {
-                json!(["click", "fill", "keys"])
+                vec!["click", "fill", "keys"]
             } else {
-                json!(["click", "keys"])
+                vec!["click", "keys"]
             };
+            if !disabled && managed {
+                actions.push("hover");
+            }
             next.counter = next
                 .counter
                 .checked_add(1)
@@ -346,6 +353,7 @@ impl Observation {
                 ("press", json!({"key":chord,"timeout":timeout}))
             }
             "click" => ("click", json!({"timeout":timeout})),
+            "hover" => ("hover", json!({"timeout":timeout})),
             _ => return Ok(refusal("INVALID_BROWSER_INPUT")),
         };
         let attached=wire.call(&target.handle,"evaluateExpression",expression(
@@ -405,7 +413,7 @@ mod tests {
                 assert!(query.contains(&format!("visible.length < {size}")));
             }
             let rows = vec![json!({"disabled":false,"role":"button"}); size];
-            let result = view.bind(71, &properties(size), &rows, |_| true)?;
+            let result = view.bind(71, &properties(size), &rows, false, |_| true)?;
             assert_eq!(result.len(), size);
             assert_eq!(view.count(), size);
             assert!(!view.targets.contains_key(&last));
@@ -425,10 +433,14 @@ mod tests {
         let mut view = Observation::default();
         let rows = vec![json!({"disabled":false,"editable":true,"input_type":"password"}); 1000];
         let mut handles = properties(rows.len());
-        assert!(view.bind(31, &handles, &rows, |id| id != "h999").is_err());
+        assert!(view
+            .bind(31, &handles, &rows, true, |id| id != "h999")
+            .is_err());
         handles[999]["value"]["guid"] = "h0".into();
-        assert!(view.bind(31, &handles, &rows, |_| true).is_err());
-        assert!(view.bind(31, &handles[..999], &rows, |_| true).is_err());
+        assert!(view.bind(31, &handles, &rows, true, |_| true).is_err());
+        assert!(view
+            .bind(31, &handles[..999], &rows, true, |_| true)
+            .is_err());
         assert_eq!(view.count(), 0);
         assert_eq!(view.counter, 0);
         assert!(!view.login);

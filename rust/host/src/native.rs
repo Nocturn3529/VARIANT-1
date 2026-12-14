@@ -27,6 +27,7 @@ mod mutation;
 mod oauth;
 mod onboarding;
 mod patch;
+mod peer_updates;
 mod policy;
 mod prompt;
 mod receipts;
@@ -378,6 +379,7 @@ impl Native {
             drained: tokio::sync::Notify::new(),
             deletions: Default::default(),
         });
+        native.bind_peer_updates()?;
         native.register_workers()?;
         native.register_recipe_launches()?;
         native.register_installs()?;

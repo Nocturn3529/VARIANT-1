@@ -1,4 +1,5 @@
 pub(super) mod copy;
+mod rehearsal;
 mod stores;
 
 use super::{lock, same_file};
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     time::SystemTime,
 };
-use variant1_host::{credentials::CredentialStore, FileLock};
+use variant1_host::{credentials::CredentialStore, workspace::AutomationService, FileLock};
 use variant1_runtime::artifacts::files::Directory;
 use zeroize::Zeroizing;
 
@@ -65,6 +66,7 @@ impl Entry {
 
 #[derive(Default)]
 struct Check {
+    verify_upgrade: bool,
     entries: Vec<Entry>,
     locks: Vec<FileLock>,
     warnings: Vec<&'static str>,
@@ -90,7 +92,7 @@ impl Check {
             let mut bytes = Zeroizing::new(Vec::new());
             handle.take(MAX + 1).read_to_end(&mut bytes)?;
             ensure!(bytes.len() as u64 == *size, "config changed");
-            let data: Value = serde_json::from_slice(&bytes)?;
+            let data = variant1_kernel_supervisor::bridge::parse_payload(&bytes)?;
             ensure!(data.is_object(), "invalid configuration");
             Some(data)
         } else {
@@ -150,9 +152,13 @@ impl Check {
         let mut configured = false;
         let mut accounts = false;
         let mut proof = None;
+        let mut enabled_automations = 0;
         if let Some(dir) = child(&root, "config")? {
             if let Some(settings) = self.config(&dir, "llm_config.json")? {
                 configured = true;
+                if settings["local"]["prewarm"] == true {
+                    self.warnings.push("local_model_prewarm");
+                }
                 let cloud = &settings["cloud"];
                 ensure!(
                     cloud.is_object() || cloud.is_null(),
@@ -173,8 +179,31 @@ impl Check {
                     proof = Some(self.verify_key(path, &settings)?);
                 }
             }
-            for name in ["tools.json", "messaging.json"] {
-                self.config(&dir, name)?;
+            if let Some(tools) = self.config(&dir, "tools.json")? {
+                let web = &tools["web_search"];
+                let search = &web["searxng"];
+                if web["enabled"] != false
+                    && web["provider"]
+                        .as_str()
+                        .is_some_and(|p| p.trim().eq_ignore_ascii_case("searxng"))
+                    && search["managed"] == true
+                    && search["autostart"] == true
+                {
+                    self.warnings.push("managed_search_autostart");
+                }
+            }
+            if self
+                .config(&dir, "messaging.json")?
+                .is_some_and(|settings| settings["enabled"] == true)
+            {
+                self.warnings.push("messaging_enabled");
+            }
+            self.step = "automation_settings_unavailable";
+            if let Some(tasks) = self.config(&dir, "automations.json")? {
+                enabled_automations = AutomationService::enabled_task_count(&tasks)?;
+                if enabled_automations > 0 {
+                    self.warnings.push("enabled_automations");
+                }
             }
         }
         if accounts {
@@ -197,6 +226,12 @@ impl Check {
         let mut report = json!({"schema":FORMAT,"status":if self.warnings.is_empty() {"ok"}else{"review"},
             "warnings":self.warnings,"stores":self.stores,"model_settings":configured,
             "saved_model_accounts":accounts,"host_locks_verified":guarded});
+        if self.verify_upgrade {
+            report["verified_upgrades"] = self.stores.keys().cloned().collect::<Vec<_>>().into();
+        }
+        if enabled_automations > 0 {
+            report["enabled_automations"] = enabled_automations.into();
+        }
         if let Some(found) = proof {
             report["model_key_check"] = if found { "verified" } else { "no_saved_tokens" }.into();
         }
@@ -231,8 +266,19 @@ pub(super) fn command(args: &[OsString]) -> i32 {
         return 2;
     };
     let (mut key, mut backup) = (None, None);
-    for pair in flags.chunks(2) {
-        let [flag, value] = pair else { return 2 };
+    let mut check = Check::default();
+    let mut options = flags.iter();
+    while let Some(flag) = options.next() {
+        if flag == "--verify-upgrade" {
+            if check.verify_upgrade {
+                return 2;
+            }
+            check.verify_upgrade = true;
+            continue;
+        }
+        let Some(value) = options.next() else {
+            return 2;
+        };
         let value = Path::new(value);
         if flag == "--verify-copy" && backup.is_none() && value.is_absolute() {
             backup = Some(value);
@@ -254,7 +300,6 @@ pub(super) fn command(args: &[OsString]) -> i32 {
     if !root.is_absolute() {
         return 2;
     }
-    let mut check = Check::default();
     let result = check.inspect(root, key, backup);
     let status = i32::from(result.is_err());
     let frame =

@@ -266,6 +266,10 @@ impl BrowserRuntime {
         let selection = Self::normalize(&selection)?;
         actor::validate(&command)?;
         ensure!(
+            action != "hover" || selection["mode"] == "managed",
+            "Hover requires a managed page."
+        );
+        ensure!(
             command.get("include_html").is_none() || selection["mode"] == "managed",
             "Sanitized HTML requires a managed browser."
         );

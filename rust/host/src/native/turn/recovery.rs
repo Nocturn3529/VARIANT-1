@@ -8,13 +8,12 @@ pub(super) fn guard(
     native: &Native,
     store: &variant1_host::sessions::SessionStore,
     sid: &str,
-    direct: bool,
 ) -> Result<()> {
     ensure!(
         native
             .ledger
             .reply_notice(store, sid, "admission")?
-            .is_none_or(|task| task["status"] == "awaiting_settlement" && direct),
+            .is_none(),
         "transcript_commit_required"
     );
     ensure!(

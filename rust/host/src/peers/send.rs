@@ -70,13 +70,13 @@ impl Entry {
 }
 
 impl Snapshot<'_> {
-    pub(super) fn deliver_mailbox(&self, source: &str, msg: &Value) -> Result<Value> {
+    pub(super) fn deliver_mailbox(&self, source: &str, msg: &Value) -> Result<(Value, bool)> {
         ensure!(source.starts_with("grok:"), "invalid bridge sender");
         let db = self.db.context("peer writer unavailable")?;
         ensure!(!db.is_autocommit(), "peer admission requires a transaction");
         match self.prepare(source, msg, None, true)? {
-            Dispatch::Saved(row) => Ok(row),
-            Dispatch::New(entry) => entry.insert(db),
+            Dispatch::Saved(row) => Ok((row, false)),
+            Dispatch::New(entry) => Ok((entry.insert(db)?, true)),
         }
     }
 
@@ -312,6 +312,8 @@ impl PeerService {
             message: "Could not confirm peer commit".into(),
             commit_state: "unknown",
         })?;
+        drop(writer);
+        self.changed(&result);
         Ok((result, true))
     }
 }

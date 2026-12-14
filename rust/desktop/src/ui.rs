@@ -1313,6 +1313,7 @@ impl Desktop {
                 &self.logo,
                 self.animate,
             );
+            self.setup_hint(ui, content);
         }
         self.composer = box_rect;
         let focus = Id::unique(("draft", &active));

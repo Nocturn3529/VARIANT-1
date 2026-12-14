@@ -2,6 +2,64 @@ use super::*;
 use serde_json::{json, Value};
 
 #[test]
+fn staging_requires_a_complete_worker_directory_and_a_new_destination() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path().canonicalize()?;
+    let destination = root.join("Private 東京.app");
+    let worker = root.join("variant1-worker");
+    let args = [
+        destination.clone().into_os_string(),
+        "--worker".into(),
+        worker.clone().into_os_string(),
+    ];
+    assert!(staging_args(&args).is_err());
+    fs::write(&worker, b"fixture")?;
+    fs::write(root.join("variant1-worker.json"), b"{}")?;
+    assert!(staging_args(&args).is_err());
+    fs::create_dir(root.join("_internal"))?;
+    assert_eq!(
+        staging_args(&args)?,
+        (
+            destination.as_path(),
+            worker.as_path(),
+            Components::default()
+        )
+    );
+    assert!(!destination.exists());
+    for (index, bad) in [
+        (0, OsString::from("relative.app")),
+        (0, root.join("_internal/../other.app").into()),
+        (0, root.join("missing/other.app").into()),
+        (1, "--profile-dir".into()),
+        (2, "variant1-worker".into()),
+        (2, root.join("_internal/../variant1-worker").into()),
+    ] {
+        let mut changed = args.clone();
+        changed[index] = bad;
+        assert!(staging_args(&changed).is_err());
+    }
+    let mut extra = args.to_vec();
+    extra.push("--release".into());
+    assert!(staging_args(&extra).is_err());
+    extra[3] = "--managed-browser".into();
+    assert!(staging_args(&extra)?.2.browser);
+    extra.push("--managed-browser".into());
+    assert!(staging_args(&extra).is_err());
+    extra[4] = "--desktop-driver".into();
+    let components = staging_args(&extra)?.2;
+    assert!(components.driver && components.browser);
+    extra[3] = "--desktop-driver".into();
+    assert!(staging_args(&extra).is_err());
+    extra.pop();
+    let components = staging_args(&extra)?.2;
+    assert!(components.driver && !components.browser);
+    assert!(staging_args(&args[..2]).is_err());
+    fs::create_dir(&destination)?;
+    assert!(staging_args(&args).is_err());
+    Ok(())
+}
+
+#[test]
 fn transfer_requires_two_explicit_paths_and_a_new_destination() -> Result<()> {
     let base = tempfile::tempdir()?;
     let dir = base.path().canonicalize()?;
@@ -48,6 +106,7 @@ fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()
             path.clone(),
             "--verify-copy".into(),
             copy.clone(),
+            "--verify-upgrade".into(),
             "--verify-model-key".into(),
             key,
         ],
@@ -69,6 +128,11 @@ fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()
             copy.clone(),
         ],
         vec![path.clone(), "--profile-dir".into(), copy.clone()],
+        vec![
+            path.clone(),
+            "--verify-upgrade".into(),
+            "--verify-upgrade".into(),
+        ],
         vec![path.clone(), "--release".into()],
     ] {
         assert!(validate_inspection(&root, &invalid).is_err());
@@ -143,10 +207,21 @@ fn emitted_target_must_match_manifest_name_and_mode() -> Result<()> {
     let exe = file(&format!("{name}{}", env::consts::EXE_SUFFIX))?;
     let log = json!({"reason":"compiler-artifact","manifest_path":manifest,"target":{"kind":["bin"],"name":name},
         "profile":{"test":false},"features":[],"executable":exe});
-    let parse = |row: Value| build::executable(row.to_string().as_bytes(), &manifest, name);
+    let parse = |row: Value| build::executable(row.to_string().as_bytes(), &manifest, name, false);
     assert_eq!(parse(log.clone())?, exe);
     let repeated = format!("{log}\n{log}\n");
-    assert!(build::executable(repeated.as_bytes(), &manifest, name).is_err());
+    assert!(build::executable(repeated.as_bytes(), &manifest, name, false).is_err());
+    for (features, accepted) in [
+        (json!([]), false),
+        (json!(["bundled"]), true),
+        (json!(["bundled", "smoke"]), false),
+        (json!(["bundled", null]), false),
+    ] {
+        let mut record = log.clone();
+        record["features"] = features;
+        let checked = build::executable(record.to_string().as_bytes(), &manifest, name, true);
+        assert_eq!(checked.is_ok(), accepted);
+    }
     for (key, value) in [
         ("features", json!(["smoke"])),
         ("features", json!(["bundled"])),

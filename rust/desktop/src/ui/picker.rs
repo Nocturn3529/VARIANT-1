@@ -781,6 +781,18 @@ impl Desktop {
                             ).size(12.).color(MUTED));
                             height -= note.rect.height() + ui.spacing().item_spacing.y;
                         }
+                        if self.config.runtime == Runtime::Native
+                            && self.deck.catalog_loaded
+                            && matches!(self.models.page, Page::Models)
+                            && !self.deck.catalog.iter().any(|choice| choice.disabled_reason.is_none()) {
+                            let button = ui.button("Set up a model…");
+                            self.manager.watch("Model setup", &button);
+                            if button.clicked() {
+                                self.open_setup(ui.ctx());
+                                return;
+                            }
+                            height -= button.rect.height() + ui.spacing().item_spacing.y;
+                        }
                         choose = self.models.show(ui, &self.deck, height, &self.config.data);
                     });
             });

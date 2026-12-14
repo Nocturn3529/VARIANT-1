@@ -40,6 +40,23 @@ CREATE TABLE IF NOT EXISTS native_reply_checkpoint (
     payload_sha256 TEXT NOT NULL,
     FOREIGN KEY(chat_id) REFERENCES astb_chat_runtime(chat_id)
 );
+CREATE TABLE IF NOT EXISTS native_child_budget (
+    child_id TEXT NOT NULL,
+    child_chat_id TEXT NOT NULL,
+    parent_chat_id TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK(generation > 0),
+    job_id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK(state IN ('running','measured','charged','unknown')),
+    usage_json TEXT NOT NULL,
+    binding_sha256 TEXT NOT NULL CHECK(length(binding_sha256)=64),
+    updated_at REAL NOT NULL,
+    PRIMARY KEY(child_id,generation),
+    UNIQUE(child_chat_id,generation),
+    FOREIGN KEY(parent_chat_id) REFERENCES astb_chat_runtime(chat_id)
+);
+CREATE INDEX IF NOT EXISTS native_child_budget_pending ON native_child_budget(parent_chat_id,state)
+    WHERE state IN ('running','measured');
 CREATE TABLE IF NOT EXISTS astb_budget_event (
     event_id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,

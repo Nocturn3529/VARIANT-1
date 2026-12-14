@@ -26,10 +26,12 @@ def snapshot(profile):
     }
 
 
-def check(profile, *, blocked=False, stable=True, verify=None, copy=None):
+def check(profile, *, blocked=False, stable=True, verify=None, copy=None, upgrade=False):
     before = snapshot(profile) if stable else None
     copied = snapshot(copy) if stable and copy is not None else None
     args = [BINARY, "--check-profile", str(profile)]
+    if upgrade:
+        args.append("--verify-upgrade")
     if verify is not None:
         args.extend(["--verify-model-key", str(verify)])
     if copy is not None:
@@ -66,6 +68,9 @@ def test_check_between_python_and_native(tmp_path, provider, monkeypatch):
         assert report["stores"]["conversations"]["conversations"] == 1
         assert report["stores"]["astb"]["version"] <= 6
         assert report["stores"]["work"]["version"] <= 6
+        rehearsal = check(tmp_path, upgrade=True)
+        assert set(rehearsal.pop("verified_upgrades")) == set(report["stores"])
+        assert rehearsal == report
     assert not provider.calls
 
 
@@ -73,6 +78,8 @@ def test_check_between_python_and_native(tmp_path, provider, monkeypatch):
     [], ["relative"], ["/unused", "extra"], ["/unused", "--verify-copy"],
     ["/unused", "--verify-copy", "relative"],
     ["/unused", "--verify-copy", "/a", "--verify-copy", "/b"],
+    ["/unused", "--verify-upgrade", "--verify-upgrade"],
+    ["/unused", "--verify-upgrade", "extra"],
 ])
 def test_explicit_profile_only(tmp_path, args):
     result = subprocess.run([BINARY, "--check-profile", *args], cwd=tmp_path,
@@ -103,6 +110,54 @@ def test_config_only_offline_profile_never_opens_credentials(tmp_path):
         "warnings": ["legacy_ownership_unverified", "connection_record_present", "review_credential_access"],
         "model_settings": True, "saved_model_accounts": True, "stores": {},
     }
+
+
+def test_stopped_profile_warns_before_enabled_tasks_or_services_can_start(tmp_path):
+    root = tmp_path / "private-sentinel"
+    config = root / "config"
+    config.mkdir(parents=True)
+    data = root / "data"
+    data.mkdir()
+    for name in (".host-lifecycle.lock", ".host-writer.lock"):
+        lock = data / name
+        lock.write_bytes(b"")
+        lock.chmod(0o600)
+    model = config / "llm_config.json"
+    model.write_text("{}")
+    automation = config / "automations.json"
+    paused = {"id": "private-sentinel", "enabled": False, "prompt": "private-sentinel"}
+    automation.write_text(json.dumps({"tasks": [paused]}))
+    search = config / "tools.json"
+    options = {"managed": True, "autostart": True}
+    search.write_text(json.dumps({"web_search": {"provider": "variant1", "searxng": options}}))
+    assert check(root)["status"] == "ok"
+    enabled = {"id": "second", "enabled": True, "prompt": "private-sentinel"}
+    automation.write_text(json.dumps({"tasks": [paused, enabled]}))
+    result = check(root)
+    assert result["status"] == "review" and result["warnings"] == ["enabled_automations"]
+    assert result["enabled_automations"] == 1
+    model.write_text(json.dumps({"local": {"prewarm": True, "model": "private-sentinel"}}))
+    search.write_text(json.dumps({"web_search": {"provider": "searxng", "searxng": options}}))
+    (config / "messaging.json").write_text(json.dumps({"enabled": True, "token": "private-sentinel"}))
+    assert set(check(root)["warnings"]) == {
+        "enabled_automations", "local_model_prewarm", "managed_search_autostart", "messaging_enabled",
+    }
+    options["managed"] = False
+    search.write_text(json.dumps({"web_search": {"provider": "searxng", "searxng": options}}))
+    assert "managed_search_autostart" not in check(root)["warnings"]
+
+
+@pytest.mark.parametrize("tasks", [
+    {}, {"tasks": [{}]}, {"version": 2, "tasks": []},
+    {"tasks": [{"id": "private-sentinel"}, {"id": "private-sentinel"}]},
+    {"tasks": [{"id": "only", "scheduled_claim": "private-sentinel"}]},
+])
+def test_stopped_profile_rejects_unreadable_schedules_before_copy(tmp_path, tasks):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "llm_config.json").write_text("{}")
+    (config / "automations.json").write_text(json.dumps(tasks))
+    assert check(tmp_path, blocked=True)["reason"] == "automation_settings_unavailable"
 
 
 def test_explicit_model_key_verifies_legacy_pool_and_oauth_offline(tmp_path, monkeypatch):
@@ -190,6 +245,46 @@ def populate(path, sql):
         db.close()
 
 
+@pytest.mark.parametrize(("scope", "name", "problem", "reason"), [
+    ("conversations", "conversations", "DROP TABLE conversation_edge", "conversation_upgrade_failed"),
+    ("astb", "astb", "ALTER TABLE astb_input_ticket ADD COLUMN extra TEXT", "session_upgrade_failed"),
+    ("work", "work", "ALTER TABLE work_job RENAME COLUMN scope_json TO other", "work_upgrade_failed"),
+    ("astb", "kernel-cells", "DROP INDEX kernel_admission_origin; "
+     "ALTER TABLE kernel_cell_admission RENAME COLUMN payload_json TO other", "cell_upgrade_failed"),
+])
+def test_trial_catches_migrations_that_record_counts_cannot(tmp_path, provider, monkeypatch,
+                                                           scope, name, problem, reason):
+    with open_profile(tmp_path, "native", monkeypatch):
+        pass
+    populate(database(tmp_path, scope, name), problem)
+    report = check(tmp_path)
+    assert "verified_upgrades" not in report and len(report["stores"]) == 4
+    assert check(tmp_path, upgrade=True, blocked=True)["reason"] == reason
+    assert not provider.calls
+
+
+def test_trial_backfills_only_the_disposable_work_store(tmp_path, provider, monkeypatch):
+    with open_profile(tmp_path, "native", monkeypatch):
+        pass
+    db = database(tmp_path, "work", "work")
+    populate(db, """
+        INSERT INTO work_job(job_id,owner_kind,owner_id,kind,status,scope_json,
+                             request_fingerprint,available_at,created_at,updated_at)
+        VALUES('private-sentinel','user','fixture','fixture','queued','{}','',1,1,1);
+    """)
+    report = check(tmp_path, upgrade=True)
+    assert "work" in report["verified_upgrades"] and "unfinished_work" in report["warnings"]
+    populate(db, """
+        CREATE TRIGGER alter_request AFTER UPDATE OF request_fingerprint ON work_job
+        BEGIN
+            UPDATE work_job SET status='succeeded' WHERE job_id=NEW.job_id;
+        END;
+    """)
+    assert check(tmp_path, blocked=True, upgrade=True)["reason"] == "work_upgrade_failed"
+    assert check(tmp_path)["stores"]["work"]["unfinished"] == report["stores"]["work"]["unfinished"]
+    assert not provider.calls
+
+
 def test_pending_and_uncertain_evidence_not_replayed(tmp_path):
     profile = tmp_path / ("Ω # private-sentinel" if os.name == "nt" else "Ω #? private-sentinel")
     populate(database(profile), """
@@ -225,6 +320,33 @@ def test_pending_and_uncertain_evidence_not_replayed(tmp_path):
     }
     assert report["stores"]["work"] == {"version": 6, "jobs": 5, "unfinished": 3, "unknown_effects": 1}
     assert report["stores"]["cells"] == {"recorded": 1, "unfinished": 1, "unknown_effects": 1}
+
+
+def test_child_accounting_distinguishes_measured_from_unconfirmed_usage(tmp_path):
+    store = database(tmp_path)
+    populate(store, """
+        CREATE TABLE schema_migration(version INTEGER);
+        INSERT INTO schema_migration VALUES (6);
+        CREATE TABLE astb_chat_runtime(chat_id TEXT);
+        CREATE TABLE astb_input_ticket(state TEXT);
+        CREATE TABLE astb_outer_tool_call(state TEXT);
+        CREATE TABLE native_child_budget(state TEXT, usage_json TEXT);
+        INSERT INTO native_child_budget VALUES ('running',''),('measured','private-sentinel'),
+            ('measured','private-sentinel'),('charged','private-sentinel'),('unknown','');
+    """)
+    result = check(tmp_path)
+    assert result["stores"]["astb"]["pending_child_charges"] == 2
+    assert result["stores"]["astb"]["unconfirmed_child_usage"] == 1
+    assert "pending_child_charges" in result["warnings"] and "unconfirmed_child_usage" in result["warnings"]
+    populate(store, "DELETE FROM native_child_budget WHERE state IN ('measured','running')")
+    done = check(tmp_path)
+    for name in ("pending_child_charges", "unconfirmed_child_usage"):
+        assert done["stores"]["astb"][name] == 0 and name not in done["warnings"]
+    assert done["stores"]["astb"]["unknown_child_usage"] == 1 and "unknown_child_usage" in done["warnings"]
+    populate(store, "UPDATE native_child_budget SET state='future' WHERE state='unknown'")
+    assert check(tmp_path, blocked=True)["reason"] == "check_session_store"
+    populate(store, "DROP TABLE native_child_budget; CREATE VIEW native_child_budget AS SELECT 'running' AS state")
+    assert check(tmp_path, blocked=True)["reason"] == "check_session_store"
 
 
 @pytest.mark.parametrize("mixed", [False, True])

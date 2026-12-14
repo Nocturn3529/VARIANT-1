@@ -179,6 +179,180 @@ async fn listing_workers_never_claims_a_key_starts_a_kernel_or_mounts_a_category
 }
 
 #[tokio::test]
+async fn worker_prompt_requires_a_durable_admission_and_the_current_receipt() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let host = Host::open(root)?;
+    let db = legacy(root)?;
+    db.execute_batch("PRAGMA journal_mode=WAL;")?;
+    let passive = host.tools.worker_status("automation", KEY)?.unwrap();
+    let before = snapshot(root)?;
+    let prompt = |key: &str, receipt: &Value| {
+        host.tools
+            .worker_prompt("automation", key, None, receipt, true)
+    };
+    assert!(prompt(KEY, &passive).is_err());
+    assert_eq!(snapshot(root)?, before);
+    let admitted = host.automation()?;
+    assert_eq!(admitted, passive);
+    let pinned = snapshot(root)?;
+    let text = prompt(KEY, &admitted)?;
+    for expected in [
+        "This automation worker",
+        "Current category is build.",
+        "tools.read_file",
+        "tools.glob",
+        "tools.grep",
+        "tools.run_command",
+        "artifacts.manifest",
+        "session.status",
+        "toolbelt.search",
+        "toolbelt.mount",
+    ] {
+        assert!(text.contains(expected), "missing {expected}");
+    }
+    for absent in [
+        TASK,
+        KEY,
+        "tools.web_search",
+        "tools.apply_patch",
+        "tools.ask_user",
+        "browser.",
+        "computer.",
+        "children.",
+        "peers.",
+        "connectors.",
+        "session.report_outcome",
+        "session.context",
+        "session.checkpoint",
+        "toolbelt.mutate",
+    ] {
+        assert!(!text.contains(absent), "unexpected {absent}");
+    }
+    assert!(prompt("daily-digest", &admitted).is_err());
+    assert!(host
+        .tools
+        .worker_prompt("automation", KEY, Some(PARENT), &admitted, false)
+        .is_err());
+    assert!(host
+        .tools
+        .worker_prompt("child", CHILD, Some(PARENT), &admitted, false)
+        .is_err());
+    let mut forged = admitted.clone();
+    forged["extra"] = json!("forged");
+    assert!(prompt(KEY, &forged).is_err());
+    assert_eq!(snapshot(root)?, pinned);
+    host.tools
+        .select_worker(TASK, "explore", "automation", KEY)?;
+    let selected = snapshot(root)?;
+    assert!(prompt(KEY, &admitted).is_err());
+    let latest = host.tools.worker_status("automation", KEY)?.unwrap();
+    assert!(prompt(KEY, &latest)?.contains("Current category is explore."));
+    assert_eq!(snapshot(root)?, selected);
+    assert!(host.manager.live_inventory()?.is_empty());
+    drop(db);
+    host.close().await
+}
+
+#[tokio::test]
+async fn worker_prompt_retains_child_layout_and_omits_disabled_services() -> Result<()> {
+    use std::sync::Arc;
+    use variant1_runtime::{
+        broker::ToolRegistry, children, context::SessionContext, skills, web_search,
+    };
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let open = |enable_context: bool| -> Result<Host> {
+        let manager = KernelManager::open(KernelConfig::packaged(
+            &std::env::current_exe()?,
+            root,
+            "worker-test",
+        )?)?;
+        let mut registry = ToolRegistry::default();
+        children::register(
+            &mut registry,
+            Arc::new(|_| anyhow::bail!("unexpected child call")),
+        )?;
+        if enable_context {
+            SessionContext::open(
+                &root.join("data"),
+                &manager,
+                Arc::new(|_| anyhow::bail!("unexpected context read")),
+            )?
+            .register(&mut registry)?;
+        }
+        let mut skill = skills::descriptor();
+        skill["methods"][1]["enabled"] = false.into();
+        skill["methods"][0]["description"] = "untrusted prompt text".into();
+        registry.register(skill, |_, _| panic!("unexpected skill call"))?;
+        registry.register(web_search::descriptor(), |_, _| panic!("unexpected search"))?;
+        let tools = ToolRuntime::with_registry(root, "worker-test", &manager, registry)?;
+        Ok(Host { manager, tools })
+    };
+    let previous = {
+        let prior = open(false)?;
+        let receipt = prior
+            .tools
+            .worker_assignment("child", CHILD, Some(PARENT))?;
+        prior.close().await?;
+        receipt
+    };
+    let host = open(true)?;
+    let child = "childchat_new";
+    let fresh = host.tools.worker_assignment("child", child, Some(PARENT))?;
+    let task = host.automation()?;
+    let before = snapshot(root)?;
+    let old = host
+        .tools
+        .worker_prompt("child", CHILD, Some(PARENT), &previous, true)?;
+    let new = host
+        .tools
+        .worker_prompt("child", child, Some(PARENT), &fresh, true)?;
+    assert!(!old.contains("session.context"));
+    assert!(new.contains("session.context"));
+    for text in [&old, &new] {
+        assert!(text.contains("This child worker"));
+        assert!(text.contains("session.report_outcome"));
+        assert!(text.contains("tools.web_search"));
+        assert!(text.contains("skills.search"));
+        for absent in [
+            PARENT,
+            CHILD,
+            child,
+            "children.",
+            "skills.inspect",
+            "untrusted prompt text",
+        ] {
+            assert!(!text.contains(absent), "unexpected {absent}");
+        }
+    }
+    for wrong in [None, Some("other-parent")] {
+        assert!(host
+            .tools
+            .worker_prompt("child", child, wrong, &fresh, false)
+            .is_err());
+    }
+    assert!(host
+        .tools
+        .worker_prompt("child", child, Some(PARENT), &previous, false)
+        .is_err());
+    let automated = host
+        .tools
+        .worker_prompt("automation", KEY, None, &task, false)?;
+    assert!(!automated.contains("session.context"));
+    assert!(!automated.contains("session.report_outcome"));
+    assert!(!automated.contains("tools.web_search"));
+    assert!(host
+        .tools
+        .worker_prompt("automation", KEY, None, &task, true)?
+        .contains("tools.web_search"));
+    assert!(host.manager.live_inventory()?.is_empty());
+    assert_eq!(snapshot(root)?, before);
+    host.close().await
+}
+
+#[tokio::test]
 async fn preexisting_receipt_key_is_respected_without_upgrading_on_status_or_collision(
 ) -> Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -197,6 +371,10 @@ async fn preexisting_receipt_key_is_respected_without_upgrading_on_status_or_col
     )?;
     let host = Host::open(root)?;
     let info = host.tools.worker_status("automation", KEY)?.unwrap();
+    assert!(host
+        .tools
+        .worker_prompt("automation", KEY, None, &info, false)
+        .is_err());
     assert!(host
         .tools
         .worker_status("automation", "daily-digest")

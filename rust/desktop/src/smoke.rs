@@ -25,6 +25,7 @@ mod mcp;
 mod recipes;
 mod recovery;
 mod review;
+mod setup;
 #[cfg(target_os = "macos")]
 mod speech;
 mod summaries;
@@ -81,7 +82,7 @@ impl Smoke {
             .ok()
             .map(|s| s.parse::<u16>().unwrap());
         let restore = env::var("VARIANT1_NATIVE_RESTORE").as_deref() == Ok("1");
-        let [first, second] = if restore {
+        let [first, second] = if restore && env::var_os("VARIANT1_NATIVE_SETUP").is_none() {
             serde_json::from_slice::<[String; 2]>(&fs::read(output.join("owners.json")).unwrap())
                 .unwrap()
         } else {
@@ -708,6 +709,10 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
+            self.setup(app, ctx);
             return;
         }
         if env::var("VARIANT1_NATIVE_WINDOWS").as_deref() == Ok("1") && self.chat_windows(app, ctx)

@@ -230,6 +230,20 @@ impl Request<'_> {
         )
     }
 
+    fn approved_managed(&self) -> bool {
+        self.kind() == "managed"
+            && self.selection["selection"]["mode"] == "managed"
+            && self.selection["selection_source"] == "chat"
+            && self.selection["approved_for_process"] == true
+    }
+
+    pub(super) fn managed_page(&self, page: &Value) -> bool {
+        self.approved_managed()
+            && page["owner_chat_id"] == self.call.chat_id
+            && page["storage_scope"] == "chat"
+            && page["document_epoch"].as_u64().is_some_and(|n| n > 0)
+    }
+
     fn kind(&self) -> &str {
         self.binding
             .as_ref()
@@ -246,7 +260,7 @@ impl Request<'_> {
             "page",
             tab_id(row),
             meta,
-            &options::page(self.page_methods(&PAGE, row), html::supported(self, row)),
+            &options::page(self.page_methods(&PAGE, row), self.managed_page(row)),
         )
     }
 
@@ -276,7 +290,7 @@ impl Request<'_> {
         let include_html = args["include_html"] == true;
         if include_html {
             ensure!(
-                html::approved(self),
+                self.approved_managed(),
                 "Sanitized HTML requires an approved managed browser."
             );
             self.check_journal_selection().await?;
@@ -316,8 +330,12 @@ impl Request<'_> {
                 })
                 .context("tab is missing from this chat, inspect browser.tabs()")?;
             ensure!(
-                !include_html || html::supported(self, row),
+                !include_html || self.managed_page(row),
                 "Sanitized HTML requires a verified managed page."
+            );
+            ensure!(
+                name != "hover" || self.managed_page(row),
+                "Hover requires a verified managed page."
             );
             tab_id(row).to_owned()
         };
@@ -344,7 +362,9 @@ impl Request<'_> {
             "read" => actions::read_command(args)?,
             "screenshot" => json!({"action":"screenshot"}),
             "back" | "forward" | "reload" | "wait" => self.page_command(name, &id, args, &rows)?,
-            "click" | "fill" | "keys" | "select" => self.element_input(name, &id, args, &rows)?,
+            "click" | "fill" | "keys" | "select" | "hover" => {
+                self.element_input(name, &id, args, &rows)?
+            }
             "show" => json!({"action":"activate_page","visible":true}),
             "mark" => {
                 let kind = field(args, "kind");
@@ -435,7 +455,10 @@ impl Request<'_> {
                 json!({"ok":true,"action":name,"closed":true,"tab_id":id,"owner_chat_id":self.call.chat_id}),
             );
         }
-        let input = matches!(name, "click" | "fill" | "keys" | "select" | "wait");
+        let input = matches!(
+            name,
+            "click" | "fill" | "keys" | "select" | "hover" | "wait"
+        );
         let history = matches!(name, "back" | "forward" | "reload");
         let confirmed = |value: &Value| -> Result<Value> {
             let raw = if input || history {
@@ -483,7 +506,7 @@ impl Request<'_> {
             if row["document_epoch"] != prior["document_epoch"] {
                 let (_, target) = super::elements::split(field(self.element_handle(), "id"))?;
                 ensure!(
-                    matches!(name, "click" | "keys")
+                    matches!(name, "click" | "keys" | "hover")
                         && row["document_epoch"]
                             .as_u64()
                             .is_some_and(|epoch| epoch > 0)
@@ -568,7 +591,7 @@ impl Request<'_> {
             html::attach(self, &mut result, &mut view).await?;
         }
         self.project_control(name, args, &result, &mut view)?;
-        if matches!(name, "click" | "keys") && result["navigated"] == true {
+        if matches!(name, "click" | "keys" | "hover") && result["navigated"] == true {
             view["navigated"] = true.into();
             view["result"]["navigated"] = true.into();
         }

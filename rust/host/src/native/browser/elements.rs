@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 static METHODS: LazyLock<Value> = LazyLock::new(|| {
     super::pages::options::methods(json!([
+        {"name":"hover","description":"Move the managed pointer over this observed element once. Observe again to verify the result.","params":[],"returns":"object"},
         {"name":"click","description":"Click this observed element once.","params":[],"returns":"object"},
         {"name":"fill","description":"Replace the text. Read the field again before submitting.",
             "params":[{"name":"text","type":"str","required":true}],"returns":"object"},
@@ -22,6 +23,7 @@ fn flag(name: &str) -> u8 {
         "fill" => 2,
         "keys" => 4,
         "select" => 8,
+        "hover" => 16,
         _ => 0,
     }
 }
@@ -154,6 +156,7 @@ impl Request<'_> {
             revision,
             actions: HashMap::new(),
         };
+        let managed = self.managed_page(row);
         let mut handles = Vec::with_capacity(items.len());
         for item in items {
             let reference = field(item, "ref");
@@ -169,7 +172,8 @@ impl Request<'_> {
                 .unwrap()
                 .iter()
                 .filter(|method| {
-                    self.controls.accepts(field(method, "name"))
+                    (method["name"] != "hover" || managed)
+                        && self.controls.accepts(field(method, "name"))
                         && item["disabled"] == false
                         && offered.contains(&method["name"])
                 })
@@ -225,7 +229,7 @@ impl Request<'_> {
         );
         let mut command = json!({"action":name,"target":target,"document_epoch":epoch});
         match name {
-            "click" => (),
+            "click" | "hover" => (),
             "fill" => {
                 command["text"] = args["text"]
                     .as_str()

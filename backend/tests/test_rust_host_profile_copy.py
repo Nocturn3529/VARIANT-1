@@ -60,6 +60,21 @@ def test_independent_stopped_copy_counts_regular_files_without_printing_names(pa
     assert "verified_copy" not in check(root)
 
 
+def test_transfer_preserves_schedule_warnings_without_running_tasks(pair):
+    source, _ = pair
+    tasks = source / "config" / "automations.json"
+    target = source.parent / "new copy"
+    tasks.write_text('{"tasks":[{"enabled":true}]}')
+    assert transfer(source, target, blocked=True)["reason"] == "automation_settings_unavailable"
+    assert not target.exists()
+    tasks.write_text('{"tasks":[{"id":"private-sentinel","enabled":true,"prompt":"private-sentinel"}]}')
+    report = transfer(source, target)
+    assert "enabled_automations" in report["warnings"] and report["enabled_automations"] == 1
+    assert check(target)["warnings"] == report["warnings"]
+    assert (target / "config" / "automations.json").read_bytes() == tasks.read_bytes()
+    assert not (target / "data").exists()
+
+
 def test_transfer_is_private_independent_and_never_overwrites(pair):
     source, existing = pair
     target = source.parent / "new private-sentinel 東京"
@@ -117,6 +132,9 @@ def test_checkpoint_copy_can_finish_a_reply_without_reissuing_the_request(tmp_pa
         host.shutdown()
     before = snapshot(source)
     assert "pending_reply" in transfer(source, target)["warnings"]
+    report = check(source, copy=target, upgrade=True)
+    assert "pending_reply" in report["warnings"] and "astb" in report["verified_upgrades"]
+    assert report["stores"]["astb"]["pending_replies"] == 1
     with running(target, mode="native") as host:
         with host.ws() as ws:
             assert native_session(ws) == chat
@@ -194,7 +212,9 @@ def test_rehearsal_uses_a_separate_copy_and_cannot_claim_the_stale_backup_matche
         send_once(ws, chat, "first", "kept on both")
     transfer(root, copy)
     original = snapshot(root)
-    assert check(root, copy=copy)["host_locks_verified"]
+    rehearsal = check(root, copy=copy, upgrade=True)
+    assert rehearsal["host_locks_verified"] and "conversations" in rehearsal["verified_upgrades"]
+    assert rehearsal["stores"]["conversations"]["turns"] > 0
     with open_profile(copy, "native", monkeypatch) as (ws, migrated):
         assert migrated["id"] == chat
         assert [(m["role"], m["text"]) for m in migrated["messages"]] == transcript
@@ -204,6 +224,8 @@ def test_rehearsal_uses_a_separate_copy_and_cannot_claim_the_stale_backup_matche
         send_once(ws, chat, "second", "saved on the trial copy Ω")
     assert snapshot(root) == original
     assert check(root, copy=copy, blocked=True)["reason"] == "copy_unverified"
+    assert check(root, copy=copy, upgrade=True, blocked=True)["reason"] == "copy_unverified"
+    assert "astb" in check(copy, upgrade=True)["verified_upgrades"]
     with open_profile(copy, "adapter", monkeypatch) as (ws, reopened):
         assert reopened["id"] == chat
         assert [(m["role"], m["text"]) for m in reopened["messages"]] == transcript

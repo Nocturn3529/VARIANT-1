@@ -5,7 +5,7 @@ use std::{io::ErrorKind, path::Path, time::Duration};
 use variant1_runtime::artifacts::files::Directory;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const TABLES: [&str; 9] = [
+const TABLES: [&str; 10] = [
     "schema_migration",
     "astb_chat_runtime",
     "astb_budget_event",
@@ -15,6 +15,7 @@ const TABLES: [&str; 9] = [
     "astb_outer_tool_call",
     "astb_run_settlement",
     "native_reply_checkpoint",
+    "native_child_budget",
 ];
 
 fn regular(path: &Path) -> Result<bool> {
@@ -44,7 +45,7 @@ fn layout(db: &Connection, name: &str) -> Result<Vec<String>> {
 fn triggers(db: &Connection) -> Result<Vec<String>> {
     let mut stmt = db.prepare(
         "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
-         ('astb_chat_runtime','astb_budget_event','astb_budget_charge','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','native_reply_checkpoint','schema_migration')
+         ('astb_chat_runtime','astb_budget_event','astb_budget_charge','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','native_reply_checkpoint','native_child_budget','schema_migration')
          ORDER BY name",
     )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -53,55 +54,6 @@ fn triggers(db: &Connection) -> Result<Vec<String>> {
         names.push(sql?.split_whitespace().collect::<Vec<_>>().join(" "));
     }
     Ok(names)
-}
-
-fn install(db: &mut Connection) -> Result<()> {
-    let expected = Connection::open_in_memory()?;
-    expected.execute_batch(SCHEMA)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for name in TABLES {
-        let existing = layout(&tx, name)?;
-        if existing.is_empty() {
-            continue;
-        }
-        ensure!(
-            tx.query_row(
-                "SELECT type='table' FROM pragma_table_list WHERE schema='main' AND name=?",
-                [name],
-                |row| row.get::<_, bool>(0)
-            )? && layout(&expected, name)? == existing,
-            "incompatible interactive session table {name}"
-        );
-    }
-    tx.execute_batch(SCHEMA)?;
-    let version = tx.query_row(
-        "SELECT COALESCE(MAX(version),0) FROM schema_migration",
-        [],
-        |row| row.get::<_, u64>(0),
-    )?;
-    ensure!(version <= 6, "newer interactive session schema");
-    ensure!(
-        triggers(&tx)? == triggers(&expected)?,
-        "incompatible session ledger triggers"
-    );
-    ensure!(
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_index_list('astb_run_settlement') i
-          WHERE i.\"unique\"=1 AND i.partial=0 AND
-          (SELECT group_concat(name,',' ORDER BY seqno) FROM pragma_index_info(i.name))='chat_id,admission_id')",
-            [],
-            |r| r.get::<_, bool>(0)
-        )?,
-        "missing settlement identity constraint"
-    );
-    tx.execute(
-        "INSERT OR IGNORE INTO astb_budget_charge(chat_id,run_id,usage_json,event_id,created_at)
-         SELECT chat_id,run_id,usage_json,event_id,created_at FROM astb_budget_event
-         WHERE run_id<>'' ORDER BY created_at,event_id",
-        [],
-    )?;
-    tx.commit()?;
-    Ok(())
 }
 
 pub(super) fn open(profile: &Path) -> Result<Connection> {
@@ -128,8 +80,9 @@ pub(super) fn open(profile: &Path) -> Result<Connection> {
     db.execute_batch(
         "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;",
     )?;
-    install(&mut db).context("interactive session ledger unavailable")?;
+    super::Ledger::migrate_schema(&mut db).context("interactive session ledger unavailable")?;
     db.pragma_update(None, "journal_mode", "WAL")?;
+    super::budget::child::recover(&mut db)?;
     Ok(db)
 }
 
@@ -157,4 +110,55 @@ pub(super) fn ensure_runtime(db: &Connection, chat: &str) -> Result<()> {
         params![chat, now()?],
     )?;
     writable(db, chat)
+}
+
+impl super::Ledger {
+    pub fn migrate_schema(db: &mut Connection) -> Result<()> {
+        let expected = Connection::open_in_memory()?;
+        expected.execute_batch(SCHEMA)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for name in TABLES {
+            let existing = layout(&tx, name)?;
+            if existing.is_empty() {
+                continue;
+            }
+            ensure!(
+                tx.query_row(
+                    "SELECT type='table' FROM pragma_table_list WHERE schema='main' AND name=?",
+                    [name],
+                    |row| row.get::<_, bool>(0)
+                )? && layout(&expected, name)? == existing,
+                "incompatible interactive session table {name}"
+            );
+        }
+        tx.execute_batch(SCHEMA)?;
+        let version = tx.query_row(
+            "SELECT COALESCE(MAX(version),0) FROM schema_migration",
+            [],
+            |row| row.get::<_, u64>(0),
+        )?;
+        ensure!(version <= 6, "newer interactive session schema");
+        ensure!(
+            triggers(&tx)? == triggers(&expected)?,
+            "incompatible session ledger triggers"
+        );
+        ensure!(
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list('astb_run_settlement') i
+          WHERE i.\"unique\"=1 AND i.partial=0 AND
+          (SELECT group_concat(name,',' ORDER BY seqno) FROM pragma_index_info(i.name))='chat_id,admission_id')",
+            [],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "missing settlement identity constraint"
+    );
+        tx.execute(
+        "INSERT OR IGNORE INTO astb_budget_charge(chat_id,run_id,usage_json,event_id,created_at)
+         SELECT chat_id,run_id,usage_json,event_id,created_at FROM astb_budget_event
+         WHERE run_id<>'' ORDER BY created_at,event_id",
+        [],
+    )?;
+        tx.commit()?;
+        Ok(())
+    }
 }

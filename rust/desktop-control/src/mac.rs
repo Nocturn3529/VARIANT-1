@@ -65,19 +65,28 @@ fn command(config: &Config, path: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
-fn verify(config: &Config, app: &Path, cancelled: &dyn Fn() -> bool) -> Result<()> {
-    let codesign = "/usr/bin/codesign";
+pub fn verify_driver_signature(app: &Path) -> Result<()> {
+    verify(None, app, &|| false)
+}
+
+fn verify(config: Option<&Config>, app: &Path, cancelled: &dyn Fn() -> bool) -> Result<()> {
+    let codesign = || {
+        let mut process = Command::new("/usr/bin/codesign");
+        process.env_clear();
+        if let Some(config) = config {
+            process.envs(&config.env);
+        }
+        process
+    };
     run(
-        command(config, codesign)
-            .args(["--verify", "--deep", "--strict"])
-            .arg(app),
+        codesign().args(["--verify", "--deep", "--strict"]).arg(app),
         30,
         cancelled,
         None,
     )?;
     let mut identity = tempfile::tempfile()?;
     run(
-        command(config, codesign).arg("-dv").arg(app),
+        codesign().arg("-dv").arg(app),
         15,
         cancelled,
         Some(identity.try_clone()?),
@@ -169,7 +178,7 @@ impl Daemon {
             .ancestors()
             .nth(3)
             .ok_or_else(|| anyhow!("No signed app."))?;
-        verify(&self.config, app, cancelled)?;
+        verify(Some(&self.config), app, cancelled)?;
         ensure!(
             identity(&self.driver.executable) == Some(self.driver.identity),
             "Driver changed during verification."

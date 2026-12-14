@@ -273,22 +273,30 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
     ensure!(mode == "exclusive", "could not lock conversation store");
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
-    let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| {
-        r.get(0)
-    })?;
-    if empty {
-        tx.execute_batch(SCHEMA)?;
-        tx.execute(
-            "INSERT INTO conversation_schema_migration(version, applied_at, description)
-             VALUES (?, ?, 'canonical SQL conversation DAG')",
-            params![SCHEMA_VERSION, super::store::now()?],
-        )?;
-    } else {
-        upgrade(&tx)?;
-    }
-    tx.commit()?;
+    super::SessionStore::migrate_schema(&mut db)?;
     let wal: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     ensure!(wal == "wal", "WAL unavailable for conversation store");
     Ok(db)
+}
+
+impl super::SessionStore {
+    pub fn migrate_schema(db: &mut Connection) -> Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        let empty: bool =
+            tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| {
+                r.get(0)
+            })?;
+        if empty {
+            tx.execute_batch(SCHEMA)?;
+            tx.execute(
+                "INSERT INTO conversation_schema_migration(version, applied_at, description)
+             VALUES (?, ?, 'canonical SQL conversation DAG')",
+                params![SCHEMA_VERSION, super::store::now()?],
+            )?;
+        } else {
+            upgrade(&tx)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }

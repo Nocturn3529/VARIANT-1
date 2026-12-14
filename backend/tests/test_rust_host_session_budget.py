@@ -6,8 +6,11 @@ from contextlib import closing
 
 import pytest
 
+from chat_goals.usage import goal_tokens
+from llm_usage import normalize_manifest_usage
 from session_runtime import RuntimeIdentity, SessionRuntimeRegistry, SessionRuntimeRepository
 from tests.test_rust_host import BINARY, frame, native_session, provider, running, submit
+from tests.test_rust_host_goals import current
 from tests.test_rust_host_input import send
 from tests.test_rust_host_usage import wire
 
@@ -112,6 +115,73 @@ def test_prior_charges_limit_new_turns_and_replay_is_free_in_both_hosts(tmp_path
     with closing(sqlite3.connect(path(tmp_path))) as db:
         for table in ("astb_budget_charge", "astb_budget_event"):
             assert db.execute(f"SELECT COUNT(*) FROM {table} WHERE chat_id=?", (sid,)).fetchone() == (2,)
+
+
+@pytest.mark.parametrize("sample", [
+    {"input_tokens": 42, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10},
+    {"input_tokens": 42, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10, "total_tokens": 46},
+    {"prompt_tokens": 82, "prompt_tokens_details": {"cached_tokens": 30}, "total_tokens": 86},
+])
+def test_split_cache_matches_python_budgets_once(tmp_path, wire, sample):
+    raw = {**sample, "output_tokens": 4}
+    expected = normalize_manifest_usage("custom", raw_usage=raw)
+    assert expected["token_volume"] == 86 and goal_tokens(expected) == 56
+    sid, repo = legacy(tmp_path, {"tokens": expected["token_volume"]})
+    wire.events = [
+        {"usage": sample, "choices": [{"index": 0, "delta": {"content": "finished"}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {"usage": raw, "choices": []},
+        {"usage": raw, "choices": []},
+    ]
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            assert native_session(ws) == sid
+            send(ws, sid, "goal:submit", "one", objective="bounded", token_budget=16)
+            frame(ws, "goal:accepted", request_id="one")
+            observed = frame(ws, "model:request_manifest", outcome="succeeded")["usage"]
+            receipt = frame(ws, "run:settled", status="ok")["receipt"]
+            assert observed["token_volume"] == expected["token_volume"]
+            assert receipt["prompt_tokens"] == expected["prompt_token_volume"]
+            assert receipt["cached_input_tokens"] == 30
+            assert receipt["total_tokens"] == expected["token_volume"]
+            assert receipt["tokens_known"] is True and receipt["llm_calls"] == 1
+            goal = current(ws, sid)
+            assert goal["status"] == "budget_limited" and goal["tokens_used"] == goal_tokens(expected)
+            view = runtime(ws, sid)
+            assert view["budget_used"]["tokens"] == expected["token_volume"]
+            assert view["budget_blocker"] == PAUSED
+            rejected(ws, sid, "over")
+        host.shutdown()
+    assert len(wire.requests) == 1
+    record = repo.get_runtime(sid)
+    assert SessionRuntimeRegistry(repo).record_run_usage(sid, receipt["run_id"], receipt) == record
+
+
+def test_cancelled_split_cache_preserves_only_measured_tokens(tmp_path, wire):
+    wire.block = True
+    wire.initial_usage = {"input_tokens": 42, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10}
+    sid, _ = legacy(tmp_path, {"tokens": 1000})
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        send(ws, sid, "goal:submit", "one", objective="pause")
+        frame(ws, "goal:accepted", request_id="one")
+        owner = frame(ws, "start")
+        try:
+            frame(ws, "token", run_id=owner["run_id"])
+            send(ws, sid, "cancel", "stop", run_id=owner["run_id"], admission_id=owner["admission_id"])
+            frame(ws, "cancelling", accepted=True)
+            receipt = frame(ws, "run:settled", status="cancelled")["receipt"]
+        finally:
+            wire.resume.set()
+        assert receipt["tokens_known"] is False
+        assert receipt["prompt_tokens"] == receipt["total_tokens"] == 82
+        assert receipt["completion_tokens"] == 0
+        assert current(ws, sid)["tokens_used"] == 52
+        view = runtime(ws, sid)
+        assert view["budget_used"]["tokens"] == 82 and view["budget_blocker"] == PAUSED
+        rejected(ws, sid, "over")
+        assert len(wire.requests) == 1
+        host.shutdown()
 
 
 @pytest.mark.parametrize("reported", [True, False])

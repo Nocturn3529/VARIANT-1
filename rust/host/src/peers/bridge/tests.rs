@@ -183,3 +183,41 @@ fn conflict_expiry_and_epoch_replacement_fence_delivery_claims() {
     assert!(actor.touch(&db, "a", 1021.).is_err());
     db.commit().unwrap();
 }
+
+#[test]
+fn bridge_notice_only_invalidates_the_target_on_the_first_insert() {
+    let f = Profile::new();
+    let mut writer = Writer::open(&f.peers.database).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events = seen.clone();
+    let chat = f.chat.clone();
+    f.peers
+        .on_change(move |change| {
+            assert_eq!(change.for_chat("owner"), None);
+            events.lock().unwrap().push(change.for_chat(&chat).unwrap());
+        })
+        .unwrap();
+    let actor = lease("owner", 10, 1);
+    let tx = writer.db.transaction().unwrap();
+    let row = actor.register(&tx, "a", now().unwrap(), "a").unwrap();
+    let request = json!({"name":"peers_send","arguments":{"peer_id":format!("chat:{}",f.chat),
+        "text":"private","message_kind":"notice","request_id":"once"}});
+    let send = |db: &rusqlite::Connection| {
+        let view = Snapshot::new(Some(db), &f.peers.sessions, &[]).unwrap();
+        contract::call(&view, &row, &request).unwrap()
+    };
+    let (result, fresh) = send(&tx);
+    assert!(fresh);
+    tx.commit().unwrap();
+    f.peers.changed(&result);
+    let tx = writer.db.transaction().unwrap();
+    let (again, fresh) = send(&tx);
+    tx.commit().unwrap();
+    assert!(!fresh);
+    assert_eq!(result["message_id"], again["message_id"]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![json!({"type":"peer:changed","chat_id":f.chat,
+        "peer_id":format!("chat:{}",f.chat),"message_id":result["message_id"],"revision":result["revision"]})]
+    );
+}

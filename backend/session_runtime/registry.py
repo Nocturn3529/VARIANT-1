@@ -771,7 +771,10 @@ class SessionRuntimeRegistry:
             park_reason = self._live[clean].queue_park_reason
         if park_reason:
             self.park_queued_input_tickets(clean, reason=park_reason)
-        if not self._budget_allows(record):
+        if not self._budget_allows(record) or (
+            any(float(limit or 0) > 0 for limit in record.budget_limits.values())
+            and self.repository.native_child_usage_pending(clean)
+        ):
             raise BudgetExhausted(
                 "chat continuation is paused because its admitted budget is exhausted"
             )

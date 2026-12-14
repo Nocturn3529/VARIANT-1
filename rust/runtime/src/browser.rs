@@ -16,6 +16,7 @@ pub use cloud::CredentialLookup;
 pub use core::BrowserRuntime;
 use core::Config;
 use serde_json::Value;
+pub use transport::PlaywrightLayout;
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")

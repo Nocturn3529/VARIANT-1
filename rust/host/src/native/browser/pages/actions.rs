@@ -134,7 +134,7 @@ impl Request<'_> {
         let params = &args["arguments"];
         if kind == "element" {
             let keys: &[&str] = match method {
-                "click" => &[],
+                "click" | "hover" => &[],
                 "keys" => &["keys"],
                 "select" => &["values"],
                 "fill" => &["text"],

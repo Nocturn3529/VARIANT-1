@@ -1,0 +1,184 @@
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Page {
+    General,
+    Guide,
+    Accounts,
+    Local,
+    Recipes,
+    Voice,
+    #[cfg(target_os = "macos")]
+    Browser,
+    Mcp,
+    Control,
+}
+
+const GROUPS: &[(&str, &[Page])] = &[
+    ("Workspace", &[Page::General, Page::Guide]),
+    ("Models", &[Page::Accounts, Page::Local, Page::Recipes]),
+    (
+        "Tools",
+        &[
+            Page::Voice,
+            #[cfg(target_os = "macos")]
+            Page::Browser,
+            Page::Mcp,
+            Page::Control,
+        ],
+    ),
+];
+
+impl Page {
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Guide => "Get started",
+            Self::Accounts => "Accounts",
+            Self::Local => "Local models",
+            Self::Recipes => "Recipes",
+            Self::Voice => "Voice",
+            #[cfg(target_os = "macos")]
+            Self::Browser => "Browser",
+            Self::Mcp => "MCP",
+            Self::Control => "Desktop control",
+        }
+    }
+
+    fn target(self) -> &'static str {
+        match self {
+            Self::Accounts => "Account settings",
+            Self::Voice => "Voice settings",
+            #[cfg(target_os = "macos")]
+            Self::Browser => "Browser settings",
+            Self::Mcp => "MCP settings",
+            _ => self.name(),
+        }
+    }
+
+    pub(super) fn visible(self, native: bool) -> bool {
+        native || matches!(self, Self::General | Self::Control)
+    }
+
+    pub(super) fn enabled(self, deck: &Deck) -> bool {
+        match self {
+            Self::Voice | Self::Mcp => deck.ready(),
+            Self::Accounts | Self::Local | Self::Recipes => deck.epoch > 0,
+            _ => true,
+        }
+    }
+}
+
+impl Settings {
+    pub(super) fn page(&self) -> Page {
+        if self.control.is_some() {
+            return Page::Control;
+        }
+        #[cfg(target_os = "macos")]
+        if self.browser {
+            return Page::Browser;
+        }
+        if self.mcp.is_some() {
+            Page::Mcp
+        } else if self.accounts {
+            Page::Accounts
+        } else if self.local.is_some() {
+            Page::Local
+        } else if self.recipes.is_some() {
+            Page::Recipes
+        } else if self.voice.is_some() {
+            Page::Voice
+        } else if self.guide {
+            Page::Guide
+        } else {
+            Page::General
+        }
+    }
+}
+
+pub(super) fn sections(
+    ui: &mut Ui,
+    current: Page,
+    native: bool,
+    deck: &Deck,
+    manager: &mut sidebar::Manager,
+) -> (Rect, Option<Page>) {
+    let bounds = ui.available_rect_before_wrap();
+    let compact = bounds.width() < 650. || bounds.height() < 364.;
+    let mut next = None;
+    let mut list = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.y = 2.;
+        for &(group, pages) in GROUPS {
+            if !pages.iter().any(|p| p.visible(native)) {
+                continue;
+            }
+            if group != GROUPS[0].0 {
+                ui.add_space(10.);
+            }
+            ui.label(
+                RichText::new(group.to_ascii_uppercase())
+                    .size(10.5)
+                    .color(MUTED),
+            );
+            ui.add_space(2.);
+            for &page in pages.iter().filter(|p| p.visible(native)) {
+                let selected = page == current;
+                let mut button = Button::new((page.name(), Atom::grow()))
+                    .min_size(vec2(ui.available_width(), 27.))
+                    .frame_when_inactive(selected);
+                if selected {
+                    button = button.fill(Color32::from_gray(40)).stroke(Stroke::NONE);
+                }
+                let response = ui
+                    .add_enabled(page.enabled(deck), button)
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if selected {
+                    let bar = Rect::from_center_size(
+                        response.rect.left_center() + vec2(1., 0.),
+                        vec2(2., 15.),
+                    );
+                    ui.painter().rect_filled(bar, 1., GREEN);
+                }
+                manager.watch(page.target(), &response);
+                if response.clicked() {
+                    if compact {
+                        ui.close();
+                    }
+                    if !selected {
+                        next = Some(page);
+                    }
+                }
+            }
+        }
+    };
+    if compact {
+        let button = ComboBox::from_id_salt("settings section")
+            .width(bounds.width())
+            .selected_text(current.name())
+            .show_ui(ui, list)
+            .response;
+        manager.watch("Settings section", &button);
+        (
+            Rect::from_min_max(
+                bounds.min + vec2(0., button.rect.height() + 12.),
+                bounds.max,
+            ),
+            next,
+        )
+    } else {
+        let x = bounds.left() + 163.;
+        let mut nav = sub(
+            ui,
+            Rect::from_min_max(bounds.min, pos2(x - 14., bounds.bottom())),
+            "settings sections",
+        );
+        ScrollArea::vertical()
+            .id_salt("settings groups")
+            .show(&mut nav, &mut list);
+        ui.painter().vline(x, bounds.y_range(), (1., EDGE));
+        (
+            Rect::from_min_max(pos2(x + 18., bounds.top()), bounds.max),
+            next,
+        )
+    }
+}

@@ -1,5 +1,8 @@
+mod desktop_driver;
 pub(crate) mod inspection;
+mod managed;
 mod manifest;
+pub(crate) mod stage;
 
 use anyhow::{ensure, Context, Result};
 use std::env;
@@ -58,7 +61,7 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
                 == data,
         "packaged host record must belong to the profile"
     );
-    let (worker, _) = installed(root, version)?;
+    let (worker, _) = installed(root, version, &env::current_exe()?.canonicalize()?)?;
     ensure!(
         profile.symlink_metadata()?.is_dir(),
         "invalid profile directory"
@@ -67,7 +70,11 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
     Ok(worker)
 }
 
-fn installed(root: &Path, version: &str) -> Result<(PathBuf, manifest::Verified)> {
+fn installed(
+    root: &Path,
+    version: &str,
+    expected_host: &Path,
+) -> Result<(PathBuf, manifest::Verified)> {
     let bin = root.join("bin");
     entry(&bin, true, false)?;
     entry(&root.join("config"), true, false)?;
@@ -89,10 +96,7 @@ fn installed(root: &Path, version: &str) -> Result<(PathBuf, manifest::Verified)
     let worker = executable("worker");
     entry(&host, false, true)?;
     entry(&worker, false, true)?;
-    ensure!(
-        env::current_exe()?.canonicalize()? == host,
-        "unexpected installed host"
-    );
+    ensure!(expected_host == host, "unexpected installed host");
     let summary = manifest::verify(&bin, &worker, version)?;
     Ok((worker, summary))
 }

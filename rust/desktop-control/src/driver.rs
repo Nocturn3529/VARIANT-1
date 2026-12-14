@@ -88,7 +88,7 @@ impl Session {
         admitted(driver, shared, cancelled)?;
         ensure!(
             config.platform == "darwin"
-                && driver.version == "0.57.0"
+                && driver.version == crate::DRIVER_VERSION
                 && config.resolve().as_ref().ok() == Some(driver),
             "Check the pinned CuaDriver installation."
         );

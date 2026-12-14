@@ -11,12 +11,17 @@ use std::{
 };
 
 const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory]
-cargo native --check-profile /absolute/profile [--verify-copy /absolute/copy] [--verify-model-key KEY]
+cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
+cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
---copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.";
+--verify-upgrade tests the native schema migrations on temporary SQLite copies.
+--copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
+--stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
+--managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
+--desktop-driver includes the pinned driver from bin/cua-driver without running it.";
 
 #[derive(Default, Debug)]
 struct Args {
@@ -88,9 +93,17 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
         bail!(USAGE)
     };
     check_profile(root, Path::new(profile))?;
-    let (mut copy, mut key) = (false, false);
-    for pair in flags.chunks(2) {
-        let [flag, value] = pair else { bail!(USAGE) };
+    let (mut copy, mut key, mut upgrade) = (false, false, false);
+    let mut options = flags.iter();
+    while let Some(flag) = options.next() {
+        if flag == "--verify-upgrade" {
+            ensure!(!upgrade, USAGE);
+            upgrade = true;
+            continue;
+        }
+        let Some(value) = options.next() else {
+            bail!(USAGE)
+        };
         if flag == "--verify-copy" && !copy {
             check_profile(root, Path::new(value))?;
             copy = true;
@@ -121,6 +134,76 @@ fn validate_copy(root: &Path, args: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default, Debug, PartialEq)]
+struct Components {
+    browser: bool,
+    driver: bool,
+}
+
+fn staging_args(args: &[OsString]) -> Result<(&Path, &Path, Components)> {
+    let [out, flag, worker, extra @ ..] = args else {
+        bail!(USAGE)
+    };
+    let mut components = Components::default();
+    for option in extra {
+        if option == "--managed-browser" && !components.browser {
+            components.browser = true;
+        } else if option == "--desktop-driver" && !components.driver {
+            components.driver = true;
+        } else {
+            bail!(USAGE)
+        }
+    }
+    let (output, worker) = (Path::new(out), Path::new(worker));
+    ensure!(
+        flag == "--worker"
+            && output.is_absolute()
+            && worker.is_absolute()
+            && (!cfg!(target_os = "macos") || output.extension().is_some_and(|s| s == "app"))
+            && [output, worker]
+                .iter()
+                .all(|p| !p.components().any(|c| c == Component::ParentDir))
+            && output.parent().is_some_and(Path::is_dir)
+            && matches!(output.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+        "Choose a new absolute application path in an existing directory. Use .app on macOS."
+    );
+    let directory = worker.parent().context(USAGE)?;
+    ensure!(
+        worker.symlink_metadata()?.is_file()
+            && directory
+                .join("variant1-worker.json")
+                .symlink_metadata()?
+                .is_file()
+            && directory.join("_internal").symlink_metadata()?.is_dir(),
+        "Provide the frozen worker with its manifest and _internal directory."
+    );
+    Ok((output, worker, components))
+}
+
+fn stage(root: &Path, args: &[OsString]) -> Result<ExitCode> {
+    let (out, worker, components) = staging_args(args)?;
+    let host = build::component(root, "host", "variant1-host", true)?;
+    let desktop = build::bundled_desktop(root)?;
+    let mut stage = Command::new(host);
+    stage
+        .arg("--stage-installation")
+        .arg("--desktop")
+        .arg(desktop)
+        .arg("--worker")
+        .arg(worker)
+        .arg("--out")
+        .arg(out);
+    if components.browser {
+        stage.arg("--managed-browser-from").arg(root);
+    }
+    if components.driver {
+        stage
+            .arg("--desktop-driver-from")
+            .arg(root.join("bin/cua-driver"));
+    }
+    start(stage)
+}
+
 #[cfg(unix)]
 fn start(mut app: Command) -> Result<ExitCode> {
     use std::os::unix::process::CommandExt;
@@ -149,6 +232,9 @@ fn main() -> Result<ExitCode> {
         .join("../..")
         .canonicalize()
         .context("Cannot locate checkout")?;
+    if argv.first().is_some_and(|flag| flag == "--stage") {
+        return stage(&root, &argv[1..]);
+    }
     if argv
         .first()
         .is_some_and(|flag| flag == "--check-profile" || flag == "--copy-profile")

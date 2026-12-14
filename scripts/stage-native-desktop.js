@@ -108,19 +108,8 @@ function copyDriver(input, output, platform) {
 function plist(version) {
   const numeric = /^\d+\.\d+\.\d+/.exec(version)?.[0];
   if (!numeric) throw new Error('Invalid application version');
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>app.variant1.desktop.native</string>
-  <key>CFBundleExecutable</key><string>variant1-desktop</string>
-  <key>CFBundleIconFile</key><string>icon.icns</string>
-  <key>CFBundleName</key><string>VARIANT-1 Native</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>${numeric}</string>
-  <key>CFBundleShortVersionString</key><string>${numeric}</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Record a voice note for your draft. You choose whether to send it to your transcription provider.</string>
-</dict></plist>
-`;
+  return fs.readFileSync(path.join(__dirname, 'native-desktop.plist.in'), 'utf8')
+    .replaceAll('@VERSION@', numeric);
 }
 
 function stage({desktop, host, worker, out, driver}, platform = process.platform) {

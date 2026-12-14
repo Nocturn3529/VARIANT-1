@@ -72,6 +72,10 @@ impl AutomationService {
         .await?
     }
 
+    pub fn enabled_task_count(document: &Value) -> Result<usize> {
+        Document::enabled_tasks(document)
+    }
+
     pub fn open(work: &WorkService) -> Result<Self> {
         work.access(|_| Ok(()))?;
         Ok(Self(Arc::new(State {

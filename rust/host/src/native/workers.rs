@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::watch;
 use variant1_host::workspace::{JobContext, JobOutcome};
-use variant1_runtime::broker::worker_runtime_id;
+use variant1_runtime::broker::{worker_runtime_id, ToolRuntime};
 
 #[derive(Default)]
 pub(super) struct Assignments(Mutex<HashSet<String>>);
@@ -225,8 +225,13 @@ impl Native {
             .map(|job| field(&job["scope"], "chat_id"));
         let owner = parent.map(str::to_owned);
         let tools = self.tools.clone();
-        let receipt = tokio::task::spawn_blocking(move || {
-            tools.worker_assignment(source, &key, owner.as_deref())
+        let search = self.integrations.search.clone();
+        let (receipt, guidance) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let parent = owner.as_deref();
+            let receipt = tools.worker_assignment(source, &key, parent)?;
+            let available = ToolRuntime::web_search_available(&search.public_status());
+            let guidance = tools.worker_prompt(source, &key, parent, &receipt, available)?;
+            Ok((receipt, guidance))
         })
         .await??;
         ensure!(
@@ -239,15 +244,22 @@ impl Native {
                 && !ctx.cancellation_requested(),
             "worker assignment unavailable"
         );
-        if worker.source == "child" {
+        let charge = if worker.source == "child" {
             self.child_request(json!({"action":"bind_run","job":ctx.job(),"run_id":run}))
                 .await?;
-        }
+            let (chat, run, job) = (sid.clone(), run.clone(), ctx.job().clone());
+            Some(
+                self.record(move |ledger| ledger.begin_child_usage(&chat, &run, &job))
+                    .await?,
+            )
+        } else {
+            None
+        };
         let cancel = Stop(watch::channel(false).0);
         worker.namespace["work_scope"]["chat_id"] = json!(sid);
         let start = Instant::now();
         let mut history = vec![
-            json!({"role":"system","content":system}),
+            json!({"role":"system","content":format!("{system}\n\n{guidance}")}),
             json!({"role":"user","content":prompt}),
         ];
         let mut steps = Vec::new();
@@ -279,6 +291,16 @@ impl Native {
             start,
             &steps,
         );
+        if let Some(permit) = charge {
+            let measured = usage.clone();
+            if !matches!(
+                tokio::task::spawn_blocking(move || permit.settle(&measured)).await,
+                Ok(Ok(()))
+            ) {
+                eprintln!("[op] level=warn source=child event=usage_pending");
+                return Ok(json!({"status":"unknown_effect","run_id":run,"usage":usage}));
+            }
+        }
         Ok(json!({"status":status,"reply":reply,"run_id":run,"usage":usage}))
     }
 }

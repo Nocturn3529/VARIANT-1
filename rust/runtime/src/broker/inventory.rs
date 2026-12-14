@@ -6,6 +6,16 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 impl ToolRuntime {
+    pub fn web_search_available(web_search: &Value) -> bool {
+        web_search["providers"].as_array().is_some_and(|providers| {
+            providers.iter().any(|row| {
+                row["id"].is_string()
+                    && row["id"] == web_search["provider"]
+                    && row["available"] == true
+            })
+        })
+    }
+
     fn interactive_catalog(&self, chat: &str) -> Result<&Catalog> {
         headless::interactive(chat)?;
         ensure!(
@@ -144,13 +154,7 @@ impl ToolRuntime {
                 .entry("apply_patch")
                 .or_insert("approval_unavailable");
         }
-        if !web_search["providers"].as_array().is_some_and(|providers| {
-            providers.iter().any(|row| {
-                row["id"].is_string()
-                    && row["id"] == web_search["provider"]
-                    && row["available"] == true
-            })
-        }) {
+        if !Self::web_search_available(&web_search) {
             reasons
                 .entry("web_search")
                 .or_insert("provider_unavailable");

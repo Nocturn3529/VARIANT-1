@@ -1,3 +1,5 @@
+mod nvidia;
+
 use super::{now, Native};
 use anyhow::Result;
 use serde_json::{json, Value};
@@ -7,7 +9,10 @@ use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Clone, Default)]
-pub(super) struct Sampler(Arc<Mutex<Samples>>);
+pub(super) struct Sampler {
+    serial: Arc<Mutex<()>>,
+    samples: Arc<Mutex<Samples>>,
+}
 
 #[derive(Default)]
 struct Samples {
@@ -21,7 +26,7 @@ fn percent(n: f64, total: f64) -> Option<f64> {
 }
 
 impl Samples {
-    fn observe(&mut self, pids: BTreeMap<u32, &'static str>) -> Result<Value> {
+    fn observe(&mut self, pids: BTreeMap<u32, &'static str>, gpus: Vec<Value>) -> Result<Value> {
         let previous = self.latest.is_some();
         let system = &mut self.system;
         system.refresh_memory();
@@ -59,7 +64,7 @@ impl Samples {
         let footprint = (!processes.is_empty()).then_some(rss >> 20);
         let ts = now()?;
         let snapshot = json!({
-            "type":"hardware:telemetry","ts":ts,"available":total>0 || logical>0,"gpus":[],
+            "type":"hardware:telemetry","ts":ts,"available":total>0 || logical>0 || !gpus.is_empty(),"gpus":gpus,
             "cpu":{"name":first.map(|c|c.brand()),"logical_processors":logical,
                 "physical_cores":System::physical_core_count(),"utilization_pct":utilization,
                 "variant1_utilization_pct":previous.then(||percent(cpu,logical as f64*100.0)).flatten(),
@@ -76,7 +81,7 @@ impl Samples {
                 self.history.pop_front();
             }
             self.history.push_back(json!({"ts":ts,"cpu_pct":utilization,
-                "ram_used_mb":used>>20,"variant1_rss_mb":footprint,"gpus":[]}));
+                "ram_used_mb":used>>20,"variant1_rss_mb":footprint,"gpus":gpus}));
         }
         self.latest = Some((Instant::now(), snapshot.clone()));
         Ok(snapshot)
@@ -85,11 +90,16 @@ impl Samples {
 
 impl Sampler {
     fn sample(&self, host: &Native) -> Result<Value> {
-        let mut samples = self
-            .0
+        let _guard = self
+            .serial
             .lock()
             .map_err(|_| anyhow::anyhow!("hardware samples unavailable"))?;
-        if let Some((at, snapshot)) = &samples.latest {
+        let samples = || {
+            self.samples
+                .lock()
+                .map_err(|_| anyhow::anyhow!("hardware samples unavailable"))
+        };
+        if let Some((at, snapshot)) = &samples()?.latest {
             if at.elapsed() < Duration::from_millis(750) {
                 return Ok(snapshot.clone());
             }
@@ -113,11 +123,12 @@ impl Sampler {
         if engine["ready"] == true && engine["managed"] == true {
             add(&engine, "Local model");
         }
-        samples.observe(pids)
+        let gpus = nvidia::sample(&pids, || *host.stopping.borrow());
+        samples()?.observe(pids, gpus)
     }
 
     pub(super) fn project(&self, page: &mut Value) {
-        let Ok(samples) = self.0.try_lock() else {
+        let Ok(samples) = self.samples.try_lock() else {
             return;
         };
         if samples.history.is_empty() {
@@ -125,6 +136,7 @@ impl Sampler {
         }
         page["hardware_series"] = json!(samples.history);
         page["hardware_available"] = true.into();
+        gpu_peaks(&samples.history, &mut page["resource_peaks"]);
         if let Some(peak) = samples
             .history
             .iter()
@@ -132,6 +144,27 @@ impl Sampler {
             .max()
         {
             page["resource_peaks"]["variant1_rss_mb"] = peak.into();
+        }
+    }
+}
+
+fn gpu_peaks(history: &VecDeque<Value>, peaks: &mut Value) {
+    for row in history
+        .iter()
+        .flat_map(|sample| sample["gpus"].as_array().into_iter().flatten())
+    {
+        for (metric, field) in [
+            ("utilization_pct", "gpu_utilization_pct"),
+            ("variant1_utilization_pct", "variant1_gpu_utilization_pct"),
+            ("vram_used_mb", "vram_used_mb"),
+            ("temperature_c", "temperature_c"),
+            ("power_draw_w", "power_draw_w"),
+        ] {
+            if let Some(value) = row[metric].as_f64() {
+                if peaks[field].as_f64().is_none_or(|peak| value > peak) {
+                    peaks[field] = row[metric].clone();
+                }
+            }
         }
     }
 }

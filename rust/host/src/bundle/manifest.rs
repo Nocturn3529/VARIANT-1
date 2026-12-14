@@ -112,19 +112,28 @@ fn link(root: &Path, path: &Path, mut depth: usize) -> Result<String> {
     Ok(target.to_string())
 }
 
+pub(super) type Payload = BTreeMap<String, (u8, String)>;
+
 #[derive(Default)]
-struct Contents {
-    rows: BTreeMap<String, (u8, String)>,
-    bytes: u64,
+pub(super) struct Contents {
+    pub rows: Payload,
+    pub bytes: u64,
 }
 
 impl Contents {
+    pub(super) fn scan(root: &Path) -> Result<Self> {
+        let dir = Directory::open(root, false)?;
+        let mut contents = Self::default();
+        contents.visit(&dir, &dir.path, 0, None, &mut [0; 65536])?;
+        Ok(contents)
+    }
+
     fn visit(
         &mut self,
         dir: &Directory,
         root: &Path,
         depth: usize,
-        expected: &Manifest,
+        expected: Option<&Manifest>,
         buffer: &mut [u8],
     ) -> Result<()> {
         ensure!(depth <= 64, "excessive worker directory depth");
@@ -141,7 +150,7 @@ impl Contents {
             ensure!(
                 !relative.contains('\\')
                     && relative.len() <= 4096
-                    && self.rows.len() < expected.entries,
+                    && self.rows.len() < expected.map_or(MAX_ENTRIES, |m| m.entries),
                 "unexpected worker runtime entry"
             );
             let meta = fs::symlink_metadata(&path)?;
@@ -159,8 +168,8 @@ impl Contents {
                 (b'd', String::new())
             } else {
                 ensure!(meta.is_file(), "unsupported worker entry");
-                let (hash, size) =
-                    hash_file(dir.read(&name)?, expected.bytes - self.bytes, buffer)?;
+                let remaining = expected.map_or(MAX_RUNTIME, |m| m.bytes) - self.bytes;
+                let (hash, size) = hash_file(dir.read(&name)?, remaining, buffer)?;
                 self.bytes += size;
                 (b'f', hash)
             };
@@ -175,10 +184,10 @@ impl Contents {
         Ok(())
     }
 
-    fn digest(self) -> String {
+    pub(super) fn digest(&self) -> String {
         let mut hash = Sha256::new();
-        for (name, (kind, value)) in self.rows {
-            hash.update([kind, 0]);
+        for (name, (kind, value)) in &self.rows {
+            hash.update([*kind, 0]);
             hash.update(name.as_bytes());
             hash.update([0]);
             hash.update(value.as_bytes());
@@ -194,6 +203,10 @@ pub(super) struct Verified {
 }
 
 pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<Verified> {
+    Ok(inventory(bin, worker, version)?.0)
+}
+
+pub(super) fn inventory(bin: &Path, worker: &Path, version: &str) -> Result<(Verified, Payload)> {
     let bin = Directory::open(bin, false)?;
     let expected = Manifest::load(&bin, version).context("invalid installed worker manifest")?;
     let mut buffer = vec![0; 128 * 1024];
@@ -205,7 +218,7 @@ pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<Verifie
     );
     let runtime = bin.child("_internal", false)?;
     let mut got = Contents::default();
-    got.visit(&runtime, &runtime.path, 0, &expected, &mut buffer)
+    got.visit(&runtime, &runtime.path, 0, Some(&expected), &mut buffer)
         .context("invalid installed worker runtime")?;
     ensure!(
         expected.entries == got.rows.len()
@@ -213,10 +226,13 @@ pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<Verifie
             && expected.runtime_sha256 == got.digest(),
         "installed worker runtime mismatch"
     );
-    Ok(Verified {
-        worker: expected.executable_sha256,
-        runtime: expected.runtime_sha256,
-    })
+    Ok((
+        Verified {
+            worker: expected.executable_sha256,
+            runtime: expected.runtime_sha256,
+        },
+        got.rows,
+    ))
 }
 
 #[cfg(test)]

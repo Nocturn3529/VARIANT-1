@@ -93,6 +93,9 @@ with Path({str(effect)!r}).open("a") as out:
             submit(ws, sid, "one", "perform once")
             report = frame(ws, "chat:execution", ticket_id="one")["submission"]
             assert report["status"] == ("settled" if settled else "unknown")
+            for ticket, text in (("system", "/system-status"), ("retired", "/remember fixture")):
+                submit(ws, sid, ticket, text)
+                frame(ws, "chat:rejected", ticket_id=ticket, error="transcript_commit_required")
             submit(ws, sid, "other", "do not overwrite")
             frame(ws, "chat:rejected", ticket_id="other", error="transcript_commit_required")
         host.shutdown()

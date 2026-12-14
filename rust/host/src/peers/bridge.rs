@@ -169,11 +169,11 @@ impl Service {
             tx.commit()?;
             return Ok(json!({"ok":false,"error":error}));
         }
-        let result = if action == "call" {
+        let (result, created) = if action == "call" {
             let view = Snapshot::new(Some(&tx), &self.peers.sessions, busy)?;
             contract::call(&view, &row, &payload)?
         } else {
-            row
+            (row, false)
         };
         ensure!(
             disconnect || lease.owner.live() && now()? < lease.expires,
@@ -186,6 +186,11 @@ impl Service {
             live.remove(id);
         } else {
             live.insert(id.to_owned(), lease);
+        }
+        drop(writer);
+        drop(live);
+        if created {
+            self.peers.changed(&result);
         }
         Ok(json!({"ok":true,"result":result}))
     }

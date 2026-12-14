@@ -192,20 +192,6 @@ fn render(events: &Value, text: &Value) -> Result<Option<String>> {
     Ok((out.len() <= LIMIT).then_some(out))
 }
 
-pub(super) fn approved(request: &Request<'_>) -> bool {
-    request.kind() == "managed"
-        && request.selection["selection"]["mode"] == "managed"
-        && request.selection["selection_source"] == "chat"
-        && request.selection["approved_for_process"] == true
-}
-
-pub(super) fn supported(request: &Request<'_>, page: &Value) -> bool {
-    approved(request)
-        && page["owner_chat_id"] == request.call.chat_id
-        && page["storage_scope"] == "chat"
-        && page["document_epoch"].as_u64().is_some_and(|n| n > 0)
-}
-
 fn verify(chat: &str, result: &Value, view: &Value) -> Result<()> {
     let current = row(chat, &result["target"])?;
     let target = &view["target"];
@@ -245,7 +231,7 @@ pub(super) async fn attach(
     result: &mut Value,
     view: &mut Value,
 ) -> Result<()> {
-    ensure!(supported(request, &view["target"]), INVALID);
+    ensure!(request.managed_page(&view["target"]), INVALID);
     let chat = request.call.chat_id.clone();
     verify(&chat, result, view)?;
     let events = result["html_structure"].take();
