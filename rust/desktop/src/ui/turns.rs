@@ -10,6 +10,7 @@ pub(super) enum Tab {
     Goal,
     Tools,
     Python,
+    Agents,
 }
 
 fn button(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
@@ -115,8 +116,10 @@ impl Desktop {
                 ("Goal", Tab::Goal),
                 ("Tools", Tab::Tools),
                 ("Python", Tab::Python),
+                ("Agents", Tab::Agents),
             ] {
-                if matches!(tab, Tab::Tools | Tab::Python) && self.config.runtime != Runtime::Native
+                if matches!(tab, Tab::Tools | Tab::Python | Tab::Agents)
+                    && self.config.runtime != Runtime::Native
                 {
                     continue;
                 }
@@ -135,8 +138,13 @@ impl Desktop {
                     ui.selectable_label(selected, label)
                 };
                 self.manager.watch(&format!("{label} tab"), &hit);
-                if hit.clicked() {
-                    self.inspector_tab = tab
+                if hit.clicked() && !selected {
+                    self.inspector_tab = tab;
+                    if tab == Tab::Agents {
+                        self.request_agents(None);
+                    } else {
+                        self.deck.agents.clear();
+                    }
                 }
             }
         });
@@ -151,6 +159,9 @@ impl Desktop {
         }
         if self.inspector_tab == Tab::Python {
             return self.continuity_panel(ui);
+        }
+        if self.inspector_tab == Tab::Agents {
+            return self.agents_panel(ui);
         }
         if self.inspector_tab == Tab::Tools {
             return self.tools_panel(ui);

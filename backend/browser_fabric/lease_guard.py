@@ -69,24 +69,36 @@ def receipt(path):
         raise BrowserUnavailable(_BAD) from exc
 
 
+def check_identifier(identifier, key):
+    if not isinstance(identifier, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,256}", identifier) or key in identifier:
+        raise BrowserUnavailable(_BAD)
+
+
+def proof(mac, state, identifier):
+    digest = mac.copy()
+    digest.update(("active" if state == "active" else "release").encode() + b"\0" + identifier.encode())
+    return base64.urlsafe_b64encode(digest.digest()).rstrip(b"=").decode()
+
+
 def verify(row, provider, directory, project, origin, credential):
-    if not row:
-        return
-    if row["provider"] != provider:
+    target = credential.base_url or origin
+    if not isinstance(target, str) or target.rstrip("/") != origin:
         raise BrowserUnavailable(_BAD)
-    if "proof" not in row:
-        return
-    if (credential.base_url or origin).rstrip("/") != origin:
+    if row and row["provider"] != provider:
         raise BrowserUnavailable(_BAD)
-    fields = ("variant1.browser.lease.v1", origin, directory.name,
-              project if provider == "browserbase" else "",
-              "active" if row["state"] == "active" else "release", row["id"])
-    if not all(isinstance(value, str) and "\0" not in value for value in fields):
+    if provider != "browserbase":
+        project = ""
+    elif not isinstance(project, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", project):
         raise BrowserUnavailable(_BAD)
-    digest = hmac.new(credential.secret.encode(), "\0".join(fields).encode(), hashlib.sha256).digest()
-    proof = base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
-    if not hmac.compare_digest(row["proof"], proof):
+    if not isinstance(credential.secret, str) or not re.fullmatch(r"[!-~]{1,8192}", credential.secret):
         raise BrowserUnavailable(_BAD)
+    if "id" in row:
+        check_identifier(row["id"], credential.secret)
+    fields = ("variant1.browser.lease.v1", origin, directory.name, project, "")
+    mac = hmac.new(credential.secret.encode(), "\0".join(fields).encode(), hashlib.sha256)
+    if "proof" in row and not hmac.compare_digest(row["proof"], proof(mac, row["state"], row["id"])):
+        raise BrowserUnavailable(_BAD)
+    return mac
 
 
 def _ids(root, pattern, remaining):

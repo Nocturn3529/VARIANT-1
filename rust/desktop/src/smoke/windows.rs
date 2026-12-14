@@ -47,6 +47,25 @@ impl Smoke {
                     assert_eq!(view.deck.current().unwrap().draft, prompt);
                     assert!(view.deck.current().unwrap().inline_attachments);
                     assert!(view.composer.is_positive());
+                    if view.deck.agents.state().is_none() {
+                        let cmd = view.deck.read_agents(None).unwrap();
+                        view.post(Some(cmd));
+                        return true;
+                    }
+                    if view.deck.agents.waiting() {
+                        return true;
+                    }
+                    assert_eq!(
+                        view.deck
+                            .agents
+                            .state()
+                            .unwrap()
+                            .snapshot
+                            .as_ref()
+                            .unwrap()
+                            .total,
+                        0
+                    );
                     self.snapshot(ctx, "window-owner");
                     app.windows.capture(first, base.join("chat-window.png"));
                 }

@@ -14,6 +14,7 @@ pub(super) enum Page {
     Browser,
     Mcp,
     WebSearch,
+    ServiceKeys,
     Peers,
     Messaging,
     Control,
@@ -36,6 +37,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             Page::Browser,
             Page::Mcp,
             Page::WebSearch,
+            Page::ServiceKeys,
             Page::Peers,
             Page::Messaging,
             Page::Control,
@@ -58,6 +60,7 @@ impl Page {
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
             Self::WebSearch => "Web search",
+            Self::ServiceKeys => "Service keys",
             Self::Peers => "Peers",
             Self::Messaging => "Messaging",
             Self::Control => "Desktop control",
@@ -84,6 +87,7 @@ impl Page {
             Self::WebSearch => {
                 deck.web_search_choices && deck.epoch > 0 && deck.switching.is_none()
             }
+            Self::ServiceKeys => deck.service_key_review && deck.ready(),
             Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes | Self::Messaging | Self::Diagnostics => {
                 deck.epoch > 0
@@ -103,6 +107,9 @@ impl Settings {
         }
         if self.search.is_some() {
             return Page::WebSearch;
+        }
+        if self.service_keys.is_some() {
+            return Page::ServiceKeys;
         }
         #[cfg(target_os = "macos")]
         if self.browser {
@@ -142,6 +149,8 @@ pub(super) fn sections(
 ) -> (Rect, Option<Page>) {
     let bounds = ui.available_rect_before_wrap();
     let compact = bounds.width() < 650. || bounds.height() < 364.;
+    let show_keys = native && owned && deck.service_key_review;
+    let height = if !compact && show_keys { 24. } else { 27. };
     let mut next = None;
     let mut list = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.y = 2.;
@@ -162,9 +171,12 @@ pub(super) fn sections(
                 if page == Page::WebSearch && (!owned || !deck.web_search_choices) {
                     continue;
                 }
+                if page == Page::ServiceKeys && !show_keys {
+                    continue;
+                }
                 let selected = page == current;
                 let mut button = Button::new((page.name(), Atom::grow()))
-                    .min_size(vec2(ui.available_width(), 27.))
+                    .min_size(vec2(ui.available_width(), height))
                     .frame_when_inactive(selected);
                 if selected {
                     button = button.fill(Color32::from_gray(40)).stroke(Stroke::NONE);

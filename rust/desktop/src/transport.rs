@@ -21,6 +21,7 @@ pub enum Event {
         chat_windows: bool,
         managed_capture: bool,
         web_search_choices: bool,
+        service_key_review: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -36,7 +37,12 @@ impl Drop for Outbound {
         use zeroize::Zeroize;
         if matches!(
             self.0["type"].as_str(),
-            Some("cloud:credential:set" | "cloud:credential:apply" | "cloud:custom-endpoint:apply")
+            Some(
+                "cloud:credential:set"
+                    | "cloud:credential:apply"
+                    | "cloud:custom-endpoint:apply"
+                    | "service-keys:set"
+            )
         ) && let Some(Value::String(key)) = self.0.get_mut("key")
         {
             key.zeroize();
@@ -128,12 +134,16 @@ fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
         && hello["managed_tab_capture"] == true
 }
 
-fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
+fn main_offer(runtime: Runtime, hello: &Value, capability: &str) -> bool {
     runtime == Runtime::Native
         && hello["type"] == "hello"
         && hello["ready"] == true
         && hello["view_role"] == "main"
-        && hello["web_search_choices"] == true
+        && hello[capability] == true
+}
+
+fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
+    main_offer(runtime, hello, "web_search_choices")
 }
 
 fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
@@ -327,7 +337,31 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                 )
             });
         }
-        "web_search:choices" if runtime != Runtime::Native => return None,
+        "web_search:choices" | "service-keys:result" if runtime != Runtime::Native => return None,
+        "service-keys:result"
+            if frame.get("key").is_some()
+                || frame.get("items").is_some_and(|items| {
+                    items.as_array().is_none_or(|items| {
+                        items.len() > 11
+                            || items.iter().any(|v| {
+                                v.as_object().is_none_or(|obj| {
+                                    obj.keys().any(|k| {
+                                        !matches!(
+                                            k.as_str(),
+                                            "service"
+                                                | "provider"
+                                                | "destination"
+                                                | "stored"
+                                                | "active"
+                                        )
+                                    })
+                                })
+                            })
+                    })
+                }) =>
+        {
+            return None;
+        }
         "tools"
             if runtime == Runtime::Native
                 && frame.get("request_id").is_none()
@@ -505,6 +539,11 @@ impl Link {
                                         &frame,
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
+                                    service_key_review: main_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "service_key_review",
+                                    ),
                                     web_search_choices: offers_search_settings(
                                         config.runtime,
                                         &frame,
@@ -567,6 +606,37 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn service_key_inventory_is_native_main_only() {
+        let hello =
+            json!({"type":"hello","ready":true,"view_role":"main","service_key_review":true});
+        assert!(main_offer(Runtime::Native, &hello, "service_key_review"));
+        for (field, bad) in [
+            ("view_role", json!("detached_chat")),
+            ("ready", json!(false)),
+            ("service_key_review", json!(1)),
+            ("type", json!("config")),
+        ] {
+            let mut stale = hello.clone();
+            stale[field] = bad;
+            assert!(!main_offer(Runtime::Native, &stale, "service_key_review"));
+        }
+        assert!(!offers_search_settings(Runtime::Native, &hello));
+        let rows = json!({"type":"service-keys:result","items":[]});
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!main_offer(runtime, &hello, "service_key_review"));
+            assert!(desktop_frame(runtime, rows.clone()).is_none());
+        }
+        assert_eq!(desktop_frame(Runtime::Native, rows.clone()), Some(rows));
+        assert!(
+            desktop_frame(
+                Runtime::Native,
+                json!({"type":"service-keys:result","items":[{"secret":"fixture"}]})
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn web_search_uses_a_native_main_capability_and_a_content_free_change_notice() {
         let hello =

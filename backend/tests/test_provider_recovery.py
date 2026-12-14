@@ -573,7 +573,7 @@ async def test_effective_route_promotion_is_visible_to_owning_node_task(tmp_path
 @pytest.mark.asyncio
 async def test_legacy_unbound_chain_reserves_attempts_for_its_configured_backup(tmp_path, monkeypatch):
     result = router(tmp_path, monkeypatch, enabled=False)
-    result.cfg["cloud"]["fallback_chain"] = ["anthropic"]
+    result.set_fallback_chain(["anthropic"])
     calls = []
     async def no_wait(seconds):
         pass

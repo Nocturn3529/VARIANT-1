@@ -3,6 +3,7 @@ mod messaging;
 mod navigation;
 mod peers;
 mod server;
+mod service_keys;
 mod setup;
 mod web_search;
 use super::*;
@@ -17,6 +18,7 @@ pub(crate) struct Settings {
     control: Option<Control>,
     diagnostics: Option<Box<diagnostics::Panel>>,
     search: Option<Box<web_search::Panel>>,
+    service_keys: Option<Box<service_keys::Panel>>,
     guide: bool,
     browser: bool,
     pub(super) accounts: bool,
@@ -196,6 +198,7 @@ impl Settings {
 
     pub(super) fn disconnect(&mut self) {
         self.search = None;
+        self.service_keys = None;
         self.accounts = false;
         self.diagnostics = None;
         self.voice = None;
@@ -210,7 +213,19 @@ impl Settings {
         }
     }
 
+    pub(super) fn service_keys_changed(&mut self) {
+        if let Some(panel) = self.service_keys.as_mut() {
+            panel.changed();
+        }
+    }
+
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if value["type"] == "service-keys:result" {
+            if let Some(panel) = self.service_keys.as_mut() {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
         if value["type"] == "web_search:choices" {
             if let Some(panel) = self.search.as_mut() {
                 panel.receive(value, Instant::now());
@@ -248,6 +263,7 @@ impl Settings {
         if self.voice.as_mut().is_some_and(|p| p.failed(value))
             || self.diagnostics.as_mut().is_some_and(|p| p.failed(value))
             || self.search.as_mut().is_some_and(|p| p.failed(value))
+            || self.service_keys.as_mut().is_some_and(|p| p.failed(value))
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
@@ -426,6 +442,14 @@ impl Desktop {
         match page {
             Page::General => (),
             Page::Guide => self.settings.guide = true,
+            Page::ServiceKeys => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, cmd) = service_keys::Panel::open(&self.deck, now)?;
+                self.settings.service_keys = Some(Box::new(panel));
+                return Some(cmd);
+            }
             Page::WebSearch => {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
@@ -517,6 +541,11 @@ impl Desktop {
         }) {
             self.settings.search = None;
         }
+        if self.settings.service_keys.as_ref().is_some_and(|p| {
+            self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
+        }) {
+            self.settings.service_keys = None;
+        }
         if self.settings.local.as_ref().is_some_and(|panel| {
             self.pinned
                 || self.deck.epoch == 0
@@ -584,6 +613,7 @@ impl Desktop {
                         (
                             self.settings.messaging.as_ref().map(|p| p.serial),
                             self.settings.search.as_ref().map(|p| p.serial),
+                            self.settings.service_keys.as_ref().map(|p| p.serial),
                         ),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.server.as_ref().map(|panel| panel.reviewing()),
@@ -614,6 +644,8 @@ impl Desktop {
                         } else if let Some(panel) = self.settings.diagnostics.as_mut() {
                             checks = panel.draw(ui, self.deck.epoch, &mut self.manager);
                         } else if let Some(panel) = self.settings.search.as_mut() {
+                            command = panel.draw(ui, &mut self.manager, Instant::now());
+                        } else if let Some(panel) = self.settings.service_keys.as_mut() {
                             command = panel.draw(ui, &mut self.manager, Instant::now());
                         } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);

@@ -110,7 +110,9 @@ async def test_provider_mismatch_is_terminal_even_with_a_fallback_chain(monkeypa
         monkeypatch.setattr(router, "get_cloud_model", lambda provider: server.model)
         monkeypatch.setattr(router, "provider_base_url", lambda *args: server.origin + "/v1")
         monkeypatch.setattr(router, "validate_model_request", lambda **kwargs: None)
-        monkeypatch.setattr(router, "get_fallback_chain", lambda: ["openai"])
+        from model_runtime.recovery_authority import legacy_chain
+        router.set_fallback_chain(["openai"])
+        assert legacy_chain(router)[1] == ["openai"]
         from model_providers import CredentialLease
 
         def leases(name):

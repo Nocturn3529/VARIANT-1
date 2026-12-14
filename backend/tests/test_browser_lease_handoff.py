@@ -90,7 +90,9 @@ def test_unreadable_lease_restricts_only_browser_keys(tmp_path, host, invalid):
 def client(requests):
     def handler(request):
         requests.append((request.method, request.url.path))
-        return httpx.Response(200, json={"id": ID, "status": "active", "connectUrl": "wss://fixture.invalid/cdp"})
+        if request.method == "POST" and request.url.path.endswith("/" + ID):
+            return httpx.Response(204)
+        return httpx.Response(200, json={"id": ID, "status": "active", "connectUrl": "wss://fixture.browserbase.com/cdp"})
     return lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
 
 
@@ -130,7 +132,7 @@ async def test_python_releases_an_original_signed_lease_without_reallocating_or_
     path = persist(directory, signed=True)
     requests = []
     lease = browser(directory, requests)
-    assert await lease.connect() == "wss://fixture.invalid/cdp"
+    assert await lease.connect() == "wss://fixture.browserbase.com/cdp"
     await lease.close()
     assert requests == [("GET", "/v1/sessions/" + ID), ("POST", "/v1/sessions/" + ID)]
     assert json.loads(path.read_text()) == {"id": ID, "provider": PROVIDER, "state": "closed"}
@@ -148,7 +150,7 @@ async def test_a_stale_reconnect_cannot_adopt_an_unrelated_browser(tmp_path, cha
         if change == "disk":
             persist(directory, state="unknown")
         return httpx.Response(200, json={"id": ID if change == "disk" else "different",
-                                        "status": "active", "connectUrl": "wss://fixture.invalid/cdp"})
+                                        "status": "active", "connectUrl": "wss://fixture.browserbase.com/cdp"})
 
     lease = browser(directory, [])
     lease.client_factory = lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(changed), **kw)

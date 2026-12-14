@@ -6,7 +6,7 @@ here. ``LLMRouter.stream`` stays a thin mode-selection facade.
 
 from __future__ import annotations
 
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from reasoning_summaries import ReasoningBuffer, extract_readable_thought_parts, thoughts_enabled
 
 import asyncio
@@ -891,15 +891,17 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
         and str(bound_route.get("mode") or "") == "cloud"
         and str(bound_route.get("provider") or "").strip()
     )
+    stamp = None
     if not route_is_bound:
-        providers.extend(
-            p for p in router.get_fallback_chain() if p not in providers
-        )
+        stamp, chain = recovery_authority.legacy_chain(router)
+        providers.extend(chain)
     failures = []
     retries_remaining = CLOUD_ROUTE_MAX_ATTEMPTS - 1
     retry_index = 0
     last_error: LocalEngineError | None = None
     for provider_index, provider in enumerate(providers):
+        legacy = stamp if provider_index else None
+        recovery_authority.recheck(router, legacy)
         request_budget = REQUEST_BUDGET.get()
         if request_budget is not None and len(providers) > 1:
             request_budget.begin_candidate(len(providers) - provider_index - 1)
@@ -939,16 +941,18 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
 
             try:
                 await ensure_proxy(model)
+                recovery_authority.recheck(router, legacy)
                 await router.prepare_nous_model(model)
             except HermesProxyError as exc:
                 failures.append(f"{provider}: {exc}")
                 continue
+        recovery_authority.recheck(router, legacy)
         oauth_fresh = await router.ensure_oauth_fresh(provider)
         if router.oauth_required_for_route(provider) and not oauth_fresh:
             failures.append(f"{provider}: OAuth refresh did not produce a usable token")
             last_error = ProviderRequestError(provider, failures[-1], status_code=401)
             continue
-        recovery_authority.recheck(router)
+        recovery_authority.recheck(router, legacy)
         leases = router._credential_leases(provider)
         if not leases:
             failures.append(f"{provider}: no usable credential")
@@ -989,7 +993,7 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
 
                 if stream_diagnostics is not None:
                     stream_diagnostics.note_model(provider, model)
-                recovery_authority.recheck(router)
+                recovery_authority.recheck(router, legacy)
                 try:
                     async with aclosing(call_cloud_once(
                             router, profile, lease, model, messages, sampling,
@@ -998,11 +1002,13 @@ async def call_cloud(router, messages: list, sampling: dict, json_mode: bool = F
                             tools=tools, tool_call_sink=buffered_tools,
                             stream_diagnostics=attempt_diagnostics,
                             prompt_cache_identity=prompt_cache_identity)) as owned_stream:
-                        async for token in owned_stream:
-                            if first_output_at is None and token:
-                                first_output_at = time.perf_counter()
-                            yielded = True
-                            yield token
+                        guard = recovery_authority.dispatch(router, legacy_stamp=legacy) if legacy else nullcontext()
+                        with guard:
+                            async for token in owned_stream:
+                                if first_output_at is None and token:
+                                    first_output_at = time.perf_counter()
+                                yielded = True
+                                yield token
                     if buffered_tools is not None:
                         buffered_tools.commit(tool_call_sink)
                     if reasoning_sink is not None:

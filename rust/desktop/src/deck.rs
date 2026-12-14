@@ -7,6 +7,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod attachments;
+pub(crate) mod children;
 pub(crate) mod history;
 pub mod recovery;
 mod summaries;
@@ -436,6 +437,7 @@ impl Chat {
 
 #[derive(Default)]
 pub struct Deck {
+    pub(crate) agents: children::Inspection,
     pub(crate) history: history::History,
     pub recovery: recovery::Recovery,
     pub library: crate::library::Library,
@@ -449,6 +451,7 @@ pub struct Deck {
     pub notice: String,
     pub epoch: u64,
     pub(crate) web_search_choices: bool,
+    pub(crate) service_key_review: bool,
     client: String,
     origin: String,
     catalog_request: Option<(String, Instant)>,
@@ -515,6 +518,7 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.agents.clear();
         self.history.clear();
         self.library.reset_search();
         self.recovery.reset();
@@ -537,7 +541,9 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        self.agents.clear();
         self.web_search_choices = false;
+        self.service_key_review = false;
         self.history.clear();
         self.recovery.reset();
         self.library.offline();
@@ -588,6 +594,7 @@ impl Deck {
         }
         let key = nonce();
         self.recovery.reset();
+        self.agents.clear();
         self.history.invalidate();
         self.switching = Some((key.clone(), Instant::now()));
         Some(match id {
@@ -678,7 +685,7 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
-        if self.history.failed(cmd) || self.recovery.failed(cmd) {
+        if self.agents.failed(cmd) || self.history.failed(cmd) || self.recovery.failed(cmd) {
             return;
         }
         if let Some(c) = cmd["session_id"]
@@ -739,6 +746,7 @@ impl Deck {
     }
     pub fn expire(&mut self, native: bool) -> Option<Value> {
         let now = Instant::now();
+        self.agents.expire(now);
         if self
             .catalog_request
             .as_ref()
@@ -809,6 +817,12 @@ impl Deck {
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
+        if kind.starts_with("children:") {
+            if self.epoch != 0 && self.switching.is_none() && id == self.active {
+                self.agents.receive(&msg, self.epoch, Instant::now());
+            }
+            return vec![];
+        }
         if matches!(kind, "orphaned_task" | "chat:recovery" | "chat:recovered")
             || (kind == "chat:rejected" && msg.get("checkpoint_id").is_some())
         {
@@ -915,6 +929,7 @@ impl Deck {
                             self.setting = None;
                         }
                         if target != self.active {
+                            self.agents.clear();
                             self.clear_catalog();
                             if let Some(chat) = self.chats.get_mut(&target) {
                                 chat.loaded = false;
@@ -943,6 +958,7 @@ impl Deck {
                     }
                     self.switching = None;
                     self.recovery.reset();
+                    self.agents.clear();
                     self.active = session_id.clone();
                     self.clear_catalog();
                     self.notice.clear();
@@ -955,6 +971,7 @@ impl Deck {
                     if self.active == session_id {
                         self.history.clear();
                         if chat.history_unavailable {
+                            self.agents.clear();
                             self.recovery.reset();
                             self.clear_catalog();
                             return vec![];
@@ -1083,6 +1100,7 @@ impl Deck {
                 self.notice = string(&msg["error"]);
             }
             "chat:session:error" if id == self.active => {
+                self.agents.clear();
                 self.clear_catalog();
                 self.recovery.reset();
                 if msg["error"] == "session_unavailable" {

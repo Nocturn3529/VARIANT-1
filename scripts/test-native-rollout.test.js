@@ -40,6 +40,34 @@ test('turn controls and notebook workers require distinct evidence', () => {
   assert.throws(() => verifyRun(tools, 'credential-access', true, true));
 });
 
+test('settings runs check the requested panel, local activity and every review screen', () => {
+  for (const [name, flag, captures, first] of [
+    ['model-library', 'modelLibrary', 4, 'hub-review.png'],
+    ['model-removal', 'modelRemoval', 2, 'removal-review.png'],
+    ['search-settings', 'searchSettings', 4, 'search-disable.png'],
+    ['messaging', 'messaging', 7, 'sender-rules.png'],
+    ['voice-settings', 'voiceSettings', 7, 'service-keys.png'],
+  ]) {
+    const chat = name === 'messaging' || name === 'voice-settings';
+    const result = {...setup, getStarted: false, [flag]: true, captures, webPages: 0,
+      chats: chat ? 2 : 1, turns: chat ? 2 : 0};
+    const expected = verifyRun(result, name, true, false);
+    assert.ok(expected.includes(first));
+    assert.equal(expected.length, captures);
+    for (const change of [{workers: 1}, {turns: 1}, {chats: 3}, {webPages: 1},
+      {[flag]: false}, {captures: captures - 1}, {trialProfile: true}]) {
+      assert.throws(() => verifyRun({...result, ...change}, name, true, false));
+    }
+    assert.throws(() => verifyRun(result, 'tools', true, false));
+    if (name === 'voice-settings') {
+      const source = {...result, bundled: false};
+      assert.throws(() => verifyRun(source, name, false, false));
+      assert.deepEqual(verifyRun({...source, captures: 9}, name, false, false),
+        [...expected, 'speech-key-review.png', 'service-key-review.png'].sort());
+    }
+  }
+});
+
 test('missing, extra or mislabelled captures stop the run', t => {
   const tmp = fixture(t);
   const png = path.join(tmp, 'sample.png');
@@ -50,6 +78,7 @@ test('missing, extra or mislabelled captures stop the run', t => {
   Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
   fs.writeFileSync(png, bytes);
   assert.match(screenshots(tmp, 1)['sample.png'], /^[a-f0-9]{64}$/);
+  assert.throws(() => screenshots(tmp, 1, ['hub-review.png']), /Settings captures/);
   fs.writeFileSync(path.join(tmp, 'unknown'), bytes);
   assert.throws(() => screenshots(tmp, 1));
   assert.throws(() => screenshots(tmp, 2));

@@ -1735,7 +1735,7 @@ async function main() {
       child.stderr.on('data', (chunk) => {
         const latest = chunk
           .toString()
-          .match(/Native smoke step \d+(?: MCP \d+)?/g)
+          .match(/Native smoke step \d+(?: (?:MCP|continuity) \d+)?/g)
           ?.at(-1);
         if (latest) step = latest;
       });
@@ -1896,8 +1896,8 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
-          ...(voiceSettings ? ['speech-keys.png'] : []),
-          ...(voiceSettings && !bundleBin ? ['speech-key-review.png'] : []),
+          ...(voiceSettings ? ['speech-keys.png', 'service-keys.png'] : []),
+          ...(voiceSettings && !bundleBin ? ['speech-key-review.png', 'service-key-review.png'] : []),
           ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
           ...(values['details-window'] ? ['details-window.png', 'details-owner.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
@@ -2082,7 +2082,7 @@ async function main() {
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: modelRemoval ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 1 : 2) : 0) +
+        captures: modelRemoval ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',

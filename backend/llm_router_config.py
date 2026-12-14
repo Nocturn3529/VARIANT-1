@@ -170,6 +170,11 @@ def save_config(
             if baseline is not None and (existing or snapshot.get("inference") or explicit):
                 current = load_llm_config(config_path, preserve_invalid=False)
                 _check_runtime_edits(baseline, snapshot, current, explicit if existing else snapshot)
+                if explicit and "cloud" in explicit:
+                    from model_runtime.recovery_authority import LEGACY_FIELD, verify_legacy_write
+
+                    if LEGACY_FIELD in explicit["cloud"] and (existing or (baseline.get("cloud") or {}).get(LEGACY_FIELD)):
+                        verify_legacy_write(baseline, current, explicit["cloud"])
                 if explicit and "provider_recovery" in explicit:
                     from model_runtime.recovery_authority import verify_write
                     verify_write(baseline, current, explicit["provider_recovery"])

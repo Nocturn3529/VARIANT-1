@@ -6,8 +6,6 @@ import hashlib
 import json
 from uuid import uuid4
 
-from model_providers import custom_authority
-
 
 FIELD = "provider_recovery_authority"
 MANUAL = "native-manual-v1"
@@ -74,6 +72,8 @@ def _choices(policy):
 
 
 def _binding(router, policy):
+    from model_providers import custom_authority
+
     providers, local = _choices(policy)
     names = sorted({router._kn(name) for name in providers})
     for provider in names:
@@ -135,17 +135,95 @@ def allowed(router, scope):
 
 
 @contextmanager
-def dispatch(router, scope):
-    if not allowed(router, scope):
-        raise ValueError(REVIEW)
-    token = _CURRENT.set((router, scope))
+def dispatch(router, scope=None, *, legacy_stamp=None):
+    closed = False
+
+    def check():
+        if closed:
+            raise ValueError(REVIEW)
+        if legacy_stamp is not None:
+            active = legacy_chain(router)[0] == legacy_stamp
+        else:
+            active = scope is not None and allowed(router, scope)
+        if not active:
+            raise ValueError(REVIEW)
+
+    check()
+    token = _CURRENT.set((router, check))
     try:
         yield
     finally:
+        closed = True
         _CURRENT.reset(token)
 
 
-def recheck(router):
+def request_check(router):
     current = _CURRENT.get()
-    if current is not None and current[0] is router and not allowed(router, current[1]):
+    return current[1] if current is not None and current[0] is router else None
+
+
+def recheck_transport():
+    current = _CURRENT.get()
+    if current is not None:
+        current[1]()
+
+
+def recheck(router, legacy_stamp=None):
+    if legacy_stamp is not None and legacy_chain(router)[0] != legacy_stamp:
+        raise ValueError(REVIEW)
+    check = request_check(router)
+    if check is not None:
+        check()
+
+
+LEGACY_FIELD = "fallback_chain_authority"
+
+
+def _legacy_binding(router, chain):
+    if router.bound_model_route() or not isinstance(chain, list) or not chain:
+        raise ValueError(REVIEW)
+    if router.provider_recovery_policy()["enabled"] or router.cfg.get(FIELD) == MANUAL:
+        raise ValueError(REVIEW)
+    names = [router.cloud_provider, *chain]
+    if len(set(names)) != len(names):
+        raise ValueError(REVIEW)
+    rows = []
+    for name in names:
+        if not isinstance(name, str) or router._kn(name) != name or not router.provider_profile(name):
+            raise ValueError(REVIEW)
+        rows.append({"mode": "cloud", "provider": name, "model": router.get_cloud_model(name)})
+    return _binding(router, {"fallback_routes": rows, "auxiliary_routes": {},
+                            "mode": router.cfg.get("mode"), "recovery": router.cfg.get(FIELD)})
+
+
+def legacy_approval(router, chain):
+    return f"chain-v1.{uuid4().hex}.{_legacy_binding(router, chain)}" if chain else ""
+
+
+def legacy_chain(router):
+    cloud = (getattr(router, "cfg", None) or {}).get("cloud") or {}
+    stamp = cloud.get(LEGACY_FIELD)
+    if not isinstance(stamp, str) or not stamp.startswith("chain-v1."):
+        return None, []
+    try:
+        parts = stamp.split(".")
+        chain = cloud.get("fallback_chain")
+        if len(parts) == 3 and len(parts[1]) == 32 and parts[2] == _legacy_binding(router, chain):
+            return stamp, list(chain)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return None, []
+
+
+def verify_legacy_write(before, current, update):
+    def state(cfg):
+        cloud = cfg.get("cloud") or {}
+        order = _pick(cloud, "fallback_chain", LEGACY_FIELD)
+        if not update.get(LEGACY_FIELD):
+            return order
+        names = [cloud.get("provider", "anthropic"), *update["fallback_chain"]]
+        return [order, names, _pick(cfg, FIELD, "provider_recovery", "mode"),
+                _pick(cloud, *(name + "_model" for name in names)), _settings(cfg, names, False)]
+
+    if state(before) != state(current):
         raise ValueError(REVIEW)

@@ -122,6 +122,11 @@ impl Recovery {
 }
 
 impl Permit<'_> {
+    fn current(&self, catalog: &Catalog) -> bool {
+        self.generation.ptr_eq(&catalog.model_generation())
+            && std::ptr::eq(self.owner.policy().as_ref(), self.policy)
+    }
+
     pub(in crate::native) fn finish(
         self,
         catalog: &Catalog,
@@ -131,10 +136,7 @@ impl Permit<'_> {
         first_chat_request: bool,
         history: &[Value],
     ) -> Option<Value> {
-        if self.policy.config["enabled"] != true
-            || self.owner.policy().revision != self.policy.revision
-            || !self.generation.ptr_eq(&catalog.model_generation())
-        {
+        if self.policy.config["enabled"] != true || !self.current(catalog) {
             return None;
         }
         let mut deadlines = self.owner.cooldowns.lock().ok()?;
@@ -227,9 +229,7 @@ impl Permit<'_> {
             }
             eligible.push(normalized);
         }
-        if !self.generation.ptr_eq(&catalog.model_generation())
-            || self.owner.policy().revision != self.policy.revision
-        {
+        if !self.current(catalog) {
             return None;
         }
         Some(json!({

@@ -117,6 +117,12 @@ The session shows **PTY** for a pseudoterminal or **Pipes** when the host uses p
 
 **Interrupt** signals the selected session immediately. **Close…** for a terminal and **Stop…** for a process require confirmation. **Hide** leaves running sessions alone. Switching sessions clears unsent text. If you lose the connection, check **Refresh** and the session’s output before trying again. Reconnecting never resends input. After quitting and relaunching you can review retained output from stopped sessions.
 
+## Inspect child agents
+
+Open **Context → Agents** in the current native chat, or select **Agents** in a detached chat. The list shows up to 100 child agents, including nested agents and blocked outcomes. Select **Inspect** to read an agent’s task, reported outcome and up to 50 recent operations. The report comes from the agent. Verify important results independently.
+
+Use **Refresh list** after an update. Details are unavailable during cleanup. These views cannot send instructions or change a run. Select **Chat** in a detached window to return to the conversation.
+
 ## Choose what Python saves
 
 Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
@@ -287,6 +293,12 @@ If the host supports launch, use **New session…** or **Resume…** beside a sa
 On supported Unix source builds, **Connect…** beside a live Grok session lets you review access for the current chat. Verify the session ID, connection number, leader PID, profile, executable, SHA-256 and directories. **Connect this chat** gives the chat’s runtime access to that session. It sends no prompt, grants no permissions and leaves inbox delivery unchanged. Choose **Refresh** to check the result. To end access, choose **Disconnect…** and confirm **Disconnect this chat**. Disconnect before connecting to another session. Changing chats, transferring the chat or losing the connection also ends access. After an uncertain result, refresh before taking any further action.
 
 To check for a tool request, choose **Refresh** in **Grok bridge**. If **Review permission…** appears beside the connected session, check the profile, session and full tool request. Choose **Reject once** or **Allow once** where offered, then confirm the selected response before the timer expires. Allowing a request lets Grok run that tool once with its existing access. **Cancel** leaves the request unanswered. A delivery receipt confirms only that the controller received your decision. Check the Grok session for the tool outcome. The app never resends a decision or grants ongoing access.
+
+## Manage service keys
+
+Open **Settings → Tools → Service keys** in the main window to review the current profile. If access is off, enable **Connected services** under **Models → Accounts → Credential access** and restart the app. Only editable services appear. Pick **Add**, **Replace** or **Clear**, verify the service and destination, then confirm. Clearing a key here leaves it valid at the provider. Select **Refresh** to review another change.
+
+Changing the selected web provider’s key cancels ongoing searches. A provider you chose anonymously stays anonymous until you disable and reselect it. An older provider selection may use the key on the next search. **Find models** asks separately about key use for each operation. Browser keys are separate from search keys, even at the same address. Saving a key does not open a browser or test a connection.
 
 ## Choose a web search provider
 

@@ -6,6 +6,8 @@ import json
 import httpcore
 import httpx
 
+from model_runtime.recovery_authority import recheck_transport
+
 
 def _unique_fields(fields):
     values = dict(fields)
@@ -69,6 +71,7 @@ class VerifiedLoopback(httpx.AsyncBaseTransport):
         return self._connection
 
     async def read_json(self, connection, path, limit, headers=None):
+        recheck_transport()
         body = bytearray()
         async with connection.stream("GET", self.base + path, headers=headers) as response:
             if response.status != 200:
@@ -94,8 +97,11 @@ class VerifiedLoopback(httpx.AsyncBaseTransport):
                     or request.url.userinfo or request.method != "POST"):
                 raise self.unavailable()
             async with asyncio.timeout(5):
+                recheck_transport()
                 connection = await self._socket(url)
+                recheck_transport()
                 await self.verify(connection, request)
+            recheck_transport()
             response = await connection.handle_async_request(httpcore.Request(
                 method="POST", url=url, headers=request.headers.raw,
                 content=request.stream, extensions=request.extensions,

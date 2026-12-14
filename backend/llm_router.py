@@ -651,8 +651,15 @@ class LLMRouter:
         normalized = normalize_recovery_config(policy)
         updates = {"provider_recovery": normalized,
                    recovery_authority.FIELD: recovery_authority.approval(self, normalized)}
-        if self.save_config(strict=True, staged={**self.cfg, **updates}, explicit=updates) is False:
+        staged = {**self.cfg, **updates}
+        explicit = dict(updates)
+        if (self.cfg.get("cloud") or {}).get(recovery_authority.LEGACY_FIELD):
+            explicit["cloud"] = {recovery_authority.LEGACY_FIELD: ""}
+            staged["cloud"] = {**self.cfg["cloud"], **explicit["cloud"]}
+        if self.save_config(strict=True, staged=staged, explicit=explicit) is False:
             raise OSError("Provider recovery configuration was not saved")
+        if "cloud" in explicit:
+            self.cfg["cloud"].update(explicit["cloud"])
         self.cfg.update(updates)
         return normalized
 
@@ -1180,8 +1187,12 @@ class LLMRouter:
                 raise ValueError(f"unknown model provider: {item}")
             if name != self.cloud_provider and name not in chain:
                 chain.append(name)
-        self.cfg.setdefault("cloud", {})["fallback_chain"] = chain
-        self.save_config()
+        update = {"fallback_chain": chain,
+                  recovery_authority.LEGACY_FIELD: recovery_authority.legacy_approval(self, chain)}
+        staged = {**self.cfg, "cloud": {**(self.cfg.get("cloud") or {}), **update}}
+        if self.config_path and not self.save_config(strict=True, staged=staged, explicit={"cloud": update}):
+            raise OSError("Fallback settings were not saved")
+        self.cfg.setdefault("cloud", {}).update(update)
 
     def has_cloud_key(self, provider: str) -> bool:
         name = self._kn(provider)
@@ -1202,7 +1213,8 @@ class LLMRouter:
         return any(os.environ.get(name) for name in (profile.env_vars if profile else ()))
 
     def cloud_route_ready(self, *, require_vision: bool = False) -> bool:
-        providers = [self.cloud_provider, *self.get_fallback_chain()]
+        _, chain = recovery_authority.legacy_chain(self)
+        providers = [self.cloud_provider, *chain]
         for provider in dict.fromkeys(providers):
             profile = self.provider_profile(provider)
             if profile and (not require_vision or profile.supports_vision) and self.has_cloud_key(provider):

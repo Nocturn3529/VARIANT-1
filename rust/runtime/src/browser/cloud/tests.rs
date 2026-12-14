@@ -12,6 +12,109 @@ const TOKEN: &str = "synthetic-fixture-key";
 const SIGNED: &str = "synthetic-signed-cdp";
 const FILE: &str = "cloud-lease.json";
 
+fn python_transition(root: &Path, step: &str) {
+    let backend = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../backend")
+        .canonicalize()
+        .unwrap();
+    let python = std::env::var_os("VARIANT1_TEST_PYTHON")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            backend.join(if cfg!(windows) {
+                ".venv/Scripts/python.exe"
+            } else {
+                ".venv/bin/python"
+            })
+        });
+    let mut child = std::process::Command::new(python);
+    child.current_dir(root).env_clear();
+    for key in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, value);
+        }
+    }
+    let output = child
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("VARIANT1_DATA_DIR", root)
+        .args(["-IB", "-X", "utf8", "-c", r#"
+import asyncio, sys
+from pathlib import Path
+from types import SimpleNamespace
+import httpx
+sys.path.insert(0, sys.argv[1])
+from browser_fabric.cloud import CloudBrowserLease
+
+async def resolve(name, origin):
+    assert name == "browserbase" and origin == "https://api.browserbase.com"
+    return SimpleNamespace(secret="synthetic-fixture-key", base_url=origin)
+
+calls = []
+def reply(request):
+    calls.append((request.method, request.url.path))
+    if sys.argv[2] == "open":
+        return httpx.Response(200, json={"id":"exact", "projectId":"project", "connectUrl":"wss://fixture.browserbase.com/cdp"})
+    if sys.argv[2] == "interrupt":
+        raise httpx.ReadTimeout("lost response")
+    return httpx.Response(200, json={"id":"exact", "status":"completed", "projectId":"project"})
+
+def client(**kw):
+    return httpx.AsyncClient(transport=httpx.MockTransport(reply), **kw)
+
+lease = CloudBrowserLease({"cloud_provider":"browserbase","project_id":"project"}, str(Path.cwd()), resolve, client_factory=client)
+if sys.argv[2] == "open":
+    assert asyncio.run(lease.connect()) == "wss://fixture.browserbase.com/cdp"
+    assert calls == [("POST", "/v1/sessions")]
+elif sys.argv[2] == "interrupt":
+    try:
+        asyncio.run(lease.close())
+    except httpx.ReadTimeout:
+        pass
+    assert calls == [("POST", "/v1/sessions/exact")]
+else:
+    asyncio.run(lease.close())
+    assert calls == [("GET", "/v1/sessions/exact")]
+"#])
+        .arg(backend)
+        .arg(step)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires the backend Python environment with httpx"]
+async fn python_and_rust_recover_each_others_unconfirmed_browser_release() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    python_transition(root, "open");
+    let server = Server::new(vec![
+        String::new(),
+        response(200,json!({"id":"exact","projectId":"project","connectUrl":"wss://fixture.browserbase.com/cdp"})),
+        response(404, ""),
+    ]).await;
+    let mut first = server.lease(root, "browserbase");
+    assert!(first.close().await.is_err());
+    assert_eq!(saved(root)["state"], "unknown");
+    python_transition(root, "verify");
+    assert_eq!(saved(root)["state"], "closed");
+    let mut second = server.lease(root, "browserbase");
+    second.connect(&Cancellation::default()).await.unwrap();
+    python_transition(root, "interrupt");
+    assert_eq!(saved(root)["state"], "unknown");
+    server.lease(root, "browserbase").close().await.unwrap();
+    assert_eq!(saved(root)["state"], "closed");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(requests[0].starts_with("POST /v1/sessions/exact "));
+    assert!(requests[1].starts_with("POST /v1/sessions "));
+    assert!(requests[2].starts_with("GET /v1/sessions/exact "));
+}
+
 struct Server {
     address: SocketAddr,
     seen: Arc<Mutex<Vec<String>>>,

@@ -414,8 +414,16 @@ Python cells, history search, detached chats, turn controls and credential
 review. Each scenario relaunches once after a normal quit and once after a
 forced exit in separate profiles. Credential review uses a simulated store.
 
+Add `--settings` to either command to run 48 cases in total. The extra
+checks review a model download, decline removal of a generated model, inspect
+search choices, check messaging permissions and open the speech and service
+key panels. The fixtures simulate network choices and use disposable profiles.
+The source build also opens the empty key forms and cancels them. The moved
+app keeps credential access off. The runner verifies the named screenshots
+and checks the number of local chat turns and worker launches for each case.
+
 The output contains one record and a screenshot folder per successful run.
-Only a complete run writes `checks.json`, after all 28 cases, decoding and
+Only a complete run writes `checks.json`, after all 28 or 48 cases, decoding and
 hashing every screenshot, verifying the moved application again and removing
 the temporary package. On a failure, keep the partial results and use a new
 directory for a repeat. These checks leave platform signing, actual key

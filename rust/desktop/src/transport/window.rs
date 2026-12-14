@@ -116,6 +116,7 @@ impl Link {
                                     chat_windows: false,
                                     managed_capture: false,
                                     web_search_choices: false,
+                                    service_key_review: false,
                                     trial_profile: trial_profile(Runtime::Native, &frame),
                                 }) {
                                     break;

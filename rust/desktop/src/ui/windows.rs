@@ -33,6 +33,9 @@ pub(super) fn allowed(owner: &str, cmd: &Value) -> bool {
         Some("chat") => cmd["session_id"] == owner && cmd.get("resume").is_none(),
         Some("cancel" | "chat:execution:get") => cmd["session_id"] == owner,
         Some("chat:session:get" | "chat:context") => cmd["id"] == owner,
+        Some("children:snapshot:get" | "children:detail:get") => {
+            crate::deck::children::pinned_read(owner, cmd)
+        }
         Some("chat:history:before") => {
             cmd["session_id"] == owner
                 && cmd.as_object().is_some_and(|v| v.len() == 4)
@@ -69,9 +72,11 @@ fn scoped(owner: &str, msg: &Value) -> bool {
 
 fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
     if source.active == chat {
+        source.agents.clear();
         source.history.clear();
     }
     if dest.active == chat {
+        dest.agents.clear();
         dest.history.clear();
     }
     let Some(from) = source.chats.get_mut(chat) else {
@@ -233,6 +238,7 @@ impl Window {
                     chat_windows: false,
                     managed_capture: false,
                     web_search_choices: false,
+                    service_key_review: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;
@@ -287,6 +293,7 @@ impl Window {
         }
         if self.handoff.phase == Phase::Live
             && (self.view.deck.questions.waiting()
+                || self.view.deck.agents.waiting()
                 || self
                     .view
                     .deck
@@ -332,11 +339,12 @@ impl Window {
             ui.painter().rect_filled(top, 0., PANEL);
             ui.painter().hline(top.x_range(), top.bottom(), (1., EDGE));
             let back = Rect::from_center_size(top.right_center() - vec2(66., 0.), vec2(105., 29.));
+            let agents = Rect::from_center_size(back.left_center() - vec2(41., 0.), vec2(70., 29.));
             fit(
                 ui.painter(),
                 Rect::from_min_max(
                     top.min + vec2(16., 0.),
-                    pos2(back.left() - 10., top.bottom()),
+                    pos2(agents.left() - 10., top.bottom()),
                 ),
                 &name,
                 14.,
@@ -364,7 +372,9 @@ impl Window {
                 if self.dock {
                     ui.disable()
                 }
-                self.view.conversation(ui, body);
+                if !self.view.pinned_agents(ui, agents, body) {
+                    self.view.conversation(ui, body);
+                }
                 #[cfg(feature = "smoke")]
                 if let Some(path) = self.capture.take() {
                     ctx.request_screenshot(move |pixels| {
@@ -603,6 +613,16 @@ mod tests {
     fn pinned_window_rejects_navigation_changes_and_foreign_chat_frames() {
         assert!(allowed("A", &json!({"type":"chat","session_id":"A"})));
         assert!(allowed("A", &json!({"type":"cancel","session_id":"A"})));
+        let mut agents = json!({"type":"children:snapshot:get","session_id":"A","request_id":uuid::Uuid::new_v4().to_string(),"limit":100});
+        assert!(allowed("A", &agents));
+        assert!(!allowed("B", &agents));
+        agents["type"] = "children:detail:get".into();
+        agents["child_id"] = "child_one".into();
+        assert!(!allowed("A", &agents));
+        agents["limit"] = 50.into();
+        assert!(allowed("A", &agents));
+        agents["confirm"] = true.into();
+        assert!(!allowed("A", &agents));
         for kind in [
             "chat:session:new",
             "chat:sessions",

@@ -263,6 +263,8 @@ def test_configured_manual_choice_never_changes_the_pinned_chat_or_retries(tmp_p
             events = failure(ws, sid, "reject")
             offer, = offers(events)
             request, = [e for e in events if e["type"] == "model:request_manifest" and e["outcome"] == "failed"]
+            done, = [e for e in events if e["type"] == "done"]
+            assert events.index(request) < events.index(offer) < events.index(done)
             assert offer["session_id"] == sid and offer["manifest_id"] == request["manifest_id"]
             assert offer["run_id"] == request["run"]["run_id"] and offer["revision"] == plan["revision"]
             assert offer["eligible"] == [BACKUP] and len(offer["unavailable"]) == 3
@@ -288,7 +290,36 @@ def test_configured_manual_choice_never_changes_the_pinned_chat_or_retries(tmp_p
         host.shutdown()
 
 
-def test_disabling_policy_inside_an_active_request_prevents_stale_offers(tmp_path, wire):
+def test_detached_failure_offer_follows_its_manifest_across_a_passive_policy_read(tmp_path, wire):
+    from tests.test_rust_host_windows import moved, open_window, pinned
+
+    wire.hold = True
+    with running(tmp_path, mode="native") as host, host.ws() as main:
+        sid = native_session(main)
+        plan = save(main, {"enabled": True, "fallback_routes": [BACKUP]})
+        with host.ws(pinned(sid, view_handoff=1)) as child:
+            moved(main, child, sid, open_window(child, sid))
+            submit(child, sid, "failed", "hold one request")
+            try:
+                assert wire.pending.wait(5)
+                assert get(main) == plan
+            finally:
+                wire.resume.set()
+            events = settle(child, sid, "failed")
+            manifest, = [e for e in events if e["type"] == "model:request_manifest" and e["outcome"] == "failed"]
+            offer, = offers(events)
+            done, = [e for e in events if e["type"] == "done"]
+            assert events.index(manifest) < events.index(offer) < events.index(done)
+            assert offer["run_id"] == manifest["run"]["run_id"]
+            assert offer["session_id"] == manifest["run"]["session_id"] == sid
+            assert offer["manifest_id"] == manifest["manifest_id"]
+            assert offer["revision"] == plan["revision"] and offer["eligible"] == [BACKUP]
+            assert offer["confirmation_required"] and not offer["automatic"]
+            assert wire.models == ["test-A"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_disabling_policy_inside_an_active_request_prevents_stale_offers(tmp_path, wire, restore):
     wire.hold = True
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws, host.ws() as settings:
@@ -297,7 +328,10 @@ def test_disabling_policy_inside_an_active_request_prevents_stale_offers(tmp_pat
             plan = save(ws, {"enabled": True, "fallback_routes": [BACKUP]})
             submit(ws, sid, "block", "hold for policy change")
             assert wire.pending.wait(5)
-            save(settings, {}, plan["revision"])
+            disabled = save(settings, {}, plan["revision"])
+            if restore:
+                restored = save(settings, plan["config"], disabled["revision"])
+                assert restored == plan
             wire.resume.set()
             assert offers(settle(ws, sid, "block")) == []
             wire.status = 200

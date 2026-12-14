@@ -14,6 +14,19 @@ const scenarios = [
   'get-started', 'trial-profile', 'tools', 'history-pages',
   'chat-windows', 'turns', 'credential-access',
 ];
+const conversation = ['welcome', 'models', 'conversation'];
+const settings = {
+  'model-library': {field: 'modelLibrary', images: ['hub-search', 'hub-files', 'hub-review', 'hub-cancel']},
+  'model-removal': {field: 'modelRemoval', images: ['managed-model', 'removal-review']},
+  'search-settings': {field: 'searchSettings', images: ['search-choices', 'search-provider', 'search-disable', 'search-saved']},
+  'messaging': {
+    field: 'messaging', images: [...conversation, 'messaging', 'pairing-review', 'policy-review', 'sender-rules'],
+  },
+  'voice-settings': {
+    field: 'voiceSettings', images: [...conversation, 'voice', 'voice-review', 'speech-keys', 'service-keys'],
+    source: ['speech-key-review', 'service-key-review'],
+  },
+};
 const inputs = ['source', 'bundled', 'host', 'worker'];
 const desktopName = process.platform === 'win32' ? 'variant1-desktop.exe' : 'variant1-desktop';
 
@@ -62,6 +75,7 @@ function invoke(program, args, env) {
 }
 
 function verifyRun(result, scenario, bundled, abrupt) {
+  assert.ok(scenarios.includes(scenario) || Object.hasOwn(settings, scenario));
   assert.equal(result.host, 'rust');
   assert.equal(result.service, 'native');
   assert.equal(result.adapters, 0);
@@ -74,6 +88,20 @@ function verifyRun(result, scenario, bundled, abrupt) {
   assert.equal(result.controls, scenario === 'turns');
   assert.equal(result.chatWindows, scenario === 'chat-windows');
   assert.equal(result.credentialAccess, scenario === 'credential-access');
+  for (const [name, {field}] of Object.entries(settings)) {
+    assert.equal(result[field] ?? false, scenario === name);
+  }
+  if (Object.hasOwn(settings, scenario)) {
+    const {images, source = []} = settings[scenario];
+    const chat = scenario === 'messaging' || scenario === 'voice-settings';
+    assert.equal(result.chats, chat ? 2 : 1);
+    assert.equal(result.turns, chat ? 2 : 0);
+    assert.equal(result.webPages, 0);
+    assert.equal(result.workers, 0);
+    const expected = [...images, ...(bundled ? [] : source)].map(name => name + '.png').sort();
+    assert.equal(result.captures, expected.length);
+    return expected;
+  }
   if (result.getStarted || result.historyPages) {
     assert.equal(result.turns, 0);
     assert.equal(result.workers, 0);
@@ -84,9 +112,10 @@ function verifyRun(result, scenario, bundled, abrupt) {
   }
 }
 
-function screenshots(directory, count) {
+function screenshots(directory, count, expected) {
   const names = fs.readdirSync(directory).sort();
   assert.equal(names.length, count, 'Capture count mismatch');
+  if (expected) assert.deepEqual(names, expected, 'Settings captures do not match the requested scenario');
   assert.ok(count > 0);
   return Object.fromEntries(names.map(name => {
     const file = path.join(directory, name);
@@ -123,7 +152,8 @@ function save(file, data) {
 }
 
 function exercise(options, report, desktop, bundled) {
-  for (const scenario of scenarios) {
+  const requested = options.settings ? [...scenarios, ...Object.keys(settings)] : scenarios;
+  for (const scenario of requested) {
     for (const abrupt of [false, true]) {
       const name = [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
       process.stderr.write(name + '\n');
@@ -137,8 +167,8 @@ function exercise(options, report, desktop, bundled) {
         env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';
       }
       const result = invoke(process.execPath, args, env);
-      verifyRun(result, scenario, bundled, abrupt);
-      const images = screenshots(directory, result.captures);
+      const expected = verifyRun(result, scenario, bundled, abrupt);
+      const images = screenshots(directory, result.captures, expected);
       const row = {name, result, images};
       save(directory + '.json', row);
       report.runs.push(row);
@@ -177,6 +207,7 @@ function run(options) {
     }
     verify();
     report = {schema: 'variant1.native-rollout.v1', hashes, fixture, staged, runs: []};
+    if (options.settings) report.settings = true;
     exercise(options, report, source, false);
     const moved = process.platform === 'darwin'
       ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
@@ -195,6 +226,7 @@ function run(options) {
 
 if (require.main === module) {
   const options = Object.fromEntries([...inputs, 'out'].map(key => [key, {type: 'string'}]));
+  options.settings = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 

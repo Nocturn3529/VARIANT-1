@@ -5,6 +5,7 @@ mod automations;
 mod browser_settings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod changes;
+mod children;
 mod computer;
 mod console;
 mod continuity;
@@ -270,6 +271,8 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "inference:install"
+                    | "service-keys:set"
+                    | "service-keys:clear"
                     | "speech:credential:save"
                     | "inference:install:cancel"
                     | "peers:grok:delivery"
@@ -297,6 +300,8 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "service-keys:set"
+                    | "service-keys:clear"
                     | "web_search:choices:select"
                     | "local-models:review"
                     | "local-models:confirm"
@@ -464,6 +469,7 @@ impl Desktop {
                     chat_windows,
                     managed_capture: _managed,
                     web_search_choices,
+                    service_key_review,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -472,6 +478,7 @@ impl Desktop {
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
                     self.deck.web_search_choices = web_search_choices;
+                    self.deck.service_key_review = service_key_review;
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
                         #[cfg(target_os = "macos")]
@@ -507,6 +514,7 @@ impl Desktop {
                 Wire::Frame(mut value) => {
                     if value["type"] == "tools" && value["web_search"] == true {
                         self.settings.search_changed();
+                        self.settings.service_keys_changed();
                         continue;
                     }
                     #[cfg(target_os = "macos")]
@@ -896,6 +904,12 @@ impl Desktop {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         self.poll_windows(ctx);
+        if self.inspector_tab != turns::Tab::Agents
+            || !self.details_visible()
+            || self.windows.contains(&self.deck.active)
+        {
+            self.deck.agents.clear();
+        }
         if self.reviews.waiting() {
             let cmd = self.reviews.tick(&mut self.deck, std::time::Instant::now());
             self.post(cmd);
@@ -916,6 +930,7 @@ impl Desktop {
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
             || self.deck.models_loading()
+            || self.deck.agents.waiting()
             || self.deck.recovery.waiting()
             || self.deck.questions.waiting()
             || self
@@ -1298,6 +1313,12 @@ impl Desktop {
                 "session-details",
                 &self.deck.active,
                 self.inspector_tab as u8,
+                self.inspector_tab == turns::Tab::Agents
+                    && self
+                        .deck
+                        .agents
+                        .state()
+                        .is_some_and(|state| state.detail.is_some()),
             ))
             .auto_shrink([false, false])
             .show(&mut detail, |ui| {

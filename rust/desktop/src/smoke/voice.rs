@@ -60,7 +60,7 @@ impl Smoke {
                 if source {
                     "Transcription openai Add key…"
                 } else {
-                    "Close settings"
+                    "Service keys"
                 }
             }
             (13, 12)
@@ -75,9 +75,30 @@ impl Smoke {
             }
             (13, 13) if root.join("speech-key-review.png").exists() => "Cancel speech key",
             (13, 14) if review.is_none() && panel.is_some_and(|p| p.key.is_empty()) => {
-                "Close settings"
+                "Service keys"
             }
-            (13, 12 | 15) | (32, 3) if !app.settings.open && panel.is_none() => return false,
+            (13, 12 | 15)
+                if panel.is_none()
+                    && app.settings.service_inventory() == Some((source, false))
+                    && self.capture_ready() =>
+            {
+                self.snapshot(ctx, "service-keys");
+                ""
+            }
+            (13, 13) if !source && root.join("service-keys.png").exists() => "Close settings",
+            (13, 16) if source && root.join("service-keys.png").exists() => {
+                "models huggingface Add…"
+            }
+            (13, 17)
+                if app.settings.service_inventory() == Some((true, true))
+                    && self.capture_ready() =>
+            {
+                self.snapshot(ctx, "service-key-review");
+                ""
+            }
+            (13, 18) if root.join("service-key-review.png").exists() => "Cancel",
+            (13, 19) if app.settings.service_inventory() == Some((true, false)) => "Close settings",
+            (13, 14 | 20) | (32, 3) if !app.settings.open && panel.is_none() => return false,
             _ => return true,
         };
         if !hit.is_empty() {
