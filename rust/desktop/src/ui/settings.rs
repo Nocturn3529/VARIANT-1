@@ -357,6 +357,10 @@ impl Desktop {
                             ui.strong("Appearance");
                             ui.checkbox(&mut self.animate, "Animate the welcome screen");
                             ui.add_space(6.);
+                            #[cfg(target_os = "macos")]
+                            if self.config.runtime == Runtime::Native {
+                                self.speech_options(ui);
+                            }
                             ui.strong("Desktop");
                             ui.label(self.config.runtime.label());
                             ui.weak("Native profile");

@@ -12,6 +12,7 @@ pub struct Discovery {
     target: String,
     headers: HeaderMap,
     endpoint: Endpoint,
+    builtin: bool,
 }
 
 pub struct DiscoveredModels {
@@ -20,6 +21,22 @@ pub struct DiscoveredModels {
 }
 
 impl Discovery {
+    pub(super) fn target(profile: &ChatProfile) -> String {
+        let base = profile.base_url();
+        if profile.builtin.is_some() {
+            if profile.endpoint() == Endpoint::Gemini {
+                return format!("{base}/models?pageSize=100");
+            }
+            if !base.ends_with("/v1") && profile.url().starts_with(&format!("{base}/v1/")) {
+                return format!("{base}/v1/models");
+            }
+            if profile.builtin == Some("nebius") && !profile.is_loopback() {
+                return format!("{base}/models?verbose=true");
+            }
+        }
+        format!("{base}/models")
+    }
+
     pub fn loopback(profile: ChatProfile, key: Option<&str>) -> Result<Self, ResponseError> {
         if !profile.is_loopback() || profile.grant.is_some() || profile.builtin.is_some() {
             return Err(ResponseError::Configuration);
@@ -35,7 +52,7 @@ impl Discovery {
             Some(token) => profile.with_api_key(token)?,
             None => profile,
         };
-        let target = format!("{}/models", profile.base_url());
+        let target = Self::target(&profile);
         let endpoint = profile.endpoint();
         let mut headers = profile.headers;
         headers.remove(CONTENT_TYPE);
@@ -44,15 +61,25 @@ impl Discovery {
             target,
             headers,
             endpoint,
+            builtin: profile.builtin.is_some(),
         })
     }
 
     fn names(&self, data: &[u8]) -> Option<Vec<String>> {
         let payload: Value = serde_json::from_slice(data).ok()?;
-        let rows = payload
-            .as_array()
-            .or_else(|| payload["data"].as_array())
-            .or_else(|| payload["models"].as_array())?;
+        let rows = if self.builtin {
+            payload[if self.endpoint == Endpoint::Gemini {
+                "models"
+            } else {
+                "data"
+            }]
+            .as_array()?
+        } else {
+            payload
+                .as_array()
+                .or_else(|| payload["data"].as_array())
+                .or_else(|| payload["models"].as_array())?
+        };
         let secret = self
             .headers
             .values()
@@ -62,6 +89,24 @@ impl Discovery {
         let mut names = Vec::new();
         let mut seen = HashSet::new();
         for row in rows {
+            if self.builtin
+                && self.endpoint == Endpoint::Gemini
+                && !row["supportedGenerationMethods"]
+                    .as_array()
+                    .is_some_and(|methods| {
+                        methods.iter().any(|name| {
+                            name == "generateContent" || name == "streamGenerateContent"
+                        })
+                    })
+            {
+                continue;
+            }
+            if self.builtin
+                && self.endpoint != Endpoint::Gemini
+                && !row["id"].as_str().is_some_and(|v| !v.trim().is_empty())
+            {
+                continue;
+            }
             let Some(name) = row
                 .as_str()
                 .or_else(|| row["id"].as_str().filter(|v| !v.trim().is_empty()))

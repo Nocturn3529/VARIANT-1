@@ -1,6 +1,9 @@
 mod capture;
 mod elements;
 mod pages;
+mod preferences;
+mod recovery;
+mod settings;
 pub(super) use capture::Images;
 
 use super::{field, secret, send, ActiveRuns, Peer};
@@ -15,6 +18,7 @@ use variant1_runtime::broker::{ToolCall, ToolRegistry};
 
 #[derive(Clone)]
 pub(super) struct Browser {
+    pub(super) preferences: preferences::Preferences,
     runs: ActiveRuns,
     artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
     inside: Arc<Mutex<Host>>,
@@ -26,6 +30,9 @@ struct Host {
     epoch: u64,
     out: Option<mpsc::Sender<Value>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
+    recovery: bool,
+    viewed: String,
+    choices: HashMap<String, recovery::Choice>,
     touched: HashMap<String, String>,
     observations: elements::Observations,
 }
@@ -52,12 +59,15 @@ impl Browser {
     pub(super) fn new(
         runs: ActiveRuns,
         artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
-    ) -> Self {
-        Self {
+        profile: &std::path::Path,
+        installed: bool,
+    ) -> Result<Self> {
+        Ok(Self {
+            preferences: preferences::Preferences::new(profile, installed)?,
             runs,
             artifacts,
             inside: Arc::default(),
-        }
+        })
     }
 
     pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
@@ -80,6 +90,7 @@ impl Browser {
     async fn invoke(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
         let epoch = self.inside.lock().unwrap().epoch;
         ensure!(epoch != 0, "browser host is not connected");
+        self.require_embedded(&call, &cancel, epoch).await?;
         Request {
             browser: self,
             call: &call,
@@ -117,6 +128,8 @@ impl Browser {
                     .map_err(|_| anyhow::anyhow!("browser identity unavailable"))?;
                 *host = Host {
                     owner: peer.id.clone(),
+                    recovery: msg["selection_recovery"] == true,
+                    viewed: peer.viewed.clone(),
                     epoch: ((u64::from_le_bytes(nonce) >> 12) + 1),
                     out: Some(peer.out.clone()),
                     ..Host::default()
@@ -210,6 +223,9 @@ impl Browser {
     }
 
     pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
+        if !matches!(self.embedded(chat).await, Ok(true)) {
+            return Value::Null;
+        }
         let epoch = self.inside.lock().unwrap().epoch;
         let Ok((_pending, rx)) = self.post(chat, run, epoch, json!({"action":"tabs"}), false, None)
         else {

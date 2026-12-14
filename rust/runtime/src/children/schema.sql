@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS runtime_child_change(
     status TEXT NOT NULL,
     updated_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS runtime_child_changes_by_child ON runtime_child_change(child_id,sequence);
 CREATE TRIGGER IF NOT EXISTS runtime_child_new AFTER INSERT ON runtime_child
 BEGIN
     INSERT INTO runtime_child_change(child_id,generation,status,updated_at) VALUES(NEW.child_id,NEW.generation,NEW.status,NEW.updated_at);

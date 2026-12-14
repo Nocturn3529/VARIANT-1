@@ -168,13 +168,14 @@ impl SessionReader {
                 return Some(json!({"type":"chat:search:results","query":query,"items":[]}));
             }
             let cap = limit(&msg["limit"]);
+            let owner = pinned_chat_id.map(str::to_owned);
             let result = tokio::task::spawn_blocking(move || -> Result<Value> {
                 let term = trimmed(&query);
                 ensure!(
                     term.chars().count() <= 1000 && !term.contains('\0'),
                     "invalid query"
                 );
-                let items = reader.read(|db| db.search(term, cap))?;
+                let items = reader.read(|db| db.search(term, cap, owner.as_deref()))?;
                 Ok(json!({"type":"chat:search:results","query":query,"items":items}))
             })
             .await;

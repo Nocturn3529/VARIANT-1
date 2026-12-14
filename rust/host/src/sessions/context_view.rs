@@ -1,6 +1,5 @@
 use super::{
-    attachments, context::Canonical, gateway, history, store::resolve, trimmed, SessionHead,
-    SessionStore,
+    attachments, context::Canonical, history, store::resolve, trimmed, SessionHead, SessionStore,
 };
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
@@ -144,7 +143,7 @@ impl SessionStore {
             let db = snapshot.db;
             let owner = resolve(db, sid)?;
             ensure!(
-                owner.session_id == sid && !gateway::marked(db, &owner)?,
+                owner.session_id == sid && !self.gateway_owned(db, &owner)?,
                 "context session unavailable"
             );
             let mut ids = history::ancestry(db, &owner.conversation_id, &owner.head_node_id)?;

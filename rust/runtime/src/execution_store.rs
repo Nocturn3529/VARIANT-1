@@ -1,5 +1,5 @@
 use anyhow::{anyhow, ensure, Context, Result};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,6 +9,7 @@ mod admission;
 mod lifecycle;
 mod model;
 mod output;
+pub(crate) mod paths;
 mod query;
 mod recovery;
 
@@ -18,6 +19,14 @@ use model::{canonical, object, Kind};
 pub use model::{normalize_owner, normalize_recipe, normalize_scope};
 
 pub const DEFAULT_LIVE_SPOOL_BYTES: usize = 4 * 1024 * 1024;
+
+const EXECUTION_TABLES: &[&str] = &[
+    "execution_terminal",
+    "execution_process",
+    "execution_output_chunk",
+    "execution_output_segment",
+    "execution_event",
+];
 
 pub trait ExecutionArtifacts: Send + Sync {
     fn put_bytes(&self, data: &[u8], media_type: &str, kind: &str, scope: &str) -> Result<String>;
@@ -29,6 +38,8 @@ pub struct ExecutionStore {
     writer: Mutex<Connection>,
     artifacts: Arc<dyn ExecutionArtifacts>,
     live_spool_bytes: i64,
+    id: paths::FileId,
+    selection: Option<paths::Selection>,
 }
 
 pub fn new_execution_id(prefix: &str) -> Result<String> {
@@ -65,18 +76,44 @@ fn event(
 }
 
 impl ExecutionStore {
+    pub(crate) fn host(
+        data: &Path,
+        selection: Option<paths::Selection>,
+        artifacts: Arc<dyn ExecutionArtifacts>,
+    ) -> Result<Self> {
+        let selected = match selection {
+            Some(selected) => selected,
+            None => paths::default_execution(data)?,
+        };
+        ensure!(
+            selected.data == data,
+            "execution paths belong to another profile"
+        );
+        let mut store = Self::open(&selected.execution, artifacts, DEFAULT_LIVE_SPOOL_BYTES)?;
+        store.selection = Some(selected);
+        Ok(store)
+    }
+
+    pub(crate) fn check_coding(&self, database: &Path, managed: &Path) -> Result<()> {
+        if let Some((db, root)) = self.selection.as_ref().and_then(|s| s.coding.as_ref()) {
+            ensure!(
+                database == db && managed == root,
+                "coding paths differ from the host selection"
+            );
+        }
+        Ok(())
+    }
+
     pub fn open(
         path: impl AsRef<Path>,
         artifacts: Arc<dyn ExecutionArtifacts>,
         live_spool_bytes: usize,
     ) -> Result<Self> {
-        let path = std::path::absolute(path)?;
-        std::fs::create_dir_all(
-            path.parent()
-                .context("missing execution database directory")?,
-        )?;
-        let mut conn = Connection::open(&path)?;
+        let path = paths::database(path.as_ref())?;
+        let mut conn = paths::connect(&path, true)?;
+        let id = paths::current(&path)?;
         conn.busy_timeout(Duration::from_secs(30))?;
+        paths::check_schema(&conn, EXECUTION_TABLES)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;",
         )?;
@@ -85,6 +122,8 @@ impl ExecutionStore {
         tx.commit()?;
         Ok(Self {
             path,
+            id,
+            selection: None,
             writer: Mutex::new(conn),
             artifacts,
             live_spool_bytes: live_spool_bytes.clamp(64, 256 * 1024 * 1024) as i64,
@@ -92,10 +131,15 @@ impl ExecutionStore {
     }
 
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let mut db = Connection::open_with_flags(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        ensure!(
+            paths::current(&self.path)? == self.id,
+            "execution database changed"
+        );
+        let mut db = paths::connect(&self.path, false)?;
+        ensure!(
+            paths::current(&self.path)? == self.id,
+            "execution database changed"
+        );
         db.busy_timeout(Duration::from_secs(30))?;
         let tx = db.transaction()?;
         let value = f(&tx)?;
@@ -108,6 +152,10 @@ impl ExecutionStore {
             .writer
             .lock()
             .map_err(|_| anyhow!("execution writer poisoned"))?;
+        ensure!(
+            paths::current(&self.path)? == self.id,
+            "execution database changed"
+        );
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let value = f(&tx)?;
         tx.commit()?;

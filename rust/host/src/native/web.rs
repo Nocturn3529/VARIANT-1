@@ -15,13 +15,51 @@ use std::{
 use storage::Snapshot;
 use variant1_runtime::{
     broker::ToolRegistry,
-    web_search::{WebSearch, WebSearchControl},
+    web_search::{
+        managed::{normalized_config, ManagedSearxng},
+        WebSearch, WebSearchControl,
+    },
 };
 use zeroize::Zeroizing;
 
 const FAILED: &str = "Web search settings are unavailable or have changed.";
 const BAD_INPUT: &str = "Check the provider and web search settings.";
 const BAD_KEY: &str = "Check the provider, configured destination and credential store.";
+
+fn managed_config(config: &Value) -> Result<Value> {
+    let mut result = json!({});
+    for name in ["provider", "enabled"] {
+        if let Some(value) = config.get(name) {
+            result[name] = value.clone();
+        }
+    }
+    if let Some(options) = config.get("searxng") {
+        ensure!(options.is_object() || options.is_null(), FAILED);
+        for name in [
+            "base_url",
+            "host",
+            "port",
+            "managed",
+            "autostart",
+            "container_name",
+            "docker_image",
+        ] {
+            if let Some(value) = options.get(name) {
+                result["searxng"][name] = value.clone();
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn normalized_search(config: &Value) -> Result<Value> {
+    let normalized = normalized_config(&managed_config(config)?)?;
+    let mut result = config.clone();
+    if let Some(base) = normalized["searxng"].get("base_url") {
+        result["searxng"]["base_url"] = base.clone();
+    }
+    Ok(result)
+}
 
 #[derive(Clone, Copy)]
 struct Stamp {
@@ -56,17 +94,19 @@ impl Reader {
     fn prepare(&self, config: &Value, stamp: Stamp) -> Result<WebSearch> {
         let reader = self.clone();
         Ok(
-            WebSearch::new(config)?.with_credentials(Arc::new(move |provider| {
-                reader.inspect(stamp, |settings, config| {
-                    credentials::lookup(
-                        settings,
-                        config,
-                        reader.key.as_deref(),
-                        provider,
-                        str::to_owned,
-                    )
-                })
-            })),
+            WebSearch::new(&normalized_search(config)?)?.with_credentials(Arc::new(
+                move |provider| {
+                    reader.inspect(stamp, |settings, config| {
+                        credentials::lookup(
+                            settings,
+                            config,
+                            reader.key.as_deref(),
+                            provider,
+                            str::to_owned,
+                        )
+                    })
+                },
+            )),
         )
     }
 }
@@ -76,6 +116,7 @@ pub(super) struct Web {
     reader: Reader,
     control: WebSearchControl,
     stamp: Arc<Mutex<Stamp>>,
+    managed: ManagedSearxng,
 }
 
 enum Update {
@@ -100,7 +141,17 @@ impl Web {
             reader,
             control: WebSearchControl::new(service),
             stamp: Arc::new(Mutex::new(stamp)),
+            managed: ManagedSearxng::new(profile, &managed_config(&snapshot.tools["web_search"])?)?,
         })
+    }
+
+    pub(super) fn searxng_handle(&self) -> Result<ManagedSearxng> {
+        Ok(self.managed.clone())
+    }
+
+    pub(super) fn managed_searxng(&self) -> Result<ManagedSearxng> {
+        let stamp = self.stamp.lock().ok().context(FAILED)?;
+        self.reader.inspect(*stamp, |_, _| self.searxng_handle())
     }
 
     pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
@@ -111,7 +162,7 @@ impl Web {
         let state = self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         let mut status = self.control.public_status();
         let result = self.reader.inspect(*state, |settings, config| {
-            config::project(&mut status, config);
+            config::project(&mut status, &normalized_search(config)?);
             for row in status["providers"].as_array_mut().context(FAILED)? {
                 let provider = field(row, "id");
                 let token = if credentials::destination(provider).is_some() {
@@ -139,6 +190,11 @@ impl Web {
                     row["available"] = false.into();
                 }
             }
+        } else if let (Some(status), Value::Object(live)) = (
+            status["searxng"].as_object_mut(),
+            self.managed.public_status(),
+        ) {
+            status.extend(live);
         }
         for (block, id) in [("brave", "brave-free"), ("tavily", "tavily")] {
             let configured = status["providers"].as_array().is_some_and(|rows| {
@@ -150,7 +206,28 @@ impl Web {
         status
     }
 
+    pub(super) fn service_storage(&self) -> (&Path, Option<&Path>) {
+        (&self.reader.dir, self.reader.key.as_deref())
+    }
+
+    pub(super) fn service_credential(
+        &self,
+        provider: String,
+        key: Option<Zeroizing<String>>,
+        verify: impl FnOnce(&Value) -> Result<()>,
+    ) -> Result<()> {
+        self.apply_guarded(Update::Credential(provider, key), verify)
+    }
+
     fn apply(&self, change: Update) -> Result<()> {
+        self.apply_guarded(change, |_| Ok(()))
+    }
+
+    fn apply_guarded(
+        &self,
+        change: Update,
+        verify: impl FnOnce(&Value) -> Result<()>,
+    ) -> Result<()> {
         let mut state = self.stamp.lock().ok().context(FAILED)?;
         let _serial = self.reader.writer.lock().ok().context(FAILED)?;
         let mut snapshot = Snapshot::load(&self.reader.dir)?;
@@ -183,13 +260,15 @@ impl Web {
                     }
                     self.reader.prepare(config, next)
                 })?;
-                snapshot.save(&data)?;
+                self.managed
+                    .configure_with(&managed_config(config)?, || snapshot.save(&data))?;
                 (service, next)
             }
             Update::Credential(provider, value) => {
                 let config = &snapshot.tools["web_search"];
                 document::update(dir, |settings| {
                     ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
+                    verify(settings)?;
                     credentials::edit(
                         settings,
                         config,

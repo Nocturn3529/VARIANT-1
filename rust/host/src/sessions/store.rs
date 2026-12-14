@@ -2,7 +2,7 @@ mod deletion;
 pub use deletion::DeletionPlan;
 
 use super::{append, gateway, has_fts, schema, state, trimmed, SessionReader, Snapshot};
-use crate::gateway::RouteKey;
+use crate::gateway::{bound_sessions, RouteKey};
 use anyhow::{anyhow, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
@@ -75,11 +75,18 @@ fn create(
     request: &str,
     default: &Value,
     channel: Option<&RouteKey>,
+    bound: &[String],
 ) -> Result<SessionHead> {
     let tx = writer
         .db
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
     let head = insert(&tx, title, request, default, channel)?;
+    if channel.is_none() {
+        ensure!(
+            !bound.contains(&head.session_id) && !gateway::marked(&tx, &head)?,
+            "gateway session requires authenticated ingress"
+        );
+    }
     tx.commit()?;
     if channel.is_none() {
         writer.active.clone_from(&head.session_id);
@@ -284,7 +291,8 @@ impl SessionStore {
         route: &Value,
     ) -> Result<SessionHead> {
         let mut writer = self.lock()?;
-        create(&mut writer, title, request_id, route, None)
+        let bound = bound_sessions(&self.profile)?;
+        create(&mut writer, title, request_id, route, None, &bound)
     }
 
     pub fn create_gateway(&self, route: &RouteKey, default_route: &Value) -> Result<SessionHead> {
@@ -299,7 +307,7 @@ impl SessionStore {
             .unwrap_or_default();
         let title = append::normalized(&title, 120 - suffix.len()) + &suffix;
         let mut writer = self.lock()?;
-        create(&mut writer, &title, "", default_route, Some(route))
+        create(&mut writer, &title, "", default_route, Some(route), &[])
     }
 
     pub fn active(&self) -> Result<SessionHead> {
@@ -311,14 +319,15 @@ impl SessionStore {
         if !writer.active.is_empty() {
             return resolve(&writer.db, &writer.active);
         }
-        let sid = fallback(&writer.db, &[])?;
+        let bound = bound_sessions(&self.profile)?;
+        let sid = fallback(&writer.db, &bound)?;
         match sid {
             Some(sid) => {
                 let head = resolve(&writer.db, &sid)?;
                 writer.active = sid;
                 Ok(head)
             }
-            None => create(&mut writer, DEFAULT_TITLE, "", route, None),
+            None => create(&mut writer, DEFAULT_TITLE, "", route, None, &bound),
         }
     }
 
@@ -331,6 +340,11 @@ impl SessionStore {
 
     pub fn head(&self, sid: &str) -> Result<SessionHead> {
         resolve(&self.lock()?.db, sid)
+    }
+
+    pub(super) fn gateway_owned(&self, db: &Connection, owner: &SessionHead) -> Result<bool> {
+        Ok(gateway::marked(db, owner)?
+            || bound_sessions(&self.profile)?.contains(&owner.session_id))
     }
 
     pub fn list(&self) -> Result<Vec<Value>> {
@@ -387,7 +401,13 @@ impl SessionStore {
 
     pub fn set_model_route(&self, sid: &str, route: &Value) -> Result<()> {
         let record = model_record(route)?;
-        self.mutate(sid, |tx, head| state::set(tx, head, "model_route", &record))
+        self.mutate(sid, |tx, head| {
+            ensure!(
+                !self.gateway_owned(tx, head)?,
+                "gateway settings are pinned"
+            );
+            state::set(tx, head, "model_route", &record)
+        })
     }
 
     pub fn reserved_custom_providers(&self) -> Result<Vec<String>> {
@@ -473,7 +493,7 @@ impl SessionStore {
         self.mutate(&expected.session_id, |tx, head| {
             ensure!(head == expected, "session head changed");
             ensure!(
-                !gateway::marked(tx, head)?,
+                !self.gateway_owned(tx, head)?,
                 "gateway session requires authenticated ingress"
             );
             action(tx)?;

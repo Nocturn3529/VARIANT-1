@@ -268,6 +268,11 @@ impl Admission {
                     error
                         .downcast_ref::<variant1_host::models::BudgetExceeded>()
                         .map(ToString::to_string)
+                        .or_else(|| {
+                            error
+                                .downcast_ref::<super::recovery::CoolingDown>()
+                                .map(ToString::to_string)
+                        })
                         .unwrap_or_else(|| "The model request did not complete.".to_owned()),
                     "error",
                 ),

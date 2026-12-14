@@ -142,7 +142,64 @@ async fn session(State(host): State<Arc<Host>>, request: Request) -> Response {
     }
 }
 
+async fn webhook(native: &super::Native, token: &str, request: Request) -> Response {
+    use variant1_host::workspace::Webhook;
+    let headers = request.headers();
+    let key = headers
+        .get("idempotency-key")
+        .or_else(|| headers.get("x-request-id"));
+    let key = match key.map(|v| v.to_str()).transpose() {
+        Ok(value) => value.unwrap_or_default().trim().chars().take(200).collect(),
+        Err(_) => return error(StatusCode::BAD_REQUEST, "invalid request key"),
+    };
+    let body = match timeout(
+        Duration::from_secs(5),
+        to_bytes(request.into_body(), 1024 * 1024),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "payload too large"),
+        Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "request timeout"),
+    };
+    let payload = String::from_utf8_lossy(&body[..body.len().min(8000)]).into_owned();
+    match native
+        .automations
+        .webhook(token.to_owned(), key, payload)
+        .await
+    {
+        Ok(Webhook::Accepted(reply)) => (StatusCode::ACCEPTED, Json(reply)).into_response(),
+        Ok(Webhook::Missing) => error(StatusCode::NOT_FOUND, "no matching enabled webhook"),
+        Ok(Webhook::Conflict) => error(
+            StatusCode::CONFLICT,
+            "request key was already used for a different payload",
+        ),
+        Err(_) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "webhook admission could not be confirmed",
+        ),
+    }
+}
+
 async fn service(State(host): State<Arc<Host>>, request: Request) -> Response {
+    if let Runtime::Native(native) = &host.runtime {
+        if let Some(token) = request
+            .uri()
+            .path()
+            .strip_prefix("/hook/")
+            .map(str::to_owned)
+        {
+            return webhook(native, &token, request).await;
+        }
+    }
+    if request.uri().path() == "/peers/bridge" {
+        if let Runtime::Native(native) = &host.runtime {
+            let Some(bridge) = &host.peer_bridge else {
+                return error(StatusCode::NOT_FOUND, "peer bridge disabled");
+            };
+            return bridge.handle(request, native.busy_chats()).await;
+        }
+    }
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
     if path != "/peers/bridge" && !path.starts_with("/hook/") && !authorized(&host, &parts.headers)

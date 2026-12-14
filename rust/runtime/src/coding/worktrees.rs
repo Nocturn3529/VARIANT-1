@@ -88,19 +88,37 @@ fn transition(
     one(db, WORKTREE, [id])
 }
 
+pub(super) fn slot(managed: &Path, repo: &str, id: &str) -> Result<PathBuf> {
+    for name in [repo, id] {
+        ensure!(
+            (3..=81).contains(&name.len())
+                && name.as_bytes()[0].is_ascii_lowercase()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+            "invalid managed identifier"
+        );
+    }
+    let mut dir = Directory::open(managed, false)?;
+    for name in [repo, id] {
+        match dir.child(name, false) {
+            Ok(child) => dir = child,
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+            {
+                break
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(managed.join(repo).join(id))
+}
+
 impl CodingRuntime {
     fn target(&self, repo: &str, id: &str) -> Result<PathBuf> {
-        for name in [repo, id] {
-            ensure!(
-                (3..=81).contains(&name.len())
-                    && name.as_bytes()[0].is_ascii_lowercase()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
-                "invalid managed identifier"
-            );
-        }
-        Ok(self.0.managed.join(repo).join(id))
+        slot(&self.0.managed, repo, id)
     }
 
     pub fn worktrees(
@@ -134,7 +152,7 @@ impl CodingRuntime {
             key(&target)? == key(Path::new(required(row, "root")?))?,
             "worktree root is outside its managed slot"
         );
-        if must_exist || exists(&target)? {
+        if must_exist {
             Directory::open(&target, false)?;
         }
         Ok(target)
@@ -185,11 +203,13 @@ impl CodingRuntime {
             let id = required(&record, "worktree_id")?;
             let previous = required(&record, "state")?;
             let operations = self.rows("SELECT * FROM coding_operation WHERE repository_id=? AND worktree_id=? AND state IN ('running','unknown_effect')", [repo, id])?;
+            let target = (previous != "retired")
+                .then(|| self.check_slot(&record, false))
+                .transpose()?;
             let update = (|| -> Result<(&str, Value)> {
-                if previous == "retired" {
+                let Some(target) = target else {
                     return Ok(("retired", json!({})));
-                }
-                let target = self.check_slot(&record, false)?;
+                };
                 if !observed
                     .iter()
                     .any(|v| Path::new(text(v, "root")) == target)

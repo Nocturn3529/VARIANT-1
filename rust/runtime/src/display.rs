@@ -14,9 +14,13 @@ static REDACT: LazyLock<Regex> = LazyLock::new(|| {
 )).expect("fixed display patterns")
 });
 
+pub(crate) fn redact(raw: &str) -> std::borrow::Cow<'_, str> {
+    REDACT.replace_all(raw, "[credential redacted]")
+}
+
 pub fn text(value: &Value, limit: usize, preview: bool) -> String {
     let text = value.as_str().unwrap_or_default().trim();
-    let cleaned = REDACT.replace_all(text, "[credential redacted]");
+    let cleaned = redact(text);
     let size = cleaned.chars().count();
     if size <= limit {
         return cleaned.into_owned();

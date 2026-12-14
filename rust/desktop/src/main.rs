@@ -14,6 +14,8 @@ mod questions;
 mod review;
 #[cfg(feature = "smoke")]
 mod smoke;
+#[cfg(target_os = "macos")]
+mod speech;
 mod tool_catalog;
 mod transport;
 mod ui;

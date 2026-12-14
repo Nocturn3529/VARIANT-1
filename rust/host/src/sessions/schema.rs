@@ -1,6 +1,6 @@
 use super::{validate_version, SCHEMA_VERSION};
 use anyhow::{ensure, Result};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
 
@@ -157,6 +157,109 @@ CREATE VIRTUAL TABLE conversation_node_fts USING fts5(
 );
 ";
 
+fn layout(db: &Connection, name: &str) -> Result<Vec<String>> {
+    let mut stmt = db.prepare(
+        "SELECT json_array('column',name,type,\"notnull\",dflt_value,pk,hidden)
+         FROM pragma_table_xinfo(?1)
+         UNION ALL SELECT json_array('key',\"table\",\"from\",\"to\",on_update,on_delete)
+         FROM pragma_foreign_key_list(?1)
+         UNION ALL SELECT json_array('unique',i.origin,i.partial,x.seqno,x.name,x.coll,x.desc)
+         FROM pragma_index_list(?1) i JOIN pragma_index_xinfo(i.name) x
+         WHERE i.\"unique\" AND x.key ORDER BY 1",
+    )?;
+    let rows = stmt.query_map([name], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn definition(sql: &str) -> String {
+    let mut literal = false;
+    sql.chars()
+        .filter(|c| {
+            if *c == '\'' {
+                literal = !literal;
+            }
+            literal || !c.is_whitespace()
+        })
+        .collect()
+}
+
+fn upgrade(db: &Connection) -> Result<()> {
+    validate_version(db)?;
+    let reference = Connection::open_in_memory()?;
+    reference.execute_batch(SCHEMA)?;
+    let missing_id: bool = db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM pragma_table_xinfo('conversation_branch') WHERE name='runtime_chat_id')",
+        [], |row| row.get(0)
+    )?;
+    if missing_id {
+        db.execute_batch(
+            "ALTER TABLE conversation_branch ADD COLUMN runtime_chat_id TEXT NOT NULL DEFAULT ''",
+        )?;
+    }
+    let mut definitions = reference.prepare(
+        "SELECT name,type,sql FROM sqlite_schema WHERE sql IS NOT NULL
+         AND name NOT GLOB 'conversation_node_fts_*' ORDER BY type='table',name",
+    )?;
+    let mut rows = definitions.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(0)?;
+        let kind: String = row.get(1)?;
+        let expected: String = row.get(2)?;
+        let existing: Option<String> = db
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE name=? AND type=?",
+                params![name, kind],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing {
+            None if name == "conversation_node_fts" => continue,
+            None if kind != "table" || name == "conversation_session_state" => {
+                db.execute_batch(&expected)?;
+            }
+            Some(_) if kind == "table" && name != "conversation_node_fts" => {
+                ensure!(
+                    db.query_row(
+                        "SELECT type='table' FROM pragma_table_list WHERE schema='main' AND name=?",
+                        [&name],
+                        |r| r.get::<_, bool>(0)
+                    )? && layout(db, &name)? == layout(&reference, &name)?,
+                    "incompatible conversation table {name}"
+                );
+            }
+            Some(sql) => ensure!(
+                definition(&sql) == definition(&expected),
+                "incompatible conversation definition {name}"
+            ),
+            None => anyhow::bail!("incomplete conversation schema"),
+        }
+    }
+    let needs_owners: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_branch WHERE runtime_chat_id='')",
+        [],
+        |r| r.get(0),
+    )?;
+    if needs_owners {
+        ensure!(db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name='conversation_branch')",
+            [], |r| r.get::<_,bool>(0)
+        )?, "unexpected conversation ownership trigger");
+        db.execute("UPDATE conversation_branch SET runtime_chat_id='chat:'||branch_id WHERE runtime_chat_id=''", [])?;
+    }
+    let verified = db.query_row(
+        "SELECT NOT EXISTS(
+            SELECT 1 FROM conversation_branch WHERE branch_id IS NULL OR branch_id='' OR
+              typeof(runtime_chat_id)<>'text' OR runtime_chat_id='' OR trim(runtime_chat_id)<>runtime_chat_id OR
+              instr(runtime_chat_id,char(0))>0
+            UNION ALL
+            SELECT 1 FROM conversation_session_state s LEFT JOIN conversation_branch b
+              ON b.branch_id=s.branch_id AND b.runtime_chat_id=s.runtime_chat_id WHERE b.branch_id IS NULL)",
+        [], |r| r.get::<_,bool>(0)
+    )?;
+    ensure!(verified, "invalid conversation ownership");
+    Ok(())
+}
+
 pub(super) fn open(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -168,23 +271,12 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::ZERO)?;
     let mode: String = db.query_row("PRAGMA locking_mode=EXCLUSIVE", [], |r| r.get(0))?;
     ensure!(mode == "exclusive", "could not lock conversation store");
-    let empty: bool = db.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| {
-        r.get(0)
-    })?;
-    if !empty {
-        validate_version(&db)?;
-        let ready: bool = db.query_row(
-            "SELECT COUNT(*)=8 FROM sqlite_schema WHERE type='table' AND name IN (
-                'conversation','conversation_branch','conversation_node','conversation_edge',
-                'conversation_turn','conversation_reflog','conversation_session_state','conversation_schema_migration'
-            )", [], |r| r.get(0))?;
-        ensure!(ready, "incomplete conversation schema");
-    }
-    let wal: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
-    ensure!(wal == "wal", "WAL unavailable for conversation store");
     db.pragma_update(None, "synchronous", "FULL")?;
     db.pragma_update(None, "foreign_keys", true)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM sqlite_schema)", [], |r| {
+        r.get(0)
+    })?;
     if empty {
         tx.execute_batch(SCHEMA)?;
         tx.execute(
@@ -192,8 +284,11 @@ pub(super) fn open(path: &Path) -> Result<Connection> {
              VALUES (?, ?, 'canonical SQL conversation DAG')",
             params![SCHEMA_VERSION, super::store::now()?],
         )?;
+    } else {
+        upgrade(&tx)?;
     }
-    validate_version(&tx)?;
     tx.commit()?;
+    let wal: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+    ensure!(wal == "wal", "WAL unavailable for conversation store");
     Ok(db)
 }

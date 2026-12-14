@@ -26,7 +26,7 @@ fn endpoint(row: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-fn connection(row: &Row<'_>) -> rusqlite::Result<Value> {
+pub(super) fn connection(row: &Row<'_>) -> rusqlite::Result<Value> {
     let status: String = row.get("status")?;
     Ok(json!({
         "connection_id":row.get::<_,String>("connection_id")?,

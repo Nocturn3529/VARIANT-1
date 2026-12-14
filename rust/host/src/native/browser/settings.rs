@@ -1,0 +1,249 @@
+use super::{field, pages, preferences, secret, send, Browser, Pending};
+use crate::native::{Admission, Native, Peer};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
+
+const OWNER: &str = "browser_owner_required";
+const INVALID: &str = "invalid_request";
+const BUSY: &str = "session_busy";
+const NO_WAIT: &str = "no_pending_operation";
+
+fn failure(error: &anyhow::Error) -> Value {
+    let (code, message) = match error.to_string().as_str() {
+        OWNER => (
+            OWNER,
+            "Open this chat in the main window to manage its browser.",
+        ),
+        BUSY => (
+            BUSY,
+            "Wait for this turn to finish before changing browser settings.",
+        ),
+        preferences::UNSUPPORTED => (
+            preferences::UNSUPPORTED,
+            "Choose the built-in browser in the native desktop.",
+        ),
+        preferences::STALE => (
+            preferences::STALE,
+            "Browser settings changed. Refresh and try again.",
+        ),
+        NO_WAIT => (
+            preferences::STALE,
+            "No matching browser operation is waiting. Refresh the chat.",
+        ),
+        INVALID => (
+            INVALID,
+            "Check the browser request and refresh the settings.",
+        ),
+        _ => (
+            "browser_request_failed",
+            "Could not confirm the browser settings. Refresh before trying again.",
+        ),
+    };
+    json!({"code":code,"message":message})
+}
+
+impl Browser {
+    pub(super) async fn effective(&self, chat: &str) -> Result<Value> {
+        let prefs = self.preferences.clone();
+        let owner = chat.to_owned();
+        spawn_blocking(move || prefs.effective(&owner)).await?
+    }
+
+    pub(super) async fn embedded(&self, chat: &str) -> Result<bool> {
+        Ok(self.effective(chat).await?["selection"]["mode"] == "embedded")
+    }
+
+    async fn inventory(&self, chat: &str) -> Result<bool> {
+        let id = secret()?;
+        let (tx, rx) = oneshot::channel();
+        let epoch = {
+            let mut host = self.inside.lock().unwrap();
+            let Some(out) = host.out.as_ref().filter(|v| !v.is_closed()) else {
+                return Ok(false);
+            };
+            ensure!(host.pending.len() < 64, BUSY);
+            out.try_send(json!({"type":"browser:host:command","id":id,"command":{
+                "action":"tabs","owner_chat_id":chat,"run_id":""}}))
+                .map_err(|_| anyhow::anyhow!(BUSY))?;
+            host.pending.insert(id.clone(), tx);
+            host.epoch
+        };
+        let _pending = Pending {
+            browser: self.clone(),
+            id,
+        };
+        let result = tokio::time::timeout(Duration::from_secs(4), rx).await??;
+        ensure!(
+            self.inside.lock().unwrap().epoch == epoch && result["ok"] == true,
+            "unconfirmed browser"
+        );
+        Ok(!pages::inventory_rows(chat, &result)?.is_empty())
+    }
+
+    async fn state(&self, chat: &str) -> Result<Value> {
+        let mut info = self.effective(chat).await?;
+        if self.waiting(chat, &mut info) {
+            return Ok(info);
+        }
+        let (state, message) = if info["selection"]["mode"] != "embedded" {
+            ("selection_required","This chat uses an external browser. Select the built-in browser or use the existing Python host.")
+        } else {
+            let result = self.inventory(chat).await;
+            ensure!(info == self.effective(chat).await?, preferences::STALE);
+            match result {
+                Ok(true) => {
+                    info["browser_session_id"] = json!(format!("builtin:{chat}"));
+                    ("ready", "")
+                }
+                Ok(false) => ("idle", "No browser tab is open for this chat."),
+                Err(_) => (
+                    "connection_failed",
+                    "The desktop did not confirm the browser inventory. Refresh to check again.",
+                ),
+            }
+        };
+        info["state"] = json!(state);
+        info["message"] = json!(message);
+        info["actions"] = if state == "selection_required" {
+            json!(["select_profile"])
+        } else {
+            json!([])
+        };
+        Ok(info)
+    }
+}
+
+impl Native {
+    async fn browser_update(
+        self: &Arc<Self>,
+        peer: &Peer,
+        msg: &Value,
+        chat: &str,
+    ) -> Result<Value> {
+        let kind = field(msg, "type");
+        ensure!(
+            !field(msg, "request_id").trim().is_empty() && field(msg, "request_id").len() <= 512,
+            INVALID
+        );
+        let global = kind == "browser:settings:get"
+            || (kind == "browser:selection:set" && msg["scope"] == "default");
+        ensure!(!global || (peer.pinned.is_none() && chat.is_empty()), OWNER);
+        if !global {
+            ensure!(
+                !chat.is_empty() && chat == peer.viewed && self.interactive_chat(chat).await,
+                OWNER
+            );
+        }
+        let prefs = self.browser.preferences.clone();
+        let id = chat.to_owned();
+        match kind {
+            "browser:settings:get" => spawn_blocking(move || prefs.settings()).await?,
+            "browser:recordings:get" => spawn_blocking(move || prefs.recordings(&id)).await?,
+            "browser:selection:set" => {
+                ensure!(peer.pinned.is_none(), OWNER);
+                ensure!(global || msg["scope"] == "chat", INVALID);
+                let revision = msg["expected_revision"]
+                    .as_i64()
+                    .filter(|r| *r >= 0)
+                    .context(INVALID)?;
+                let selection = msg["selection"].clone();
+                let admission = if global || self.browser.choosing(peer, chat) {
+                    None
+                } else {
+                    Some(
+                        Admission::reserve(self, chat, peer, "")
+                            .map_err(|_| anyhow::anyhow!(BUSY))?,
+                    )
+                };
+                spawn_blocking(move || {
+                    let _guard = admission;
+                    prefs.select(&id, &selection, revision)
+                })
+                .await?
+            }
+            "browser:resolve" => {
+                ensure!(peer.pinned.is_none(), OWNER);
+                let retry = match field(msg, "action") {
+                    "cancel" => false,
+                    "retry" => true,
+                    _ => anyhow::bail!(INVALID),
+                };
+                let operation = field(msg, "operation_id");
+                ensure!(self.browser.current(peer, chat, operation), NO_WAIT);
+                if retry {
+                    ensure!(self.browser.embedded(chat).await?, preferences::UNSUPPORTED);
+                }
+                ensure!(self.browser.resolve(peer, chat, operation, retry), NO_WAIT);
+                Ok(json!({"ok":true}))
+            }
+            _ => anyhow::bail!(INVALID),
+        }
+    }
+
+    pub(in crate::native) async fn browser_settings(
+        self: &Arc<Self>,
+        peer: &Peer,
+        msg: &Value,
+    ) -> Result<()> {
+        let kind = field(msg, "type");
+        let chat = field(msg, "chat_id");
+        let mut reply = json!({"type":match kind{
+            "browser:settings:get"=>"browser:settings","browser:recordings:get"=>"browser:recordings",
+            "browser:selection:set"=>"browser:selection:result","browser:resolve"=>"browser:resolve:result",
+            _=>"browser:state"
+        },"request_id":field(msg,"request_id")});
+        if kind != "browser:settings:get" {
+            reply["chat_id"] = json!(chat)
+        }
+        if kind == "browser:selection:set" {
+            reply["scope"] = json!(field(msg, "scope"));
+            reply["ok"] = json!(false)
+        }
+        if kind == "browser:resolve" {
+            reply["operation_id"] = json!(field(msg, "operation_id"));
+            reply["ok"] = json!(false)
+        }
+        if kind == "browser:state:get"
+            && !chat.is_empty()
+            && peer.viewed == chat
+            && !field(msg, "request_id").trim().is_empty()
+            && self.interactive_chat(chat).await
+        {
+            if let Ok(permit) = self.waiters.clone().try_acquire_owned() {
+                let owner = self.clone();
+                let out = peer.out.clone();
+                let sid = chat.to_owned();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let state = tokio::select! {
+                        _=out.closed()=>return,
+                        result=owner.browser.state(&sid)=>result,
+                    };
+                    if owner.deletions.blocked(&sid) {
+                        return;
+                    }
+                    populate(&mut reply, state);
+                    let _ = send(&out, reply).await;
+                });
+                return Ok(());
+            }
+            reply["error"] = failure(&anyhow::anyhow!(BUSY));
+        } else {
+            let update = self.browser_update(peer, msg, chat).await;
+            populate(&mut reply, update);
+        }
+        send(&peer.out, reply).await
+    }
+}
+
+fn populate(reply: &mut Value, result: Result<Value>) {
+    match result {
+        Ok(Value::Object(fields)) => reply.as_object_mut().unwrap().extend(fields),
+        Err(error) => reply["error"] = failure(&error),
+        _ => reply["error"] = failure(&anyhow::anyhow!(INVALID)),
+    }
+}

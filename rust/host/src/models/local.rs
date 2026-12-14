@@ -1,5 +1,6 @@
 mod library;
 mod options;
+mod prewarm;
 mod server;
 
 use super::ChatProfile;
@@ -28,6 +29,7 @@ struct Inner {
     lifecycle: AsyncMutex<()>,
     probe: Arc<AsyncMutex<()>>,
     shutdown: watch::Sender<bool>,
+    warming: watch::Sender<(u64, bool)>,
 }
 
 #[derive(Clone)]
@@ -77,6 +79,7 @@ impl LocalEngine {
             lifecycle: AsyncMutex::new(()),
             probe: Arc::default(),
             shutdown: watch::channel(false).0,
+            warming: watch::channel((0, local["prewarm"] == true)).0,
         })))
     }
 
@@ -330,6 +333,7 @@ impl LocalEngine {
             state.switching = Some(requested.path.clone());
             Pending(self.clone(), state.sequence)
         };
+        self.invalidate_prewarm();
         let permit = self.0.slot.clone().acquire_owned().await?;
         let engine = self.clone();
         tokio::spawn(async move {
@@ -390,6 +394,7 @@ impl LocalEngine {
     }
 
     pub async fn eject(&self) -> Result<Value> {
+        self.invalidate_prewarm();
         let _permit = self.0.slot.clone().acquire_owned().await?;
         let _transition = self.0.lifecycle.lock().await;
         self.stop().await?;

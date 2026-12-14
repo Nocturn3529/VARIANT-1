@@ -27,6 +27,17 @@ pub fn handles(name: &str) -> bool {
     )
 }
 
+pub fn needs_project(message: &Value) -> bool {
+    if !matches!(
+        message["type"].as_str(),
+        Some("terminal:open" | "process:start")
+    ) {
+        return false;
+    }
+    let path = Path::new(message["cwd"].as_str().unwrap_or_default().trim());
+    !path.is_absolute() && !path.starts_with("~")
+}
+
 struct Request<'a> {
     message: &'a Value,
     family: &'a str,
@@ -156,14 +167,16 @@ impl<'a> Request<'a> {
     }
 
     fn cwd(&self, pinned: &Path) -> Result<PathBuf> {
-        ensure!(pinned.is_absolute() && pinned.is_dir(), "cwd is ambiguous");
         let raw = self.string("cwd", "")?.trim();
         let supplied = Path::new(raw);
         let path = if let Ok(tail) = supplied.strip_prefix("~") {
             std::env::home_dir()
                 .context("user home is unavailable")?
                 .join(tail)
+        } else if supplied.is_absolute() {
+            supplied.to_owned()
         } else {
+            ensure!(pinned.is_absolute() && pinned.is_dir(), "cwd is ambiguous");
             pinned.join(supplied)
         };
         ensure!(

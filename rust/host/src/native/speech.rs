@@ -309,6 +309,51 @@ fn replace(settings: &mut Value, target: &SpeechTarget, token: Option<&str>) -> 
 }
 
 impl Host {
+    fn change_credential(
+        &self,
+        target: &SpeechTarget,
+        key: Option<&str>,
+        verify: impl FnOnce(&Value, bool) -> Result<()>,
+    ) -> Result<()> {
+        let path = self.key.as_ref().context(LOCKED)?;
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
+        let current = self.snapshot()?;
+        let name = service_key(target.capability, target.provider)?;
+        let access = current.access.as_ref().context(LOCKED)?;
+        let store = CredentialStore::open(path)?;
+        let token = key.map(|k| store.seal(k)).transpose()?;
+        let refreshed = document::update(&self.dir, |settings| {
+            current.validate(settings)?;
+            let cloud = &settings["cloud"];
+            if let Some(previous) = access.bindings.get(&name) {
+                ensure!(previous.signature == provider_stamp(cloud, &name)?, LOCKED);
+            } else {
+                ensure!(
+                    cloud["credential_pools"][&name].is_null() && cloud["keys"][&name].is_null(),
+                    LOCKED
+                );
+            }
+            let actual = SpeechTarget::new(target.capability, target.provider, &settings["voice"])?;
+            ensure!(actual.requested_base == target.requested_base, LOCKED);
+            verify(
+                settings,
+                access
+                    .candidate(&actual, clock()?)
+                    .is_ok_and(|(_, shared)| shared),
+            )?;
+            replace(settings, &actual, token.as_ref().map(|t| t.encoded()))?;
+            Access::load(path, settings)
+        })?;
+        self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .access = Some(Arc::new(refreshed));
+        Ok(())
+    }
+
     fn snapshot(&self) -> Result<Settings> {
         Ok(self
             .current
@@ -378,37 +423,7 @@ impl SpeechHost for Host {
     }
 
     fn credential(&self, target: &SpeechTarget, key: Option<&str>) -> Result<()> {
-        let path = self.key.as_ref().context(LOCKED)?;
-        let _guard = self
-            .writer
-            .lock()
-            .map_err(|_| anyhow::anyhow!(UNAVAILABLE))?;
-        let current = self.snapshot()?;
-        let name = service_key(target.capability, target.provider)?;
-        let access = current.access.as_ref().context(LOCKED)?;
-        let store = CredentialStore::open(path)?;
-        let token = key.map(|k| store.seal(k)).transpose()?;
-        let refreshed = document::update(&self.dir, |settings| {
-            current.validate(settings)?;
-            let cloud = &settings["cloud"];
-            if let Some(previous) = access.bindings.get(&name) {
-                ensure!(previous.signature == provider_stamp(cloud, &name)?, LOCKED);
-            } else {
-                ensure!(
-                    cloud["credential_pools"][&name].is_null() && cloud["keys"][&name].is_null(),
-                    LOCKED
-                );
-            }
-            let actual = SpeechTarget::new(target.capability, target.provider, &settings["voice"])?;
-            ensure!(actual.requested_base == target.requested_base, LOCKED);
-            replace(settings, &actual, token.as_ref().map(|t| t.encoded()))?;
-            Access::load(path, settings)
-        })?;
-        self.current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .access = Some(Arc::new(refreshed));
-        Ok(())
+        self.change_credential(target, key, |_, _| Ok(()))
     }
 
     fn authorize(&self, target: &SpeechTarget, request: &mut Request) -> Result<()> {
@@ -438,6 +453,17 @@ pub(super) struct SpeechRuntime {
 pub(super) struct SpeechPeer(Arc<Session>);
 
 impl SpeechRuntime {
+    pub(super) fn service_credential(
+        &self,
+        capability: &str,
+        provider: &str,
+        key: Option<&str>,
+        verify: impl FnOnce(&Value, bool) -> Result<()>,
+    ) -> Result<()> {
+        let target = SpeechTarget::new(capability, provider, &self.runtime.config())?;
+        self.host.change_credential(&target, key, verify)
+    }
+
     pub(super) fn open(
         app_root: &Path,
         profile: &Path,

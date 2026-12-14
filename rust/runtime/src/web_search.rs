@@ -10,6 +10,7 @@ use tokio::sync::watch;
 mod config;
 mod engines;
 mod http;
+pub mod managed;
 mod parse;
 mod providers;
 

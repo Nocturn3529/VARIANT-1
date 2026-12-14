@@ -3,6 +3,7 @@ mod capsules;
 mod channels;
 mod evidence;
 mod inspection;
+pub(crate) use inspection::collect_rows;
 mod overlays;
 use crate::mutation::{contract::MUTATION_HANDLER, storage::Storage};
 use std::collections::HashSet;

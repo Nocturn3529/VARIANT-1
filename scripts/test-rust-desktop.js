@@ -30,6 +30,7 @@ const {values} = parseArgs({
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
+    'spoken-replies': {type: 'boolean'},
     'tool-catalog': {type: 'boolean'},
     'patch-review': {type: 'boolean'},
     runtime: {type: 'boolean'},
@@ -37,6 +38,7 @@ const {values} = parseArgs({
     captures: {type: 'string'},
   },
 });
+const spokenReplies = !!values['spoken-replies'];
 const review = !!values['patch-review'];
 const toolCatalog = !!values['tool-catalog'];
 if (toolCatalog) {
@@ -635,6 +637,12 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
+  if (spokenReplies) {
+    assert.equal(process.platform, 'darwin', 'Spoken replies use native macOS audio');
+    assert.ok(nativeService && !Object.keys(values).some((key) =>
+      !['spoken-replies', 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --spoken-replies separately');
+    values.relaunch = true;
+  }
   const profile = createSmokeProfile({});
   const home = path.dirname(profile.dataDir);
   const out = path.join(profile.dataDir, 'native-smoke');
@@ -687,7 +695,28 @@ async function main() {
   const automationModels = [];
   const pages = [];
   const nonce = randomUUID();
-  const probe = http.createServer((request, response) => {
+  const spoken = [];
+  const probe = http.createServer(async (request, response) => {
+    if (spokenReplies && request.method === 'POST' && request.url === '/v1/audio/speech') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      spoken.push(JSON.parse(Buffer.concat(chunks).toString()).input);
+      const pcm = Buffer.alloc(364);
+      pcm.write('RIFF');
+      pcm.writeUInt32LE(pcm.length - 8, 4);
+      pcm.write('WAVEfmt ', 8);
+      pcm.writeUInt32LE(16, 16);
+      pcm.writeUInt16LE(1, 20);
+      pcm.writeUInt16LE(1, 22);
+      pcm.writeUInt32LE(8000, 24);
+      pcm.writeUInt32LE(16000, 28);
+      pcm.writeUInt16LE(2, 32);
+      pcm.writeUInt16LE(16, 34);
+      pcm.write('data', 36);
+      pcm.writeUInt32LE(pcm.length - 44, 40);
+      response.writeHead(200, {'Content-Type': 'audio/wav'});
+      return response.end(pcm);
+    }
     if (!['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
     const first = request.url === '/one';
     const cookie = request.headers.cookie === 'fixture=first';
@@ -701,6 +730,11 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
+    if (spokenReplies) {
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      env.VARIANT1_NATIVE_SPEECH = '1';
+    }
     if (values.browser || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
       probe.listen(0, '127.0.0.1');
@@ -761,6 +795,13 @@ async function main() {
         if (values.runtime || scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
       },
     });
+    if (spokenReplies) {
+      const file = path.join(profile.dataDir, 'config', 'llm_config.json');
+      const config = JSON.parse(await fs.readFile(file, 'utf8'));
+      config.voice = {tts_provider: 'kokoro', auto_tts: false,
+        tts: {kokoro: {base_url: 'http://127.0.0.1:' + probe.address().port + '/v1'}}};
+      await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
+    }
     if (values.runtime) {
       const file = path.join(profile.dataDir, 'config', 'llm_config.json');
       const config = JSON.parse(await fs.readFile(file, 'utf8'));
@@ -875,6 +916,7 @@ async function main() {
           'conversation.png',
           ...(values.questions ? ['questions.png'] : []),
           ...(review ? ['review.png'] : []),
+          ...(spokenReplies ? ['speech.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
@@ -889,6 +931,7 @@ async function main() {
             await fs.copyFile(capture, path.join(values.captures, name));
           }
         }
+      if (spokenReplies) assert.deepEqual(spoken, scenarios.map((s) => s.answer));
       if (abrupt) assert.ok(child.kill('SIGKILL'));
       else await fs.writeFile(path.join(out, 'close'), 'quit');
       const [code, signal] = await Promise.race([exit, delay(18000, [], {ref: false})]);
@@ -937,12 +980,13 @@ async function main() {
         patchReview: review,
         toolCatalog,
         liveReset,
+        spokenReplies,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
           3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + (turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + (turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

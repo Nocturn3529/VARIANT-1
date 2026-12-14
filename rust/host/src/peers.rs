@@ -1,4 +1,5 @@
 mod agent;
+pub mod bridge;
 pub use agent::{descriptor, read_descriptor};
 mod discovery;
 mod messages;

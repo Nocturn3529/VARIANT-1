@@ -1,4 +1,5 @@
 mod automations;
+mod child_activity;
 mod events;
 mod interactions;
 mod jobs;
@@ -7,7 +8,8 @@ mod recovery;
 mod service;
 mod store;
 
-pub use automations::AutomationService;
+pub use automations::{AutomationService, Webhook};
+pub use child_activity::ChildChanges;
 pub use jobs::Lease;
 pub use service::{job_metadata, JobCommit, JobContext, JobOutcome, WorkService};
 
@@ -33,6 +35,7 @@ pub fn public_job(mut job: Value) -> Value {
 
 #[derive(Clone)]
 pub struct WorkReader {
+    profile: PathBuf,
     database: PathBuf,
 }
 
@@ -157,7 +160,35 @@ impl WorkReader {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| profile.as_ref().join("data/work/work.sqlite3"));
-        Self { database }
+        Self {
+            profile: profile.as_ref().to_owned(),
+            database,
+        }
+    }
+
+    fn open_readonly(&self) -> Result<Connection> {
+        let path = match self.database.strip_prefix(&self.profile) {
+            Ok(relative) => {
+                ensure!(
+                    relative
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_))),
+                    "invalid work path"
+                );
+                self.profile.canonicalize()?.join(relative)
+            }
+            Err(_) => self.database.clone(),
+        };
+        let db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::from_secs(30))?;
+        db.pragma_update(None, "query_only", true)?;
+        db.pragma_update(None, "trusted_schema", false)?;
+        Ok(db)
     }
 
     fn read(&self, query: Query, offline: bool) -> Result<Page> {
@@ -168,12 +199,7 @@ impl WorkReader {
         if offline && !self.database.try_exists()? {
             return Ok(page);
         }
-        let mut db = Connection::open_with_flags(
-            &self.database,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        db.busy_timeout(Duration::from_secs(30))?;
-        db.pragma_update(None, "query_only", true)?;
+        let mut db = self.open_readonly()?;
         let tx = db.transaction()?;
         validate_schema(&tx)?;
         if !matches!(query.view, View::Jobs { .. }) {

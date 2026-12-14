@@ -1,3 +1,4 @@
+pub(crate) mod inspection;
 mod observe;
 mod outcomes;
 mod retirement;
@@ -15,6 +16,7 @@ use tokio::{
     time::{sleep, Instant},
 };
 
+pub use inspection::revision;
 pub use state::{apply, complete};
 pub const JOB_KIND: &str = "child.execute.v1";
 pub type ChildWork = Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>;

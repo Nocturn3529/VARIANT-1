@@ -6,8 +6,10 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use variant1_host::workspace::WorkReader;
 
+mod doctor;
 mod inventory;
 mod operations;
+mod prewarm;
 mod runtime;
 
 pub(super) struct Inference {
@@ -160,12 +162,18 @@ fn install_job(job: &Value) -> Value {
 }
 
 impl Native {
-    pub(super) async fn inference_request(&self, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn inference_request(
+        self: &Arc<Self>,
+        peer: &Peer,
+        msg: &Value,
+    ) -> Result<()> {
         let kind = field(msg, "type");
         let mut reply = if peer.pinned.is_some() {
             json!({"type":"error","error":"main_deck_required"})
         } else {
             match kind {
+                "doctor:run" => doctor::run(self).await,
+                "local:prewarm:set" => return self.set_local_prewarm(peer, msg).await,
                 "hardware:telemetry" => json!({"type":kind,"available":false}),
                 "inference:telemetry" => operations::telemetry(&self.catalog.local.status())?,
                 "inference:platform:get"

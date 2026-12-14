@@ -82,6 +82,7 @@ impl Config {
 
 struct Host {
     runtime: Runtime,
+    peer_bridge: Option<variant1_host::peers::bridge::PeerBridge>,
     token: String,
     instance: String,
     version: String,
@@ -214,8 +215,20 @@ async fn run(config: Config) -> Result<()> {
         result = timeout(Duration::from_secs(42), startup) => result.context("service readiness timed out")??,
     };
     let (shutdown, mut requested) = watch::channel(false);
+    let peer_bridge = if let Runtime::Native(native) = &runtime {
+        match native.peer_bridge(&data, port, config.packaged).await {
+            Ok(bridge) => bridge,
+            Err(error) => {
+                let _ = native.stop().await;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
     let host = Arc::new(Host {
         runtime,
+        peer_bridge,
         token,
         instance,
         version,
@@ -240,6 +253,15 @@ async fn run(config: Config) -> Result<()> {
         },
     };
     host.shutdown.send_replace(true);
+    if host.peer_bridge.is_some() {
+        let state = host.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(bridge) = &state.peer_bridge {
+                bridge.close();
+            }
+        })
+        .await;
+    }
     if !listening.is_finished()
         && timeout(Duration::from_millis(700), &mut listening)
             .await
@@ -262,6 +284,9 @@ async fn run(config: Config) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "--peer-bridge") {
+        return variant1_host::peers::bridge::run_stdio(&args[1..]);
+    }
     if let Some(code) = identity::helper(&args) {
         std::process::exit(code);
     }

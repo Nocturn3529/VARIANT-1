@@ -3,6 +3,8 @@ mod picker;
 mod review;
 mod settings;
 mod sidebar;
+#[cfg(target_os = "macos")]
+mod speech;
 mod tools;
 mod turns;
 use crate::{
@@ -85,6 +87,8 @@ pub struct Desktop {
     pub(super) tasks: crate::automations::Automations,
     pub(super) reviews: crate::review::Reviews,
     pub(super) tools: crate::tool_catalog::Tools,
+    #[cfg(target_os = "macos")]
+    pub(super) speech: crate::speech::Speech,
     review_view: review::View,
     animate: bool,
     focus_search: bool,
@@ -135,6 +139,8 @@ impl Desktop {
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
             tools: Default::default(),
+            #[cfg(target_os = "macos")]
+            speech: Default::default(),
             review_view: Default::default(),
             animate: true,
             focus_search: false,
@@ -148,12 +154,23 @@ impl Desktop {
     }
 
     pub fn post(&mut self, cmd: Option<Value>) {
-        if let Some(value) = cmd
-            && !self
-                .link
-                .as_ref()
-                .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
-            && !self.tools.failed(&value)
+        let Some(value) = cmd else {
+            return;
+        };
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
+        {
+            #[cfg(target_os = "macos")]
+            self.speech.posted(&self.deck, &value);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.speech.failed(&value) {
+            return;
+        }
+        if !self.tools.failed(&value)
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
             && !self.reviews.failed(&mut self.deck, &value)
@@ -197,6 +214,11 @@ impl Desktop {
                     let cmd = self.deck.online(epoch);
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
+                        #[cfg(target_os = "macos")]
+                        {
+                            let command = self.speech.connect(epoch, std::time::Instant::now());
+                            self.post(Some(command));
+                        }
                         let register = self.reviews.register(&mut self.deck);
                         self.post(Some(register));
                     }
@@ -207,6 +229,25 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(value) => {
+                    #[cfg(target_os = "macos")]
+                    if self.config.runtime == Runtime::Native {
+                        let command =
+                            self.speech
+                                .receive(&self.deck, &value, std::time::Instant::now());
+                        self.post(command);
+                        if matches!(
+                            value["type"].as_str(),
+                            Some(
+                                "speak"
+                                    | "engine"
+                                    | "config"
+                                    | "speech:accepted"
+                                    | "speech:rejected"
+                            )
+                        ) {
+                            continue;
+                        }
+                    }
                     if value["type"]
                         .as_str()
                         .is_some_and(|t| t.starts_with("patch:review:"))
@@ -280,6 +321,13 @@ impl Desktop {
                     self.deck.offline();
                     self.menu = false
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.speech.tick(&self.deck, std::time::Instant::now());
+            if self.speech.can_stop() || self.speech.busy() {
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
         self.tick_tools(ctx);
@@ -472,7 +520,11 @@ impl Desktop {
                 if status == "Working" { GREEN } else { MUTED },
             );
         }
+        #[cfg(target_os = "macos")]
+        self.speech_stop(ui, r);
         let wide = r.width() >= 505.;
+        #[cfg(target_os = "macos")]
+        let wide = wide && (!self.speech.can_stop() || r.width() >= 570.);
         if wide {
             p.text(
                 r.right_center() - vec2(12., 0.),

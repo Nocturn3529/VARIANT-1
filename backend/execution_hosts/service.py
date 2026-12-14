@@ -35,6 +35,7 @@ from .models import (
 )
 from .profiles import ExecutionProfileRegistry
 from .input_queue import InputQueue
+from .storage_ownership import StorageOwnership
 
 
 def _signal_receipt(runtime, name: str, *, transport: str) -> dict[str, Any]:
@@ -1243,6 +1244,8 @@ class ExecutionRuntime:
     backend_instance_id: str
     recovery_report: dict[str, list[str]]
     owns_artifact_store: bool = False
+    storage_owner: StorageOwnership | None = field(default=None, repr=False)
+    _shutdown_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     @staticmethod
     async def _settle_thread_call(name: str, function, /, *args, _cancel_event=None, **kwargs):
@@ -1437,8 +1440,15 @@ class ExecutionRuntime:
             return len(terminal_ids) + len(process_ids)
 
     def shutdown(self) -> None:
-        self.processes.shutdown(terminate_live=True)
-        self.terminals.shutdown(terminate_live=True)
+        with self._shutdown_lock:
+            self.processes.shutdown(terminate_live=True)
+            self.terminals.shutdown(terminate_live=True)
+            if self.storage_owner is not None:
+                for service in (self.processes, self.terminals):
+                    with service._lock:
+                        if service._live or service._pending or service._watchers:
+                            raise ExecutionUnavailable("Execution owners are still shutting down")
+                self.storage_owner.close()
 
 
 def create_execution_runtime(
@@ -1450,6 +1460,7 @@ def create_execution_runtime(
     profiles: ExecutionProfileRegistry | None = None,
     backend_instance_id: str = "",
     reconcile: bool = True,
+    storage_owner: StorageOwnership | None = None,
     chat_is_retired: Callable[[str], bool] | None = None,
 ) -> ExecutionRuntime:
     """Build the backend-owned execution runtime without host side effects.
@@ -1458,6 +1469,8 @@ def create_execution_runtime(
     truthfully advertises ``backend_restart_survival=False``.  Reconciliation
     fences stale handles as ``unknown_effect`` instead of relaunching recipes.
     """
+    if storage_owner is not None and path != storage_owner.execution:
+        raise ValueError("Execution database does not match host ownership")
     owns_artifacts = artifact_store is None
     if artifact_store is None:
         from artifacts import ContentAddressedArtifactStore
@@ -1477,7 +1490,9 @@ def create_execution_runtime(
     )
     instance_id = str(backend_instance_id or f"backend_{uuid.uuid4().hex}")
     recovery = (
-        repository.reconcile_stale_backends(instance_id)
+        repository.reconcile_stale_backends(
+            instance_id, pid_terminator=(lambda *_: False) if storage_owner is not None else None,
+        )
         if reconcile else {"terminals": [], "processes": []}
     )
     terminals = TerminalService(
@@ -1489,7 +1504,7 @@ def create_execution_runtime(
     return ExecutionRuntime(
         repository=repository, terminals=terminals, processes=processes,
         backend_instance_id=instance_id, recovery_report=recovery,
-        owns_artifact_store=owns_artifacts,
+        owns_artifact_store=owns_artifacts, storage_owner=storage_owner,
     )
 
 

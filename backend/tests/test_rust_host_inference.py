@@ -1,7 +1,8 @@
-"""Passive native inventory and operations using disposable offline records."""
+"""Native inference operations, health and prewarm in disposable profiles."""
 
 from datetime import datetime, timezone
 import json
+import socket
 from types import SimpleNamespace
 import time
 
@@ -11,6 +12,7 @@ from model_runtime.benchmark import InferenceBenchmark
 from model_runtime import inference_observability as metrics
 from model_runtime.llama_runtime_pins import LLAMA_TAG
 from tests.test_rust_host import BINARY, frame, native_session, running
+from tests.test_rust_host_local import assert_gone, configure, local, simulator
 from work_fabric.service import WorkService
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -229,3 +231,211 @@ def test_invalid_untrusted_documents_fail_closed(tmp_path):
             save(tmp_path, "recipes", [{"id": "repaired"}])
             assert ask(ws, "inference:recipes")["items"][0]["id"] == "repaired"
         host.shutdown()
+
+
+def warm_profile(root, simulator, *, enabled=False, mode="cloud", selected="first", **options):
+    directory, paths, config = configure(root, simulator, selected)
+    settings = json.loads(config.read_bytes())
+    settings.update({"mode": mode, "unrelated": {"untouched": PRIVATE}})
+    settings["local"].update({"autostart": True, "prewarm": enabled, **options})
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    return directory, paths, config
+
+
+def wait_ready(ws, enabled):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        status = local(ws, "get", "status")["runtime"]
+        if status["ready"] is enabled:
+            return status
+        time.sleep(.02)
+    pytest.fail(f"local ready never became {enabled}")
+
+
+def toggle(ws, enabled):
+    status = ask(ws, "local:prewarm:set", "config", value=enabled)
+    assert status["local_prewarm"] is enabled
+    return status
+
+
+def test_doctor_reports_static_risks_never_echoes_secrets_or_paths(tmp_path):
+    path = tmp_path / "config/llm_config.json"
+    path.parent.mkdir()
+    settings = {
+        "mode": "cloud",
+        "cloud": {
+            "provider": "openai", "keys": {"openai": PRIVATE, PRIVATE: "plain:" + PRIVATE},
+            "credential_pools": {"anthropic": [{"id": "example", "secret": "plain:" + PRIVATE}]},
+        },
+    }
+    saved = json.dumps(settings).encode()
+    path.write_bytes(saved)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            result = ask(ws, "doctor:run", "doctor:result")
+            assert result["summary"] == "critical"
+            assert result["findings"][0]["level"] == "critical"
+            assert all(set(row) == {"level", "title", "detail", "fix"} for row in result["findings"])
+            titles = [row["title"] for row in result["findings"]]
+            assert "openai key is not encrypted" in titles
+            assert "anthropic key stored as plaintext (dev)" in titles
+            assert "Cloud vision is active" in titles
+            assert str(tmp_path) not in json.dumps(result)
+            assert path.read_bytes() == saved
+            with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+                frame(detached, "hello")
+                assert ask(detached, "doctor:run", "error")["error"] == "main_deck_required"
+                assert ask(detached, "local:prewarm:set", "error", value=True)["error"] == "main_deck_required"
+            assert path.read_bytes() == saved
+        host.shutdown()
+    assert PRIVATE.encode() not in (tmp_path / "host.log").read_bytes()
+
+
+def test_prewarm_false_and_disabled_doctor_inspection_are_passive(tmp_path, simulator):
+    directory, _, path = warm_profile(tmp_path, simulator, mode="local")
+    before = path.read_bytes()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            assert not ask(ws, "config:get", "config")["local_prewarm"]
+            for value in ("true", 1, [], None):
+                assert ask(ws, "local:prewarm:set", "error", value=value)["error"] == "invalid_prewarm_request"
+            assert ask(ws, "local:prewarm:set", "error", value=True, mode="local")["error"] == "invalid_prewarm_request"
+            doctor = ask(ws, "doctor:run", "doctor:result")
+            assert doctor["summary"] == "warn"
+            assert doctor["findings"][0]["title"] == "Local engine isn't ready"
+            assert "first.gguf" not in json.dumps(doctor)
+            assert not ask(ws, "inference:telemetry")["engine_ready"]
+            assert path.read_bytes() == before
+            toggle(ws, False)
+            changed = json.loads(path.read_bytes())
+            changed["local"]["binary"] = PRIVATE
+            path.write_text(json.dumps(changed), encoding="utf-8")
+            assert ask(ws, "local:prewarm:set", "error", value=True)["error"] == "local_prewarm_save_failed"
+            doctor = ask(ws, "doctor:run", "doctor:result")
+            assert doctor["summary"] == "warn"
+            assert doctor["findings"][0]["title"] == "Health check failed to run"
+            assert json.loads(path.read_bytes()) == changed
+        host.shutdown()
+    assert not (directory / "starts").exists()
+
+
+def test_prewarm_managed_cloud_lifecycle_without_a_chat_request(tmp_path, simulator):
+    directory, paths, config = warm_profile(tmp_path, simulator)
+    expected = json.loads(config.read_bytes())
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws, host.ws() as observer:
+            native_session(ws)
+            native_session(observer)
+            assert not (directory / "starts").exists()
+            toggle(ws, True)
+            expected["local"]["prewarm"] = True
+            assert json.loads(config.read_bytes()) == expected
+            ready = wait_ready(ws, True)
+            assert ready["model"] == paths["first"]
+            frame(observer, "engine", local_prewarm=True, ready=True)
+            toggle(ws, True)
+            assert wait_ready(ws, True)["pid"] == ready["pid"]
+            assert len((directory / "starts").read_text().splitlines()) == 1
+            toggle(ws, False)
+            wait_ready(ws, False)
+            frame(observer, "engine", local_prewarm=False, ready=False)
+            assert_gone(directory)
+            assert not list(directory.glob("*.request"))
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            assert not ask(ws, "config:get", "config")["local_prewarm"]
+            assert not ask(ws, "inference:platform:get", "inference:platform")["local_runtime"]["engine_ready"]
+            ask(ws, "doctor:run", "doctor:result")
+        host.shutdown()
+    assert len((directory / "starts").read_text().splitlines()) == 1
+
+
+def test_saved_prewarm_eject_stays_stopped_and_model_pin_survives(tmp_path, simulator):
+    directory, paths, config = warm_profile(tmp_path, simulator, mode="local", enabled=True)
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            ready = wait_ready(ws, True)
+            assert ask(ws, "doctor:run", "doctor:result")["summary"] == "ok"
+            toggle(ws, False)
+            assert wait_ready(ws, True)["pid"] == ready["pid"]
+            rows = local(ws, "get", "find")["installed"]
+            second = next(row["id"] for row in rows if row["path"] == paths["second"])
+            local(ws, "activate", "choose", model_id=second)
+            assert json.loads(config.read_bytes())["local"]["model"] == paths["second"]
+            toggle(ws, True)
+            local(ws, "eject", "explicit-eject")
+            assert not ask(ws, "config:get", "config")["local"]["ready"]
+            ask(ws, "doctor:run", "doctor:result")
+            assert not ask(ws, "inference:telemetry")["engine_ready"]
+            assert not local(ws, "get", "after")["runtime"]["ready"]
+        host.shutdown()
+    assert len((directory / "starts").read_text().splitlines()) == 2
+    assert_gone(directory)
+
+
+def test_borrowed_runtime_is_never_contacted_by_background_policy(tmp_path, simulator):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        directory, _, config = warm_profile(tmp_path, simulator, enabled=True, autostart=False,
+                                            port=listener.getsockname()[1])
+        with running(tmp_path, mode="native") as host:
+            with host.ws() as ws:
+                native_session(ws)
+                assert not ask(ws, "config:get", "config")["local"]["ready"]
+                ask(ws, "doctor:run", "doctor:result")
+                toggle(ws, False)
+                toggle(ws, True)
+                ask(ws, "inference:doctor")
+                assert json.loads(config.read_bytes())["local"]["autostart"] is False
+            host.shutdown()
+        listener.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            listener.accept()
+        assert not (directory / "starts").exists()
+
+
+@pytest.mark.parametrize("missing", ["autostart", "binary", "model"])
+def test_saved_prewarm_needs_an_explicit_managed_selection(tmp_path, simulator, missing):
+    directory, _, config = warm_profile(tmp_path, simulator, enabled=True)
+    saved = json.loads(config.read_bytes())
+    del saved["local"][missing]
+    config.write_text(json.dumps(saved), encoding="utf-8")
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            assert not ask(ws, "config:get", "config")["local"]["ready"]
+            ask(ws, "doctor:run", "doctor:result")
+            toggle(ws, False)
+            toggle(ws, True)
+            assert not ask(ws, "config:get", "config")["local"]["ready"]
+        host.shutdown()
+    assert not (directory / "starts").exists()
+    assert json.loads(config.read_bytes()) == saved
+
+
+@pytest.mark.parametrize("cancel", ["eject", "toggle"])
+def test_superseded_prewarm_cannot_restart_after_shutdown_or_eject(tmp_path, simulator, cancel):
+    directory, _, _ = warm_profile(tmp_path, simulator, selected="wait")
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            toggle(ws, True)
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline and not list(directory.glob("*.child")):
+                time.sleep(.02)
+            assert list(directory.glob("*.child"))
+            if cancel == "toggle":
+                toggle(ws, False)
+            else:
+                local(ws, "eject", "cancel-warm")
+            assert_gone(directory)
+            assert not ask(ws, "config:get", "config")["local"]["ready"]
+            assert not list(directory.glob("*.request"))
+        host.shutdown()
+    assert len((directory / "starts").read_text().splitlines()) == 1

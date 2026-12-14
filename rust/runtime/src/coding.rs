@@ -8,17 +8,13 @@ mod worktrees;
 pub use checks::{CheckRecipe, CODING_CHECK_JOB};
 
 use crate::{
-    artifacts::{
-        canonical,
-        files::{regular_or_missing, Directory},
-        ArtifactStore,
-    },
+    artifacts::{canonical, files::Directory, ArtifactStore},
     execution::ExecutionService,
-    execution_store::new_execution_id,
+    execution_store::{new_execution_id, paths},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use git::Git;
-use rusqlite::{params, Connection, OpenFlags, Params, TransactionBehavior};
+use rusqlite::{params, Connection, Params, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -52,6 +48,41 @@ pub struct CodingConfig {
 }
 
 impl CodingConfig {
+    pub(crate) fn check_bindings(&self, db: &Connection) -> Result<()> {
+        if !paths::check_schema(
+            db,
+            &[
+                "coding_schema_migration",
+                "coding_repository",
+                "coding_worktree",
+                "coding_operation",
+                "coding_review",
+                "coding_review_file",
+                "coding_review_finding",
+                "coding_check_run",
+                "coding_event",
+            ],
+        )? {
+            return Ok(());
+        }
+        let mut statement = db.prepare(
+            "SELECT repository_id,worktree_id,root FROM coding_worktree WHERE state<>'retired'",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let target = worktrees::slot(
+                &self.managed_root,
+                row.get_ref(0)?.as_str()?,
+                row.get_ref(1)?.as_str()?,
+            )?;
+            ensure!(
+                key(&target)? == key(Path::new(row.get_ref(2)?.as_str()?))?,
+                "configured managed worktree root conflicts with existing worktrees"
+            );
+        }
+        Ok(())
+    }
+
     pub fn new(data_root: &Path) -> Self {
         let root = data_root.join("coding");
         Self {
@@ -199,49 +230,28 @@ impl CodingRuntime {
         artifacts: Arc<ArtifactStore>,
         execution: Arc<ExecutionService>,
     ) -> Result<Self> {
-        let dbdir = Directory::open(
-            config
-                .database
-                .parent()
-                .context("missing coding database folder")?,
-            true,
-        )?;
-        let managed = Directory::open(&config.managed_root, true)?.path;
-        let database = dbdir.path.join(
-            config
-                .database
-                .file_name()
-                .context("missing coding database name")?,
+        execution
+            .store()
+            .check_coding(&config.database, &config.managed_root)?;
+        let mut config = config;
+        config.database = paths::database(&config.database)?;
+        config.managed_root = Directory::open(&config.managed_root, true)?.path;
+        ensure!(
+            !config.database.starts_with(&config.managed_root),
+            "coding database is inside managed worktrees"
         );
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let mut name = database.clone().into_os_string();
-            name.push(suffix);
-            let f = Path::new(&name);
-            if regular_or_missing(f)? {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    ensure!(
-                        f.metadata()?.nlink() == 1,
-                        "coding database must not be hard linked"
-                    );
-                }
-            }
-        }
-        let db = Connection::open_with_flags(
-            &database,
-            OpenFlags::SQLITE_OPEN_READ_WRITE
-                | OpenFlags::SQLITE_OPEN_CREATE
-                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )?;
+        let db = paths::connect(&config.database, true)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;")?;
+        config.check_bindings(&db)?;
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;PRAGMA synchronous=FULL;PRAGMA foreign_keys=ON;",
+        )?;
         db.execute_batch(include_str!("coding/store/schema.sql"))?;
         db.execute("INSERT OR IGNORE INTO coding_schema_migration VALUES(1,?,'coding repositories, worktrees, reviews, checks')", [now()])?;
         Ok(Self(Arc::new(Inner {
             git: Git::new(config.git_executable, config.git_timeout)?,
-            database,
-            managed,
+            database: config.database,
+            managed: config.managed_root,
             db: Mutex::new(db),
             changes: Mutex::new(()),
             artifacts,

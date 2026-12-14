@@ -1,0 +1,180 @@
+use super::super::credentials;
+use super::{
+    ensure, field, json, request_id, send, Arc, Context, Native, Peer, Result, Value, FAILED,
+};
+use std::time::{SystemTime, UNIX_EPOCH};
+use variant1_host::models::{ChatProfile, Discovery, ModelAccess, ModelCatalog};
+
+fn connection(state: &str, detail: &str) -> Value {
+    let checked = if state == "unchecked" {
+        0.0
+    } else {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+    };
+    json!({"state":state,"detail":detail,"checked_at":checked})
+}
+
+fn unchecked() -> Value {
+    connection(
+        "unchecked",
+        "Check the connection to verify current access.",
+    )
+}
+
+fn unavailable() -> Value {
+    connection(
+        "unavailable",
+        "Connection check failed. Reconnect the account or check its desktop service.",
+    )
+}
+
+fn provider_id(msg: &Value) -> String {
+    let value = field(msg, "provider");
+    if msg["provider"] != value
+        || ["key", "api_key", "secret", "token"].iter().any(|name| {
+            let key = field(msg, name);
+            !key.is_empty() && value.contains(key)
+        })
+    {
+        return String::new();
+    }
+    if value.starts_with("custom-")
+        && (8..=80).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return value.to_owned();
+    }
+    ChatProfile::builtin_providers()
+        .chain([
+            "hermes",
+            "ollama",
+            "lmstudio",
+            "openai-codex",
+            "google-antigravity",
+            "minimax-oauth",
+            "minimax-oauth-cn",
+        ])
+        .find(|name| name.eq_ignore_ascii_case(value))
+        .unwrap_or("")
+        .to_owned()
+}
+
+impl Native {
+    fn prepare_account_check(&self, settings: &Value, provider: &str) -> Result<Discovery> {
+        let selector = self.catalog.credential_path();
+        if !provider.starts_with("custom-") {
+            return Ok(ModelAccess::builtin_discovery(
+                settings, selector, provider,
+            )?);
+        }
+        let cloud = &settings["cloud"];
+        let row = cloud["custom_endpoints"]
+            .as_array()
+            .context(FAILED)?
+            .iter()
+            .find(|r| r["id"] == provider)
+            .context(FAILED)?;
+        ensure!(
+            row["discover_models"] == true
+                && cloud["provider_options"][provider]
+                    .get("discover_models")
+                    .is_none_or(|flag| flag == true)
+                && cloud
+                    .get("retired_custom_endpoint_ids")
+                    .is_none_or(|v| v.is_object()
+                        && v.get(ModelCatalog::endpoint_fingerprint(provider))
+                            .is_none()),
+            FAILED
+        );
+        let (base, _) = credentials::endpoint_status(settings, provider)?;
+        if ["keys", "credential_pools", "oauth"]
+            .iter()
+            .any(|k| cloud[k].get(provider).is_some())
+        {
+            return Ok(ModelAccess::custom_discovery(
+                settings,
+                selector.context(FAILED)?,
+                provider,
+                &base,
+            )?);
+        }
+        let model = std::iter::once(&row["model"])
+            .chain(row["models"].as_array().into_iter().flatten().take(500))
+            .filter_map(Value::as_str)
+            .find(|s| !s.trim().is_empty())
+            .context(FAILED)?;
+        let profile = ChatProfile::custom(settings, provider, model)?;
+        ensure!(profile.base_url() == base, FAILED);
+        Ok(Discovery::loopback(profile, None)?)
+    }
+
+    async fn account_check(self: &Arc<Self>, provider: String) -> Result<Value> {
+        let host = self.clone();
+        let (probe, generation) = tokio::task::spawn_blocking(move || {
+            host.catalog.inspect_cloud(|settings| {
+                let request = host.prepare_account_check(settings, &provider)?;
+                Ok((request, host.catalog.model_generation()))
+            })
+        })
+        .await??;
+        if !generation.ptr_eq(&self.catalog.model_generation()) {
+            return Ok(unchecked());
+        }
+        let response = probe.fetch().await;
+        let host = self.clone();
+        let current = tokio::task::spawn_blocking(move || {
+            host.catalog
+                .inspect_cloud(|_| Ok(generation.ptr_eq(&host.catalog.model_generation())))
+        })
+        .await?;
+        if !matches!(current, Ok(true)) {
+            return Ok(unchecked());
+        }
+        if response.models.is_some_and(|names| !names.is_empty()) {
+            Ok(connection("ready","Service and model listing checked. Individual model inference has not been tested."))
+        } else {
+            Ok(unavailable())
+        }
+    }
+
+    pub(super) async fn provider_check(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        let id = request_id(msg);
+        let id = if id.len() <= 128 { id } else { "" };
+        let provider = provider_id(msg);
+        let mut reply = json!({"type":"cloud:provider:checked","provider":provider,"request_id":id,"connection":unchecked()});
+        if peer.pinned.is_some()
+            || id.is_empty()
+            || provider.is_empty()
+            || !msg.as_object().is_some_and(|value| value.len() == 3)
+        {
+            return send(&peer.out, reply).await;
+        }
+        if !provider.starts_with("custom-") && ChatProfile::builtin_base(&provider).is_none() {
+            reply["connection"]=connection("unchecked","This account requires a desktop helper or sign-in method that is unavailable in this host.");
+            return send(&peer.out, reply).await;
+        }
+        let Ok(permit) = self.waiters.clone().try_acquire_owned() else {
+            return send(&peer.out, reply).await;
+        };
+        let host = self.clone();
+        let out = peer.out.clone();
+        let mut stop = self.stopping.subscribe();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let result = tokio::select! {
+                biased;
+                _=stop.wait_for(|v|*v)=>return,
+                _=out.closed()=>return,
+                result=host.account_check(provider)=>result,
+            };
+            reply["connection"] = result.unwrap_or_else(|_| unavailable());
+            let _ = send(&out, reply).await;
+        });
+        Ok(())
+    }
+}

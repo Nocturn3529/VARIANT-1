@@ -44,6 +44,74 @@ pub(super) fn requested(route: &Value) -> Option<&str> {
 }
 
 impl Catalog {
+    pub(in crate::native) fn inspect_runtime<T>(
+        &self,
+        read: impl FnOnce(&Value) -> Result<T>,
+    ) -> Result<T> {
+        self.inspect_cloud(|settings| {
+            let current = self
+                .local_settings
+                .lock()
+                .ok()
+                .context("local settings unavailable")?;
+            ensure!(*current == digest(settings)?, "local configuration changed");
+            read(settings)
+        })
+    }
+
+    pub(in crate::native) fn save_prewarm(&self, enabled: bool) -> Result<Option<u64>> {
+        let _writer = self.writer.lock().ok().context("settings busy")?;
+        let mut current = self
+            .local_settings
+            .lock()
+            .ok()
+            .context("local settings unavailable")?;
+        *current = document::update(&self.dir, |settings| {
+            ensure!(*current == digest(settings)?, "local configuration changed");
+            if settings.get("local").is_none() {
+                settings["local"] = json!({});
+            }
+            let local = settings["local"]
+                .as_object_mut()
+                .context("invalid local settings")?;
+            ensure!(
+                local.get("prewarm").is_none_or(Value::is_boolean),
+                "invalid prewarm setting"
+            );
+            local.insert("prewarm".into(), enabled.into());
+            digest(settings)
+        })?;
+        Ok(self.local.publish_prewarm(enabled))
+    }
+
+    pub(in crate::native) fn prewarm_policy(&self) -> Result<(bool, String, String)> {
+        self.inspect_runtime(|settings| {
+            let local = &settings["local"];
+            let enabled = local["prewarm"]
+                .as_bool()
+                .context("invalid prewarm setting")?;
+            ensure!(enabled == self.local.prewarm(), "prewarm changed");
+            let cloud = settings["mode"] == "cloud";
+            if !enabled {
+                return Ok((cloud, String::new(), String::new()));
+            }
+            let binary = field(local, "binary");
+            let model = field(local, "model");
+            ensure!(
+                local["autostart"] == true
+                    && local.get("enabled").is_none_or(|v| v == true)
+                    && local["binary"] == binary
+                    && local["model"] == model
+                    && (std::path::Path::new(binary).is_absolute()
+                        || matches!(binary, "bin/llama-server" | "bin/llama-server.exe"))
+                    && std::path::Path::new(model).is_absolute()
+                    && local.get("mmproj").is_none_or(Value::is_string),
+                "background startup unavailable"
+            );
+            Ok((cloud, model.to_owned(), field(local, "mmproj").to_owned()))
+        })
+    }
+
     pub(in crate::native) fn projection_route(&self, route: &Value) -> Option<Value> {
         if route["mode"] == "local" {
             return self.local.projection_route(requested(route)?);

@@ -754,32 +754,41 @@ class ConversationRepository:
                             "FROM conversation_node WHERE conversation_id=? AND node_id=?",
                             (query, cid, node_id)).fetchone()[0]
 
-    def _message_matches(self, conn, query, tokens, pattern, visible):
+    def _message_matches(self, conn, query, tokens, pattern, visible, owner):
         select = (
             "SELECT n.conversation_id,n.node_id,n.role,n.created_at,c.title,c.default_branch_id,t.branch_id,"
             "CASE WHEN json_type(n.metadata_json,'$.origin')='object' THEN json_extract(n.metadata_json,'$.origin') END AS origin,"
             "CASE WHEN json_type(n.metadata_json,'$.peer_display')='object' THEN json_extract(n.metadata_json,'$.peer_display') END AS peer,")
         joins = (" JOIN conversation c ON c.conversation_id=n.conversation_id "
                  "LEFT JOIN conversation_turn t ON t.turn_id=n.turn_id ")
+        scope = ()
+        rank = "bm25(conversation_node_fts)"
+        if owner is not None:
+            visible += f" AND n.conversation_id=? AND n.node_id IN ({ANCESTRY_SQL}SELECT node_id FROM ancestry)"
+            scope = (owner["conversation_id"], owner["head_node_id"], owner["conversation_id"])
+            rank = "0.0"
         if self.fts_enabled and tokens:
             expression = self._fts_expression(tokens)
+            indexed = (" AND f.conversation_id=n.conversation_id AND f.role=n.role"
+                       " AND f.content=n.content_text AND f.preview=n.preview" if owner is not None else "")
             try:
                 return conn.execute(
                     select + "substr(snippet(conversation_node_fts,3,'','','…',25),1,500) AS preview,"
-                    "bm25(conversation_node_fts) AS rank FROM conversation_node_fts f "
+                    f"{rank} AS rank FROM conversation_node_fts f "
                     "JOIN conversation_node n ON n.node_id=f.node_id " + joins
-                    + f"WHERE conversation_node_fts MATCH ? AND {visible} AND n.role IN ('user','assistant') "
-                    "ORDER BY rank,n.created_at DESC,n.node_id", (expression,))
+                    + f"WHERE conversation_node_fts MATCH ? AND {visible}{indexed} AND n.role IN ('user','assistant') "
+                    "ORDER BY rank,n.created_at DESC,n.node_id", (expression, *scope))
             except sqlite3.OperationalError:
                 self.fts_enabled = False
         return conn.execute(
             select + "substr(n.content_text,max(1,instr(lower(n.content_text),lower(?))-80),320) AS preview,"
             "0 AS rank FROM conversation_node n " + joins + f"WHERE {visible} AND n.role IN ('user','assistant') "
             "AND (n.content_text LIKE ? ESCAPE '\\' OR n.preview LIKE ? ESCAPE '\\') "
-            "ORDER BY n.created_at DESC,n.node_id", (query, pattern, pattern))
+            "ORDER BY n.created_at DESC,n.node_id", (query, *scope, pattern, pattern))
 
     def search(
         self, query: str, *, limit: int = 50, include_archived: bool = False, resolve_peer=None,
+        pinned_chat_id: str | None = None,
     ) -> list[SearchHit]:
         from functools import lru_cache
 
@@ -790,11 +799,21 @@ class ConversationRepository:
         visible = "c.tombstoned_at IS NULL" + ("" if include_archived else " AND c.archived=0")
         with self._read() as conn:
             conn.execute("BEGIN")
+            owner = None
+            if pinned_chat_id is not None:
+                owner = conn.execute(
+                    "SELECT branch_id,runtime_chat_id,conversation_id,head_node_id FROM conversation_branch "
+                    "WHERE runtime_chat_id=? AND runtime_chat_id<>'' AND branch_id<>'' AND tombstoned_at IS NULL",
+                    (pinned_chat_id,)).fetchone()
+                if owner is None:
+                    return []
             titles = conn.execute(
                 "SELECT c.conversation_id,c.title,c.updated_at,b.branch_id,b.runtime_chat_id FROM conversation c "
-                "JOIN conversation_branch b ON b.branch_id=c.default_branch_id "
+                "JOIN conversation_branch b ON b.branch_id=coalesce(?,c.default_branch_id) "
+                "AND b.conversation_id=c.conversation_id "
                 f"WHERE {visible} AND b.tombstoned_at IS NULL AND c.title LIKE ? ESCAPE '\\' "
-                "ORDER BY c.updated_at DESC,c.conversation_id LIMIT ?", (pattern, cap)).fetchall()
+                "ORDER BY c.updated_at DESC,c.conversation_id LIMIT ?",
+                (owner["branch_id"] if owner is not None else None, pattern, cap)).fetchall()
 
             @lru_cache(maxsize=32)
             def branches(cid):
@@ -806,7 +825,7 @@ class ConversationRepository:
                 return {r[0] for r in conn.execute(ANCESTRY_SQL + "SELECT node_id FROM ancestry", (head, cid))}
 
             hits = []
-            for row in self._message_matches(conn, query, tokens, pattern, visible):
+            for row in self._message_matches(conn, query, tokens, pattern, visible, owner):
                 cid, node = row["conversation_id"], row["node_id"]
                 special = display_origin_text(row["role"], json.loads(row["origin"] or "null"),
                                               json.loads(row["peer"] or "null"), resolve_peer)
@@ -814,11 +833,12 @@ class ConversationRepository:
                     words = tokens[:20] if self.fts_enabled and tokens else [query]
                     if not all(word.casefold() in special.casefold() for word in words):
                         continue
-                choices = sorted(branches(cid), key=lambda b: (b["branch_id"] != row["branch_id"],
-                                                                b["branch_id"] != row["default_branch_id"]))
+                choices = [owner] if owner is not None else sorted(
+                    branches(cid), key=lambda b: (b["branch_id"] != row["branch_id"],
+                                                  b["branch_id"] != row["default_branch_id"]))
                 for branch in choices:
                     head = branch["head_node_id"]
-                    if node == head or node in reachable(cid, head):
+                    if owner is not None or node == head or node in reachable(cid, head):
                         hits.append(SearchHit(
                             conversation_id=cid, branch_id=branch["branch_id"], session_id=branch["runtime_chat_id"],
                             node_id=node, title=row["title"], role=row["role"], created_at=row["created_at"],

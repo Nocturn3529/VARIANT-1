@@ -4,6 +4,15 @@ use rusqlite::{params, types::ValueRef, Connection, Params};
 use serde_json::{json, Value};
 
 pub(super) fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
+    collect_rows(db, sql, args, Ok)
+}
+
+pub(crate) fn collect_rows(
+    db: &Connection,
+    sql: &str,
+    args: impl Params,
+    mut project: impl FnMut(Value) -> Result<Value>,
+) -> Result<Vec<Value>> {
     let mut query = db.prepare(sql)?;
     let names: Vec<String> = query
         .column_names()
@@ -30,7 +39,7 @@ pub(super) fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<
                 item[name] = value;
             }
         }
-        result.push(item);
+        result.push(project(item)?);
     }
     Ok(result)
 }
@@ -43,6 +52,16 @@ const DESCENDANTS: &str = "WITH RECURSIVE descendants(child_id,child_chat_id) AS
 
 impl Catalog {
     pub fn legacy_child_inspection(&self, chat: &str, child: &str, limit: usize) -> Result<Value> {
+        self.legacy_children(chat, child, limit, None)
+    }
+
+    pub(crate) fn legacy_children(
+        &self,
+        chat: &str,
+        child: &str,
+        limit: usize,
+        native: Option<&[Value]>,
+    ) -> Result<Value> {
         ensure!(
             !chat.trim().is_empty() && !chat.contains('\0'),
             "invalid chat identifier"
@@ -55,6 +74,34 @@ impl Catalog {
         let tx = db.transaction()?;
         if !table(&tx, "astb_child_handle")? {
             return Ok(empty);
+        }
+        if let Some(native) = native {
+            let check = format!(
+                "{DESCENDANTS} SELECT EXISTS(
+                SELECT 1 FROM descendants d LEFT JOIN astb_child_handle other
+                    ON d.child_chat_id=other.child_chat_id
+                WHERE other.child_id IS NULL OR other.child_id<>d.child_id
+                    OR d.child_chat_id NOT GLOB 'childchat_?*'
+                    OR d.child_chat_id GLOB '*[^a-zA-Z0-9_.-]*'
+                    OR length(d.child_chat_id)>240 OR d.child_chat_id=?1)"
+            );
+            ensure!(
+                !tx.query_row(&check, [chat], |r| r.get::<_, bool>(0))?,
+                "ambiguous legacy lineage"
+            );
+            if !native.is_empty() {
+                let ids = native
+                    .iter()
+                    .map(|row| &row["child_chat_id"])
+                    .collect::<Vec<_>>();
+                let conflict: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM astb_child_handle
+                    WHERE child_chat_id IN (SELECT value FROM json_each(?)))",
+                    [serde_json::to_string(&ids)?],
+                    |r| r.get(0),
+                )?;
+                ensure!(!conflict, "ambiguous child chat");
+            }
         }
         let revision = if table(&tx, "astb_child_clock")? {
             tx.query_row(
@@ -85,41 +132,41 @@ impl Catalog {
             CASE WHEN ?2<>'' THEN c.project_roots_json ELSE '[]' END project_roots_json
             FROM astb_child_handle c JOIN descendants d ON d.child_id=c.child_id
             WHERE ?2='' OR c.child_id=?2 ORDER BY c.created_at,c.child_id LIMIT ?3");
-        let mut children = rows(&tx, &sql, params![chat, child, limit.clamp(1, 500)])?;
-        for entry in &mut children {
-            if !entry["usage"].is_object() {
-                entry["usage"] = json!({});
-            }
-            if !entry["outcome"].as_object().is_some_and(|v| !v.is_empty()) {
-                entry["outcome"] =
-                    json!({"status":"unreported","basis":null,"independently_verified":false});
-            }
-            let map = entry.as_object_mut().unwrap();
-            let state = map.remove("deletion_state").unwrap();
-            let error = map.remove("deletion_error").unwrap();
-            let cleanup = if state == "" {
-                Value::Null
-            } else {
-                json!({"status":state,"complete":false,"error":(error!="").then_some(error)})
-            };
-            map.insert("cleanup".into(), cleanup);
-            let raw = map.remove("result_text").unwrap();
-            if child.is_empty() {
-                map.remove("project_roots");
-            } else {
-                let mut report = raw.as_str().unwrap_or_default();
-                if report.starts_with("[child ") {
-                    if let Some((_, body)) = report.split_once("] ") {
-                        report = body;
+        let children = collect_rows(
+            &tx,
+            &sql,
+            params![chat, child, limit.clamp(1, 500)],
+            |mut entry| {
+                let map = entry.as_object_mut().unwrap();
+                let state = map.remove("deletion_state").unwrap();
+                let error = map.remove("deletion_error").unwrap();
+                let cleanup = if state == "" {
+                    Value::Null
+                } else {
+                    json!({"status":state,"complete":false,"error":(error!="").then_some(error)})
+                };
+                map.insert("cleanup".into(), cleanup);
+                let raw = map.remove("result_text").unwrap();
+                if child.is_empty() {
+                    map.remove("project_roots");
+                } else {
+                    let mut report = raw.as_str().unwrap_or_default();
+                    if report.starts_with("[child ") {
+                        if let Some((_, body)) = report.split_once("] ") {
+                            report = body;
+                        }
+                        report = report
+                            .strip_suffix(
+                                "\n(Self-reported by the child; verify critical results.)",
+                            )
+                            .unwrap_or(report);
                     }
-                    report = report
-                        .strip_suffix("\n(Self-reported by the child; verify critical results.)")
-                        .unwrap_or(report);
+                    entry["report"] = report.into();
+                    entry["report_truncated"] = (report.chars().nth(16000).is_some()).into();
                 }
-                entry["report"] = report.chars().take(16000).collect::<String>().into();
-                entry["report_truncated"] = (report.chars().nth(16000).is_some()).into();
-            }
-        }
+                crate::children::inspection::project(entry, !child.is_empty())
+            },
+        )?;
         Ok(
             json!({"revision":revision,"total":total,"active":active,"blocked":blocked,
              "truncated":child.is_empty() && total>children.len() as u64,"children":children}),

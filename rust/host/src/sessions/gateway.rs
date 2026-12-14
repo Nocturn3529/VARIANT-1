@@ -213,7 +213,7 @@ fn answer(
 
 impl SessionStore {
     pub fn is_gateway(&self, sid: &str) -> Result<bool> {
-        self.read(|snapshot| marked(snapshot.db, &resolve(snapshot.db, sid)?))
+        self.read(|snapshot| self.gateway_owned(snapshot.db, &resolve(snapshot.db, sid)?))
     }
 
     pub fn gateway_head(&self, ticket: &Ticket) -> Result<SessionHead> {

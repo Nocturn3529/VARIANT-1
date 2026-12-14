@@ -7,6 +7,7 @@ mod schedule;
 use super::{empty, text, JobContext, JobOutcome, WorkService};
 use crate::sessions::now;
 pub(super) use admission::manual_receipt;
+pub use admission::Webhook;
 use anyhow::{ensure, Context, Result};
 use document::Document;
 use serde_json::{json, Value};
@@ -52,6 +53,25 @@ struct State {
 pub struct AutomationService(Arc<State>);
 
 impl AutomationService {
+    pub async fn webhook(
+        &self,
+        token: String,
+        request: String,
+        payload: String,
+    ) -> Result<Webhook> {
+        let service = self.clone();
+        spawn_blocking(move || {
+            service.0.work.write(|db| {
+                ensure!(service.enabled(), "automation executor unavailable");
+                let tasks = Document::tasks(service.0.work.automation_profile())?;
+                admission::webhook(db, tasks, &token, &request, &payload, &|route| {
+                    service.available(route)
+                })
+            })
+        })
+        .await?
+    }
+
     pub fn open(work: &WorkService) -> Result<Self> {
         work.access(|_| Ok(()))?;
         Ok(Self(Arc::new(State {

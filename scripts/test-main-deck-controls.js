@@ -243,6 +243,10 @@ assert.match(agentToolsStore, /searxng:status/);
 assert.doesNotMatch(agentToolsSettings, /type: "web_search:set",[^}]*provider: "searxng"/);
 assert.equal((agentToolsSettings.match(/type: "web_search:set", request_id: crypto\.randomUUID\(\)/g) || []).length, 3,
   'Provider, endpoint and autostart edits each need a fresh request ID');
+for (const operation of ['start', 'stop']) {
+  assert.ok(agentToolsSettings.includes(`type: "searxng:${operation}", request_id: crypto.randomUUID()`),
+    'SearXNG ' + operation + ' should carry its own request ID');
+}
 assert.match(messagingSettings, /<PlatformDetail key=\{selected\.id\}/);
 assert.match(pluginsStore, /package_id[\s\S]*plugins\.map[\s\S]*active/);
 

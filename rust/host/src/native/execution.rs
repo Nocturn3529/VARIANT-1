@@ -50,7 +50,7 @@ impl Native {
             )
             .await;
         }
-        let cwd = if matches!(field(msg, "type"), "terminal:open" | "process:start") {
+        let cwd = if execution_ws::needs_project(msg) {
             match self.workspace(chat).await {
                 Ok((cwd, _)) => cwd,
                 Err(_) => {

@@ -32,11 +32,13 @@ impl Native {
         let plugins = self.integrations.plugins.clone();
         let extensions = self.integrations.extensions.clone();
         let context = self.context.clone();
+        let browser = self.browser.preferences.clone();
         let work = self.work.clone();
         let jobs = tokio::task::spawn_blocking(move || -> Result<bool> {
             plugins.cancel_chat(&id)?;
             extensions.clear_dev_mounts(&id)?;
             context.delete_chat(&id)?;
+            browser.delete(&id)?;
             work.goal(&json!({"action":"delete_chat","chat_id":id}))?;
             work.retire_chat_jobs(&id)
         })

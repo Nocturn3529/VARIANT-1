@@ -70,7 +70,23 @@ impl Entry {
 }
 
 impl Snapshot<'_> {
-    fn prepare(&self, source: &str, msg: &Value, author: Option<&Value>) -> Result<Dispatch> {
+    pub(super) fn deliver_mailbox(&self, source: &str, msg: &Value) -> Result<Value> {
+        ensure!(source.starts_with("grok:"), "invalid bridge sender");
+        let db = self.db.context("peer writer unavailable")?;
+        ensure!(!db.is_autocommit(), "peer admission requires a transaction");
+        match self.prepare(source, msg, None, true)? {
+            Dispatch::Saved(row) => Ok(row),
+            Dispatch::New(entry) => entry.insert(db),
+        }
+    }
+
+    fn prepare(
+        &self,
+        source: &str,
+        msg: &Value,
+        author: Option<&Value>,
+        bridge: bool,
+    ) -> Result<Dispatch> {
         let content = text(msg, "text")?;
         let reply = msg["type"] == "peers:reply";
         let key = text(msg, if reply { "message_id" } else { "peer_id" })?;
@@ -205,11 +221,26 @@ impl Snapshot<'_> {
             }
             return Ok(Dispatch::Saved(row.clone()));
         }
-        if kind == "request" || recipient["kind"] != "variant_chat" || !target.starts_with("chat:")
+        let bridge_mailbox = bridge
+            && source.starts_with("grok:")
+            && sender["kind"] == "external_harness"
+            && sender["adapter"] == "mcp-peer-bridge"
+            && sender["status"] == "connected"
+            && target.starts_with("grok:")
+            && recipient["kind"] == "external_harness"
+            && recipient["adapter"] == "mcp-peer-bridge"
+            && target.strip_prefix("grok:") == recipient["external_session_id"].as_str();
+        if kind == "request"
+            || !bridge_mailbox
+                && (recipient["kind"] != "variant_chat" || !target.starts_with("chat:"))
         {
             return Err(failure(
                 "peer_delivery_unavailable",
-                "The native host supports inbox notices and results between native chats only",
+                if bridge {
+                    "The native peer bridge supports inbox notices and results only."
+                } else {
+                    "The native host supports inbox notices and results between native chats only"
+                },
             ));
         }
         let mut evidence = json!({"sender_display_name":sender["display_name"],
@@ -255,7 +286,7 @@ impl PeerService {
         {
             let db = self.read_db()?;
             let view = Snapshot::new(db.as_ref(), &self.sessions, busy)?;
-            if let Dispatch::Saved(row) = view.prepare(source, msg, author)? {
+            if let Dispatch::Saved(row) = view.prepare(source, msg, author, false)? {
                 return Ok((row, false));
             }
         }
@@ -271,7 +302,7 @@ impl PeerService {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ready()?;
         let view = Snapshot::new(Some(&tx), &self.sessions, busy)?;
-        let result = match view.prepare(source, msg, author)? {
+        let result = match view.prepare(source, msg, author, false)? {
             Dispatch::Saved(row) => return Ok((row, false)),
             Dispatch::New(entry) => entry.insert(&tx)?,
         };

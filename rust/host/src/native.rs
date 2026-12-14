@@ -1,6 +1,7 @@
 mod browser;
 mod capabilities;
 mod catalog;
+mod child_inspection;
 mod children;
 mod clarification;
 mod coding;
@@ -27,6 +28,9 @@ mod patch;
 mod policy;
 mod prompt;
 mod receipts;
+mod recovery;
+mod searxng;
+mod service_settings;
 mod settings;
 mod speech;
 mod tool_catalog;
@@ -99,7 +103,8 @@ pub struct Native {
     context: variant1_runtime::context::SessionContext,
     work: WorkService,
     policy: policy::Policy,
-    automations: AutomationService,
+    recovery: recovery::Recovery,
+    pub(super) automations: AutomationService,
     workers: workers::Assignments,
     peers: PeerService,
     questions: Questions,
@@ -125,6 +130,7 @@ struct Listener {
 }
 
 struct Peer {
+    child_updates: child_inspection::Updates,
     speech: speech::SpeechPeer,
     origin: Arc<turn::input::Origin>,
     id: String,
@@ -185,6 +191,7 @@ impl Native {
             questions,
             integrations,
             policy,
+            recovery,
             browser,
             messaging,
             coding,
@@ -193,6 +200,7 @@ impl Native {
         ) = tokio::task::spawn_blocking(move || {
             let credentials = onboarding::prepare(&profile)?;
             let catalog = Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
+            let recovery = recovery::Recovery::open(&profile, catalog.settings_writer())?;
             let interpreter = kernel
                 .command
                 .first()
@@ -231,7 +239,12 @@ impl Native {
                 &kernels,
                 context::reader(store.clone(), work.clone(), runs.clone(), kernels.clone()),
             )?;
-            let browser = Browser::new(runs.clone(), kernels.artifacts()?);
+            let browser = Browser::new(
+                runs.clone(),
+                kernels.artifacts()?,
+                &profile,
+                installed_worker.is_some(),
+            )?;
             jobs::start(&work, &kernels)?;
             let peers = PeerService::open(&profile, &store)?;
             let messaging = messaging::Messaging::open(&profile, credentials.services.as_deref())?;
@@ -259,9 +272,11 @@ impl Native {
                 Some(worker) => MutationWorkerClient::packaged(worker, &mutation)?,
                 None => MutationWorkerClient::source(&app_root, &mutation)?,
             });
+            let coding_config =
+                registry.execution_paths(&profile.join("data"), installed_worker.is_some())?;
             let tools = ToolRuntime::with_registry(&profile, &owner, &kernels, registry)?;
-            let coding = variant1_runtime::coding::CodingRuntime::open(
-                &profile.join("data"),
+            let coding = variant1_runtime::coding::CodingRuntime::configured(
+                coding_config,
                 kernels.artifacts()?,
                 tools.execution(),
             )?;
@@ -282,6 +297,7 @@ impl Native {
                 questions,
                 integrations,
                 policy,
+                recovery,
                 browser,
                 messaging,
                 coding,
@@ -296,6 +312,7 @@ impl Native {
             inference: inference::Inference::new(data),
             telemetry,
             policy,
+            recovery,
             automations,
             workers: workers::Assignments::default(),
             store,
@@ -336,6 +353,15 @@ impl Native {
             return Err(error);
         }
         native.start_policy();
+        native.start_local_prewarm();
+        let search = native.integrations.search.clone();
+        tokio::spawn(async move {
+            if let Ok(Ok(managed)) =
+                tokio::task::spawn_blocking(move || search.managed_searxng()).await
+            {
+                let _ = managed.start(false).await;
+            }
+        });
         Ok(native)
     }
 
@@ -366,7 +392,10 @@ impl Native {
         let _deletions = self.deletions.serial.lock().await;
         let desktop = self.desktop.clone();
         let desktop = tokio::task::spawn_blocking(move || desktop.shutdown());
-        let (speech, messaging) = tokio::join!(self.speech.shutdown(), self.messaging.shutdown());
+        let (speech, messaging, search) =
+            tokio::join!(self.speech.shutdown(), self.messaging.shutdown(), async {
+                self.integrations.search.searxng_handle()?.shutdown().await
+            });
         let policy = self.policy.stop().await;
         let automation = self.automations.shutdown().await;
         let drain = timeout(Duration::from_secs(8), async {
@@ -389,6 +418,7 @@ impl Native {
         desktop.await??;
         speech?;
         messaging?;
+        search?;
         policy?;
         automation?;
         work?;
@@ -401,6 +431,40 @@ impl Native {
 
     pub fn execution_status(&self) -> Value {
         self.tools.execution().capability_report()
+    }
+
+    pub async fn peer_bridge(
+        &self,
+        profile: &Path,
+        port: u16,
+        packaged: bool,
+    ) -> Result<Option<variant1_host::peers::bridge::PeerBridge>> {
+        let Some(directory) =
+            std::env::var_os("VARIANT1_RUST_PEER_DISCOVERY").filter(|d| !packaged && !d.is_empty())
+        else {
+            return Ok(None);
+        };
+        let directory = PathBuf::from(directory);
+        ensure!(
+            directory.is_absolute(),
+            "peer discovery requires an absolute directory"
+        );
+        let profile = profile.to_owned();
+        let peers = self.peers.clone();
+        tokio::task::spawn_blocking(move || {
+            variant1_host::peers::bridge::PeerBridge::publish(
+                &profile,
+                port,
+                peers,
+                Some(&directory),
+            )
+            .map(Some)
+        })
+        .await?
+    }
+
+    pub fn busy_chats(&self) -> Vec<String> {
+        busy_chats(&self.active)
     }
 
     pub fn engine_ready(&self) -> bool {
@@ -458,6 +522,7 @@ impl Native {
             },
         );
         let mut peer = Peer {
+            child_updates: Default::default(),
             speech: self.speech.session(out.clone()),
             origin,
             id,
@@ -500,6 +565,7 @@ impl Native {
         }
         self.listeners.lock().unwrap().remove(&peer.id);
         self.patches.disconnect(&peer.id);
+        peer.child_updates.cancel();
         peer.speech.close();
         self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
@@ -530,7 +596,9 @@ impl Native {
         current["session_controls"] = self.policy.snapshot();
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
+            peer.child_updates.cancel();
             self.patches.navigate(&peer.id, sid);
+            self.browser.navigate(&peer.id, sid);
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
         peer.viewed = sid.to_owned();
@@ -548,8 +616,31 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
-        if kind.starts_with("inference:") || kind == "hardware:telemetry" {
+        if kind.starts_with("inference:")
+            || matches!(
+                kind,
+                "hardware:telemetry" | "doctor:run" | "local:prewarm:set"
+            )
+        {
             return self.inference_request(peer, msg).await;
+        }
+        if matches!(kind, "provider-recovery:get" | "provider-recovery:set") {
+            return self.provider_recovery(peer, msg).await;
+        }
+        if matches!(kind, "children:snapshot:get" | "children:detail:get") {
+            return self.child_inspection(peer, msg).await;
+        }
+        if matches!(kind, "searxng:start" | "searxng:stop" | "searxng:status") {
+            return self.searxng(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "service-settings:get"
+                | "service-settings:set"
+                | "service-settings:clear"
+                | "cloud:provider:check"
+        ) {
+            return self.service_settings(peer, msg).await;
         }
         if matches!(
             kind,
@@ -605,6 +696,16 @@ impl Native {
         }
         if matches!(kind, "browser:host:register" | "browser:host:result") {
             return self.browser.receive(peer, msg).await;
+        }
+        if matches!(
+            kind,
+            "browser:settings:get"
+                | "browser:state:get"
+                | "browser:recordings:get"
+                | "browser:selection:set"
+                | "browser:resolve"
+        ) {
+            return self.browser_settings(peer, msg).await;
         }
         if kind == "chat:session:delete" {
             return self.delete_session(peer, msg).await;

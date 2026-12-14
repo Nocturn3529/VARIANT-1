@@ -154,6 +154,74 @@ impl ModelAccess {
         ChatClient::authorized(Arc::downgrade(&self.identity))
     }
 
+    pub fn builtin_discovery(
+        settings: &Value,
+        selector: Option<&Path>,
+        provider: &str,
+    ) -> Result<Discovery, CredentialError> {
+        let cloud = &settings["cloud"];
+        let fixed = ChatProfile::builtin_base(provider).ok_or(INVALID)?;
+        let options = &cloud["provider_options"][provider];
+        if cloud
+            .get("provider_options")
+            .is_some_and(|values| !values.is_object() && !values.is_null())
+            || (!options.is_null() && !options.is_object())
+            || options.get("enabled").is_some_and(|v| v != true)
+            || options.get("discover_models").is_some_and(|v| v != true)
+            || options
+                .get("synthetic_auth")
+                .is_some_and(|v| !v.is_boolean())
+            || options
+                .get("profile")
+                .is_some_and(|v| !v.as_object().is_some_and(|o| o.is_empty()))
+            || !supported_account(cloud, provider)
+        {
+            return Err(INVALID);
+        }
+        let base = match options.get("base_url") {
+            Some(value) => value.as_str().ok_or(INVALID)?.trim_end_matches('/'),
+            None => fixed,
+        };
+        let profile = if base == fixed {
+            ChatProfile::builtin(provider, "models")
+        } else {
+            ChatProfile::builtin_loopback(provider, "models", base)
+        }
+        .map_err(|_| INVALID)?;
+        if base != profile.base_url()
+            || Url::parse(base)
+                .map_err(|_| INVALID)?
+                .as_str()
+                .trim_end_matches('/')
+                != base
+        {
+            return Err(CredentialError::InvalidDestination);
+        }
+        if options["synthetic_auth"] == true {
+            if !profile.is_loopback()
+                || ["keys", "credential_pools", "oauth"]
+                    .iter()
+                    .any(|k| cloud[k].get(provider).is_some())
+            {
+                return Err(INVALID);
+            }
+            return Discovery::new(profile, Some("variant1-loopback-fixture")).map_err(|_| INVALID);
+        }
+        let access = Self::open(settings, selector.ok_or(INVALID)?)?;
+        let at = now()?;
+        access
+            .validate(settings, provider, base, base == fixed, at)
+            .ok_or(INVALID)?;
+        let key = access
+            .pools
+            .resolve_model(provider, base, at)?
+            .ok_or(INVALID)?;
+        let target = Discovery::target(&profile);
+        key.with_secret_for(&target, |secret| {
+            Discovery::new(profile, Some(secret)).map_err(|_| INVALID)
+        })?
+    }
+
     pub fn custom_discovery(
         settings: &Value,
         selector: &Path,

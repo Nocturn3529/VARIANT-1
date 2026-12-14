@@ -1,4 +1,6 @@
 mod review;
+#[cfg(target_os = "macos")]
+mod speech;
 mod tool_catalog;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
@@ -669,6 +671,10 @@ impl Smoke {
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
         let runtime = env::var("VARIANT1_NATIVE_RUNTIME").as_deref() == Ok("1");
         let turns = env::var_os("VARIANT1_NATIVE_TURNS").is_some();
+        #[cfg(target_os = "macos")]
+        if env::var_os("VARIANT1_NATIVE_SPEECH").is_some() && self.speech_check(app, ctx) {
+            return;
+        }
         if self.step >= 200 {
             self.tool_catalog(app, ctx);
             return;

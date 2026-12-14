@@ -1,4 +1,4 @@
-use crate::host::{Config, Host, timed_out};
+use crate::host::{Config, Host, Runtime, timed_out};
 use eframe::egui;
 use serde_json::Value;
 use std::{
@@ -26,7 +26,7 @@ pub struct Link {
     worker: Option<JoinHandle<()>>,
 }
 
-fn desktop_frame(mut frame: Value) -> Option<Value> {
+fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
         "tools" => {
             if frame["request_id"].as_str()?.is_empty() || frame["chat_id"].as_str()?.is_empty() {
@@ -36,7 +36,33 @@ fn desktop_frame(mut frame: Value) -> Option<Value> {
                 matches!(key.as_str(), "type" | "request_id" | "chat_id" | "catalog")
             });
         }
-        "tool:activity" | "model:request_manifest" | "config" | "engine" => return None,
+        "speak" | "speech:accepted" | "speech:rejected" | "engine" | "config"
+            if !cfg!(target_os = "macos") || runtime != Runtime::Native =>
+        {
+            return None;
+        }
+        "speech:accepted" | "speech:rejected" => {
+            frame
+                .as_object_mut()?
+                .retain(|k, _| matches!(k.as_str(), "type" | "request_id"));
+        }
+        "engine" | "config" => {
+            if !frame["voice"]["tts"].is_object() {
+                return None;
+            }
+            let mut tts = frame["voice"]["tts"].take();
+            tts.as_object_mut()?.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "available" | "provider" | "enabled" | "config_key"
+                )
+            });
+            frame
+                .as_object_mut()?
+                .retain(|k, _| matches!(k.as_str(), "type" | "request_id"));
+            frame["voice"] = serde_json::json!({"tts":tts});
+        }
+        "tool:activity" | "model:request_manifest" => return None,
         "activity" if !matches!(frame["event"].as_str(), Some("tool:start" | "tool:result")) => {
             return None;
         }
@@ -122,7 +148,7 @@ impl Link {
                                 if !notify(Event::Online(epoch, origin.to_owned())) {
                                     return;
                                 }
-                            } else if let Some(frame) = desktop_frame(frame)
+                            } else if let Some(frame) = desktop_frame(config.runtime, frame)
                                 && !notify(Event::Frame(frame))
                             {
                                 return;
@@ -176,19 +202,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn only_native_services_can_supply_speech() {
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            for kind in [
+                "speak",
+                "engine",
+                "config",
+                "speech:accepted",
+                "speech:rejected",
+            ] {
+                assert!(desktop_frame(runtime, json!({"type":kind,"voice":{"tts":{}}})).is_none());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn speech_status_does_not_forward_the_host_configuration() {
+        for kind in ["config", "engine"] {
+            let projected = json!({
+                "type":kind, "request_id":"probe",
+                "voice":{"tts":{"provider":"kokoro", "enabled":true, "available":true, "config_key":"b".repeat(64)}}
+            });
+            let mut full = projected.clone();
+            full["other"] = "private".into();
+            full["voice"]["stt"] = json!({"drop_path":"private"});
+            full["voice"]["tts"]["providers"] = json!([{"base_url":"private"}]);
+            assert_eq!(desktop_frame(Runtime::Native, full), Some(projected));
+            assert!(
+                desktop_frame(Runtime::Native, json!({"type":kind,"other":"private"})).is_none()
+            );
+        }
+    }
+    #[test]
     fn only_correlated_catalog_replies_reach_the_inspector() {
         let msg =
             json!({"type":"tools","catalog":{"source":"native"},"chat_id":"a","request_id":"read"});
         let mut full = msg.clone();
         full["items"] = json!([{"alias":"extra"}]);
         full["web_search"] = json!({"providers":[{}]});
-        assert_eq!(desktop_frame(full), Some(msg.clone()));
+        assert_eq!(desktop_frame(Runtime::Native, full), Some(msg.clone()));
         for key in ["chat_id", "request_id"] {
             let mut missing = msg.clone();
             missing[key] = Value::Null;
-            assert!(desktop_frame(missing).is_none());
+            assert!(desktop_frame(Runtime::Native, missing).is_none());
         }
-        assert!(desktop_frame(json!({"type":"activity","event":"other"})).is_none());
-        assert!(desktop_frame(json!({"type":"activity","event":"tool:result"})).is_some());
+        assert!(
+            desktop_frame(Runtime::Native, json!({"type":"activity","event":"other"})).is_none()
+        );
+        assert!(
+            desktop_frame(
+                Runtime::Native,
+                json!({"type":"activity","event":"tool:result"})
+            )
+            .is_some()
+        );
     }
 }

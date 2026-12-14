@@ -193,6 +193,8 @@ for title, action in [('Matching Cedar',None), ('Deleted','delete'), ('Archived'
     elif action == 'delete':
         store.delete(sid)
         deleted = (sid,node)
+foreign = store.create_session('Shared unrelated')
+append(foreign, 'assistant', 'Shared unrelated content')
 if sys.argv[1] == 'like':
     if repo.fts_enabled:
         with repo._write() as db:
@@ -200,6 +202,9 @@ if sys.argv[1] == 'like':
     repo.fts_enabled = False
 else:
     assert repo.fts_enabled
+    with repo._write() as db:
+        db.execute("INSERT INTO conversation_node_fts(node_id,conversation_id,role,content,preview) "
+                   "VALUES(?,?,'user','quartzstale','quartzstale')",(shared, owner['conversation_id']))
 
 srv = SimpleNamespace(require_runtime=lambda:SimpleNamespace(sessions=store))
 cases = []
@@ -212,6 +217,7 @@ async def capture(msg, pinned=None):
     public_frame = json.dumps(frame.get('messages',frame.get('items',[])))
     assert not any(marker in public_frame for marker in ('privategoalwire','privatepeerwire','outside only'))
     cases.append([msg,pinned,frame])
+    return frame
 def around(sid,node,query='',request='read'):
     return dict(type='chat:history:around',session_id=sid,node_id=node,query=query,request_id=request)
 
@@ -231,7 +237,20 @@ async def main_cases():
     await capture(around(fork,public,'amber cobal'), main)
     await capture(around(fork,public,'amber cobal',''))
     await capture(dict(type='chat:search',query='Shared',chat_id=main),fork)
-    await capture(dict(type='chat:search',query='Shared'),fork)
+    for pin in (fork,main):
+        for cap in (1,30):
+            frame = await capture(dict(type='chat:search',query='Shared',limit=cap,
+                                       view_role='main',pinned_chat_id=foreign),pin)
+            only, = frame['items']
+            assert only['session_id'] == pin and only['node_id'] == shared and only['score'] == 0
+            assert only['branch_id'] == store.context_head(pin)['branch_id']
+    title, = (await capture(dict(type='chat:search',query='Capybara'),fork))['items']
+    assert title['session_id'] == fork and title['branch_id'] == 'side' and title['kind'] == 'title'
+    for pin,term in [(fork,'main only'),(fork,'unrelated'),(main,'Cedar'),(main,'later'),(fork,'quartzstale'),
+                     ('','Shared'),('unknown','Shared'),(deleted[0],'Deleted'),(archived[0],'Archived')]:
+        assert not (await capture(dict(type='chat:search',query=term),pin))['items']
+    global_hits = await capture(dict(type='chat:search',query='Shared',pinned_chat_id=fork))
+    assert {hit['session_id'] for hit in global_hits['items']} == {main,foreign}
 
 asyncio.run(main_cases())
 (root/'frames.json').write_text(json.dumps(cases,ensure_ascii=False),encoding='utf-8')
@@ -291,6 +310,62 @@ async fn matches_python_websocket_frames_for_real_chat_and_peer_stores() {
         }
         assert_eq!(before, std::fs::read(&file).unwrap());
     }
+}
+
+#[test]
+#[ignore = "requires the backend Python environment"]
+fn python_gateway_binding_is_readable_but_never_an_interactive_turn_target() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fixture(root);
+    run_python(
+        root,
+        r#"
+from pathlib import Path
+from chat_sessions import build_chat_sessions
+from messaging_gateway.gateway import MessagingGateway
+store = build_chat_sessions()
+sid = store.create_session('Bound', request_id='incoming')
+store.append_messages(sid,[dict(role='user',text='Legacy message',ticket_id='pending')])
+MessagingGateway('config/messaging.json').bind_session('telegram:-9:topic:12',sid)
+Path('owner').write_text(sid)
+"#,
+        "seed",
+    );
+    let sid = std::fs::read_to_string(root.join("owner")).unwrap();
+    let file = root.join("config/messaging.json");
+    let bytes = std::fs::read(&file).unwrap();
+    let store = SessionStore::open(root).unwrap();
+    let desktop = store.active().unwrap();
+    assert_ne!(desktop.session_id, sid);
+    assert!(store.is_gateway(&sid).unwrap());
+    let head = store.head(&sid).unwrap();
+    assert_eq!(
+        store.get(&sid).unwrap().unwrap()["messages"][0]["text"],
+        "Legacy message"
+    );
+    assert!(store.create("again", "incoming").is_err());
+    assert_eq!(store.active().unwrap(), desktop);
+    let reply = json!({"role":"assistant","text":"ordinary","run_id":"local"});
+    assert!(store.append(&head, std::slice::from_ref(&reply)).is_err());
+    assert!(store.complete_reply(&head, "pending", &reply).is_err());
+    let request = json!({"chat_id":sid,"action":"capture"});
+    assert!(store.capture_context(&sid, &request).is_err());
+    assert_eq!(store.head(&sid).unwrap(), head);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    drop(store);
+    run_python(
+        root,
+        r#"
+from chat_sessions import build_chat_sessions
+from pathlib import Path
+store = build_chat_sessions()
+sid = Path('owner').read_text()
+assert not store.reply_for_message_ticket(sid, 'pending')
+assert len(store.get_session(sid)['messages']) == 1
+"#,
+        "verify",
+    );
 }
 
 const PYTHON_HANDOFF: &str = r#"

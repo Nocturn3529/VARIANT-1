@@ -13,17 +13,16 @@ use crate::artifact_tools::{self, ArtifactTools};
 use crate::artifacts::ArtifactStore;
 use crate::bridge::{Cancellation, InvokeFuture, InvokeHandler};
 use crate::catalog::{Catalog, Mount};
-use crate::coding::CodingRuntime;
+use crate::coding::{CodingConfig, CodingRuntime};
 use crate::commands::{self, Commands};
 use crate::execution::{AdmissionLimits, ExecutionService};
-use crate::execution_store::{normalize_scope, ExecutionStore, DEFAULT_LIVE_SPOOL_BYTES};
+use crate::execution_store::{normalize_scope, paths, ExecutionStore};
 use crate::files::{self, Files, PatchAuthorization};
 use crate::kernel::{CellRequest, KernelManager, KernelTarget};
 use anyhow::{bail, ensure, Context, Result};
 use receipts::Receipts;
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -89,6 +88,7 @@ pub struct ToolRegistry {
     artifact_work: Option<artifact_tools::ArtifactWork>,
     artifact_jobs: Option<artifact_tools::ArtifactWork>,
     limits: AdmissionLimits,
+    execution_paths: Option<paths::Selection>,
 }
 
 impl ToolRegistry {
@@ -140,16 +140,18 @@ impl ToolRegistry {
         Ok(())
     }
 
+    pub fn execution_paths(&mut self, data_root: &Path, installed: bool) -> Result<CodingConfig> {
+        ensure!(
+            self.execution_paths.is_none(),
+            "execution paths already selected"
+        );
+        let (paths, coding) = paths::resolve(data_root, installed)?;
+        self.execution_paths = Some(paths);
+        Ok(coding)
+    }
+
     pub fn execution_limits(&mut self, limits: AdmissionLimits) {
         self.limits = limits;
-    }
-}
-
-struct Owner(File);
-
-impl Drop for Owner {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 
@@ -168,7 +170,7 @@ struct Host {
     tracking: retirement::Tracking,
     fanout: usize,
     closing: AtomicBool,
-    _owner: Owner,
+    _owner: paths::Owner,
 }
 
 impl Host {
@@ -228,23 +230,13 @@ impl ToolRuntime {
             root.is_absolute() && manager.owns(&astb, instance_id),
             "kernel and tool host storage must match"
         );
-        let mut options = OpenOptions::new();
-        options.create(true).read(true).write(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let owner = options.open(astb.join("kernel-tool-receipts.sqlite3.owner.lock"))?;
-        owner
-            .try_lock()
+        let owner = paths::Owner::acquire(&astb.join("kernel-tool-receipts.sqlite3.owner.lock"))
             .context("tool host storage already owned")?;
-        let owner = Owner(owner);
         let artifacts = manager.artifacts()?;
-        let store = Arc::new(ExecutionStore::open(
-            data.join("execution/execution.sqlite3"),
+        let store = Arc::new(ExecutionStore::host(
+            &data,
+            registry.execution_paths.take(),
             artifacts.clone(),
-            DEFAULT_LIVE_SPOOL_BYTES,
         )?);
         let journal = data.join("file-patches");
         let mut descriptors = descriptors::build();

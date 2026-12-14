@@ -20,6 +20,12 @@ With the native Rust service, open **Context → Tools**. Expand a category to s
 
 Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching chats, a changed revision or a disconnect invalidates it. Refresh after an uncertain result. The desktop never retries a change automatically.
 
+## Listen to replies on macOS
+
+With native Rust services, open **Settings → General → Read replies aloud**. This setting applies across the profile. When enabled, the host sends completed replies to the configured speech provider, which may run remotely. The setting stays off by default. Configure a provider first if the option is unavailable.
+
+The desktop plays a reply only after the message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
+
 ## Review proposed file changes
 
 With the native Rust service, an `apply_patch` proposal opens in the main window for the active chat and turn. Check the project folder, kernel generation and project revision. Use **Next file** and **Previous** to inspect every affected path and its changes. The preview uses plain text and marks CRLF line endings. **Apply once** becomes available after you reach the end of each file. The host checks the project and file versions again before writing. The tool result reports whether the write succeeded.
@@ -47,6 +53,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--tool-catalog` | Run the native capability scenario with a disposable profile. Cancel the first review, then reset during idle Python if the host supports it. Verify continuity in chat A, then simulate an incompatible catalog for A while the app is stopped. Relaunch, update and reset A, checking both saved revisions and the untouched history of B. Includes `--relaunch`. Run separately from the model picker scenario. |
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
+| `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
@@ -80,6 +87,10 @@ node scripts/test-rust-desktop.js --manage --catalog --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --desktop-status --automations --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --spoken-replies
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
@@ -170,7 +181,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

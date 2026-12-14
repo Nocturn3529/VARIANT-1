@@ -1557,11 +1557,12 @@ class ChatSessionService:
             return dict(row)
 
     def search(
-        self, query: str, *, limit: int = 8, max_sessions: int = 200,
+        self, query: str, *, limit: int = 8, max_sessions: int = 200, pinned_chat_id: str | None = None,
     ) -> list[dict[str, Any]]:
         if not str(query or "").strip():
             return []
-        hits = self.repository.search(str(query), limit=max(1, int(limit)), resolve_peer=self._peer_display)
+        hits = self.repository.search(str(query), limit=max(1, int(limit)), resolve_peer=self._peer_display,
+                                      pinned_chat_id=pinned_chat_id)
         return [{"session_id": hit.session_id, "branch_id": hit.branch_id, "title": hit.title,
                  "ts": hit.created_at, "role": hit.role, "snippet": hit.preview, "score": hit.score,
                  "kind": "message" if hit.node_id else "title", **({"node_id": hit.node_id} if hit.node_id else {})}

@@ -1,3 +1,6 @@
+#[path = "children/inspection.rs"]
+mod inspection;
+
 use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};

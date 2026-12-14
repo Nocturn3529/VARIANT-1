@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use variant1_runtime::artifacts::ArtifactStore;
 use variant1_runtime::execution::ExecutionService;
 use variant1_runtime::execution_store::ExecutionStore;
-use variant1_runtime::execution_ws::{dispatch, handles, rejected};
+use variant1_runtime::execution_ws::{dispatch, handles, needs_project, rejected};
 
 const MODE: &str = "VARIANT1_EXECUTION_WS_TEST";
 
@@ -227,6 +227,58 @@ fn starts_use_pinned_project_and_ignore_supplied_authority_and_identity() -> Res
     assert_eq!(host.send(&bad)?["type"], "process:rejected");
     bad["shell"] = "false".into();
     assert_eq!(host.send(&bad)?["type"], "process:rejected");
+    Ok(())
+}
+
+#[test]
+fn absolute_launch_directory_survives_a_missing_bound_project() -> Result<()> {
+    let host = Host::open()?;
+    fs::remove_dir(host.project.join("sub"))?;
+    fs::remove_dir(&host.project)?;
+    let alternate = host.root.path().join("alternate");
+    fs::create_dir(&alternate)?;
+    for terminal in [false, true] {
+        let mut message = launch("hold", terminal);
+        let family = if terminal { "terminal" } else { "process" };
+        for cwd in [
+            Value::Null,
+            json!(""),
+            json!("../alternate"),
+            json!("~someone/sub"),
+        ] {
+            message["cwd"] = cwd;
+            assert!(needs_project(&message));
+            assert_eq!(host.send(&message)?["type"], format!("{family}:rejected"));
+        }
+        message["cwd"] = json!("~/sub");
+        assert!(!needs_project(&message));
+        message["cwd"] = json!(alternate.join("absent"));
+        assert!(!needs_project(&message));
+        assert_eq!(host.send(&message)?["type"], format!("{family}:rejected"));
+        message["cwd"] = json!(alternate);
+        assert!(!needs_project(&message));
+        let kind = if terminal {
+            "terminal:open"
+        } else {
+            "process:start"
+        };
+        let row = host.request(kind, message)?;
+        let cwd = if terminal {
+            &row["cwd"]
+        } else {
+            &row["recipe"]["cwd"]
+        };
+        assert_eq!(
+            Path::new(cwd.as_str().unwrap()).canonicalize()?,
+            alternate.canonicalize()?
+        );
+        if terminal {
+            host.request("terminal:close", json!({"terminal_id":row["id"]}))?;
+        } else {
+            host.request("process:stop", json!({"process_id":row["id"]}))?;
+        }
+    }
+    assert!(!needs_project(&json!({"type":"execution:get"})));
     Ok(())
 }
 

@@ -29,6 +29,7 @@ enum Surface<'a> {
 
 struct ModelCall<'a> {
     native: &'a Native,
+    policy: &'a super::recovery::Policy,
     sid: &'a str,
     run_id: &'a str,
     source: &'a str,
@@ -98,9 +99,14 @@ impl ModelCall<'_> {
             None => &snapshot.request_profile(route, self.sid).await?,
         };
         ensure!(!*self.cancel.borrow(), "request cancelled");
+        let permit =
+            self.native
+                .recovery
+                .admit(self.policy, route, profile, &self.native.catalog)?;
         let request = profile
             .prepare(history, &admitted.options)
             .map_err(|_| anyhow::anyhow!("invalid request"))?;
+        let receipt = request.response_receipt();
         let goal = match self.chat {
             Some(chat) => chat.chargeable_goal().await?,
             None => String::new(),
@@ -147,7 +153,18 @@ impl ModelCall<'_> {
                 super::input_meter::Sample::measured(route, &admitted, &frame),
             );
         }
+        let offer = permit.finish(
+            &self.native.catalog,
+            &frame,
+            &receipt.borrow(),
+            result.as_ref().err().copied(),
+            self.chat.is_some() && totals.attempts == 1 && !*self.cancel.borrow(),
+            history,
+        );
         self.native.notify(self.sid, frame, None);
+        if let Some(offer) = offer {
+            self.native.notify(self.sid, offer, None);
+        }
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
             let final_usage=result.as_ref().ok().map(|turn|json!({"input_tokens":turn.usage.input_tokens,
                 "cached_input_tokens":turn.usage.cached_tokens,"output_tokens":turn.usage.output_tokens}));
@@ -170,8 +187,10 @@ impl Native {
         history: &[Value],
         totals: &mut Totals,
     ) -> Result<String> {
+        let policy = self.recovery.policy();
         let request = ModelCall {
             native: self,
+            policy: &policy,
             sid: chat,
             run_id,
             source: "gateway",
@@ -463,6 +482,7 @@ impl<'a> Driver<'a> {
         totals: &mut Totals,
     ) -> Result<String> {
         let mut calls = HashSet::new();
+        let policy = self.native.recovery.policy();
         let kind = match self.surface {
             Surface::Chat(_) => RequestKind::Chat,
             Surface::Worker(_) => RequestKind::Worker,
@@ -476,6 +496,7 @@ impl<'a> Driver<'a> {
             }
             let response = ModelCall {
                 native: self.native,
+                policy: &policy,
                 sid: self.sid,
                 run_id: self.run_id,
                 source: match self.surface {

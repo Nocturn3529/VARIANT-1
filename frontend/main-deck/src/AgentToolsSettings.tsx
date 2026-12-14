@@ -156,9 +156,9 @@ function SearxngEditor() {
         onChange={event => setBaseUrl(event.target.value)} spellCheck={false}/>
       <Button type="submit" tone="quiet">Save</Button>
       <Button tone="quiet" disabled={!state.searxngDockerAvailable || !state.searxngManaged || state.searxngRunning}
-        onClick={() => sendAgentTools({type: "searxng:start"})}>Start</Button>
+        onClick={() => sendAgentTools({type: "searxng:start", request_id: crypto.randomUUID()})}>Start</Button>
       <Button tone="quiet" disabled={!state.searxngManaged || !state.searxngRunning || !state.searxngOwned}
-        onClick={() => sendAgentTools({type: "searxng:stop"})}>Stop</Button>
+        onClick={() => sendAgentTools({type: "searxng:stop", request_id: crypto.randomUUID()})}>Stop</Button>
     </form>
     {state.searxngError ? <p className="runtime-error" role="alert">{state.searxngError}</p> : null}
     <div className="search-provider-toggle">

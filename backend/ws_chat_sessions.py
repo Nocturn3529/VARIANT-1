@@ -697,7 +697,11 @@ def register(on):
             limit = max(1, min(30, int(msg.get("limit") or 12)))
         except (TypeError, ValueError):
             limit = 12
-        items = await asyncio.to_thread(_sessions(srv).search, query, limit=limit) if query.strip() else []
+        pinned = (str(session.viewed_session_id or "")
+                  if getattr(session, "view_role", "main") == "detached_chat" else None)
+        items = await asyncio.to_thread(
+            _sessions(srv).search, query, limit=limit, pinned_chat_id=pinned,
+        ) if query.strip() else []
         await websocket.send_json({"type": "chat:search:results",
                                    "query": query, "items": items})
 

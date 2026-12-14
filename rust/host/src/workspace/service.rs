@@ -116,6 +116,11 @@ impl WorkService {
         self.write(|db| variant1_runtime::goals::apply(db, request))
     }
 
+    pub(super) fn child_reader(&self) -> Result<(&WorkReader, watch::Receiver<u64>)> {
+        ensure!(!*self.0.shutdown.borrow(), "work service stopped");
+        Ok((&self.0.reader, self.0.changed.subscribe()))
+    }
+
     pub fn child(&self, request: &Value) -> Result<Value> {
         self.write(|db| {
             variant1_runtime::children::apply(

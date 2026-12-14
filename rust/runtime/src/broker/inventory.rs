@@ -20,6 +20,17 @@ impl ToolRuntime {
         Ok(&self.0.catalog)
     }
 
+    pub fn child_inspection(
+        &self,
+        work: &rusqlite::Connection,
+        chat: &str,
+        child: &str,
+        limit: usize,
+    ) -> Result<Value> {
+        self.interactive_catalog(chat)?
+            .child_inspection(work, chat, child, limit)
+    }
+
     pub fn catalog_status(&self, chat: &str) -> Result<Value> {
         let mut status = self.interactive_catalog(chat)?.peek(chat)?;
         status["control_generation"] = self.0.manager.catalog_generation(chat)?.into();

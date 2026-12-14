@@ -3,9 +3,9 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn config(route: &Value) -> Value {
+fn config(route: &Value, prewarm: bool) -> Value {
     json!({"type":"config","mode":route["mode"],"provider":route["provider"],
-        "cloud_model":route["model"],"model_ready":!route.is_null()})
+        "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":route["model"],"model_ready":!route.is_null()})
 }
 
 impl Native {
@@ -45,7 +45,7 @@ impl Native {
     }
 
     pub(super) async fn model_configuration(&self) -> Result<Value> {
-        let mut status = config(&self.catalog.default_route());
+        let mut status = config(&self.catalog.default_route(), self.catalog.local.prewarm());
         status["local"] = self.catalog.local.status();
         status["voice"] = self.speech.state().await?;
         Ok(status)
@@ -120,7 +120,7 @@ impl Native {
                 if !request.is_empty() {
                     send(out, json!({"type":"mode:ack","request_id":request,"status":"applied","route":route})).await?;
                 }
-                send(out, config(&route)).await
+                send(out, config(&route, self.catalog.local.prewarm())).await
             }
             Err((code, error)) => {
                 let reply = if request.is_empty() {

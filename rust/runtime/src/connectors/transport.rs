@@ -27,7 +27,10 @@ pub(super) struct Wire {
 }
 
 enum Channel {
-    Pipe { process: Process, pending: Lines },
+    Pipe {
+        process: Box<Process>,
+        pending: Lines,
+    },
     Http(Box<Http>),
 }
 
@@ -299,7 +302,7 @@ impl Wire {
                 let spec = command(row, spec, cwd, &mut redactions)?;
                 let process = tokio::task::spawn_blocking(move || Process::spawn(spec)).await??;
                 Channel::Pipe {
-                    process,
+                    process: Box::new(process),
                     pending: Lines::default(),
                 }
             }

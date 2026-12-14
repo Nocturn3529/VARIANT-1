@@ -5,6 +5,96 @@ use crate::workspace::{empty, jobs, records, store, text};
 use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
+
+pub enum Webhook {
+    Missing,
+    Conflict,
+    Accepted(Value),
+}
+
+pub(super) fn webhook(
+    db: &Connection,
+    mut tasks: Document,
+    secret: &str,
+    request: &str,
+    payload: &str,
+    available: &dyn Fn(&Value) -> bool,
+) -> Result<Webhook> {
+    ensure!(
+        !secret.is_empty()
+            && secret.len() <= 512
+            && request.chars().count() <= 200
+            && !request.chars().any(char::is_control)
+            && payload.chars().count() <= 8000,
+        "invalid webhook"
+    );
+    let mut matches = tasks.rows_mut().iter_mut().filter(|task| {
+        task["enabled"] == true
+            && task["trigger"]["type"] == "webhook"
+            && task["trigger"]["token"]
+                .as_str()
+                .is_some_and(|token| bool::from(token.as_bytes().ct_eq(secret.as_bytes())))
+    });
+    let Some(task) = matches.next() else {
+        return Ok(Webhook::Missing);
+    };
+    ensure!(matches.next().is_none(), "ambiguous webhook");
+    let id = text(&task["id"]);
+    let claim_id = if request.is_empty() {
+        format!("trigger:{id}:{}", token::<12>()?)
+    } else {
+        format!("webhook:{id}:{request}")
+    };
+    let key = format!("automation:{id}:{claim_id}");
+    let occurrence = Occurrence {
+        source: "webhook",
+        kind: "trigger",
+        claim_id: &claim_id,
+        payload,
+    };
+    let prior = lookup(db, &id, &key)?;
+    let claims = task["trigger_claims"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let existing = claims.iter().find(|claim| claim["claim_id"] == claim_id);
+    if existing.is_some_and(|claim| claim["source"] != "webhook" || claim["payload"] != payload)
+        || prior
+            .as_ref()
+            .is_some_and(|job| !occurrence.matches(&job["input_manifest"]))
+    {
+        return Ok(Webhook::Conflict);
+    }
+    let receipt = |job: &Value| {
+        Webhook::Accepted(
+            json!({"ok":true,"triggered":text(&job["input_manifest"]["task"]["name"]),
+        "claim_id":claim_id,"work_job_id":job["job_id"]}),
+        )
+    };
+    if let Some(job) = prior {
+        return Ok(receipt(&job));
+    }
+    let snapshot = match existing {
+        Some(claim) => {
+            ensure!(claim["status"] == "claimed", "claim unavailable");
+            claim["task_snapshot"].clone()
+        }
+        None => execution_snapshot(task),
+    };
+    ensure!(available(&snapshot["model_route"]), "unavailable model");
+    let job = occurrence.enqueue(db, task, &snapshot, &key)?;
+    if existing.is_none() {
+        ensure!(claims.len() < 100, "too many uncompleted webhooks");
+        let mut claims = claims.to_vec();
+        claims.push(
+            json!({"claim_id":claim_id,"payload":payload,"source":"webhook",
+            "claimed_at":now()?,"status":"claimed","task_snapshot":snapshot}),
+        );
+        task["trigger_claims"] = Value::Array(claims);
+        tasks.save()?;
+    }
+    Ok(receipt(&job))
+}
 
 pub(super) fn unscoped(job: &Value) -> Result<bool> {
     Ok(job["scope"] == records::normalized_scope(&Value::Null)?)

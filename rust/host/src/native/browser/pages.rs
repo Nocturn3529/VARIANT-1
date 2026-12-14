@@ -83,6 +83,57 @@ fn exact_keys(v: &Value, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+fn row(chat: &str, raw: &Value) -> Result<Value> {
+    let id = tab_id(raw);
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 512
+            && !id.chars().any(char::is_control)
+            && raw["owner_chat_id"] == chat
+            && ["tab_id", "id"]
+                .iter()
+                .all(|key| raw.get(*key).is_none_or(|v| v == id)),
+        "browser tab ownership is unconfirmed"
+    );
+    let mut row = json!({"owner_chat_id":chat,"tab_id":id,"target_id":id,
+            "session_id":format!("builtin:{chat}"),"adapter_kind":"embedded","state":"ready",
+            "title":field(raw,"title").chars().take(500).collect::<String>(),
+            "url":field(raw,"url").chars().take(4000).collect::<String>(),
+            "active":raw["active"]==true,"shown":raw["shown"]==true});
+    for key in ["opened_by", "opened_run_id", "kept", "storage_scope"] {
+        if let Some(value) = raw[key]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 512)
+        {
+            row[key] = value.into();
+        }
+    }
+    if let Some(epoch) = raw["document_epoch"].as_u64() {
+        row["document_epoch"] = epoch.into();
+    }
+    Ok(row)
+}
+
+pub(super) fn inventory_rows(chat: &str, result: &Value) -> Result<Vec<Value>> {
+    let tabs = result["tabs"]
+        .as_array()
+        .filter(|tabs| tabs.len() <= 256)
+        .context("invalid browser inventory")?;
+    let mut seen = HashSet::new();
+    let mut selected = false;
+    let mut rows = Vec::with_capacity(tabs.len());
+    for raw in tabs {
+        let row = row(chat, raw)?;
+        ensure!(seen.insert(tab_id(raw)), "ambiguous browser tab");
+        if row["active"] == true {
+            ensure!(!selected, "ambiguous browser selection");
+            selected = true;
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 impl Request<'_> {
     pub(super) fn session_id(&self) -> String {
         format!("builtin:{}", self.call.chat_id)
@@ -102,57 +153,6 @@ impl Request<'_> {
             "owner_chat_id":self.call.chat_id,"current_target_id":current,"state":"ready"}),
             &SESSION,
         )
-    }
-
-    fn row(&self, raw: &Value) -> Result<Value> {
-        let id = tab_id(raw);
-        ensure!(
-            !id.is_empty()
-                && id.len() <= 512
-                && !id.chars().any(char::is_control)
-                && raw["owner_chat_id"] == self.call.chat_id
-                && ["tab_id", "id"]
-                    .iter()
-                    .all(|key| raw.get(*key).is_none_or(|v| v == id)),
-            "browser tab ownership is unconfirmed"
-        );
-        let mut row = json!({"owner_chat_id":self.call.chat_id,"tab_id":id,"target_id":id,
-            "session_id":self.session_id(),"adapter_kind":"embedded","state":"ready",
-            "title":field(raw,"title").chars().take(500).collect::<String>(),
-            "url":field(raw,"url").chars().take(4000).collect::<String>(),
-            "active":raw["active"]==true,"shown":raw["shown"]==true});
-        for key in ["opened_by", "opened_run_id", "kept", "storage_scope"] {
-            if let Some(value) = raw[key]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 512)
-            {
-                row[key] = value.into();
-            }
-        }
-        if let Some(epoch) = raw["document_epoch"].as_u64() {
-            row["document_epoch"] = epoch.into();
-        }
-        Ok(row)
-    }
-
-    fn rows(&self, result: &Value) -> Result<Vec<Value>> {
-        let tabs = result["tabs"]
-            .as_array()
-            .filter(|tabs| tabs.len() <= 256)
-            .context("invalid browser inventory")?;
-        let mut seen = HashSet::new();
-        let mut selected = false;
-        let mut rows = Vec::with_capacity(tabs.len());
-        for raw in tabs {
-            let row = self.row(raw)?;
-            ensure!(seen.insert(tab_id(raw)), "ambiguous browser tab");
-            if row["active"] == true {
-                ensure!(!selected, "ambiguous browser selection");
-                selected = true;
-            }
-            rows.push(row);
-        }
-        Ok(rows)
     }
 
     fn page(&self, row: &Value, session: &Value) -> Value {
@@ -232,7 +232,10 @@ impl Request<'_> {
         let rows = if name == "new_page" {
             Vec::new()
         } else {
-            self.rows(&self.command(json!({"action":"tabs"})).await?)?
+            inventory_rows(
+                &self.call.chat_id,
+                &self.command(json!({"action":"tabs"})).await?,
+            )?
         };
         if name == "tabs" {
             return Ok(self.inventory(&rows));
@@ -286,7 +289,7 @@ impl Request<'_> {
             self.forget_elements(&id);
         }
         if name == "close" {
-            let remaining = self.rows(&result)?;
+            let remaining = inventory_rows(&self.call.chat_id, &result)?;
             ensure!(
                 remaining.iter().all(|row| tab_id(row) != id),
                 "browser close was not confirmed"
@@ -297,7 +300,7 @@ impl Request<'_> {
         }
         let input = matches!(name, "click" | "fill" | "keys");
         let row = if input {
-            self.row(&result["state"])
+            row(&self.call.chat_id, &result["state"])
                 .and_then(|row| {
                     ensure!(
                         tab_id(&row) == id
@@ -313,7 +316,10 @@ impl Request<'_> {
                     )
                 })?
         } else {
-            self.row(result.get("target").unwrap_or(&result["state"]))?
+            row(
+                &self.call.chat_id,
+                result.get("target").unwrap_or(&result["state"]),
+            )?
         };
         ensure!(
             tab_id(&row) == id,
