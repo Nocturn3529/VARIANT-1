@@ -1,6 +1,8 @@
 mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
+mod computer;
+mod mcp;
 mod picker;
 mod review;
 mod settings;
@@ -88,6 +90,7 @@ pub struct Desktop {
     pub(super) manager: sidebar::Manager,
     pub(super) tasks: crate::automations::Automations,
     pub(super) reviews: crate::review::Reviews,
+    pub(super) computer: crate::review::ComputerReviews,
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
     pub(super) speech: crate::speech::Speech,
@@ -140,6 +143,7 @@ impl Desktop {
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
+            computer: Default::default(),
             tools: Default::default(),
             #[cfg(target_os = "macos")]
             speech: Default::default(),
@@ -159,6 +163,17 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
+        if value["type"] == "mcp-v2:server" {
+            let receipt = serde_json::json!({"request_id":value["request_id"]});
+            if !self
+                .link
+                .as_ref()
+                .is_some_and(|link| link.send(self.deck.epoch, value))
+            {
+                self.settings.failed(&receipt);
+            }
+            return;
+        }
         if self
             .link
             .as_ref()
@@ -176,6 +191,7 @@ impl Desktop {
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
             && !self.reviews.failed(&mut self.deck, &value)
+            && !self.computer.failed(&mut self.deck, &value)
         {
             self.deck.failed_send(&value)
         }
@@ -233,6 +249,8 @@ impl Desktop {
                         }
                         let register = self.reviews.register(&mut self.deck);
                         self.post(Some(register));
+                        let register = self.computer.register(&mut self.deck);
+                        self.post(Some(register));
                     }
                     #[cfg(target_os = "macos")]
                     {
@@ -283,13 +301,39 @@ impl Desktop {
                             continue;
                         }
                     }
-                    if value["type"]
-                        .as_str()
-                        .is_some_and(|t| t.starts_with("patch:review:"))
+                    if value["operation"] == "mcp.server" {
+                        if let Some(panel) = &mut self.settings.mcp {
+                            panel.receive(&self.deck, &value, std::time::Instant::now());
+                        }
+                        continue;
+                    }
+                    if value["type"] == "error"
+                        && (self.computer.failed(&mut self.deck, &value)
+                            || self.reviews.failed(&mut self.deck, &value))
                     {
-                        let cmd =
-                            self.reviews
-                                .receive(&mut self.deck, value, std::time::Instant::now());
+                        continue;
+                    }
+                    let channel = value["type"]
+                        .as_str()
+                        .and_then(|s| s.split_once(":review:"))
+                        .map(|(kind, _)| kind);
+                    if let Some(kind @ ("patch" | "desktop")) = channel {
+                        let now = std::time::Instant::now();
+                        let cmd = if kind == "desktop" {
+                            let reply = self.computer.receive(&mut self.deck, value, now);
+                            if self.reviews.waiting() && self.computer.pending.is_some() {
+                                self.computer.decide(&self.deck, false, now)
+                            } else {
+                                reply
+                            }
+                        } else {
+                            let reply = self.reviews.receive(&mut self.deck, value, now);
+                            if self.computer.waiting() && self.reviews.pending.is_some() {
+                                self.reviews.decide(&self.deck, false, now)
+                            } else {
+                                reply
+                            }
+                        };
                         self.post(cmd);
                         continue;
                     }
@@ -339,6 +383,7 @@ impl Desktop {
                 }
                 Wire::Offline => {
                     self.reviews.disconnect(&mut self.deck);
+                    self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -348,6 +393,7 @@ impl Desktop {
                 }
                 Wire::Failed(reason) => {
                     self.reviews.disconnect(&mut self.deck);
+                    self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
                     self.tasks.offline();
                     #[cfg(target_os = "macos")]
@@ -373,7 +419,22 @@ impl Desktop {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
+        if self
+            .settings
+            .mcp
+            .as_mut()
+            .is_some_and(|m| !m.tick(&self.deck, std::time::Instant::now()))
+        {
+            self.settings.mcp = None;
+        }
         self.tick_tools(ctx);
+        if self.computer.waiting() {
+            let cmd = self
+                .computer
+                .tick(&mut self.deck, std::time::Instant::now());
+            self.post(cmd);
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         if self.reviews.waiting() {
             let cmd = self.reviews.tick(&mut self.deck, std::time::Instant::now());
             self.post(cmd);
@@ -409,7 +470,11 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
-        if self.reviews.pending.is_some() || self.deck.library.edit.is_some() || self.tasks.open {
+        if self.computer.pending.is_some()
+            || self.reviews.pending.is_some()
+            || self.deck.library.edit.is_some()
+            || self.tasks.open
+        {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
@@ -941,6 +1006,7 @@ impl Desktop {
                 .is_some_and(|c| c.controls_idle() && !c.draft.trim().is_empty());
         let enter = engaged
             && self.reviews.pending.is_none()
+            && self.computer.pending.is_none()
             && !self.tasks.open
             && self.deck.library.edit.is_none()
             && !self.menu
@@ -1232,7 +1298,7 @@ impl eframe::App for Desktop {
             self.list_only = false;
         }
         self.keyboard(&ctx, r.width());
-        let reviewing = self.reviews.pending.is_some();
+        let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
         if reviewing {
             self.menu = false;
             ui.disable();
@@ -1307,6 +1373,7 @@ impl eframe::App for Desktop {
             self.preferences(&ctx);
         }
         self.review_patch(&ctx);
+        self.review_computer(&ctx);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);

@@ -29,6 +29,7 @@ mod policy;
 mod prompt;
 mod receipts;
 mod recovery;
+mod review;
 mod searxng;
 mod service_settings;
 mod settings;
@@ -93,6 +94,7 @@ fn registry(
 
 pub struct Native {
     desktop: Arc<variant1_desktop_control::DesktopControl>,
+    computer: variant1_runtime::computer::Computer,
     inference: inference::Inference,
     telemetry: usage::Telemetry,
     speech: speech::SpeechRuntime,
@@ -108,7 +110,7 @@ pub struct Native {
     workers: workers::Assignments,
     peers: PeerService,
     questions: Questions,
-    patches: patch::Reviews,
+    reviews: review::Reviews,
     browser: Browser,
     integrations: Integrations,
     kernels: KernelManager,
@@ -156,11 +158,11 @@ impl Native {
         version: &str,
         installed_worker: Option<PathBuf>,
     ) -> Result<Arc<Self>> {
-        let desktop = Arc::new(variant1_desktop_control::DesktopControl::new(
-            root,
-            data,
-            installed_worker.is_some(),
-        ));
+        let desktop = Arc::new(
+            variant1_desktop_control::DesktopControl::new(root, data, installed_worker.is_some())
+                .with_birth(variant1_runtime::identity::birth),
+        );
+        let controller = desktop.clone();
         let version = version.to_owned();
         let profile = data.to_owned();
         let mut kernel = match &installed_worker {
@@ -176,8 +178,8 @@ impl Native {
         let owner = instance.to_owned();
         let active = ActiveRuns::default();
         let runs = active.clone();
-        let patches = patch::Reviews::default();
-        let reviewer = patches.clone();
+        let reviews = review::Reviews::default();
+        let reviewer = reviews.clone();
         let review_home = home.clone();
         let (
             store,
@@ -193,6 +195,7 @@ impl Native {
             policy,
             recovery,
             browser,
+            computer,
             messaging,
             coding,
             speech,
@@ -261,13 +264,11 @@ impl Native {
             )?;
             context.register(&mut registry)?;
             registry.execution_limits(policy.execution);
-            reviewer.register(
-                &mut registry,
-                runs,
-                store.clone(),
-                kernels.clone(),
-                review_home,
-            )?;
+            let review_policy = reviewer.policy(runs, store.clone(), kernels.clone(), review_home);
+            let computer =
+                desktop::computer(kernels.artifacts()?, review_policy.clone(), controller);
+            computer.register(&mut registry)?;
+            patch::register(&mut registry, review_policy)?;
             use variant1_runtime::mutation_worker::MutationWorkerClient;
             let mutation = profile.join("data/astb/mutation-workers");
             registry.mutation_worker(match &installed_worker {
@@ -301,6 +302,7 @@ impl Native {
                 policy,
                 recovery,
                 browser,
+                computer,
                 messaging,
                 coding,
                 speech,
@@ -311,6 +313,7 @@ impl Native {
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
             desktop,
+            computer,
             inference: inference::Inference::new(data),
             telemetry,
             policy,
@@ -326,7 +329,7 @@ impl Native {
             coding,
             speech,
             questions,
-            patches,
+            reviews,
             browser,
             integrations,
             kernels,
@@ -569,11 +572,15 @@ impl Native {
             _=stop.wait_for(|v|*v)=>{},
         }
         self.listeners.lock().unwrap().remove(&peer.id);
-        self.patches.disconnect(&peer.id);
+        let owned = self.owns_desktop(&peer);
+        self.reviews.disconnect(&peer.id);
         peer.child_updates.cancel();
         peer.speech.close();
         self.browser.disconnect(&peer.id);
         self.cancel_owned(Some(&peer.id));
+        if owned {
+            let _ = self.revoke_desktop(&peer.viewed).await;
+        }
     }
 
     async fn list(&self, peer: &Peer) -> Result<()> {
@@ -602,7 +609,11 @@ impl Native {
         current["runtime"] = self.snapshot(sid).await;
         if peer.viewed != sid {
             peer.child_updates.cancel();
-            self.patches.navigate(&peer.id, sid);
+            let owned = self.owns_desktop(peer);
+            self.reviews.navigate(&peer.id, sid);
+            if owned {
+                self.revoke_desktop(&peer.viewed).await?;
+            }
             self.browser.navigate(&peer.id, sid);
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
@@ -660,7 +671,13 @@ impl Native {
             return self.web_search(peer, msg).await;
         }
         if kind.starts_with("patch:review:") {
-            return self.patches.handle(peer, msg).await;
+            return self.reviews.handle(review::Channel::Patch, peer, msg).await;
+        }
+        if kind.starts_with("desktop:review:") {
+            return self
+                .reviews
+                .handle(review::Channel::Desktop, peer, msg)
+                .await;
         }
         if kind == "cloud:custom-endpoints:list" || kind.starts_with("cloud:custom-endpoint:") {
             return self.model_endpoints(peer, msg).await;
@@ -828,7 +845,8 @@ impl Native {
                         &self.tools,
                         &peer.viewed,
                         self.browser.connected(),
-                        self.patches.enabled(peer),
+                        self.reviews.enabled(peer, review::Channel::Patch),
+                        self.reviews.enabled(peer, review::Channel::Desktop),
                     )
                     .await?;
                 reply["chat_id"] = peer.viewed.clone().into();

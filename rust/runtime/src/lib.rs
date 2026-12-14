@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod children;
 pub mod coding;
 pub mod commands;
+pub mod computer;
 pub mod connectors;
 pub mod context;
 pub mod display;

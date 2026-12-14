@@ -235,7 +235,13 @@ fn differential_python_rank_auto_mount_and_real_legacy_document() -> Result<()> 
         "process files",
         "inspect a message",
     ];
-    let data = json!({"queries":queries,"index":doc["catalog_index"],"live":hint()});
+    let native: Vec<u8> = Connection::open(root.path().join("kernel-mounts.sqlite3"))?.query_row(
+        "SELECT source FROM catalog_layouts WHERE release_id=?1",
+        [catalog.release_id()],
+        |r| r.get(0),
+    )?;
+    let rows: Value = serde_json::from_slice(&native)?;
+    let data = json!({"queries":queries,"index":doc["catalog_index"],"live":hint(),"contracts":rows["bindings"]});
     std::fs::write(root.path().join("input.json"), serde_json::to_vec(&data)?)?;
     let program = r#"
 import sys, json, pathlib
@@ -247,6 +253,16 @@ from core_invariants import canonical_json_bytes
 data=json.loads(pathlib.Path('input.json').read_bytes())
 catalog=build_catalog_document({})
 pathlib.Path('catalog.json').write_bytes(canonical_json_bytes(catalog))
+registry={}
+for row in data["contracts"]:
+    binding=row["binding"]
+    alias=binding["alias"]
+    methods=[dict(item,name=item["alias"]) for item in row["methods"]]
+    registry[alias]=SimpleNamespace(name=alias,params=binding["params"],object_methods=methods,
+        broker_metadata=lambda current=binding:dict(current,handler_revision="prior-handler"))
+pathlib.Path("compatible.json").write_bytes(canonical_json_bytes(build_catalog_document(registry)))
+del registry["computer"]
+pathlib.Path("no-computer.json").write_bytes(canonical_json_bytes(build_catalog_document(registry)))
 service=object.__new__(CatalogService)
 service.host=SimpleNamespace(require_runtime=lambda:SimpleNamespace(extensions=SimpleNamespace(mcp=SimpleNamespace(catalog=lambda:[data['live']]))))
 output=[]
@@ -310,11 +326,85 @@ pathlib.Path("output.json").write_text(json.dumps(output))
     for chat in ["legacy", "corrupt"] {
         db.execute("INSERT INTO astb_chat_runtime VALUES(?1,'active','trusted-local.v1','trusted-local.v1','explore',?2,43)",params![chat,release])?;
     }
+    let install = |chat: &str, value: &Value| -> Result<String> {
+        let doc = serde_json::to_string(value)?;
+        let hash = format!("{:x}", Sha256::digest(doc.as_bytes()));
+        let id = format!("astb.catalog.{}.v0", &hash[..24]);
+        db.execute(
+            "INSERT INTO session_catalog_release VALUES(?1,?2,?3,?4,'active')",
+            params![id, hash, doc, format!("artifact://sha256/{hash}")],
+        )?;
+        db.execute("INSERT INTO astb_chat_runtime VALUES(?1,'active','trusted-local.v1','trusted-local.v1','explore',?2,43)",params![chat,id])?;
+        Ok(id)
+    };
+    let load = |name: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&std::fs::read(
+            root.path().join(name),
+        )?)?)
+    };
+    let compatible = load("compatible.json")?;
+    install("enabled", &compatible)?;
+    let disabled_id = install("disabled", &load("no-computer.json")?)?;
+    let mut stale = vec!["legacy", "disabled"];
+    for (chat, field, value) in [
+        ("removed", "methods", json!([])),
+        (
+            "condition",
+            "methods/1/condition",
+            json!("allow_only_when_visible"),
+        ),
+        ("alias", "methods/1/alias", json!("inspect")),
+        ("operation", "methods/1/operation", json!("inspect")),
+        ("effect", "methods/1/effect_class", json!("read")),
+        (
+            "arguments",
+            "methods/1/params",
+            json!({"approval":{"required":true}}),
+        ),
+        ("tool", "bindings/0/tool_name", json!("other")),
+        ("schema", "bindings/0/schema_revision", json!("older")),
+        ("transport", "bindings/0/condition", json!("offline_only")),
+    ] {
+        let mut altered = compatible.clone();
+        *altered
+            .pointer_mut(&format!("/categories/1/slots/2/{field}"))
+            .unwrap() = value;
+        install(chat, &altered)?;
+        stale.push(chat);
+    }
     drop(db);
     let before = std::fs::read(&path)?;
-    let old = catalog.snapshot("legacy", 1)?;
+    let old = catalog.snapshot("enabled", 1)?;
     assert_eq!(old["mount_revision"], 43);
     assert_eq!(old["selected_category_id"], "explore");
+    for chat in stale {
+        let status = catalog.peek(chat)?;
+        assert_eq!(status["rebase_required"], true, "{chat}");
+        assert!(status["catalog_index"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["enabled"] == false));
+        assert!(catalog.snapshot(chat, 1).is_err(), "{chat}");
+        assert!(catalog.mount(chat, "explore", 1).is_err(), "{chat}");
+        assert!(catalog.select(chat, "build").is_err(), "{chat}");
+    }
+    assert!(catalog
+        .structural_rebase("disabled", &disabled_id, 42)
+        .is_err());
+    let changed = catalog.structural_rebase("disabled", &disabled_id, 43)?;
+    assert_eq!(changed["mount_revision"], 44);
+    let blank = catalog.mount("disabled", "", 1)?;
+    assert!(blank.document["selected_category_id"].is_null());
+    assert_eq!(blank.document["retained_category_ids"], json!([]));
+    assert!(!blank.document["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["alias"] == "computer"));
+    assert!(catalog
+        .structural_rebase("disabled", &disabled_id, 43)
+        .is_err());
     assert_eq!(std::fs::read(&path)?, before);
     let db = Connection::open(path)?;
     db.execute("UPDATE session_catalog_release SET document_json='{}'", [])?;

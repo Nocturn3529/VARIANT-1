@@ -30,11 +30,28 @@ When the host has a verified managed browser, choose **Use managed browser…** 
 
 When an agent is waiting for an unavailable browser, a prompt appears above the composer. **Use built-in** saves the choice for this chat. For a managed browser request, **Managed…** opens the same review when supported. After the host confirms the change, choose **Retry** to continue the waiting action or **Cancel** to skip it. Cancelling after a save keeps the new browser choice. Switching chats or disconnecting ends the pending request. The desktop never retries an action on its own.
 
+## Connect an MCP server
+
+In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
+
+1. Give the server a unique ID. Choose **Local** for an executable and enter its absolute path with one argument per line. **HTTP** and **SSE** use an HTTPS URL. A loopback IP address can use HTTP.
+2. Use **Add credential** to name each environment variable or HTTP header. Choose a header prefix if needed. Keep secrets out of the ID, URL and arguments. Those details are part of the saved configuration.
+3. Select **Review connection** and verify the server, destination and arguments. Local programs run with your account permissions. Enter values only in the masked fields, then choose **Connect**. This saves or replaces the server configuration in the profile. Only the reviewed connection in this chat receives the values. Reconnecting requires another review and fresh values.
+4. To stop a connection, select its server and confirm **Disconnect…**. **Remove…** deletes the registration across the profile. If a confirmation is lost, refresh before making another change. The app won’t replay it.
+
+The `--mcp-grant` smoke test uses a loopback server and a generated value. It checks cancellation, connection, disconnect, removal and relaunch, and scans the disposable profile for the test inputs.
+
 ## Listen to replies on macOS
 
 With native Rust services, open **Settings → General → Read replies aloud**. This setting applies across the profile. When enabled, the host sends completed replies to the configured speech provider, which may run remotely. The setting stays off by default. Configure a provider first if the option is unavailable.
 
 The desktop plays a reply only after the message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
+
+## Review a desktop action
+
+The native Rust service asks the main window for permission before each desktop operation. Even listing windows can share app and window titles. Check the chat name, the action, the target window, any text or keys and whether the agent will receive window text or a screenshot. The review shows typed values as quoted plain text. Decline requests that involve sensitive information.
+
+Scroll to the end of a long review to enable **Allow once**. The decision applies only to that operation. **Decline**, Escape or clicking outside the review cancels it. The request expires when the timer runs out, the run ends, the chat changes or the connection closes. If confirmation is lost, check the target app before asking again. The desktop never retries an approval. System permissions are managed separately under **Settings → Desktop control**.
 
 ## Review proposed file changes
 
@@ -69,6 +86,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
+| `--desktop-review` | With the driver disabled, decline three synthetic window searches across two chats using the Decline button and Escape. Check that the private reviews stay out of model requests, then relaunch. Run separately with the native Rust service. |
 | `--desktop-status` | With the native Rust host, open Desktop control in Settings, check the disabled driver state, refresh, close and continue with both chats. The harness disables the driver and never requests system permissions. |
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
@@ -118,6 +136,10 @@ node scripts/test-rust-desktop.js --turns --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --patch-review --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --desktop-review
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \

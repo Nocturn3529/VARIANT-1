@@ -542,8 +542,29 @@ async fn native_assignment_is_pin_only_and_parent_retirement_blocks_reuse() -> R
     resumed.close().await
 }
 
+#[tokio::test]
+async fn a_missing_assignment_release_cannot_skip_catalog_history() -> Result<()> {
+    for statement in [
+        "CREATE TABLE astb_mount_history(chat_id TEXT)",
+        "CREATE TABLE session_catalog_release(release_id TEXT)",
+    ] {
+        let tmp = tempfile::tempdir()?;
+        let db = legacy(tmp.path())?;
+        db.execute_batch(statement)?;
+        drop(db);
+        let host = Host::open(tmp.path())?;
+        assert!(host.automation().is_err());
+        assert!(host
+            .tools
+            .worker_assignment("child", CHILD, Some(PARENT))
+            .is_err());
+        host.close().await?;
+    }
+    Ok(())
+}
+
 const PYTHON: &str = r#"
-import pathlib,sys
+import pathlib,sys,json
 from types import SimpleNamespace
 sys.path.insert(0,sys.argv[1])
 from artifacts.store import ContentAddressedArtifactStore
@@ -555,12 +576,18 @@ from session_catalog.profiles import ACTION_SURFACE
 from session_catalog.service import CatalogService
 from session_catalog.worker_surface import prepare_worker_surface
 from session_runtime import SessionRuntimeRegistry, SessionRuntimeRepository
-from tools import ToolRegistry
+from tools import Tool, ToolRegistry
 base = pathlib.Path.cwd() / 'data' / 'astb'
 base.mkdir(parents=True,exist_ok=True)
 repo = SessionRuntimeRepository(str(base/'astb.sqlite3'))
 store = ContentAddressedArtifactStore(str(base/'artifacts'))
 tools = ToolRegistry()
+for row in json.loads(pathlib.Path('contracts.json').read_text()):
+    item=row["binding"]
+    methods=[dict(method, name=method["alias"]) for method in row["methods"]]
+    tools.register(Tool(item["alias"],"Synthetic fixture",lambda:None,params=item["params"],
+        handler_revision="worker.v1",schema_revision=item["schema_revision"],
+        effect_class=item["effect_class"],object_methods=methods))
 host = SimpleNamespace(version='0.1.0')
 registry = SessionRuntimeRegistry(repo,identity_factory=lambda chat,new: identity_for_profile(host,catalog,ACTION_SURFACE))
 broker = CapabilityBroker(registry=tools,runtime_registry=registry,
@@ -591,47 +618,79 @@ async fn real_python_worker_profile_is_adopted_with_its_generation_and_restricte
         eprintln!("Skipping Python worker handoff without the checkout Python environment");
         return Ok(());
     }
-    let temp = tempfile::tempdir()?;
-    let root = temp.path();
-    let mut cmd = Command::new(python);
-    cmd.current_dir(root)
-        .env_clear()
-        .args(["-I", "-B", "-c", PYTHON])
-        .arg(&backend);
-    for name in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(name) {
-            cmd.env(name, value);
+    let native = tempfile::tempdir()?;
+    let seed = Host::open(native.path())?;
+    let release = seed.automation()?["catalog_release_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    seed.close().await?;
+    let bytes: Vec<u8> = Connection::open(native.path().join("data/astb/kernel-mounts.sqlite3"))?
+        .query_row(
+        "SELECT source FROM catalog_layouts WHERE release_id=?1",
+        [release],
+        |r| r.get(0),
+    )?;
+    let layout: Value = serde_json::from_slice(&bytes)?;
+    for enabled in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let contracts = if enabled {
+            layout["bindings"].clone()
+        } else {
+            json!([])
+        };
+        fs::write(root.join("contracts.json"), serde_json::to_vec(&contracts)?)?;
+        let mut cmd = Command::new(&python);
+        cmd.current_dir(root)
+            .env_clear()
+            .args(["-I", "-B", "-c", PYTHON])
+            .arg(&backend);
+        for name in ["PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
         }
+        let output = cmd
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("VARIANT1_DATA_DIR", root)
+            .env("VARIANT1_CONFIG", root.join("config"))
+            .env("VARIANT1_SECRETSTORE_KEY", root.join("test.key"))
+            .env("VARIANT1_TEST_RUNTIME_ROOT", root)
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let profile = root.join("data/astb/astb.sqlite3");
+        let before = fs::read(&profile)?;
+        let host = Host::open(root)?;
+        if !enabled {
+            assert!(host.automation().is_err());
+            assert!(host
+                .tools
+                .select_worker(TASK, "build", "automation", KEY)
+                .is_err());
+            host.close().await?;
+            assert_eq!(fs::read(profile)?, before);
+            continue;
+        }
+        let receipt = host.automation()?;
+        assert_eq!(receipt["selected_category_id"], "build");
+        assert_eq!(receipt["mount_revision"], 1);
+        let mut req = host.cell(root, TASK, "after-migration")?;
+        assert_eq!(req.generation, 10);
+        host.tools.prepare_worker(&mut req, "", "automation", KEY)?;
+        assert_eq!(req.namespace["worker"]["restricted"], true);
+        assert_eq!(
+            req.namespace["catalog_release_id"],
+            receipt["catalog_release_id"]
+        );
+        assert_eq!(req.namespace["selected_category_id"], "build");
+        host.close().await?;
+        assert_eq!(fs::read(profile)?, before);
     }
-    let output = cmd
-        .env("HOME", root)
-        .env("USERPROFILE", root)
-        .env("VARIANT1_DATA_DIR", root)
-        .env("VARIANT1_CONFIG", root.join("config"))
-        .env("VARIANT1_SECRETSTORE_KEY", root.join("test.key"))
-        .env("VARIANT1_TEST_RUNTIME_ROOT", root)
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let profile = root.join("data/astb/astb.sqlite3");
-    let before = fs::read(&profile)?;
-    let host = Host::open(root)?;
-    let receipt = host.automation()?;
-    assert_eq!(receipt["selected_category_id"], "build");
-    assert_eq!(receipt["mount_revision"], 1);
-    let mut req = host.cell(root, TASK, "after-migration")?;
-    assert_eq!(req.generation, 10);
-    host.tools.prepare_worker(&mut req, "", "automation", KEY)?;
-    assert_eq!(req.namespace["worker"]["restricted"], true);
-    assert_eq!(
-        req.namespace["catalog_release_id"],
-        receipt["catalog_release_id"]
-    );
-    assert_eq!(req.namespace["selected_category_id"], "build");
-    host.close().await?;
-    assert_eq!(fs::read(profile)?, before);
     Ok(())
 }

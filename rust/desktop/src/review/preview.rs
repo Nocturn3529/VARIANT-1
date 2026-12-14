@@ -9,7 +9,7 @@ use std::{
 
 const MAX_BYTES: usize = 512 * 1024;
 
-pub(super) fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     let mut hash = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
         write!(&mut hash, "{byte:02x}").unwrap();

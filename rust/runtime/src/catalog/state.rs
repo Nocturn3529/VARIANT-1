@@ -5,12 +5,14 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBeha
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(super) struct Store {
     db: Mutex<Connection>,
     pub(super) root: PathBuf,
+    pub(super) layout: Arc<Layout>,
+    pub(super) worker: bool,
 }
 
 pub(super) struct Selection {
@@ -24,7 +26,7 @@ pub(super) struct Selection {
 }
 
 impl Store {
-    pub fn open(root: &Path, layout: &Layout) -> Result<Self> {
+    pub fn open(root: &Path, layout: Arc<Layout>, worker: bool) -> Result<Self> {
         let root = Directory::open(root, true)?.path;
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let file = root.join(format!("kernel-mounts.sqlite3{suffix}"));
@@ -78,6 +80,8 @@ impl Store {
         tx.commit()?;
         Ok(Self {
             db: Mutex::new(db),
+            layout,
+            worker,
             root,
         })
     }

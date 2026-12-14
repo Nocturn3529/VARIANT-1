@@ -34,7 +34,7 @@ const PROFILE: &str = "trusted-local.v1";
 const DISPATCH: &str = "remote_handle_dispatch";
 
 struct Inner {
-    layout: Layout,
+    layout: Arc<Layout>,
     storage: Option<Storage>,
     store: Store,
     secret: [u8; 32],
@@ -78,12 +78,25 @@ impl Catalog {
         descriptors: Vec<Value>,
         storage: Option<Storage>,
     ) -> Result<Self> {
-        let layout = Layout::compile(descriptors, storage.is_some())?;
+        Self::initialize(root, descriptors, storage, false)
+    }
+
+    pub(crate) fn for_worker(root: &Path, descriptors: Vec<Value>) -> Result<Self> {
+        Self::initialize(root, descriptors, None, true)
+    }
+
+    fn initialize(
+        root: &Path,
+        descriptors: Vec<Value>,
+        storage: Option<Storage>,
+        worker: bool,
+    ) -> Result<Self> {
+        let layout = Arc::new(Layout::compile(descriptors, storage.is_some())?);
         let mut secret = [0; 32];
         getrandom::fill(&mut secret)
             .map_err(|e| anyhow::anyhow!("catalog entropy unavailable: {e}"))?;
         Ok(Self(Arc::new(Inner {
-            store: Store::open(root, &layout)?,
+            store: Store::open(root, layout.clone(), worker)?,
             layout,
             storage,
             secret,

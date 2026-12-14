@@ -74,6 +74,7 @@ impl Integrations {
         chat: &str,
         browser: bool,
         patch_review: bool,
+        desktop_review: bool,
     ) -> Result<Value> {
         let skills = self.extensions.skills();
         let owner = chat.to_owned();
@@ -86,6 +87,9 @@ impl Integrations {
             }
             if !patch_review {
                 disabled["apply_patch"] = json!("approval_unavailable");
+            }
+            if !desktop_review {
+                disabled["computer"] = json!("approval_unavailable");
             }
             runtime.tools_state(
                 &owner,

@@ -385,6 +385,25 @@ async fn real_host_catalog_transition_requires_explicit_scoped_recovery_before_u
     let seed = f.run_python("real-host")?;
     let manager = f.open()?;
     let tools = ToolRuntime::with_registry(&f.root, "rust", &manager, ToolRegistry::default())?;
+    let status = tools.catalog_status("chat")?;
+    assert_eq!(status["rebase_required"], true);
+    assert_eq!(
+        status["catalog_release_id"],
+        seed["record"]["catalog_release_id"]
+    );
+    assert!(tools.select("chat", "build").is_err());
+    assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+    let generation = manager.generation("chat")?;
+    assert_eq!(status["control_generation"], generation);
+    let changed = tools.catalog_rebase(
+        "chat",
+        generation,
+        status["catalog_release_id"].as_str().unwrap(),
+        status["mount_revision"].as_u64().unwrap(),
+        status["current_catalog_release_id"].as_str().unwrap(),
+    )?;
+    assert_eq!(changed["changed"], true);
+    assert!(tools.catalog_status("chat")?["selected_category_id"].is_null());
     tools.select("chat", "build")?;
     let mut blocked = f.cell(7, "blocked", "open('marker','a').write('bad')");
     let handler = tools.prepare(&mut blocked, "build")?;

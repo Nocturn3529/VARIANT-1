@@ -1,4 +1,4 @@
-use super::{category_id, state::Store, Layout};
+use super::{category_id, state::Store};
 use crate::artifacts::files::regular_or_missing;
 use crate::kernel::legacy_runtime;
 use anyhow::{ensure, Context, Result};
@@ -81,8 +81,30 @@ impl Store {
                     && reference == format!("artifact://sha256/{actual}"),
                 "legacy catalog integrity error"
             );
-            let doc: Value = serde_json::from_str(&source)?;
-            ensure!(Layout::compatible_legacy(&doc), "{conflict}");
+            let doc: Value = variant1_kernel_supervisor::bridge::parse_payload(source.as_bytes())?;
+            ensure!(
+                self.layout.compatible_legacy(&doc, self.worker),
+                "{conflict}"
+            );
+        } else if !category.is_empty() || revision != 0 {
+            ensure!(
+                self.worker
+                    && !category.is_empty()
+                    && revision > 0
+                    && ((chat.starts_with("worker:automation:")
+                        && row["creation_saga_state"] == "worker:automation"
+                        && row["graph_revision"] == "worker.ipython.v2")
+                        || (chat.starts_with("childchat_")
+                            && row["creation_saga_state"]
+                                .as_str()
+                                .is_some_and(|s| s.starts_with("child:")))),
+                "{conflict}"
+            );
+            let db = self.legacy()?.context("missing legacy worker")?;
+            ensure!(
+                !table(&db, "session_catalog_release")? && !table(&db, "astb_mount_history")?,
+                "{conflict}"
+            );
         }
         if category.is_empty() && revision == 0 {
             return Ok(None);

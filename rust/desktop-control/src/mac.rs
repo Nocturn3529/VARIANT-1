@@ -4,7 +4,7 @@ use std::{
     ffi::OsStr,
     fs::{File, Permissions},
     io::{Read, Seek},
-    os::unix::fs::{FileTypeExt, PermissionsExt},
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -27,8 +27,12 @@ fn signed(identity: &str) -> bool {
         && unique("TeamIdentifier").is_some_and(|team| TEAMS.contains(&team))
 }
 
-fn run(command: &mut Command, secs: u64, shared: Option<&Shared>, log: Option<File>) -> Result<()> {
-    let cancelled = || shared.is_some_and(Shared::closed);
+fn run(
+    command: &mut Command,
+    secs: u64,
+    cancelled: &dyn Fn() -> bool,
+    log: Option<File>,
+) -> Result<()> {
     ensure!(!cancelled(), "Driver launch cancelled.");
     let mut child = command
         .current_dir("/")
@@ -61,43 +65,51 @@ fn command(config: &Config, path: impl AsRef<OsStr>) -> Command {
     cmd
 }
 
-fn verify(config: &Config, app: &Path, shared: &Shared) -> Result<()> {
+fn verify(config: &Config, app: &Path, cancelled: &dyn Fn() -> bool) -> Result<()> {
     let codesign = "/usr/bin/codesign";
     run(
         command(config, codesign)
             .args(["--verify", "--deep", "--strict"])
             .arg(app),
         30,
-        Some(shared),
+        cancelled,
         None,
     )?;
     let mut identity = tempfile::tempfile()?;
     run(
         command(config, codesign).arg("-dv").arg(app),
         15,
-        Some(shared),
+        cancelled,
         Some(identity.try_clone()?),
     )?;
     identity.rewind()?;
     let mut text = String::new();
-    identity.take(16384).read_to_string(&mut text)?;
+    identity.take(16385).read_to_string(&mut text)?;
     ensure!(
-        signed(&text),
+        text.len() <= 16384 && signed(&text),
         "The application is not the signed CuaDriver."
     );
     Ok(())
 }
 
-struct Daemon<'a> {
-    config: &'a Config,
-    driver: &'a Installation,
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Prompt,
+    Probe,
+    Action,
+}
+
+pub(super) struct Daemon {
+    config: Config,
+    driver: Installation,
     _private: TempDir,
     socket: PathBuf,
     started: bool,
+    bound: Option<(u64, u64)>,
 }
 
-impl<'a> Daemon<'a> {
-    fn new(config: &'a Config, driver: &'a Installation) -> Result<Self> {
+impl Daemon {
+    fn new(config: &Config, driver: &Installation) -> Result<Self> {
         let private = Builder::new()
             .prefix("v1-cua-")
             .permissions(Permissions::from_mode(0o700))
@@ -108,16 +120,17 @@ impl<'a> Daemon<'a> {
             "Invalid socket path."
         );
         Ok(Self {
-            config,
-            driver,
+            config: config.clone(),
+            driver: driver.clone(),
             _private: private,
             socket,
             started: false,
+            bound: None,
         })
     }
 
-    fn open_command(&self, app: &Path, gate: bool) -> Command {
-        let mut open = command(self.config, "/usr/bin/open");
+    fn open_command(&self, app: &Path, mode: Mode) -> Command {
+        let mut open = command(&self.config, "/usr/bin/open");
         open.args(["-n", "-g"]);
         for key in ["DO_NOT_TRACK", "CUA_DRIVER_RS_TELEMETRY_ENABLED"] {
             if let Some(value) = self.config.env.get(OsStr::new(key)) {
@@ -127,9 +140,11 @@ impl<'a> Daemon<'a> {
         open.arg("-a")
             .arg(app)
             .args(["--args", "serve", "--socket"])
-            .arg(&self.socket)
-            .arg("--no-overlay");
-        if !gate {
+            .arg(&self.socket);
+        if mode != Mode::Action {
+            open.arg("--no-overlay");
+        }
+        if mode != Mode::Prompt {
             open.args(["--embedded", "--no-permissions-gate"]);
         }
         open
@@ -139,7 +154,7 @@ impl<'a> Daemon<'a> {
             identity(&self.driver.executable) == Some(self.driver.identity),
             "Driver changed after verification."
         );
-        let mut cmd = command(self.config, &self.driver.executable);
+        let mut cmd = command(&self.config, &self.driver.executable);
         cmd.arg(action);
         if action == "mcp" {
             cmd.arg("--embedded");
@@ -147,39 +162,82 @@ impl<'a> Daemon<'a> {
         cmd.arg("--socket").arg(&self.socket);
         Ok(cmd)
     }
-    fn launch(&mut self, shared: &Shared, gate: bool) -> Result<()> {
+    fn launch(&mut self, mode: Mode, cancelled: &dyn Fn() -> bool) -> Result<()> {
         let app = self
             .driver
             .executable
             .ancestors()
             .nth(3)
             .ok_or_else(|| anyhow!("No signed app."))?;
-        verify(self.config, app, shared)?;
+        verify(&self.config, app, cancelled)?;
         ensure!(
             identity(&self.driver.executable) == Some(self.driver.identity),
             "Driver changed during verification."
         );
-        let mut open = self.open_command(app, gate);
-        let opened = run(&mut open, 30, Some(shared), None);
-        self.started = opened.is_ok() || self.has_socket();
-        opened
+        let mut open = self.open_command(app, mode);
+        self.started = true;
+        run(&mut open, 30, cancelled, None)
     }
-    fn has_socket(&self) -> bool {
-        self.socket
-            .symlink_metadata()
-            .is_ok_and(|s| s.file_type().is_socket())
+    fn socket_id(&self) -> Option<(u64, u64)> {
+        let meta = self.socket.symlink_metadata().ok()?;
+        meta.file_type()
+            .is_socket()
+            .then(|| (meta.dev(), meta.ino()))
     }
-    fn wait_for_driver(&self, shared: &Shared) -> Result<()> {
+    #[cfg(test)]
+    pub(super) fn fixture(config: &Config, driver: &Installation) -> Result<Self> {
+        let mut daemon = Self::new(config, driver)?;
+        let _socket = std::os::unix::net::UnixListener::bind(&daemon.socket)?;
+        daemon.bound = daemon.socket_id();
+        daemon.started = true;
+        Ok(daemon)
+    }
+    fn wait_for_driver(&mut self, cancelled: &dyn Fn() -> bool) -> Result<()> {
         let timeout = Instant::now() + Duration::from_secs(15);
-        while !shared.closed() && Instant::now() < timeout {
-            if self.has_socket()
-                && run(&mut self.driver_command("status")?, 3, Some(shared), None).is_ok()
-            {
-                return Ok(());
+        while !cancelled() && Instant::now() < timeout {
+            if let Some(id) = self.socket_id() {
+                ensure!(
+                    self.bound.is_none_or(|bound| bound == id),
+                    "Desktop service changed."
+                );
+                self.bound = Some(id);
+                if run(&mut self.driver_command("status")?, 3, cancelled, None).is_ok() {
+                    ensure!(self.socket_id() == Some(id), "Desktop service changed.");
+                    return Ok(());
+                }
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(60));
         }
-        Err(anyhow!("Private permission service unavailable."))
+        Err(anyhow!("Private desktop service unavailable."))
+    }
+    pub(super) fn installation(&self) -> Result<&Installation> {
+        ensure!(
+            self.started
+                && self.bound.is_some()
+                && self.bound == self.socket_id()
+                && self.config.resolve().as_ref().ok() == Some(&self.driver),
+            "Desktop service changed."
+        );
+        Ok(&self.driver)
+    }
+    pub(super) fn connect(
+        config: &Config,
+        driver: &Installation,
+        shared: &Shared,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Proxy, Self)> {
+        let mut daemon = Self::new(config, driver)?;
+        let interrupted = || shared.closed() || cancelled();
+        daemon.launch(Mode::Action, &interrupted)?;
+        daemon.wait_for_driver(&interrupted)?;
+        daemon.installation()?;
+        let proxy = Proxy::actions(
+            &mut daemon.driver_command("mcp")?,
+            &driver.version,
+            shared,
+            cancelled,
+        )?;
+        Ok((proxy, daemon))
     }
     fn check(&self, shared: &Shared, gate: bool, deadline: Instant) -> Result<bool> {
         let mut proxy = Proxy::open(
@@ -204,18 +262,30 @@ impl<'a> Daemon<'a> {
         }
     }
     fn stop(&mut self) -> Result<()> {
-        if self.started {
-            let stopped = run(&mut self.driver_command("stop")?, 4, None, None);
-            if self.has_socket() {
+        if std::mem::take(&mut self.started) {
+            if self.bound.is_none() {
+                let deadline = Instant::now() + Duration::from_millis(750);
+                while self.socket_id().is_none() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
+            let Some(id) = self.socket_id() else {
+                return Ok(());
+            };
+            ensure!(
+                self.bound.is_none_or(|bound| bound == id),
+                "Desktop service changed."
+            );
+            let stopped = run(&mut self.driver_command("stop")?, 4, &|| false, None);
+            if self.socket_id() == Some(id) {
                 stopped?;
             }
-            self.started = false;
         }
         Ok(())
     }
 }
 
-impl Drop for Daemon<'_> {
+impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.stop();
     }
@@ -226,9 +296,10 @@ pub(super) fn request(config: &Config, driver: &Installation, shared: &Shared) -
     for gate in [true, false] {
         ensure!(!shared.closed(), "Desktop control has stopped.");
         let mut daemon = Daemon::new(config, driver)?;
-        daemon.launch(shared, gate)?;
+        let cancelled = || shared.closed();
+        daemon.launch(if gate { Mode::Prompt } else { Mode::Probe }, &cancelled)?;
         let result = daemon
-            .wait_for_driver(shared)
+            .wait_for_driver(&cancelled)
             .and_then(|_| daemon.check(shared, gate, deadline));
         daemon.stop()?;
         if matches!(result, Ok(true)) {
@@ -273,9 +344,13 @@ mod tests {
             a.socket.parent().unwrap().metadata().unwrap().mode() & 0o077,
             0
         );
-        let open = a.open_command(root.path(), true);
+        let open = a.open_command(root.path(), Mode::Prompt);
         assert!(!open.get_args().any(|v| v == "--no-permissions-gate"));
         assert!(open.get_args().any(|v| v == a.socket));
+        let action = a.open_command(root.path(), Mode::Action);
+        assert!(action.get_args().any(|v| v == "--embedded"));
+        assert!(action.get_args().any(|v| v == "--no-permissions-gate"));
+        assert!(!action.get_args().any(|v| v == "--no-overlay"));
         for verb in ["mcp", "status", "stop"] {
             let command = a.driver_command(verb).unwrap();
             assert_eq!(command.get_program(), install.executable);
@@ -292,11 +367,11 @@ mod tests {
         let mut sleep = Command::new("/bin/sleep");
         sleep.env_clear().arg("10");
         let start = Instant::now();
-        assert!(run(&mut sleep, 0, Some(&state), None).is_err());
+        assert!(run(&mut sleep, 0, &|| state.closed(), None).is_err());
         assert!(start.elapsed() < Duration::from_secs(4));
         state
             .closed
             .store(true, std::sync::atomic::Ordering::Release);
-        assert!(run(&mut sleep, 10, Some(&state), None).is_err());
+        assert!(run(&mut sleep, 10, &|| state.closed(), None).is_err());
     }
 }

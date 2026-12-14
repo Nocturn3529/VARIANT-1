@@ -2,7 +2,7 @@ use super::*;
 use crate::deck::{Chat, PendingTurn, Summary};
 use preview::sha256;
 
-fn active() -> Deck {
+pub(super) fn active() -> Deck {
     let mut deck = Deck::default();
     deck.online(10);
     deck.active = "chat-a".into();
@@ -36,7 +36,7 @@ fn online(deck: &mut Deck) -> Reviews {
     reviews
 }
 
-fn seal(msg: &mut Value) {
+pub(super) fn seal(msg: &mut Value) {
     let p = &mut msg["preview"];
     p.as_object_mut().unwrap().remove("preview_digest");
     p.sort_all_objects();

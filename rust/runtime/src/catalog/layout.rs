@@ -221,6 +221,32 @@ impl Binding {
         })
     }
 
+    fn legacy_matches(&self, row: &Value, methods: &Value, projection: &str) -> bool {
+        let namespace = if projection == "seeds" {
+            "tools"
+        } else {
+            self.alias
+        };
+        row["alias"] == self.alias
+            && row["tool_name"] == self.alias
+            && row["bundle"] == self.alias
+            && row["condition"] == ""
+            && row["projection"] == projection
+            && row["namespace"] == namespace
+            && ["schema_revision", "effect_class", "params"]
+                .iter()
+                .all(|k| row[k] == self.contract[k])
+            && methods.as_array().is_some_and(|old| {
+                old.len() == self.methods.len()
+                    && old.iter().zip(&self.methods).all(|(prior, now)| {
+                        prior["condition"] == ""
+                            && ["alias", "operation", "effect_class", "params"]
+                                .iter()
+                                .all(|k| prior[k] == now[k])
+                    })
+            })
+    }
+
     pub fn slot(&self, release: &str) -> String {
         let suffix = if self.category == "base" {
             format!("api-{}", self.alias)
@@ -422,52 +448,90 @@ impl Layout {
         })
     }
 
-    pub(super) fn compatible_legacy(doc: &Value) -> bool {
+    pub(super) fn compatible_legacy(&self, doc: &Value, worker: bool) -> bool {
         if doc["schema"] != "variant1.astb.catalog.v1" || doc["schema_revision"] != "6" {
             return false;
         }
         let Some(categories) = doc["categories"].as_array() else {
             return false;
         };
+        let binding = |name: &str| self.bindings.iter().find(|b| b.alias == name);
         categories.len() == CATEGORIES.len()
             && CATEGORIES.iter().zip(categories).all(|(spec, category)| {
+                let (Some(slots), Some(apis)) = (
+                    category["slots"].as_array(),
+                    category["python_apis"].as_array(),
+                ) else {
+                    return false;
+                };
                 if category["category_id"] != spec.id {
                     return false;
                 }
-                let Some(slots) = category["slots"].as_array() else {
-                    return false;
-                };
                 if spec.id == "base" {
                     return slots.is_empty()
-                        && category["python_apis"].as_array().is_some_and(|apis| {
-                            apis.len() == spec.objects.len()
-                                && apis
-                                    .iter()
-                                    .zip(spec.objects)
-                                    .all(|(api, name)| api["name"] == *name)
+                        && category["mount_mode"] == "base"
+                        && apis.len() == spec.objects.len()
+                        && apis.iter().zip(spec.objects).all(|(api, name)| {
+                            api["name"] == *name
+                                && api["tool_name"] == *name
+                                && api["status"] == "available"
+                                && binding(name).is_some_and(|native| {
+                                    native.legacy_matches(
+                                        &api["transport"],
+                                        &api["methods"],
+                                        "python_api",
+                                    )
+                                })
                         });
                 }
                 let occupied = spec.tools.len() + spec.objects.len();
-                slots.len() == occupied + spec.vacancies
+                apis.is_empty()
+                    && category["mount_mode"] == "selected"
+                    && slots.len() == occupied + spec.vacancies
                     && slots.iter().enumerate().all(|(i, slot)| {
-                        if slot["position"] != i + 1 {
+                        let Some(rows) = slot["bindings"].as_array() else {
+                            return false;
+                        };
+                        if slot["position"] != i + 1 || slot["baseline_version"] != 0 {
                             return false;
                         }
+                        let empty = rows.is_empty()
+                            && slot["methods"].as_array().is_some_and(Vec::is_empty)
+                            && slot["primary_alias"].is_null()
+                            && slot["primary_namespace"].is_null();
                         if i >= occupied {
-                            return slot["status"] == "vacant" && slot["bundle"] == "";
+                            return empty && slot["status"] == "vacant" && slot["bundle"] == "";
                         }
-                        let Some(alias) = spec.tools.iter().chain(spec.objects).nth(i) else {
+                        let Some(&alias) = spec.tools.iter().chain(spec.objects).nth(i) else {
                             return false;
                         };
-                        let projection = if i < spec.tools.len() {
-                            "seeds"
+                        let (projection, namespace) = if i < spec.tools.len() {
+                            ("seeds", "tools")
                         } else {
-                            "object"
+                            ("object", alias)
                         };
-                        slot["projection"] == projection
-                            && slot["bundle"] == *alias
-                            && ((slot["status"] == "seed" && slot["primary_alias"] == *alias)
-                                || slot["status"] == "unavailable")
+                        if slot["projection"] != projection || slot["bundle"] != alias {
+                            return false;
+                        }
+                        match binding(alias) {
+                            None => {
+                                (empty && slot["status"] == "unavailable")
+                                    || (worker
+                                        && slot["status"] == "seed"
+                                        && slot["primary_alias"] == alias
+                                        && slot["primary_namespace"] == namespace
+                                        && rows.len() == 1
+                                        && rows[0]["tool_name"] == alias
+                                        && rows[0]["alias"] == alias)
+                            }
+                            Some(native) => {
+                                slot["status"] == "seed"
+                                    && slot["primary_alias"] == alias
+                                    && slot["primary_namespace"] == namespace
+                                    && rows.len() == 1
+                                    && native.legacy_matches(&rows[0], &slot["methods"], projection)
+                            }
+                        }
                     })
             })
     }

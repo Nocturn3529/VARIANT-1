@@ -23,7 +23,9 @@ sha2 = "0.11"
 tempfile = "3"
 tungstenite = "0.30"
 ureq = { version = "3", default-features = false }
+url = "2"
 uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 base64 = "0.22"
@@ -32,5 +34,4 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSBitmapImageRep", "NSGraphicsContext", "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSSound", "NSView", "NSWindow", "block2", "objc2-core-graphics"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSDictionary", "NSError", "NSValue"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["WKContentWorld", "WKFrameInfo", "WKSnapshotConfiguration", "WKWebsiteDataStore", "WKWebView", "WKWebViewConfiguration", "block2"] }
-url = "2"
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }

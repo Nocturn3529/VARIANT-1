@@ -19,9 +19,28 @@ pub enum Event {
     Failed(String),
 }
 
+struct Outbound(Value);
+
+impl Drop for Outbound {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        if let Some(values) = self
+            .0
+            .get_mut("credential_values")
+            .and_then(Value::as_object_mut)
+        {
+            for item in values.values_mut() {
+                if let Value::String(secret) = item {
+                    secret.zeroize();
+                }
+            }
+        }
+    }
+}
+
 pub struct Link {
     pub events: Receiver<Event>,
-    out: SyncSender<(u64, Value)>,
+    out: SyncSender<(u64, Outbound)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -74,7 +93,7 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
 impl Link {
     pub fn launch(config: Config, ctx: egui::Context) -> Self {
         let (tx, events) = mpsc::sync_channel(128);
-        let (out, commands) = mpsc::sync_channel::<(u64, Value)>(32);
+        let (out, commands) = mpsc::sync_channel::<(u64, Outbound)>(32);
         let stop = Arc::new(AtomicBool::new(false));
         let quitting = stop.clone();
         let worker = thread::spawn(move || {
@@ -125,7 +144,7 @@ impl Link {
                         if generation == epoch
                             && authenticated
                             && socket
-                                .send(Message::Text(value.to_string().into()))
+                                .send(Message::Text(value.0.to_string().into()))
                                 .is_err()
                         {
                             break 'connected;
@@ -183,7 +202,7 @@ impl Link {
     }
 
     pub fn send(&self, epoch: u64, value: Value) -> bool {
-        epoch > 0 && self.out.try_send((epoch, value)).is_ok()
+        epoch > 0 && self.out.try_send((epoch, Outbound(value))).is_ok()
     }
 }
 

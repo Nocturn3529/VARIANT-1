@@ -8,6 +8,7 @@ pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
     browser: bool,
+    pub(super) mcp: Option<mcp::Panel>,
 }
 
 #[derive(Default)]
@@ -172,6 +173,7 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        self.mcp = None;
         if let Some(c) = &mut self.control {
             *c = Control::default();
         }
@@ -188,6 +190,9 @@ impl Settings {
     }
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
+        if self.mcp.as_mut().is_some_and(|p| p.failed(value)) {
+            return true;
+        }
         if let Some(c) = &mut self.control
             && c.matches(value)
         {
@@ -195,6 +200,11 @@ impl Settings {
             return true;
         }
         false
+    }
+
+    #[cfg(feature = "smoke")]
+    pub(crate) fn mcp_progress(&self) -> Option<&'static str> {
+        self.mcp.as_ref().map(mcp::Panel::progress)
     }
 
     #[cfg(feature = "smoke")]
@@ -346,11 +356,15 @@ impl Desktop {
                 let active = self.settings.control.is_some();
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .selectable_label(!active && !self.settings.browser, "General")
+                        .selectable_label(
+                            !active && !self.settings.browser && self.settings.mcp.is_none(),
+                            "General",
+                        )
                         .clicked()
                     {
                         self.settings.control = None;
                         self.settings.browser = false;
+                        self.settings.mcp = None;
                     }
                     #[cfg(target_os = "macos")]
                     if self.config.runtime == Runtime::Native {
@@ -359,9 +373,22 @@ impl Desktop {
                         if browser.clicked() && !self.settings.browser {
                             self.settings.control = None;
                             self.settings.browser = true;
+                            self.settings.mcp = None;
                             self.browser.preferences.confirm_default = false;
                             self.browser.preferences.confirm_managed = false;
                             command = self.browser.preferences.refresh(&self.deck, Instant::now());
+                        }
+                    }
+                    if self.config.runtime == Runtime::Native {
+                        let tab = ui.add_enabled(
+                            self.deck.ready(),
+                            Button::selectable(self.settings.mcp.is_some(), "MCP"),
+                        );
+                        self.manager.watch("MCP settings", &tab);
+                        if tab.clicked() && self.settings.mcp.is_none() {
+                            self.settings.control = None;
+                            self.settings.browser = false;
+                            self.settings.mcp = mcp::Panel::open(&self.deck);
                         }
                     }
                     let control = ui.selectable_label(active, "Desktop control");
@@ -369,6 +396,7 @@ impl Desktop {
                     if !active && control.clicked() {
                         self.settings.browser = false;
                         self.settings.control = Some(Control::default());
+                        self.settings.mcp = None;
                     }
                 });
                 ui.separator();
@@ -377,12 +405,15 @@ impl Desktop {
                         "preferences",
                         self.settings.control.is_some(),
                         self.settings.browser,
+                        self.settings.mcp.is_some(),
                     ))
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.add_space(5.);
                         if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
+                        } else if let Some(mcp) = &mut self.settings.mcp {
+                            command = mcp.draw(ui, &self.deck, &mut self.manager);
                         } else if self.settings.browser {
                             #[cfg(target_os = "macos")]
                             if let Some(cmd) = self.browser_settings(ui) {

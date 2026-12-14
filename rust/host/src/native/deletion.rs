@@ -27,6 +27,7 @@ impl Native {
     async fn cleanup_runtime(&self, chat: &str) -> Result<bool> {
         self.telemetry.forget(chat).await;
         self.speech.cancel(chat).await;
+        self.revoke_desktop(chat).await?;
         self.browser.external.release(chat).await?;
         self.integrations.grants.revoke(chat, None);
         self.integrations.connectors.tombstone_chat(chat).await?;

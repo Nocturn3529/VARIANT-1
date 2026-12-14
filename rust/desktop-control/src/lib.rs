@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
 
+mod driver;
 mod install;
 #[cfg(target_os = "macos")]
 mod mac;
+mod operations;
+mod projection;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod protocol;
 
@@ -59,6 +62,8 @@ pub struct DesktopControl {
     config: Config,
     shared: Arc<Shared>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    access: Mutex<operations::Access>,
+    birth: Option<operations::Birth>,
 }
 
 impl DesktopControl {
@@ -70,6 +75,8 @@ impl DesktopControl {
             config,
             shared: Arc::default(),
             worker: Mutex::new(None),
+            access: Mutex::default(),
+            birth: None,
         }
     }
     pub fn status(&self) -> Value {
@@ -187,6 +194,7 @@ impl DesktopControl {
 
     pub fn shutdown(&self) -> Result<()> {
         self.shared.closed.store(true, Ordering::Release);
+        *self.access.lock().unwrap_or_else(|e| e.into_inner()) = operations::Access::default();
         let mut worker = self.worker.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(handle) = worker.take() {
             handle

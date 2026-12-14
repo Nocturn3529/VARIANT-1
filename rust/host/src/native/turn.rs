@@ -393,6 +393,7 @@ impl Admission {
 impl Drop for Admission {
     fn drop(&mut self) {
         self.native.active.lock().unwrap().remove(&self.sid);
+        self.native.finish_desktop(&self.sid, &self.run.id);
         self.native.browser.finish(&self.sid, &self.run.id);
         self.native.drained.notify_waiters();
     }

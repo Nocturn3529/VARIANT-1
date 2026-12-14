@@ -24,6 +24,7 @@ const {values} = parseArgs({
     'browser-input': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
+    'mcp-grant': {type: 'boolean'},
     screenshots: {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
@@ -35,13 +36,16 @@ const {values} = parseArgs({
     'spoken-replies': {type: 'boolean'},
     'tool-catalog': {type: 'boolean'},
     'patch-review': {type: 'boolean'},
+    'desktop-review': {type: 'boolean'},
     runtime: {type: 'boolean'},
     catalog: {type: 'boolean'},
     captures: {type: 'string'},
   },
 });
+const mcpGrant = !!values['mcp-grant'];
 const spokenReplies = !!values['spoken-replies'];
 const review = !!values['patch-review'];
+const desktopReview = !!values['desktop-review'];
 const toolCatalog = !!values['tool-catalog'];
 if (toolCatalog) {
   assert.ok(!values.tools && !values.catalog && !values.browser, 'Run --tool-catalog separately');
@@ -362,6 +366,18 @@ async function patchChecks(out) {
   };
 }
 
+function desktopDeclines(env) {
+  assert.equal(env.VARIANT1_CUA_DRIVER, 'disabled');
+  return ['First', 'Second', 'Return'].map((query) => [
+    'try:',
+    '    computer.list_windows(query="Fixture 東京 ' + query + '")',
+    'except Exception:',
+    '    pass',
+    'else:',
+    '    raise AssertionError("The desktop action was not declined")',
+  ]);
+}
+
 function notebookProbe(cells) {
   const turns = [
     ...scenarios,
@@ -393,6 +409,9 @@ function notebookProbe(cells) {
       assert.equal(body.model, turn.model);
       const results = body.messages.slice(user + 1).filter((row) => row.role === 'tool');
       turn.requests++;
+      if (desktopReview) {
+        assert.doesNotMatch(JSON.stringify(body), /variant1\.desktop-review\.v1|desktop_[a-f0-9]{48}/);
+      }
       if (agentBrowser && nativeService) checkTabImage(body.messages, turn);
       if (browserInput) {
         const wire = JSON.stringify(body);
@@ -430,7 +449,7 @@ function notebookProbe(cells) {
                 name: 'ipython',
                 arguments: JSON.stringify(
                   cells
-                    ? {category: values.questions ? 'operate' : agentBrowser || browserSelection ? 'explore' : 'build', code}
+                    ? {category: values.questions ? 'operate' : agentBrowser || browserSelection || desktopReview ? 'explore' : 'build', code}
                     : {code}
                 ),
               },
@@ -491,6 +510,45 @@ function notebookProbe(cells) {
           turns.map((t) => t.result.id)
         );
       return [first.pid, second.pid];
+    },
+  };
+}
+
+function credentialProbe() {
+  const methods = [];
+  let secret;
+  async function check(dir) {
+    for (const entry of await fs.readdir(dir, {withFileTypes: true})) {
+      const name = path.join(dir, entry.name);
+      if (entry.isDirectory()) await check(name);
+      else if (entry.isFile()) {
+        const bytes = await fs.readFile(name);
+        assert.ok(!bytes.includes(secret) && !bytes.includes('discard-me'), 'MCP input reached disk');
+      }
+    }
+  }
+  return {
+    async respond(req, res) {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const value = req.headers['x-test'];
+      if (req.method !== 'POST' || !/^[0-9a-f]{32}$/.test(value) || (secret && value !== secret)) {
+        methods.push('invalid');
+        return res.writeHead(403).end();
+      }
+      secret = value;
+      const message = JSON.parse(Buffer.concat(chunks).toString());
+      methods.push(message.method);
+      if (message.method === 'notifications/initialized') return res.writeHead(202).end();
+      if (message.method !== 'initialize') return res.writeHead(400).end();
+      const result = {protocolVersion: '2025-06-18', capabilities: {}, serverInfo: {name: 'fixture', version: '1'}};
+      res.writeHead(200, {'Content-Type': 'application/json'});
+      res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, result}));
+    },
+    async verify(home) {
+      assert.deepEqual(methods, ['initialize', 'notifications/initialized']);
+      assert.ok(secret);
+      await check(home);
     },
   };
 }
@@ -681,9 +739,10 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  if (spokenReplies || browserSelection) {
-    const scenario = spokenReplies ? 'spoken-replies' : managedBrowser ? 'managed-browser' : 'browser-selection';
-    assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+  const scenario = ['desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+    .find((name) => values[name]);
+  if (scenario) {
+    if (!mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -741,7 +800,9 @@ async function main() {
   const pages = [];
   const nonce = randomUUID();
   const spoken = [];
+  const connector = mcpGrant ? credentialProbe() : null;
   const probe = http.createServer(async (request, response) => {
+    if (connector && request.url === '/mcp') return connector.respond(request, response);
     if (spokenReplies && request.method === 'POST' && request.url === '/v1/audio/speech') {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -787,6 +848,11 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (mcpGrant) {
+      probe.listen(0, '127.0.0.1');
+      await once(probe, 'listening');
+      await fs.writeFile(path.join(out, 'mcp-port'), String(probe.address().port), {flag: 'wx', mode: 0o600});
+    }
     if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
     if (values['desktop-status']) env.VARIANT1_NATIVE_DESKTOP_STATUS = '1';
     if (turns) env.VARIANT1_NATIVE_TURNS = '1';
@@ -798,30 +864,29 @@ async function main() {
       env.VARIANT1_NATIVE_MANAGE = await fs.realpath(folder);
     }
     const patches = review ? await patchChecks(out) : null;
-    const cells = patches
-      ? patches.cells
-      : values.capabilities
-        ? await capabilityChecks(out)
-        : values.questions
-          ? questionChecks()
-          : agentBrowser
-            ? browserChecks(probe.address().port, nonce)
-            : browserSelection
-              ? await browserSelectionFixture(out, env, true)
-              : null;
+    let cells = null;
+    let probeName = '1';
+    if (desktopReview) {
+      cells = desktopDeclines(env);
+      probeName = 'desktop-review';
+    } else if (patches) {
+      cells = patches.cells;
+      probeName = 'patch-review';
+    } else if (values.capabilities) {
+      cells = await capabilityChecks(out);
+      probeName = 'capabilities';
+    } else if (values.questions) {
+      cells = questionChecks();
+      probeName = 'questions';
+    } else if (agentBrowser) {
+      cells = browserChecks(probe.address().port, nonce);
+      probeName = 'agent-browser';
+    } else if (browserSelection) {
+      cells = await browserSelectionFixture(out, env, true);
+      probeName = scenario;
+    }
     const tools = values.tools || cells ? notebookProbe(cells) : null;
-    if (tools)
-      env.VARIANT1_NATIVE_TOOL_PROBE = review
-        ? 'patch-review'
-        : values.questions
-          ? 'questions'
-          : agentBrowser
-            ? 'agent-browser'
-            : browserSelection
-              ? (managedBrowser ? 'managed-browser' : 'browser-selection')
-              : cells
-                ? 'capabilities'
-                : '1';
+    if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
     await fs.writeFile(path.join(out, 'fixture'), 'local', {flag: 'wx', mode: 0o600});
     provider = await startChatFixture(profile.dataDir, {
       usageFor: values.runtime ? () => {
@@ -893,7 +958,7 @@ async function main() {
       child.stderr.on('data', (chunk) => {
         const latest = chunk
           .toString()
-          .match(/Native smoke step \d+/g)
+          .match(/Native smoke step \d+(?: MCP \d+)?/g)
           ?.at(-1);
         if (latest) step = latest;
       });
@@ -965,7 +1030,9 @@ async function main() {
           'conversation.png',
           ...(values.questions ? ['questions.png'] : []),
           ...(review ? ['review.png'] : []),
+          ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
+          ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
@@ -1003,6 +1070,7 @@ async function main() {
       for (const [pid] of adapters) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
       for (const pid of workers) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
       if (browserSelection) await browserSelectionFixture(out, env, false);
+      if (connector) await connector.verify(profile.dataDir);
       return {health, adapters, workers};
     }
     const {health, adapters, workers} = await run(false);
@@ -1032,15 +1100,17 @@ async function main() {
         runtime: !!values.runtime,
         controls: !!turns,
         patchReview: review,
+        desktopReview,
         toolCatalog,
         liveReset,
         spokenReplies,
+        mcpGrant,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
+          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

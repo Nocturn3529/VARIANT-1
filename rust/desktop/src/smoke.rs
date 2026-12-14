@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod browser_settings;
+mod mcp;
 mod review;
 #[cfg(target_os = "macos")]
 mod speech;
@@ -22,10 +23,12 @@ pub struct Smoke {
     target: Option<Pos2>,
     answer_step: usize,
     review_project_for: String,
+    desktop_review_ready: Option<Instant>,
     catalog_revision: u64,
     history_refresh: Option<Instant>,
     #[cfg(target_os = "macos")]
     browser_settings_ready: Option<Instant>,
+    mcp_port: Option<u16>,
     deadline: Option<Instant>,
 }
 
@@ -38,6 +41,9 @@ impl Smoke {
         {
             return None;
         }
+        let mcp_port = fs::read_to_string(output.join("mcp-port"))
+            .ok()
+            .map(|s| s.parse::<u16>().unwrap());
         let restore = env::var("VARIANT1_NATIVE_RESTORE").as_deref() == Ok("1");
         let [first, second] = if restore {
             serde_json::from_slice::<[String; 2]>(&fs::read(output.join("owners.json")).unwrap())
@@ -50,6 +56,7 @@ impl Smoke {
             second,
             step: if restore { 30 } else { 0 },
             output,
+            mcp_port,
             deadline: Some(Instant::now() + Duration::from_secs(70)),
             ..Default::default()
         })
@@ -667,8 +674,18 @@ impl Smoke {
         if !self.input.is_empty() || ctx.will_discard() {
             return;
         }
+        if let Some(port) = self.mcp_port
+            && self.mcp_grant(app, ctx, port)
+        {
+            return;
+        }
         if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("patch-review")
             && self.patch_review(app, ctx)
+        {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("desktop-review")
+            && self.desktop_review(app, ctx)
         {
             return;
         }

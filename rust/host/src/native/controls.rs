@@ -190,6 +190,7 @@ impl Native {
                 })
                 .await?;
             if changed {
+                host.revoke_desktop(&chat).await?;
                 host.browser.external.release(&chat).await?;
                 host.integrations.grants.revoke(&chat, None);
                 host.integrations.connectors.disconnect_chat(&chat).await?;

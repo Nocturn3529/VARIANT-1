@@ -214,13 +214,16 @@ fn selection_is_atomic_and_legacy_state_remains_untouched() -> Result<()> {
         for id in ["deleted", "incompatible"] {
             assert!(catalog.mount(id, "", 1).is_err());
         }
-        let mut previous = catalog.mount("chat", "", 1)?;
+        assert_eq!(catalog.peek("chat")?["rebase_required"], true);
+        assert!(catalog.mount("chat", "", 1).is_err());
+        catalog.structural_rebase("chat", "", 0)?;
+        let mut previous = catalog.mount("chat", "build", 1)?;
         assert_eq!(previous.document["selected_category_id"], "build");
         let mut live = previous.clone();
         live.document["work_scope"] = json!({"chat_id":"chat", "workspace_id":"w"});
         live.document["workspace_root_ids"] = json!(["root"]);
         let change = live.toolbelt(&json!({"operation":"mount","category":"operate"}))?;
-        assert_eq!(change["mount_revision"], 2);
+        assert_eq!(change["mount_revision"], 3);
         assert_eq!(change["mount_status"], "pending");
         assert_eq!(live.document["selected_category_id"], "operate");
         assert_eq!(live.document["workspace_root_ids"], json!(["root"]));
@@ -242,7 +245,7 @@ fn selection_is_atomic_and_legacy_state_remains_untouched() -> Result<()> {
         restored.document["retained_category_ids"],
         json!(["build", "operate"])
     );
-    assert_eq!(restored.document["mount_revision"], 2);
+    assert_eq!(restored.document["mount_revision"], 3);
     let mut updated = descriptors();
     updated[0]["handler_revision"] = "next".into();
     let upgraded = Catalog::open(dir.path(), updated)?.mount("chat", "", 3)?;

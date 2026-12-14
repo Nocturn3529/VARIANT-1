@@ -413,7 +413,8 @@ impl Native {
                 &self.tools,
                 &peer.viewed,
                 self.browser.connected(),
-                self.patches.enabled(peer),
+                self.reviews.enabled(peer, super::review::Channel::Patch),
+                self.reviews.enabled(peer, super::review::Channel::Desktop),
             )
             .await?;
         self.notify(

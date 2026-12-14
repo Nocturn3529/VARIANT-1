@@ -33,7 +33,8 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_speech.py tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
     tests/test_rust_host_onboarding.py tests/test_rust_host_credentials.py tests/test_rust_host_budget.py \
     tests/test_rust_host_input.py tests/test_rust_host_goals.py tests/test_rust_host_context.py \
-    tests/test_rust_host_patch.py tests/test_rust_host_catalog_controls.py tests/test_rust_host_web.py \
+    tests/test_rust_host_patch.py tests/test_rust_host_desktop_review.py \
+    tests/test_rust_host_catalog_controls.py tests/test_rust_host_web.py \
     tests/test_rust_host_elements.py tests/test_rust_host_auto_speech.py \
     tests/test_rust_host_browser_settings.py tests/test_rust_host_child_inspection.py \
     tests/test_rust_host_execution_paths.py tests/test_rust_host_provider_recovery.py \
@@ -162,8 +163,18 @@ Leave the following selections unset when running the offline suite.
 - For service accounts use `service-settings:get`, `service-settings:set` and `service-settings:clear`. A network check requires a separate `cloud:provider:check` request. An unchecked provider has no verified result. Test with a disposable profile and a loopback endpoint.
 - Live messaging also requires `VARIANT1_RUST_MESSAGING=1` at startup and an enabled, authorized Telegram or Discord adapter in the profile. This can contact the provider and deliver replies. The native transport accepts text only and uses a separate conversation per route. It never supplies the model with Python or desktop tools. Inbound ticket recovery consults committed replies without sending a second model request.
 - An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
-- `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
 - A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
+- `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
+
+### Reviewing a desktop action
+
+On supported macOS installations, the main window registers with `desktop:review:register` to receive requests. Permission to use the operating system driver and consent to an individual action are separate. Even listing the windows requires a fresh decision. The operator should check the app, window, target, literal input, and whether the action will send a screenshot or text to the model. Decline any request that might expose private information.
+
+The host sends `desktop:review:request` only to the registered main window viewing the initiating chat. The preview identifies the operation and the exact turn, kernel generation and workspace revision. Its digest is SHA-256 of the compact UTF-8 JSON with recursively sorted keys and the `preview_digest` field omitted. Private driver tokens stay in the host. A response must match the chat, run, admission, request, approval and digest and include an explicit boolean decision. A file review cannot authorize a desktop action.
+
+Approval covers one action. A decline, a two-minute timeout, leaving the chat, losing the connection or stopping the turn invalidates a pending request. A missing receipt after dispatch can mean the action already happened. Check the target before considering a new command. View handles expire when the turn ends.
+
+The socket tests disable the driver. Synthetic driver tests cover positive dispatch and lost replies without screen or keyboard access. Real-device behavior remains unverified.
 
 ### Direct MCP controls
 

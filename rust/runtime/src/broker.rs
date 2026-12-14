@@ -268,10 +268,10 @@ impl ToolRuntime {
             .filter(|d| headless::allowed(d))
             .cloned()
             .collect();
-        let headless = Catalog::open(&astb, restricted.clone())?;
+        let headless = Catalog::for_worker(&astb, restricted.clone())?;
         let child = if registry.session_methods.values().any(|method| method.child) {
             session::extend(&mut restricted, &registry, true)?;
-            Some(Catalog::open(&astb, restricted)?)
+            Some(Catalog::for_worker(&astb, restricted)?)
         } else {
             None
         };
