@@ -339,7 +339,7 @@ impl SessionStore {
                     && Canonical::read(tx, head, &Value::Null)?.cursor == coverage,
                 "checkpoint owner changed"
             );
-            persist::save(&self.snapshots, &graph, &records)?;
+            persist::save(&self.snapshot_writer()?, &graph, &records)?;
             if publish {
                 state::set(tx, head, "context_projection", &projection)?;
             }

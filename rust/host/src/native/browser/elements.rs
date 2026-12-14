@@ -184,7 +184,7 @@ impl Request<'_> {
                 "ambiguous element reference"
             );
             let actions: Vec<_> = methods.iter().map(|m| &m["name"]).collect();
-            let meta = json!({
+            let mut meta = json!({
                 "owner_chat_id": self.call.chat_id, "session_id": self.session_id(),
                 "target_id":tab,"tab_id":tab,"backend_ref":reference,"document_epoch":epoch,
                 "role":field(item,"role").chars().take(80).collect::<String>(),
@@ -192,6 +192,11 @@ impl Request<'_> {
                 "input_type":field(item,"input_type").chars().take(64).collect::<String>(),
                 "disabled":item["disabled"] != false,"actions":actions
             });
+            for flag in ["checked", "selected"] {
+                if let Some(value) = item[flag].as_bool() {
+                    meta[flag] = value.into();
+                }
+            }
             let mut handle = self.handle(
                 "element",
                 &format!("{tab}:{reference}"),

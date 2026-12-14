@@ -240,7 +240,7 @@ impl ModelCall<'_> {
             let cost = frame["usage"]["cost_usd"]
                 .as_f64()
                 .or_else(|| (route["provider"] == "local").then_some(0.0));
-            totals.add(&measured, &frame["usage"], cost);
+            totals.add(&measured, &frame, cost);
         }
         if self.chat.is_some() && outcome.succeeded() {
             self.native.usage.lock().unwrap().insert(

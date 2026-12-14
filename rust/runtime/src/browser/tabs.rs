@@ -254,14 +254,10 @@ impl Tabs {
                 value["marked"] = true.into();
             }
             "read" => {
-                let nodes = cmd["max_elements"].as_u64().unwrap_or(256) as usize;
-                if exposed
-                    .saturating_sub(tab.observed.count())
-                    .saturating_add(nodes)
-                    > 3712
-                {
-                    return Ok(json!({"ok":false,"phase":"admission","code":"OBSERVATION_LIMIT"}));
-                }
+                let available =
+                    3712usize.saturating_sub(exposed.saturating_sub(tab.observed.count()));
+                let nodes =
+                    (cmd["max_elements"].as_u64().unwrap_or(1000) as usize).min(available + 1);
                 let max = cmd["max_chars"].as_u64().unwrap_or(200000) as usize;
                 value = tab
                     .observed
@@ -274,6 +270,10 @@ impl Tabs {
                         self.options["mode"] == "managed",
                     )
                     .await?;
+                if tab.observed.count() > available {
+                    tab.observed.expire(wire).await?;
+                    return Ok(json!({"ok":false,"phase":"admission","code":"OBSERVATION_LIMIT"}));
+                }
             }
             "screenshot" => value = capture(wire, &tab.page, timeout).await?,
             _ => {

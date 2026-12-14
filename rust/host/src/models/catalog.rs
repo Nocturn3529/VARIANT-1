@@ -487,12 +487,7 @@ impl Group {
         let configured = ["keys", "credential_pools", "oauth"]
             .iter()
             .any(|key| cloud[key].get(id).is_some());
-        if (configured && access.is_none())
-            || options.get("enabled").is_some_and(|v| v != true)
-            || cloud["provider_options"][id]
-                .get("enabled")
-                .is_some_and(|v| v != true)
-        {
+        if (configured && access.is_none()) || !ChatProfile::custom_allowed(cloud, id, options) {
             return group;
         }
         let grant = if let Some(access) = access.filter(|a| configured || a.configured(id)) {

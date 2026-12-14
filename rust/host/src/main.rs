@@ -12,6 +12,7 @@ use serde_json::Value;
 use std::env;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -155,7 +156,7 @@ async fn wait_for_desktop(owner: Owner) {
     }
 }
 
-fn run(config: Config) -> Result<()> {
+fn run(config: Config) -> Result<ExitCode> {
     let owner = Owner::current()?;
     let version = serde_json::from_str::<Value>(include_str!("../../../package.json"))?["version"]
         .as_str()
@@ -202,11 +203,16 @@ fn run(config: Config) -> Result<()> {
         );
     }
     let _ownership = profile_owner::acquire(&data, native)?;
+    if native && variant1_host::check_native_databases(&data).is_err() {
+        eprintln!("Check the native database locations. Use separate files inside the selected profile without links.");
+        return Ok(ExitCode::from(78));
+    }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
         .build()?
-        .block_on(serve(config, owner, version, data, worker, native))
+        .block_on(serve(config, owner, version, data, worker, native))?;
+    Ok(ExitCode::SUCCESS)
 }
 
 async fn serve(
@@ -328,7 +334,7 @@ async fn serve(
     outcome
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if let Some(code) = helpers::helper(&args) {
         std::process::exit(code);
@@ -341,7 +347,8 @@ fn main() -> Result<()> {
         })
         .collect::<Result<_>>()?;
     if args.first().is_some_and(|arg| arg == "--peer-bridge") {
-        return variant1_host::peers::bridge::run_stdio(&args[1..]);
+        variant1_host::peers::bridge::run_stdio(&args[1..])?;
+        return Ok(ExitCode::SUCCESS);
     }
     if let Some(code) = identity::helper(&args) {
         std::process::exit(code);

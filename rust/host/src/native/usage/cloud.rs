@@ -1,7 +1,7 @@
-use super::{field, manifest, regular, snapshot};
+use super::{field, history, manifest, regular, snapshot};
 use crate::native::catalog::document;
 use anyhow::{ensure, Context, Result};
-use chrono::{Timelike, Utc};
+use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta, Timelike, Utc};
 use serde_json::{json, Value};
 use std::{
     fs::OpenOptions,
@@ -151,9 +151,53 @@ fn sample(target: &mut Value, key: &str, value: f64) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn record(dir: &Path, receipt: &Value, observed: &Value) -> Result<()> {
+fn prune(days: &mut Value, now: chrono::DateTime<Utc>) -> Result<()> {
+    let cutoff = (now - TimeDelta::days(45)).naive_utc();
+    days.as_object_mut()
+        .context("invalid usage days")?
+        .retain(|key, _| {
+            if key.len() != 10 {
+                return true;
+            }
+            let date = NaiveDate::parse_from_str(key, "%Y-%m-%d")
+                .ok()
+                .filter(|date| date.year() > 0 && date.to_string() == *key);
+            date.is_none_or(|date| date.and_time(NaiveTime::MIN) >= cutoff)
+        });
+    Ok(())
+}
+
+#[test]
+fn retention_matches_utc_midnight_and_preserves_unrecognized_entries() {
+    use chrono::TimeZone;
+
+    let now = Utc.with_ymd_and_hms(2026, 2, 15, 0, 0, 0).unwrap();
+    let mut days = json!({
+        "2025-12-31": {}, "2026-01-01": {}, "2026-01-02": {}, "2026-02-16": {},
+        "0000-01-01": {}, "2025-12-32": {}, "2025-1-2": {}
+    });
+    prune(&mut days, now).unwrap();
+    assert!(days.get("2025-12-31").is_none());
+    assert!(days.get("2026-01-01").is_some());
+    prune(&mut days, now + TimeDelta::seconds(1)).unwrap();
+    assert_eq!(
+        days,
+        json!({
+            "2026-01-02": {}, "2026-02-16": {},
+            "0000-01-01": {}, "2025-12-32": {}, "2025-1-2": {}
+        })
+    );
+}
+
+pub(super) fn record(
+    dir: &Path,
+    receipt: &Value,
+    observed: &Value,
+    local: Option<&history::Metrics>,
+) -> Result<()> {
     let (before, mut data) = load(dir)?;
     let now = Utc::now();
+    prune(&mut data["days"], now)?;
     let timestamp = now.timestamp_millis() as f64 / 1000.;
     let day = object(
         &mut data["days"],
@@ -164,12 +208,30 @@ pub(super) fn record(dir: &Path, receipt: &Value, observed: &Value) -> Result<()
     let model = field(&receipt["route"], "model");
     let counts = &receipt["usage"];
     let outcome = field(receipt, "outcome");
-    let duration = receipt["duration_s"].as_f64().unwrap_or_default();
+    let duration = local
+        .and_then(|m| m.duration_s)
+        .or_else(|| receipt["duration_s"].as_f64())
+        .unwrap_or_default();
     let count = |key: &str| counts[key].as_u64().unwrap_or_default();
-    let prompt = count("prompt_token_volume");
-    let completion = count("output_tokens");
-    let total = count("token_volume").max(prompt + completion);
     let cached = count("cached_input_tokens");
+    let mut prompt = count("prompt_token_volume");
+    let mut completion = super::billable_output(receipt);
+    let mut uncached = count("uncached_input_tokens");
+    if let Some(metrics) = local {
+        let bound = counts["reported_fields"]
+            .as_array()
+            .filter(|fields| fields.iter().any(|field| field == "total_tokens"))
+            .and_then(|_| counts["total_tokens"].as_u64())
+            .unwrap_or(u64::MAX);
+        if counts["input_tokens"].is_null() {
+            prompt = metrics.prompt.min(bound.saturating_sub(completion));
+            uncached = prompt.saturating_sub(cached);
+        }
+        if counts["output_tokens"].is_null() {
+            completion = metrics.output.min(bound.saturating_sub(prompt));
+        }
+    }
+    let total = count("token_volume").max(prompt + completion);
     let cost = counts["cost_usd"].as_f64();
     let (kind, cost) = match cost {
         Some(n) => ("exact_calls", n),
@@ -192,7 +254,7 @@ pub(super) fn record(dir: &Path, receipt: &Value, observed: &Value) -> Result<()
         ("prompt_tokens", prompt),
         ("completion_tokens", completion),
         ("cached_prompt_tokens", cached),
-        ("uncached_prompt_tokens", count("uncached_input_tokens")),
+        ("uncached_prompt_tokens", uncached),
         ("reasoning_tokens", count("reasoning_tokens")),
         (
             "cache_write_prompt_tokens",
@@ -229,16 +291,31 @@ pub(super) fn record(dir: &Path, receipt: &Value, observed: &Value) -> Result<()
     let row = object(providers, provider, snapshot::provider_row)?;
     row["last_model"] = model.into();
     row["last_request_at"] = timestamp.into();
+    if local.is_some() {
+        row["last_runtime_id"] = history::RUNTIME_ID.into();
+    }
     apply(row, false)?;
     let models = object(row, "models", || json!({}))?;
     let model_row = object(models, model, snapshot::model_row)?;
     apply(model_row, false)?;
+    if local.is_some() {
+        model_row["runtime_id"] = history::RUNTIME_ID.into();
+    }
     if outcome == "succeeded" {
         sample(model_row, "latency_ms_samples", duration * 1000.)?;
-        if let Some(ms) = receipt["ttft_ms"].as_f64() {
+        if let Some(ms) = local
+            .and_then(|m| m.ttft_ms)
+            .or_else(|| receipt["ttft_ms"].as_f64())
+        {
             sample(model_row, "ttft_ms_samples", ms)?;
         }
-        if counts["token_volume"].is_number() {
+        if let Some(rate) = local.and_then(|m| m.prefill_tps) {
+            sample(model_row, "prefill_tps_samples", rate)?;
+        }
+        if let Some(rate) = local.and_then(|m| m.generation_tps) {
+            sample(model_row, "generation_tps_samples", rate)?;
+        }
+        if local.is_some() || counts["token_volume"].is_number() {
             sample(model_row, "tokens_per_request_samples", total as f64)?;
         }
     }

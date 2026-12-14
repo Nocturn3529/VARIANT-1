@@ -872,3 +872,6 @@ async fn real_python_worker_profile_is_adopted_with_its_generation_and_restricte
     }
     Ok(())
 }
+
+#[path = "worker_assignment/review.rs"]
+mod review;

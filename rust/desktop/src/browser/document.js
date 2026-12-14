@@ -59,6 +59,40 @@ async function interact(request) {
     return {role: roleOf(el, type), name, input_type: type};
   };
 
+  const stateOf = el => {
+    const aria = key => {
+      const value = el.getAttribute(key);
+      return value === 'true' ? true : value === 'false' ? false : undefined;
+    };
+    const checked = el instanceof HTMLInputElement && ['radio', 'checkbox'].includes(el.type)
+      ? el.checked : aria('aria-checked');
+    const selected = el instanceof HTMLOptionElement ? el.selected : aria('aria-selected');
+    return {checked, selected};
+  };
+  const submitPlans = new Map();
+  const implicitSubmit = (input) => {
+    if (!(input instanceof HTMLInputElement) || !plain(input) || !input.form) return null;
+    const form = input.form;
+    if (submitPlans.has(form)) return submitPlans.get(form);
+    submitPlans.set(form, null);
+    const fields = Array.from(form.elements);
+    const submitter = fields.find(node => node.type === 'submit' && node.form === form);
+    if (submitter && (disabled(submitter) || !visible(submitter))) return null;
+    if (!submitter && fields.some(node => node !== input && node instanceof HTMLInputElement &&
+        (plain(node) || ['date', 'datetime-local', 'month', 'week', 'time'].includes(node.type)))) return null;
+    if (Array.from(document.querySelectorAll('input[type=image]')).some(node => node.form === form)) return null;
+    const override = attr => submitter?.hasAttribute('form' + attr);
+    const destination = override('action') ? submitter.formAction : form.action;
+    const target = override('target') ? submitter.formTarget :
+      form.getAttribute('target') ?? document.querySelector('base[target]')?.target;
+    const method = override('method') ? submitter.formMethod : form.method;
+    if ((target && target !== '_self') || !/^https?:\/\//.test(destination) ||
+        !['get', 'post'].includes(method)) return null;
+    const plan = {form, submitter, destination, method};
+    submitPlans.set(form, plan);
+    return plan;
+  };
+
   if (action === 'read') {
     const refs = new Map();
     const elements = [];
@@ -73,8 +107,8 @@ async function interact(request) {
       const actions = blocked ? [] : ['click', 'keys'];
       if (editable(el)) actions.push('fill');
       if (!blocked && el instanceof HTMLSelectElement) actions.push('select');
-      refs.set(ref, {el, meta, actions, href: el.getAttribute('href')});
-      elements.push({ref, ...meta, disabled: blocked, actions});
+      refs.set(ref, {el, meta, actions, href: el.getAttribute('href'), submit: implicitSubmit(el)});
+      elements.push({ref, ...meta, ...stateOf(el), disabled: blocked, actions});
     }
     globalThis[registry] = {refs, epoch, next, url, document};
     return {
@@ -133,37 +167,72 @@ async function interact(request) {
   }
   const dispatchInput = async (kind, dispatch) => {
     const navigation = globalThis.navigation;
-    if (!navigation?.addEventListener) return dispatch();
     const link = kind === 'click' && el instanceof HTMLAnchorElement && el.hasAttribute('href') &&
       !el.hasAttribute('download') && (!el.target || el.target === '_self') ? el.href : null;
-    let sent, transition, multiple = false, dispatching = true, resolve;
+    const form = kind === 'keydown' && request.keys.key === 'Enter' && el.form;
+    const plan = form && target.submit;
+    const effect = {submitted: false, blocked: false, navigated: false};
+    let sent, submitted, transition, multiple = false, dispatching = true, resolve;
+    const submitting = event => {
+      if (event.target !== form) return;
+      effect.submitted = event.isTrusted;
+      effect.blocked = true;
+      if (!sent || !event.isTrusted || !dispatching || !plan || event.target !== plan.form ||
+          (event.submitter ?? undefined) !== plan.submitter) return;
+      if (submitted) multiple = true;
+      submitted = event;
+    };
+    const preventSecondAttempt = event => {
+      if (event.target.form === form || event.target.closest?.('button')?.form === form) effect.blocked = true;
+    };
+    const matchesSubmit = event => {
+      if (!submitted || submitted.defaultPrevented || (event.sourceElement != null &&
+          event.sourceElement !== plan.form && event.sourceElement !== plan.submitter)) return false;
+      if (plan.method === 'post') return event.destination.url === plan.destination;
+      const actual = new URL(event.destination.url), expected = new URL(plan.destination);
+      actual.search = expected.search = '';
+      return actual.href === expected.href;
+    };
     const receipt = new Promise(done => { resolve = done; });
     const observe = event => {
       if (!sent && event.target === el && dispatching) sent = event;
     };
     const changed = event => {
       if (!sent || !event.isTrusted || event.destination.sameDocument !== false) return;
-      if (!dispatching && (!link || sent.defaultPrevented || event.destination.url !== link ||
+      if (!dispatching && !matchesSubmit(event) && (!link || sent.defaultPrevented || event.destination.url !== link ||
           (event.sourceElement != null && event.sourceElement !== el))) return;
       if (transition) multiple = true;
+      effect.navigated = true;
       transition = event;
       resolve();
     };
     window.addEventListener(kind, observe, true);
-    navigation.addEventListener('navigate', changed, true);
+    if (form) {
+      window.addEventListener('submit', submitting, true);
+      window.addEventListener('invalid', preventSecondAttempt, true);
+      window.addEventListener('click', preventSecondAttempt, true);
+    }
+    navigation?.addEventListener('navigate', changed, true);
     try {
-      const result = dispatch();
+      const result = dispatch(effect);
       dispatching = false;
-      if (result === 'applied' && sent && link && !sent.defaultPrevented && !transition) {
+      const expectSubmit = submitted && !submitted.defaultPrevented;
+      if (result === 'applied' && sent && !transition && ((link && !sent.defaultPrevented) || expectSubmit)) {
         await Promise.race([receipt, new Promise(done => setTimeout(done, 100))]);
+        if (expectSubmit && !transition) return 'unconfirmed';
       }
       if (result !== 'applied' || !transition) return result;
       if (multiple || transition.defaultPrevented || transition.signal.aborted ||
           transition.downloadRequest != null) return 'unconfirmed';
       return {dispatched: action, destination: transition.destination.url};
     } finally {
-      navigation.removeEventListener('navigate', changed, true);
+      navigation?.removeEventListener('navigate', changed, true);
       window.removeEventListener(kind, observe, true);
+      if (form) {
+        window.removeEventListener('submit', submitting, true);
+        window.removeEventListener('invalid', preventSecondAttempt, true);
+        window.removeEventListener('click', preventSecondAttempt, true);
+      }
     }
   };
   if (action === 'click') {
@@ -222,25 +291,80 @@ async function interact(request) {
   }
 
   if (action !== 'keys') return 'unconfirmed';
-  return dispatchInput('keydown', () => {
-    const key = request.keys;
-    const options = {...key, bubbles: true, composed: true, cancelable: true};
-    const handled = !el.dispatchEvent(new KeyboardEvent('keydown', options));
-    if (!handled && focused()) {
-      if ((key.ctrlKey || key.metaKey) && !key.altKey && key.key.toLowerCase() === 'a') {
-        selectAll();
-      } else if (!key.ctrlKey && !key.metaKey && !key.altKey && editable(el)) {
-        const insertion = key.key.length === 1;
-        const line = key.key === 'Enter' && !(el instanceof HTMLInputElement);
-        const command = insertion ? 'insertText' : line ? 'insertLineBreak' :
-          key.key === 'Backspace' ? 'delete' : key.key === 'Delete' ? 'forwardDelete' : null;
-        if (command) {
-          if (rich(el) && !hasSelection()) return 'unconfirmed';
-          if (!document.execCommand(command, false, insertion ? key.key : '')) return 'unconfirmed';
-        }
+  const key = request.keys;
+  const tab = () => {
+    const order = node => node.tabIndex || Infinity;
+    const sequence = Array.from(document.querySelectorAll(
+      'a[href],button,input,textarea,select,summary,[tabindex],[contenteditable]'))
+      .filter(node => node instanceof HTMLElement && node.tabIndex >= 0 && !disabled(node) && visible(node))
+      .sort((a, b) => order(a) - order(b));
+    const index = sequence.indexOf(el);
+    const next = sequence[index + (key.shiftKey ? -1 : 1)];
+    if (index < 0 || !next) return false;
+    next.focus();
+    return document.activeElement === next && visible(next) && !disabled(next);
+  };
+  const moveCaret = () => {
+    const start = el.selectionStart, end = el.selectionEnd;
+    if (start == null || end == null || getComputedStyle(el).direction !== 'ltr') return false;
+    const backward = el.selectionDirection === 'backward';
+    const anchor = backward ? end : start;
+    const cursor = backward ? start : end;
+    let next;
+    if (key.key === 'Home' || key.key === 'End') {
+      if (el instanceof HTMLTextAreaElement) return false;
+      next = key.key === 'Home' ? 0 : el.value.length;
+    } else {
+      const left = key.key === 'ArrowLeft';
+      if (start !== end && !key.shiftKey) {
+        next = left ? start : end;
+      } else {
+        const part = new Intl.Segmenter().segment(el.value).containing(left ? cursor - 1 : cursor);
+        if (!part) return false;
+        next = left ? part.index : part.index + part.segment.length;
       }
     }
-    if (current()) el.dispatchEvent(new KeyboardEvent('keyup', options));
-    return 'applied';
+    const fixed = key.shiftKey ? anchor : next;
+    const from = Math.min(fixed, next), to = Math.max(fixed, next);
+    if (start === from && end === to) return false;
+    el.setSelectionRange(from, to, next < fixed ? 'backward' : 'forward');
+    return el.selectionStart === from && el.selectionEnd === to;
+  };
+  const applyKey = () => {
+    if ((key.ctrlKey || key.metaKey) && !key.altKey && key.key.toLowerCase() === 'a') {
+      selectAll();
+      return plain(el) ? el.selectionStart === 0 && el.selectionEnd === el.value.length :
+        rich(el) && hasSelection() && !window.getSelection().isCollapsed;
+    }
+    if (key.ctrlKey || key.metaKey || key.altKey) return false;
+    if (key.key === 'Tab') return tab();
+    if (plain(el) && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key.key)) return moveCaret();
+    if (key.key === 'Enter' && el instanceof HTMLInputElement) {
+      const plan = implicitSubmit(el);
+      if (!plan || !target.submit || Object.keys(plan).some(k => plan[k] !== target.submit[k])) return false;
+      if (plan.submitter) plan.submitter.click();
+      else HTMLFormElement.prototype.requestSubmit.call(plan.form);
+      return false;
+    }
+    if (!editable(el) || (rich(el) && !hasSelection())) return false;
+    const insertion = key.key.length === 1;
+    const command = insertion ? 'insertText' : key.key === 'Enter' ? 'insertLineBreak' :
+      key.key === 'Backspace' ? 'delete' : key.key === 'Delete' ? 'forwardDelete' : null;
+    if (command) document.execCommand(command, false, insertion ? key.key : '');
+    return false;
+  };
+  return dispatchInput('keydown', effect => {
+    const options = {...key, bubbles: true, composed: true, cancelable: true};
+    const value = () => plain(el) ? el.value : rich(el) ? el.innerText : undefined;
+    const original = value(), start = el.selectionStart, end = el.selectionEnd;
+    const changed = () => value() !== original || el.selectionStart !== start || el.selectionEnd !== end;
+    const handled = !el.dispatchEvent(new KeyboardEvent('keydown', options));
+    const acted = () => effect.navigated || effect.submitted || changed();
+    const applied = handled || acted() ||
+      (document.activeElement !== el && document.activeElement !== document.body) ||
+      (!effect.blocked && focused() && applyKey());
+    const up = key.key === 'Tab' ? document.activeElement : el;
+    if (current() && up) up.dispatchEvent(new KeyboardEvent('keyup', options));
+    return applied || acted() ? 'applied' : 'unconfirmed';
   });
 }

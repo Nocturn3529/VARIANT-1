@@ -199,3 +199,173 @@ fn webhook_credentials_stay_out_of_the_ui_and_run_timeouts_never_retry() {
     assert!(jobs.error.contains("unconfirmed"));
     assert!(jobs.confirm.is_none());
 }
+
+const WORKER: &str = "0af01853c1de";
+
+fn changed_task() -> Value {
+    let mut row = task();
+    row["id"] = WORKER.into();
+    row["trigger_claims"] = 0.into();
+    row["runtime"] = json!({"runtime_id":format!("worker:automation:{WORKER}"),
+        "worker_review_available":true,"busy":false,"kernel":{"state":"absent"}});
+    row
+}
+
+fn review_request() -> (Automations, Value) {
+    let mut jobs = setup();
+    jobs.receive(&json!({"type":"automations","items":[changed_task()]}));
+    assert!(jobs.review_worker(WORKER, 0).is_none());
+    let request = jobs.review_worker(WORKER, 1).unwrap();
+    assert_eq!(
+        request,
+        json!({"type":"automation:worker:review","request_id":request["request_id"],"id":WORKER})
+    );
+    assert!(jobs.submit(&deck()).is_none());
+    let reply = json!({"type":"automation:worker:reviewed","request_id":request["request_id"],
+        "id":WORKER,"review_id":"f".repeat(48),"expires_in_ms":30000,
+        "review":{"schema":"variant1.worker-review.v1","runtime_id":format!("worker:automation:{WORKER}"),
+         "source":"native","previous_category_id":"","previous_mount_revision":0,
+         "legacy_category_id":"build","legacy_mount_revision":1,
+         "selected_category_id":"operate","mount_revision":13}});
+    (jobs, reply)
+}
+
+#[test]
+fn only_the_exact_disabled_and_eligible_worker_can_request_a_review() {
+    for (key, value) in [
+        ("/id", json!("0AF01853c1de")),
+        ("/id", json!(" 0af01853c1de")),
+        ("/enabled", json!(true)),
+        ("/enabled", Value::Null),
+        ("/runtime/worker_review_available", json!("true")),
+        ("/runtime/runtime_id", json!("worker:automation:other")),
+        ("/runtime/busy", json!(true)),
+        ("/runtime/kernel/state", json!("ready")),
+        ("/trigger_claims", json!(1)),
+    ] {
+        let mut row = changed_task();
+        *row.pointer_mut(key).unwrap() = value;
+        assert!(!Task::parse(&row).unwrap().can_review(), "{key}");
+    }
+    let mut claimed = changed_task();
+    claimed["scheduled_claim"] = json!({"status":"pending"});
+    assert!(!Task::parse(&claimed).unwrap().can_review());
+    let mut jobs = setup();
+    jobs.receive(&json!({"type":"automations","items":[changed_task(),changed_task()]}));
+    assert!(jobs.review_worker(WORKER, 1).is_none());
+    jobs.receive(&json!({"type":"automations","items":[changed_task()]}));
+    for op in [Action::Resume, Action::Run] {
+        jobs.confirm = Some((op, jobs.tasks[0].clone()));
+        assert!(jobs.submit(&deck()).is_none());
+    }
+}
+
+#[test]
+fn a_worker_confirmation_is_bound_to_one_definition_connection_and_review() {
+    let (mut jobs, reply) = review_request();
+    for key in ["request_id", "id"] {
+        let mut wrong = reply.clone();
+        wrong[key] = "different".into();
+        jobs.receive(&wrong);
+        assert!(jobs.busy() && jobs.review.as_ref().unwrap().preview.is_none());
+    }
+    jobs.receive(&reply);
+    let preview = jobs.review.as_ref().unwrap().preview.as_ref().unwrap();
+    assert!(preview.native && preview.remaining() <= Duration::from_secs(30));
+    assert_eq!(preview.rows[2].1, "Operate");
+    assert_eq!(preview.rows[2].2, 13);
+    let cmd = jobs.submit(&deck()).unwrap();
+    assert_ne!(cmd["request_id"], reply["request_id"]);
+    assert_eq!(
+        cmd,
+        json!({"type":"automation:worker:confirm","request_id":cmd["request_id"],
+        "id":WORKER,"confirmed":true,"review_id":reply["review_id"]})
+    );
+    assert!(jobs.submit(&deck()).is_none());
+    let mut done = json!({"type":"automation:worker:confirmed","request_id":cmd["request_id"],
+        "id":WORKER,"review_id":"b".repeat(48)});
+    jobs.receive(&done);
+    assert!(jobs.busy());
+    done["review_id"] = reply["review_id"].clone();
+    jobs.receive(&done);
+    assert!(jobs.review.is_none() && !jobs.tasks[0].enabled && !jobs.busy());
+    assert_eq!(jobs.tick(true).unwrap()["type"], "automation:list");
+    assert!(jobs.tick(true).is_none());
+}
+
+#[test]
+fn malformed_or_expired_review_cannot_be_accepted() {
+    for (path, bad) in [
+        ("/review_id", json!("A".repeat(48))),
+        ("/review_id", json!("0".repeat(47))),
+        ("/expires_in_ms", json!(31000)),
+        ("/review/schema", json!("unknown")),
+        (
+            "/review/runtime_id",
+            json!("worker:automation:ffffffffffff"),
+        ),
+        ("/review/previous_mount_revision", json!(-1)),
+        ("/review/legacy_category_id", json!("system")),
+        ("/review/mount_revision", Value::Null),
+        ("/review/selected_category_id", json!("Build")),
+        ("/review/source", json!("legacy")),
+        ("/review/source", json!("other")),
+    ] {
+        let (mut jobs, mut reply) = review_request();
+        *reply.pointer_mut(path).unwrap() = bad;
+        jobs.receive(&reply);
+        assert!(
+            jobs.review.is_none() && jobs.submit(&deck()).is_none(),
+            "{path}"
+        );
+    }
+    let (mut jobs, reply) = review_request();
+    jobs.pending.as_mut().unwrap().sent -= Duration::from_secs(31);
+    jobs.receive(&reply);
+    assert!(jobs.review.is_none() && jobs.error.contains("expired"));
+}
+
+#[test]
+fn refresh_or_lost_approval_never_replays_a_worker_change() {
+    for received in [true, false] {
+        let (mut jobs, reply) = review_request();
+        if received {
+            jobs.receive(&reply);
+        }
+        let mut row = changed_task();
+        row["model_route"]["reasoning_enabled"] = false.into();
+        jobs.receive(&json!({"type":"automations","items":[row]}));
+        jobs.receive(&reply);
+        assert!(jobs.review.is_none() && jobs.submit(&deck()).is_none());
+    }
+    let (mut jobs, reply) = review_request();
+    jobs.receive(&reply);
+    let mut other = deck();
+    other.epoch = 2;
+    assert!(jobs.submit(&other).is_none() && jobs.review.is_none());
+    for mode in ["cancel", "disconnect", "error", "lost", "timeout"] {
+        let (mut jobs, reply) = review_request();
+        jobs.receive(&reply);
+        match mode {
+            "cancel" => jobs.cancel(),
+            "disconnect" => jobs.offline(),
+            _ => {
+                let cmd = jobs.submit(&deck()).unwrap();
+                match mode {
+                    "error" => jobs.receive(&json!({"type":"automation:error","id":WORKER,
+                        "request_id":cmd["request_id"],"error":"worker_review_unavailable"})),
+                    "timeout" => jobs.pending.as_mut().unwrap().sent -= Duration::from_secs(13),
+                    _ => assert!(jobs.failed(&cmd)),
+                }
+            }
+        }
+        if mode == "cancel" {
+            assert!(jobs.tick(true).is_none());
+        } else {
+            assert_eq!(jobs.tick(true).unwrap()["type"], "automation:list");
+        }
+        jobs.receive(&reply);
+        assert!(jobs.review.is_none() && jobs.submit(&deck()).is_none());
+        assert!(jobs.tick(true).is_none());
+    }
+}

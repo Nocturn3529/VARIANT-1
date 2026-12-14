@@ -1,5 +1,6 @@
 """Physical model accounting with disposable profiles and scripted loopback responses."""
 
+from datetime import datetime, timedelta, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sqlite3
@@ -141,6 +142,45 @@ def test_usage_rollups_match_python_on_decimal_boundaries(tmp_path, provider):
             assert daily["totals"]["avg_ttft_ms"] == 2.67
         host.shutdown()
     assert not provider.calls
+
+
+@pytest.mark.parametrize("reason,outcome", [
+    ("stop", "succeeded"), ("length", "failed"), ("aborted", "cancelled"),
+])
+def test_daily_retention_only_prunes_expired_utc_buckets_on_write(tmp_path, wire, reason, outcome):
+    path = cloud_path(tmp_path)
+    now = datetime.now(timezone.utc)
+    expired = now - timedelta(days=46)
+    kept = now - timedelta(days=44)
+    for stamp in (expired, kept):
+        cloud = CloudUsageTelemetry(str(path), wall_clock=stamp.timestamp)
+        cloud.record("local", "legacy.gguf", 3, 2, 5, runtime_id="llamacpp",
+                     inference_time_s=1, prefill_tps=30, generation_tps=20)
+    seed = json.loads(path.read_text())
+    seed["limits"]["other"] = {"health": "operational"}
+    seed["days"]["2020-2-1"] = {"legacy": True}
+    seed["days"]["2020-02-31"] = {"untouched": True}
+    seed["extension"] = {"schema": 2}
+    path.write_text(json.dumps(seed))
+    before = path.read_bytes()
+    wire.events = [{"choices": [{"delta": {"content": "one"}, "finish_reason": reason}],
+                    "usage": {"prompt_tokens": 6, "completion_tokens": 3}}]
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        assert query(ws, "model:usage", days=45)["model_usage"]["totals"]["requests"] == 1
+        assert path.read_bytes() == before
+        submit(ws, sid, "retention", "one attempt")
+        frame(ws, "model:request_manifest", outcome=outcome)
+        frame(ws, "run:settled", session_id=sid)
+        saved = json.loads(path.read_text())
+        assert expired.date().isoformat() not in saved["days"]
+        for key in (kept.date().isoformat(), "2020-2-1", "2020-02-31"):
+            assert saved["days"][key] == seed["days"][key]
+        assert saved["limits"]["other"] == seed["limits"]["other"]
+        assert saved["extension"] == seed["extension"]
+        daily = query(ws, "model:usage", days=45)["model_usage"]
+        assert daily["totals"]["requests"] == 2
+        assert_projection(daily, CloudUsageTelemetry(str(path)).model_usage_snapshot(days=45))
 
 
 def test_durable_cost_identity_and_python_rollup_compatibility(tmp_path, wire):

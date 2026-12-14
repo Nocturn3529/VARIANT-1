@@ -62,6 +62,15 @@ fn selection(settings: &Value) -> Result<[u8; 32]> {
 }
 
 fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
+    if let Some(inference) = settings.get("inference") {
+        let runtime = inference
+            .as_object()?
+            .get("runtime")
+            .map_or(Some("llamacpp"), Value::as_str)?;
+        if !runtime.eq_ignore_ascii_case("llamacpp") {
+            return None;
+        }
+    }
     let cloud = &settings["cloud"];
     let selected = field(cloud, "provider");
     let mut registered = ChatProfile::builtin_providers()

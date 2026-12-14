@@ -1,5 +1,5 @@
 use super::*;
-use crate::automations::{Action, Automations, DAYS, Editor, FREQUENCIES, Task};
+use crate::automations::{Action, Automations, DAYS, Editor, FREQUENCIES, Review, Task};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const WARNING: Color32 = Color32::from_rgb(252, 175, 154);
@@ -143,9 +143,9 @@ impl sidebar::Manager {
         ui.label(small("Automations run with your account permissions and can use tools without prompting you."));
     }
 
-    fn list(&mut self, ui: &mut Ui, tasks: &mut Automations, deck: &Deck) {
+    fn list(&mut self, ui: &mut Ui, tasks: &mut Automations, deck: &Deck) -> Option<String> {
         if !tasks.loaded {
-            return;
+            return None;
         }
         if tasks.tasks.is_empty() {
             ui.add_space(33.);
@@ -157,8 +157,9 @@ impl sidebar::Manager {
                 ui.label(small("Schedule a recurring task with this chat’s model."));
             });
             ui.add_space(37.);
-            return;
+            return None;
         }
+        let mut review = None;
         let mut edit = None;
         let mut confirm = None;
         for task in &tasks.tasks {
@@ -185,6 +186,21 @@ impl sidebar::Manager {
                 });
                 ui.label(small(format!("{}   ·   {}", task.schedule, task.model)));
                 ui.add(Label::new(&task.fields.prompt).truncate());
+                if task.needs_review {
+                    ui.horizontal_wrapped(|ui| {
+                        let button =
+                            ui.add_enabled(task.can_review(), Button::new("Review category…"));
+                        self.watch("Review category", &button);
+                        if button.clicked() {
+                            review = Some(task.id.clone());
+                        }
+                        ui.label(small(if task.can_review() {
+                            "Python changed the tool category."
+                        } else {
+                            "Wait for pending work to stop, then refresh."
+                        }));
+                    });
+                }
                 if task.fields.supported() {
                     ui.horizontal_wrapped(|ui| {
                         let button = ui.button("Edit");
@@ -199,8 +215,12 @@ impl sidebar::Manager {
                         };
                         for action in [toggle, Action::Run, Action::Remove] {
                             let enabled = match action {
-                                Action::Run => !task.busy && !task.model.is_empty(),
-                                Action::Resume => !task.invalid && !task.model.is_empty(),
+                                Action::Run => {
+                                    !task.needs_review && !task.busy && !task.model.is_empty()
+                                }
+                                Action::Resume => {
+                                    !task.needs_review && !task.invalid && !task.model.is_empty()
+                                }
                                 _ => true,
                             };
                             let label =
@@ -231,7 +251,53 @@ impl sidebar::Manager {
             tasks.cancel();
             tasks.confirm = Some(action);
         }
+        review
     }
+}
+
+fn worker_review(ui: &mut Ui, review: &Review) {
+    let task = &review.task;
+    ui.strong(&task.fields.name);
+    ui.label(small(format!(
+        "Task {}   ·   {}   ·   {}",
+        task.id, task.schedule, task.model
+    )));
+    let Some(preview) = &review.preview else {
+        return;
+    };
+    ui.add_space(8.);
+    ui.separator();
+    Grid::new("worker-categories")
+        .num_columns(3)
+        .min_col_width((ui.available_width() - 46.) / 3.)
+        .spacing(vec2(16., 6.))
+        .show(ui, |ui| {
+            for title in ["Assignment", "Category", "Revision"] {
+                ui.label(small(title));
+            }
+            ui.end_row();
+            for (i, (name, category, revision)) in preview.rows.iter().enumerate() {
+                if i == 2 {
+                    ui.strong(*name);
+                    ui.strong(*category);
+                } else {
+                    ui.label(*name);
+                    ui.label(*category);
+                }
+                ui.monospace(revision.to_string());
+                ui.end_row();
+            }
+        });
+    ui.separator();
+    ui.add_space(6.);
+    ui.label(if preview.native {
+        "Keep the current Rust category and revoke earlier tool grants for this task."
+    } else {
+        "Use the category and revision currently saved in Python for this task."
+    });
+    ui.label("The task stays paused. Approval leaves Python settings unchanged.");
+    let seconds = preview.remaining().as_millis().div_ceil(1000);
+    ui.label(small(format!("Review expires in {seconds} s")));
 }
 
 fn confirmation(ui: &mut Ui, action: Action, task: &Task) {
@@ -250,11 +316,12 @@ fn confirmation(ui: &mut Ui, action: Action, task: &Task) {
 impl Desktop {
     pub(super) fn automations(&mut self, ctx: &Context) {
         let t = &mut self.tasks;
-        if !t.open {
+        if self.pinned || !t.open {
             return;
         }
         let online = self.deck.epoch > 0;
-        let detail = t.editor.is_some() || t.confirm.is_some();
+        let detail = t.editor.is_some() || t.confirm.is_some() || t.review.is_some();
+        let mut review = None;
         let mut submit = false;
         let mut close = false;
         let mut cancel = false;
@@ -262,7 +329,7 @@ impl Desktop {
             .frame(
                 Frame::new()
                     .fill(PANEL)
-                    .corner_radius(12.)
+                    .corner_radius(if t.review.is_some() { 4. } else { 12. })
                     .inner_margin(20)
                     .stroke((1., EDGE)),
             )
@@ -270,7 +337,9 @@ impl Desktop {
                 ui.set_width((ctx.content_rect().width() - 78.).clamp(280., 574.));
                 ui.set_max_height(ctx.content_rect().height() - 72.);
                 ui.horizontal(|ui| {
-                    ui.heading(if let Some(e) = t.editor.as_ref() {
+                    ui.heading(if t.review.is_some() {
+                        "Review tool category"
+                    } else if let Some(e) = t.editor.as_ref() {
                         if e.original.is_none() {
                             "New automation"
                         } else {
@@ -331,10 +400,12 @@ impl Desktop {
                                 self.manager.editor(ui, e);
                             } else if let Some((op, task)) = &t.confirm {
                                 confirmation(ui, *op, task);
+                            } else if let Some(current) = &t.review {
+                                worker_review(ui, current);
                             } else if t.history {
                                 history(ui, t);
                             } else {
-                                self.manager.list(ui, t, &self.deck);
+                                review = self.manager.list(ui, t, &self.deck);
                             }
                         });
                     });
@@ -353,7 +424,10 @@ impl Desktop {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let label = t.confirm.as_ref().map_or_else(
                                 || {
-                                    if t.editor
+                                    if t.review.is_some() {
+                                        "Confirm category"
+                                    } else if t
+                                        .editor
                                         .as_ref()
                                         .is_some_and(|e| e.original.is_none() && !e.enable)
                                     {
@@ -368,15 +442,22 @@ impl Desktop {
                                 ui.add_enabled(online && !waiting && t.loaded, primary(label));
                             self.manager.watch("Confirm automation", &save);
                             submit = save.clicked();
-                            cancel = ui.add_enabled(!waiting, Button::new("Cancel")).clicked();
+                            let cancel_button = ui.add_enabled(!waiting, Button::new("Cancel"));
+                            self.manager.watch("Cancel automation", &cancel_button);
+                            cancel = cancel_button.clicked();
                         });
                     });
                 }
             });
         if close || (!detail && modal.should_close()) {
             t.close();
-        } else if cancel || (t.confirm.is_some() && !t.busy() && modal.should_close()) {
+        } else if cancel
+            || ((t.confirm.is_some() || t.review.is_some()) && !t.busy() && modal.should_close())
+        {
             t.cancel();
+        } else if let Some(id) = review {
+            let cmd = t.review_worker(&id, self.deck.epoch);
+            self.post(cmd);
         } else if submit {
             let cmd = t.submit(&self.deck);
             self.post(cmd);

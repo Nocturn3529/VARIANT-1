@@ -298,6 +298,37 @@ impl AutomationService {
         Ok(())
     }
 
+    pub fn with_disabled_worker<T>(
+        &self,
+        id: &str,
+        apply: impl FnOnce(&Value) -> Result<T>,
+    ) -> Result<T> {
+        let reject = "automation unavailable for worker review";
+        ensure!(!*self.0.shutdown.borrow() && !id.is_empty(), reject);
+        self.0.work.write(|db| {
+            let document = Document::tasks(self.0.work.automation_profile())?;
+            let mut matches = document.rows().iter().filter(|row| text(&row["id"]) == id);
+            let task = matches.next().context(reject)?;
+            ensure!(
+                matches.next().is_none()
+                    && task["id"] == id
+                    && task["enabled"] == false
+                    && empty(&task["scheduled_claim"])
+                    && empty(&task["trigger_claims"]),
+                reject
+            );
+            let busy: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_job
+             WHERE owner_kind='automation' AND owner_id=?1
+             AND status NOT IN ('succeeded','failed','cancelled'))",
+                [id],
+                |r| r.get(0),
+            )?;
+            ensure!(!busy && !*self.0.shutdown.borrow(), reject);
+            apply(task)
+        })
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         let mut task = self.0.task.lock().await;
         self.0.shutdown.send_replace(true);

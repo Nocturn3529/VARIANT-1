@@ -20,6 +20,7 @@ mod store;
 mod transcript;
 
 pub use attachments::ChatInput;
+pub(crate) use checkpoints::path as checkpoint_path;
 pub(crate) use store::{id, now};
 pub use store::{DeletionPlan, ModelSwitch, SessionHead, SessionStore};
 
@@ -40,7 +41,7 @@ const ANCESTRY: &str = "
 
 #[derive(Clone)]
 pub struct SessionReader {
-    conversations: PathBuf,
+    pub(crate) conversations: PathBuf,
     peers: PathBuf,
     owner: Option<SessionStore>,
 }

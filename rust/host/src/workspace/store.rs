@@ -4,7 +4,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs::{self, OpenOptions};
+use std::fs::OpenOptions;
 use std::path::Path;
 use std::time::Duration;
 use variant1_kernel_supervisor::bridge::canonicalize;
@@ -153,45 +153,12 @@ fn compatible(db: &Connection) -> Result<()> {
 }
 
 pub(super) fn open(profile: &Path, path: &Path) -> Result<Writer> {
-    ensure!(
-        profile.is_absolute(),
-        "native work requires an absolute profile"
-    );
-    let root = profile.canonicalize()?;
-    let dir = path
+    let path = crate::storage::writer_path(profile, path)?;
+    let lock_path = path
         .parent()
-        .context("work database directory is required")?;
-    let relative = dir
-        .strip_prefix(profile)
-        .context("work database outside native profile")?;
-    let mut checked = root.clone();
-    for component in relative.components() {
-        ensure!(
-            matches!(component, std::path::Component::Normal(_)),
-            "invalid work directory"
-        );
-        checked.push(component);
-        if !checked.try_exists()? {
-            fs::create_dir(&checked)?;
-        }
-        ensure!(
-            fs::symlink_metadata(&checked)?.is_dir() && checked.canonicalize()?.starts_with(&root),
-            "invalid work directory"
-        );
-    }
-    let path = checked.join(path.file_name().context("invalid work file")?);
-    match fs::symlink_metadata(&path) {
-        Ok(metadata) => {
-            ensure!(metadata.is_file(), "invalid native work store");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                ensure!(metadata.nlink() == 1, "shared work inode");
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+        .context("work directory")?
+        .join(".native-work.lock");
+    crate::storage::check_work_lock(&lock_path)?;
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true);
     #[cfg(unix)]
@@ -201,7 +168,7 @@ pub(super) fn open(profile: &Path, path: &Path) -> Result<Writer> {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let lock = options.open(checked.join(".native-work.lock"))?;
+    let lock = options.open(lock_path)?;
     ensure!(lock.metadata()?.is_file(), "invalid worker lock");
     let lock = crate::FileLock::acquire(lock).context("native work store already owned")?;
     let mut db = Connection::open_with_flags(

@@ -10,6 +10,30 @@ mod tests;
 const WINDOW: Duration = Duration::from_secs(300);
 const STARTS: Duration = Duration::from_secs(60);
 
+pub(in crate::native) const RUNTIME_ID: &str = "llamacpp";
+
+pub(in crate::native) struct Metrics {
+    pub(in crate::native) prompt: u64,
+    pub(in crate::native) output: u64,
+    pub(in crate::native) duration_s: Option<f64>,
+    pub(in crate::native) ttft_ms: Option<f64>,
+    pub(in crate::native) prefill_tps: Option<f64>,
+    pub(in crate::native) generation_tps: Option<f64>,
+}
+
+impl Metrics {
+    pub(super) fn from_row(row: &Value) -> Self {
+        Self {
+            prompt: tokens(&row["prompt_tokens"]).unwrap_or_default(),
+            output: tokens(&row["output_tokens"]).unwrap_or_default(),
+            duration_s: number(&row["time_to_last_token_s"]),
+            ttft_ms: number(&row["ttft_ms"]),
+            prefill_tps: number(&row["prompt_tps"]),
+            generation_tps: number(&row["decode_tps"]),
+        }
+    }
+}
+
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|v| (0.0..=1e12).contains(v))
 }
@@ -123,7 +147,7 @@ impl Request {
         row["model"] = self.model.clone().into();
         row["started_at"] = self.wall.into();
         row["status"] = status.into();
-        row["runtime_id"] = "llamacpp".into();
+        row["runtime_id"] = RUNTIME_ID.into();
         row["runtime_name"] = "llama.cpp".into();
         row["error"] = if status == "error" {
             "Request incomplete"
@@ -278,7 +302,7 @@ impl Live {
             "rolling_success_pct":rounded(success as f64 * 100. / (success+failed).max(1) as f64),
             "rolling_output_tokens":output,"rolling_avg_decode_tps":mean(&rates),
             "rolling_avg_ttft_ms":mean(&ttfts),"rolling_p95_ttft_ms":p95,"ts":wall,
-            "engine_ready":engine["ready"]==true,"runtime_id":"llamacpp","runtime_name":"llama.cpp",
+            "engine_ready":engine["ready"]==true,"runtime_id":RUNTIME_ID,"runtime_name":"llama.cpp",
             "runtime_managed":engine["managed"]==true,"runtime_endpoint":""
         });
         data.as_object_mut()

@@ -50,12 +50,39 @@ fn observation_rejects_foreign_ids_duplicates_and_undeclared_fields() {
         ("actions", json!(["evaluate"])),
         ("disabled", json!(true)),
         ("value", json!("sensitive")),
+        ("checked", json!("true")),
+        ("selected", json!(1)),
+        ("checked", Value::Null),
         ("name", json!("x".repeat(501))),
     ] {
         let mut element = valid.clone();
         element[name] = value;
         assert!(read(json!([element])).is_none());
     }
+}
+
+#[test]
+fn checked_and_selected_are_optional_booleans_with_an_exact_observation_limit() {
+    let items: Vec<_> = (1..=1001)
+        .map(|i| {
+            json!({"ref": format!("b7-{i}"), "name":"Choice",
+        "role":"tab","input_type":"","actions":["click"],"disabled":false,"selected":i==307,
+        "checked":false})
+        })
+        .collect();
+    let read = |count: usize, command: Value| {
+        observation(
+            json!({"url":"about:blank","title":"","text":"","elements":&items[..count]}),
+            &command,
+            json!({"document_epoch":7,"url":"about:blank"}),
+        )
+    };
+    let got = read(1000, json!({})).unwrap();
+    assert_eq!(got["elements"][306], items[306]);
+    assert!(read(1001, json!({})).is_none());
+    assert!(read(1001, json!({"max_elements":1500})).is_none());
+    assert!(read(3, json!({"max_elements":2})).is_none());
+    assert!(read(2, json!({"max_elements":2})).is_some());
 }
 
 #[test]

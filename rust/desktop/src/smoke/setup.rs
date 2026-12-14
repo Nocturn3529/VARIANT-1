@@ -28,12 +28,17 @@ impl Smoke {
             1 if self.output.join("setup-welcome.png").exists() => "Set up a model",
             2 if ready("Open Accounts") => {
                 assert!(app.accounts.is_none() && app.settings.local.is_none());
+                "Open Accounts"
+            }
+            3 if ready("Credential access…") => "Get started",
+            4 if app.accounts.is_none() && ready("Browse local models") => {
+                if !self.capture_ready() {
+                    return;
+                }
                 self.snapshot(ctx, "get-started");
                 ""
             }
-            3 if self.output.join("get-started.png").exists() => "Open Accounts",
-            4 if ready("Credential access…") => "Get started",
-            5 if app.accounts.is_none() => "Browse local models",
+            5 if self.output.join("get-started.png").exists() => "Browse local models",
             6 if app
                 .settings
                 .local

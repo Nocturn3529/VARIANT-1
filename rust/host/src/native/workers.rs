@@ -1,3 +1,5 @@
+mod review;
+
 use super::driver::{Driver, Worker};
 use super::receipts::Totals;
 use super::{field, secret, send, Native, Peer};
@@ -11,26 +13,29 @@ use variant1_host::workspace::{JobContext, JobOutcome};
 use variant1_runtime::broker::{worker_runtime_id, ToolRuntime};
 
 #[derive(Default)]
-pub(super) struct Assignments(Mutex<HashSet<String>>);
+pub(super) struct Assignments {
+    active: Mutex<HashSet<String>>,
+    reviews: review::Pending,
+}
 
 impl Assignments {
     fn enter<'a>(&'a self, id: &'a str) -> Result<Assigned<'a>> {
         ensure!(
-            self.0.lock().unwrap().insert(id.to_string()),
+            self.active.lock().unwrap().insert(id.to_string()),
             "worker is already assigned"
         );
         Ok(Assigned(self, id))
     }
 
     pub(super) fn busy(&self, id: &str) -> bool {
-        self.0.lock().unwrap().contains(id)
+        self.active.lock().unwrap().contains(id)
     }
 }
 
 struct Assigned<'a>(&'a Assignments, &'a str);
 impl Drop for Assigned<'_> {
     fn drop(&mut self) {
-        (self.0).0.lock().unwrap().remove(self.1);
+        self.0.active.lock().unwrap().remove(self.1);
     }
 }
 
@@ -61,7 +66,10 @@ impl Native {
         })
     }
 
-    pub(super) async fn automation(&self, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn automation(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+        if field(msg, "type").starts_with("automation:worker:") {
+            return self.review_worker(peer, msg).await;
+        }
         let route = match field(msg, "type") {
             "automation:add" => {
                 let sid = peer.viewed.clone();
@@ -108,6 +116,13 @@ impl Native {
                             }
                             Ok(None) => continue,
                             _ => {
+                                let key = field(item, "id");
+                                if item["enabled"] == false
+                                    && !states.contains_key(field(&item["runtime"], "runtime_id"))
+                                    && tools.automation_review(key).is_ok()
+                                {
+                                    item["runtime"]["worker_review_available"] = true.into();
+                                }
                                 item["runtime"]["error"] = "Worker assignment unavailable.".into();
                                 continue;
                             }

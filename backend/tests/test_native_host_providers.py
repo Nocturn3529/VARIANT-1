@@ -125,6 +125,8 @@ def provider(request, tmp_path):
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             try:
+                if state.behavior == "measured_gemini":
+                    return self.send_frames(state.frames)
                 if index >= 2:
                     return self.send_frames(answer_frames(style))
                 opening, terminal = tool_frames(style, index, state.behavior == "duplicate")
@@ -169,6 +171,48 @@ def provider(request, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@pytest.mark.parametrize("provider", ["gemini"], indirect=True)
+@pytest.mark.parametrize("reported", [None, 19, 21])
+def test_gemini_charges_reasoning_once(tmp_path, provider, reported):
+    from tests.test_rust_host_usage import cloud_path, query
+
+    config = tmp_path / "config/llm_config.json"
+    doc = json.loads(config.read_bytes())
+    doc["cloud"]["pricing"] = {provider.model: {"input_per_million": 1.5, "output_per_million": 9}}
+    config.write_text(json.dumps(doc), encoding="utf-8")
+    provider.behavior = "measured_gemini"
+    usage = {"promptTokenCount": 12, "candidatesTokenCount": 4, "thoughtsTokenCount": 3}
+    if reported is not None:
+        usage["totalTokenCount"] = reported
+    provider.frames = [
+        {"usageMetadata": {"promptTokenCount": 12, "thoughtsTokenCount": 1}},
+        answer_frames("gemini")[0],
+        {"usageMetadata": usage},
+        {"usageMetadata": usage},
+    ]
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, sid, "count", "single reply")
+        run = frame(ws, "start", ticket_id="count")["run_id"]
+        receipt = frame(ws, "done", run_id=run, durable=True, status="ok")["receipt"]
+        frame(ws, "run:settled", run_id=run)
+        raw = query(ws)["items"][0]["usage"]
+        assert raw["output_tokens"] == 4 and raw["reasoning_tokens"] == 3
+        assert raw["total_tokens"] == (reported or 16)
+        assert receipt["prompt_tokens"] == 12 and receipt["completion_tokens"] == 7
+        assert receipt["total_tokens"] == (reported or 19)
+        assert not receipt["cost_known"]
+        host.shutdown()
+    assert len(provider.calls) == 1
+    day, = json.loads(cloud_path(tmp_path).read_bytes())["days"].values()
+    by_provider = day["providers"][provider.name]
+    hour, = day["hours"].values()
+    for row in (hour, by_provider, by_provider["models"][provider.model]):
+        assert row["completion_tokens"] == 7 and row["reasoning_tokens"] == 3
+        assert row["tokens" if row is hour else "total_tokens"] == (reported or 19)
+        assert row["cost_usd"] == pytest.approx(0.000081)
 
 
 def result(provider, index):

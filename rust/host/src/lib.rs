@@ -6,6 +6,8 @@ pub mod installer;
 pub mod models;
 pub mod peers;
 pub mod sessions;
+mod storage;
 pub mod volume;
 pub mod workspace;
 pub use file_lock::FileLock;
+pub use storage::check_native_databases;

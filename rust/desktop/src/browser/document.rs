@@ -276,6 +276,10 @@ fn limit(command: &Value, key: &str, default: u64, max: u64) -> usize {
     command[key].as_u64().unwrap_or(default).min(max) as usize
 }
 
+fn element_limit(command: &Value) -> usize {
+    limit(command, "max_elements", 1000, 1000)
+}
+
 fn observation(mut raw: Value, command: &Value, target: Value) -> Option<Value> {
     let epoch = target["document_epoch"].as_u64()?;
     let url = raw["url"].as_str()?;
@@ -292,13 +296,17 @@ fn observation(mut raw: Value, command: &Value, target: Value) -> Option<Value> 
         .take(limit(command, "max_chars", 200000, 200000))
         .collect::<String>();
     let items = raw["elements"].as_array()?;
-    if items.len() > limit(command, "max_elements", 250, 1000) {
+    if items.len() > element_limit(command) {
         return None;
     }
     let mut seen = std::collections::HashSet::new();
     for item in items {
         let id = item["ref"].as_str()?;
-        if item.as_object()?.len() != 6
+        let mut states = ["checked", "selected"]
+            .into_iter()
+            .filter_map(|key| item.get(key));
+        if item.as_object()?.len() != 6 + states.clone().count()
+            || !states.all(Value::is_boolean)
             || !valid_ref(id, epoch)
             || !seen.insert(id)
             || !item["disabled"].is_boolean()
@@ -452,7 +460,7 @@ pub(super) fn poll(
     let mut request = json!({"action":action,"epoch":epoch,"url":target["url"],
         "ref":field(command,"target"),"text":if action=="fill"{field(command,"text")}else{""},
         "keys":key(field(command,"keys")),"maxChars":limit(command,"max_chars",200000,200000),
-        "maxElements":limit(command,"max_elements",250,1000)});
+        "maxElements":element_limit(command)});
     if action == "select" {
         request["values"] = command["values"].clone();
     } else if action == "wait" {

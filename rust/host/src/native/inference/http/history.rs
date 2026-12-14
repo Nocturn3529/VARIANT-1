@@ -1,5 +1,7 @@
 mod live;
 
+pub(in crate::native) use live::{Metrics, RUNTIME_ID};
+
 use super::{now, Path, Value};
 use anyhow::{ensure, Result};
 use serde_json::json;
@@ -180,21 +182,29 @@ impl Receipt {
     }
 
     pub(in crate::native) async fn finish(&mut self, status: &'static str) {
-        if let Some(row) = self.take(status) {
-            let (done, finished) = oneshot::channel();
-            if self
-                .history
-                .tx
-                .send(WriteEntry {
-                    row: Some(row),
-                    done: Some(done),
-                })
-                .await
-                .is_ok()
-            {
-                let _ = finished.await;
-            }
+        let _ = self.finish_with_metrics(status).await;
+    }
+
+    pub(in crate::native) async fn finish_with_metrics(
+        &mut self,
+        status: &'static str,
+    ) -> Option<Metrics> {
+        let row = self.take(status)?;
+        let metrics = Metrics::from_row(&row);
+        let (done, finished) = oneshot::channel();
+        if self
+            .history
+            .tx
+            .send(WriteEntry {
+                row: Some(row),
+                done: Some(done),
+            })
+            .await
+            .is_ok()
+        {
+            let _ = finished.await;
         }
+        Some(metrics)
     }
 }
 

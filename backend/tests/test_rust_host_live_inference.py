@@ -5,9 +5,11 @@ import time
 
 import pytest
 
+from observability.cloud_usage import CloudUsageTelemetry
 from tests.test_rust_host import BINARY, finish, frame, native_session, running, submit
 from tests.test_rust_host_http import CHAT, PROMPT, request
 from tests.test_rust_host_local import assert_gone, configure, simulator
+from tests.test_rust_host_usage import assert_projection, cloud_path, query
 
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -87,6 +89,10 @@ def test_gateway_and_local_chat_share_counts_then_restart_with_only_bounded_hist
         assert page["windows"]["5m"]["requests"] == 3
         assert [row["source"] for row in page["recent_requests"]] == ["gateway", "gateway", "chat"]
         assert len({row["request_id"] for row in page["recent_requests"]}) == 3
+        totals = query(ws, "model:usage")["model_usage"]["totals"]
+        assert totals["local_requests"] == 1
+        assert totals["completion_tokens"] == chat["live"]["output_tokens"] == 1
+        assert query(ws)["items"][0]["usage"] is None
         log = (tmp_path / "data/inference/request_history.json").read_text()
         for item in ("sensitive", "private", "local reply", "127.0.0.1", str(tmp_path), sid):
             assert item not in log
@@ -97,3 +103,72 @@ def test_gateway_and_local_chat_share_counts_then_restart_with_only_bounded_hist
         assert not fresh["live"]["active_requests"] and not fresh["live"]["rolling_completed"]
         assert fresh["recent_requests"] == page["recent_requests"]
         assert (root / "gateway.calls").read_text().splitlines() == ["reply", "lost"]
+
+
+@pytest.mark.parametrize("case,prompt,output,cost", [
+    ("timings", 10, 4, None),
+    ("reported", 15, 5, 0.00015),
+    ("limited", 12, 1, 0),
+])
+def test_daily_local_timings_match_python_without_changing_raw_usage(tmp_path, simulator,
+                                                                    case, prompt, output, cost):
+    root, _, _ = configure(tmp_path, simulator)
+    (root / "gateway.case").write_text(case)
+    path = cloud_path(tmp_path)
+    CloudUsageTelemetry(str(path)).record(
+        "local", "first.gguf", 3, 2, 5, inference_time_s=.4, runtime_id="llamacpp",
+        prefill_tps=20, generation_tps=3, ttft_ms=50,
+    )
+    reference = tmp_path / "reference.json"
+    reference.write_bytes(path.read_bytes())
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, sid, case, "measure local")
+        assert finish(ws, sid, case) == "measured"
+        live = operations(ws)["live"]
+        assert (live["prompt_tps"], live["decode_tps"]) == (40, 5)
+        receipt, = query(ws)["items"]
+        counts = receipt["usage"]
+        assert counts["input_tokens"] == (None if case == "timings" else prompt)
+        assert counts["output_tokens"] == (output if case == "reported" else None)
+        assert counts["cached_input_tokens"] == 2 and counts.get("cost_usd") == cost
+        assert "timings" not in counts and "prefill_tps" not in counts
+        actual = query(ws, "model:usage", days=7)["model_usage"]
+        model, = actual["models"]
+        assert model["runtime_id"] == "llamacpp"
+        assert model["prompt_tokens"] == prompt + 3 and model["completion_tokens"] == output + 2
+        assert model["tokens"] == prompt + output + 5
+        assert (model["prefill_tps"], model["generation_tps"]) == (30, 4)
+        assert model["exact_calls"] == int(cost is not None)
+        assert model["cost_usd"] == (cost or 0)
+        assert "private" not in path.read_text()
+        stamp = max(day["providers"]["local"]["last_request_at"]
+                    for day in json.loads(path.read_text())["days"].values())
+        control = CloudUsageTelemetry(str(reference), wall_clock=lambda: stamp)
+        raw = {"cached_tokens": 2}
+        if cost is not None:
+            raw["cost_usd"] = cost
+        control.record("local", "first.gguf", prompt, output, prompt + output, raw_usage=raw,
+                       runtime_id="llamacpp", inference_time_s=live["time_to_last_token_s"],
+                       ttft_ms=live["ttft_ms"], prefill_tps=40, generation_tps=5)
+        assert_projection(actual, control.model_usage_snapshot(days=7))
+        assert_projection(actual, CloudUsageTelemetry(str(path)).model_usage_snapshot(days=7))
+    assert_gone(root)
+
+
+@pytest.mark.parametrize("outcome", ["failed", "cancelled"])
+def test_daily_local_incomplete_turn_keeps_runtime_without_speed_samples(tmp_path, simulator, outcome):
+    root, _, _ = configure(tmp_path, simulator)
+    (root / "gateway.case").write_text(f"{outcome}-timings")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        submit(ws, sid, outcome, "incomplete local")
+        frame(ws, "model:request_manifest", outcome=outcome)
+        frame(ws, "run:settled", session_id=sid)
+        model, = query(ws, "model:usage")["model_usage"]["models"]
+        assert model["runtime_id"] == "llamacpp" and model[f"{outcome}_requests"] == 1
+        assert model["tokens"] == model["performance_samples"] == 0
+        assert model["prefill_tps"] is None and model["generation_tps"] is None
+        day, = json.loads(cloud_path(tmp_path).read_text())["days"].values()
+        assert day["providers"]["local"]["last_runtime_id"] == "llamacpp"
+    assert_gone(root)

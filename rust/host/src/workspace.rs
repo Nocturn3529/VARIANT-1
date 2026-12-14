@@ -36,7 +36,7 @@ pub fn public_job(mut job: Value) -> Value {
 #[derive(Clone)]
 pub struct WorkReader {
     profile: PathBuf,
-    database: PathBuf,
+    pub(crate) database: PathBuf,
 }
 
 enum View {

@@ -242,7 +242,9 @@ impl SessionStore {
     pub fn open(profile: impl AsRef<Path>) -> Result<Self> {
         let profile = profile.as_ref();
         let paths = SessionReader::from_profile(profile);
-        let db = schema::open(&paths.conversations).context("cannot own conversation store")?;
+        let conversations = crate::storage::writer_path(profile, &paths.conversations)?;
+        let snapshots = crate::storage::checkpoint_location(profile)?;
+        let db = schema::open(&conversations).context("cannot own conversation store")?;
         let fts = has_fts(&db)?;
         Ok(Self {
             writer: Arc::new(Mutex::new(Writer {
@@ -250,12 +252,16 @@ impl SessionStore {
                 active: String::new(),
             })),
             profile: profile.canonicalize()?,
-            conversations: paths.conversations,
+            conversations,
             peers: paths.peers,
-            snapshots: super::checkpoints::path(profile),
+            snapshots,
             attachment_root: profile.join("attachments/chat"),
             fts,
         })
+    }
+
+    pub(super) fn snapshot_writer(&self) -> Result<PathBuf> {
+        crate::storage::writer_path(&self.profile, &self.snapshots)
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Writer>> {

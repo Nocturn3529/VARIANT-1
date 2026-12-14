@@ -32,6 +32,18 @@ const COUNTS: [&str; 11] = [
 ];
 
 use super::inference::history;
+pub(super) fn billable_output(frame: &Value) -> u64 {
+    let usage = &frame["usage"];
+    let output = usage["output_tokens"].as_u64().unwrap_or_default();
+    if frame["route"]["transport"] == "gemini" {
+        output
+            .saturating_add(usage["reasoning_tokens"].as_u64().unwrap_or_default())
+            .min(1_000_000_000_000)
+    } else {
+        output
+    }
+}
+
 pub(super) fn local_name(s: &str) -> &str {
     if s.is_empty() {
         ""
@@ -286,16 +298,18 @@ impl Telemetry {
         let duration = record.created.elapsed().as_secs_f64();
         let outcome = disposition.status();
         let mut observed = record.receipt.borrow().clone();
-        if let Some(local) = &mut record.local {
+        let metrics = if let Some(local) = &mut record.local {
             local.observe(measured, &observed["timings"]);
             local
-                .finish(match outcome {
+                .finish_with_metrics(match outcome {
                     "succeeded" => "complete",
                     "cancelled" => "cancelled",
                     _ => "error",
                 })
-                .await;
-        }
+                .await
+        } else {
+            None
+        };
         if outcome == "failed" && observed["limits"]["health"] == "operational" {
             observed["limits"]["health"] = "error".into();
         }
@@ -343,7 +357,7 @@ impl Telemetry {
                 }
             }
             if let Ok(dir) = config.lock() {
-                if cloud::record(&dir, &completed, &observed).is_err() {
+                if cloud::record(&dir, &completed, &observed, metrics.as_ref()).is_err() {
                     eprintln!("[op] level=warn source=usage event=aggregate_unavailable");
                 }
             }

@@ -84,6 +84,14 @@ struct Projection<'a> {
     index: Value,
 }
 
+pub(super) fn identity(source: &str, chat: &str, legacy: &impl serde::Serialize) -> Value {
+    json!({
+        "source":source,"runtime_id":chat,"action_surface":"trusted-local.v1","trust_profile":"trusted-local.v1",
+        "graph_revision":"worker.ipython.v2","provider_tool_schema_revision":"ipython.portable.v6",
+        "restricted":true,"mutation_enabled":false,"legacy":legacy
+    })
+}
+
 fn visible(row: &Value) -> bool {
     row["hidden"] != true
         && row["enabled"] != false
@@ -247,11 +255,7 @@ impl ToolRuntime {
             "worker does not own this runtime"
         );
         let legacy = self.0.manager.legacy_worker(chat, run)?;
-        let mut profile = json!({
-            "source":source,"runtime_id":chat,"action_surface":"trusted-local.v1","trust_profile":"trusted-local.v1",
-            "graph_revision":"worker.ipython.v2","provider_tool_schema_revision":"ipython.portable.v6",
-            "restricted":true,"mutation_enabled":false,"legacy":legacy
-        });
+        let mut profile = identity(source, chat, &legacy);
         let catalog = if source == "child" {
             let previous = self.0.child.as_ref().unwrap_or(&self.0.headless);
             let context = match self.0.receipts.child_context(chat)? {

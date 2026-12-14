@@ -212,6 +212,38 @@ impl ChatProfile {
         request_url(&self.url, self.endpoint).is_ok_and(|url| literal_loopback(&url))
     }
 
+    pub(super) fn custom_allowed(cloud: &Value, provider: &str, row: &Value) -> bool {
+        let overrides = &cloud["provider_options"];
+        let options = &overrides[provider];
+        if row["id"] != provider
+            || (!overrides.is_null() && !overrides.is_object())
+            || [row, options].into_iter().any(|item| {
+                (!item.is_null() && !item.is_object())
+                    || item.get("enabled").is_some_and(|v| v != true)
+                    || item
+                        .get("profile")
+                        .is_some_and(|v| !v.as_object().is_some_and(|p| p.is_empty()))
+            })
+        {
+            return false;
+        }
+        let Some(configured) = options.get("base_url") else {
+            return true;
+        };
+        let (Some(base), Some(expected)) = (row["base_url"].as_str(), configured.as_str()) else {
+            return false;
+        };
+        let base = base.trim_end_matches('/');
+        base == expected.trim_end_matches('/')
+            && base.len() <= 8192
+            && parse_url(base, None).is_ok_and(|url| {
+                url.as_str().trim_end_matches('/') == base
+                    && !["%2f", "%5c", "%2e", "%25"]
+                        .iter()
+                        .any(|escape| url.path().to_ascii_lowercase().contains(escape))
+            })
+    }
+
     pub fn custom(config: &Value, provider: &str, model: &str) -> Result<Self, ResponseError> {
         if !provider.starts_with("custom-") || model.trim().is_empty() {
             return Err(ResponseError::Configuration);
@@ -225,10 +257,11 @@ impl ChatProfile {
             .take(64)
             .find(|row| row["id"] == provider)
             .ok_or(ResponseError::Configuration)?;
-        if row["model"] != model
-            && !row["models"]
-                .as_array()
-                .is_some_and(|models| models.iter().take(500).any(|entry| entry == model))
+        if !Self::custom_allowed(&config["cloud"], provider, row)
+            || (row["model"] != model
+                && !row["models"]
+                    .as_array()
+                    .is_some_and(|models| models.iter().take(500).any(|entry| entry == model)))
         {
             return Err(ResponseError::Configuration);
         }

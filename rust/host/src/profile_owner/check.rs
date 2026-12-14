@@ -128,6 +128,24 @@ impl Check {
     fn run(&mut self, path: &Path, key: Option<&Path>) -> Result<Value> {
         self.step = "profile_unavailable";
         let root = Directory::open(path, false)?;
+        for (key, name) in [
+            (
+                "VARIANT1_CONVERSATION_DB",
+                "data/conversations/conversations.sqlite3",
+            ),
+            ("VARIANT1_WORK_DB", "data/work/work.sqlite3"),
+            ("VARIANT1_AGENT_SNAPSHOT_DB", "data/agent/snapshots.sqlite3"),
+            ("VARIANT1_AGENT_SNAPSHOT_DIR", "data/agent"),
+        ] {
+            if std::env::var_os(key).is_some_and(|value| {
+                !value.is_empty()
+                    && Path::new(&value) != path.join(name)
+                    && Path::new(&value) != root.path.join(name)
+            }) {
+                self.warnings.push("custom_database_locations");
+                break;
+            }
+        }
         let data = child(&root, "data")?;
         let mut guarded = false;
         if let Some(data) = &data {

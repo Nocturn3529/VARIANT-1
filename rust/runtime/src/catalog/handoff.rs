@@ -1,3 +1,4 @@
+mod automation;
 use super::{legacy::table, state::Store};
 use crate::kernel::catalog_runtime;
 use anyhow::{ensure, Context, Result};

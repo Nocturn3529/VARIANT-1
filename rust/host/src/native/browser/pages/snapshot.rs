@@ -197,10 +197,16 @@ impl Scope<'_> {
             );
             let role = text(&m["role"], 80, false);
             let name = text(&m["name"], 500, false);
-            elements.push(json!({
+            let mut element = json!({
                 "backend_ref":reference,"role":role,"name":name,"disabled":m["disabled"] != false,
                 "actions":actions,"input_type":text(&m["input_type"],64,false)
-            }));
+            });
+            for flag in ["checked", "selected"] {
+                if let Some(value) = m[flag].as_bool() {
+                    element[flag] = value.into();
+                }
+            }
+            elements.push(element);
             refs.push(json!({
                 "schema":"variant1.browser-element-ref.v1","session_id":self.session,
                 "target_id":tab,"generation":self.generation,"document_epoch":epoch,

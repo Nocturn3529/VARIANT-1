@@ -1,3 +1,6 @@
+mod review;
+pub use review::Review;
+
 use crate::deck::{Deck, string};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -135,10 +138,16 @@ pub struct Task {
     pub model: String,
     pub invalid: bool,
     pub busy: bool,
+    pub needs_review: bool,
+    worker_snapshot: Option<[u8; 32]>,
     create_id: String,
 }
 
 impl Task {
+    pub fn can_review(&self) -> bool {
+        self.worker_snapshot.is_some()
+    }
+
     fn parse(row: &Value) -> Option<Self> {
         let id = row["id"].as_str()?.trim();
         if id.is_empty() {
@@ -161,6 +170,9 @@ impl Task {
                 .is_some_and(|s| !s.is_empty()),
             model: model(&row["model_route"]),
             busy: row["runtime"]["busy"] == true,
+            needs_review: row["enabled"] == false
+                && row["runtime"]["worker_review_available"] == true,
+            worker_snapshot: review::snapshot(row),
             create_id: string(&row["create_request_id"]),
         })
     }
@@ -259,6 +271,7 @@ pub struct Automations {
     pub history: bool,
     pub editor: Option<Editor>,
     pub confirm: Option<(Action, Task)>,
+    pub review: Option<Review>,
     pub notice: &'static str,
     pub error: &'static str,
     pub loaded: bool,
@@ -281,6 +294,9 @@ impl Automations {
         }
     }
     pub fn cancel(&mut self) {
+        if self.review.take().is_some() {
+            self.pending = None;
+        }
         self.editor = None;
         self.confirm = None;
         self.error = "";
@@ -311,6 +327,9 @@ impl Automations {
         self.pending.is_some()
     }
     pub fn refresh(&mut self) {
+        if self.review.is_some() {
+            self.cancel();
+        }
         self.error = "";
         self.notice = "";
         self.refresh = true;
@@ -337,6 +356,9 @@ impl Automations {
         }
         self.error = "";
         self.notice = "";
+        if self.review.is_some() {
+            return self.confirm_worker(deck.epoch);
+        }
         let previous = self
             .confirm
             .as_ref()
@@ -360,12 +382,14 @@ impl Automations {
                 return None;
             }
             match action {
-                Action::Run if !task.busy => json!({"type":"automation:run","id":task.id}),
+                Action::Run if !task.busy && !task.needs_review => {
+                    json!({"type":"automation:run","id":task.id})
+                }
                 Action::Remove => json!({"type":"automation:remove","id":task.id}),
                 Action::Pause if task.enabled => {
                     json!({"type":"automation:update","enabled":false,"id":task.id})
                 }
-                Action::Resume if !task.enabled && !task.invalid => {
+                Action::Resume if !task.enabled && !task.invalid && !task.needs_review => {
                     json!({"type":"automation:update","enabled":true,"id":task.id})
                 }
                 _ => return None,
@@ -374,6 +398,7 @@ impl Automations {
         Some(self.request(cmd))
     }
     pub fn tick(&mut self, online: bool) -> Option<Value> {
+        self.check_review();
         if self
             .pending
             .as_ref()
@@ -393,6 +418,10 @@ impl Automations {
         Some(self.request(command))
     }
     fn interrupted(&mut self) {
+        if self.review.is_some() {
+            self.dismiss_review("Review interrupted. Review the category again.");
+            return;
+        }
         let Some(request) = self.pending.take() else {
             return;
         };
@@ -437,7 +466,7 @@ impl Automations {
                 return;
             }
             if key.is_empty() {
-                if !self.loaded || self.busy() {
+                if !self.loaded || (self.busy() && self.review.is_none()) {
                     return;
                 }
             } else if !matches || pending.is_none_or(|p| p.action != "list") {
@@ -447,6 +476,7 @@ impl Automations {
                 return;
             };
             self.tasks = items.iter().filter_map(Task::parse).collect();
+            self.check_review();
             self.loaded = true;
             if !key.is_empty() {
                 self.pending = None;
@@ -457,6 +487,10 @@ impl Automations {
                 self.cancel();
                 self.notice = "Automation saved.";
             }
+            return;
+        }
+        if self.review.is_some() {
+            self.worker_reply(msg);
             return;
         }
         let Some(pending) = pending else {

@@ -187,9 +187,7 @@ impl Admission {
                         display: display.into(),
                     });
                 }
-                let route = s
-                    .model_route(&sid)?
-                    .context("explicit model selection required")?;
+                let route = s.model_route(&sid)?.context("model_selection_required")?;
                 let pin = native.catalog.pin(Some((&s, &sid)), &route)?;
                 let projection_route = pin.projection_route();
                 let mut projection = s.provider_projection(&head, &projection_route)?;
@@ -278,6 +276,7 @@ impl Admission {
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
                     "legacy_transcript_commit_required" => Some("Finish saving the interrupted reply using the previous Python host before sending another message."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
+                    "model_selection_required" => Some("Choose an available model for this chat before sending a message."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
                     "catalog_repair_required" => Some("This chat’s saved tools need review. Open Context → Tools and review Repair catalog before sending again."),

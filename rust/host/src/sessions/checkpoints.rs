@@ -76,7 +76,7 @@ impl SessionStore {
     }
 }
 
-pub(super) fn path(profile: &Path) -> PathBuf {
+pub(crate) fn path(profile: &Path) -> PathBuf {
     let configured = |key: &str| {
         std::env::var_os(key)
             .filter(|s| !s.is_empty())

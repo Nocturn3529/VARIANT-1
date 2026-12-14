@@ -20,6 +20,29 @@ fn gateway(mut socket: TcpStream, case: &str) {
         .unwrap();
     writeln!(log, "{case}").unwrap();
     match case {
+        "timings" | "reported" | "limited" | "failed-timings" | "cancelled-timings" => {
+            let usage = match case {
+                "reported" => {
+                    r#"{"prompt_tokens":15,"completion_tokens":5,"total_tokens":20,"cost_usd":0.00015}"#
+                }
+                "limited" => r#"{"prompt_tokens":12,"total_tokens":13,"cost_usd":0}"#,
+                _ => "null",
+            };
+            let reason = match case {
+                "failed-timings" => "length",
+                "cancelled-timings" => "aborted",
+                _ => "stop",
+            };
+            let timings = r#"{"prompt_n":8,"cache_n":2,"predicted_n":4,"prompt_per_second":40,"predicted_per_second":5,"extra":"private"}"#;
+            let frame = format!(
+                r#"{{"choices":[{{"delta":{{"content":"measured"}},"finish_reason":"{reason}"}}],"usage":{usage},"timings":{timings}}}"#
+            );
+            send(
+                socket,
+                &format!("data: {frame}\n\ndata: [DONE]\n\n"),
+                "text/event-stream",
+            );
+        }
         "error" => {
             let _ = write!(
                 socket,

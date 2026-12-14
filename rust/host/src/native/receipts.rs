@@ -20,14 +20,15 @@ pub(super) struct Totals {
 }
 
 impl Totals {
-    pub(super) fn add(&mut self, usage: &Usage, counts: &Value, cost: Option<f64>) {
+    pub(super) fn add(&mut self, usage: &Usage, frame: &Value, cost: Option<f64>) {
+        let counts = &frame["usage"];
         self.incomplete_cost |= cost.is_none();
         self.cost += cost.unwrap_or_default();
         self.incomplete_tokens |= usage.total_tokens.is_none()
             && (usage.input_tokens.is_none() || usage.output_tokens.is_none());
         let (input, output) = (
             counts["prompt_token_volume"].as_u64().unwrap_or_default(),
-            usage.output_tokens.unwrap_or_default(),
+            super::usage::billable_output(frame),
         );
         self.input = self.input.saturating_add(input);
         self.output = self.output.saturating_add(output);
@@ -37,7 +38,9 @@ impl Totals {
         self.total = self.total.saturating_add(
             counts["token_volume"]
                 .as_u64()
-                .unwrap_or_else(|| input.saturating_add(output)),
+                .unwrap_or_default()
+                .max(input.saturating_add(output))
+                .min(1_000_000_000_000),
         );
     }
 

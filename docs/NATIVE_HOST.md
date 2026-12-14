@@ -64,7 +64,11 @@ The `verified_upgrades` list names the stores that passed. An empty list means t
 | `blocked` (exit 1) | Stop. A host may still own the profile, a store may need recovery, or the format may be unsupported. For a pending SQLite journal, let the original host finish recovery and shut down cleanly before making a fresh copy. Preserve all sidecar files. |
 | Exit 2 | Check the options and supply absolute paths. |
 
-The check covers local data under the named profile. It does not assess external storage overrides, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
+Inspection covers the standard database locations in the named profile. It does not assess custom storage locations, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
+
+The `custom_database_locations` warning means that a database override points outside the standard checks. For a native source launch, `VARIANT1_CONVERSATION_DB`, `VARIANT1_WORK_DB` and `VARIANT1_AGENT_SNAPSHOT_DB` must name separate absolute files inside the selected profile. The snapshot file takes precedence over `VARIANT1_AGENT_SNAPSHOT_DIR`, which must also stay inside the profile when used. When moving a trial copy, update any custom paths to point at that copy. If the previous host used external databases, keep the originals backed up and verify their contents and location before switching. Clearing a path without transferring the associated data can make existing chats or jobs appear missing.
+
+Startup stops before publishing a connection if a database or SQLite sidecar is redirected through a link, shared between writers, or left behind without its database. Exit code 78 identifies this storage check. Keep the files together and let the previous host finish any pending recovery.
 
 ### Review what can run after startup
 

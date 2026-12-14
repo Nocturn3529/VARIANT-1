@@ -23,6 +23,16 @@ pub enum Runtime {
 }
 
 impl Runtime {
+    fn startup_error(self, code: Option<i32>, previous: bool) -> &'static str {
+        if self == Self::Native && code == Some(78) {
+            return "Chat, work and agent checkpoints need separate database files inside this profile without links. Check VARIANT1_CONVERSATION_DB, VARIANT1_WORK_DB, VARIANT1_AGENT_SNAPSHOT_DB and VARIANT1_AGENT_SNAPSHOT_DIR.";
+        }
+        if previous {
+            return "The previous connection could not be safely replaced. Check that the other app and host have exited, then reopen the app.";
+        }
+        "The host exited during startup"
+    }
+
     fn select(rust: bool, mode: &str) -> Result<Self, String> {
         match (rust, mode) {
             (false, "") => Ok(Self::Python),
@@ -313,11 +323,15 @@ impl Host {
         };
         let start = Instant::now();
         while !stopped.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(45) {
-            if !host.running() {
-                if previous.is_some() {
-                    return Err("The previous connection could not be safely replaced. Check that the other app and host have exited, then reopen the app.".into());
+            match host.child.try_wait() {
+                Ok(None) => {}
+                Ok(Some(status)) => {
+                    return Err(host
+                        .runtime
+                        .startup_error(status.code(), previous.is_some())
+                        .into());
                 }
-                return Err("The host exited during startup".into());
+                Err(_) => return Err("Could not check the host process during startup".into()),
             }
             if let Some(record) = host.read_record()
                 && record.healthy(&host.agent, host.runtime)
@@ -420,6 +434,27 @@ pub fn timed_out(e: &tungstenite::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn database_guidance_requires_the_native_startup_code() {
+        for previous in [true, false] {
+            let message = Runtime::Native.startup_error(Some(78), previous);
+            assert!(
+                message.contains("VARIANT1_CONVERSATION_DB")
+                    && message.contains("VARIANT1_WORK_DB")
+                    && message.contains("VARIANT1_AGENT_SNAPSHOT_DB")
+                    && message.contains("VARIANT1_AGENT_SNAPSHOT_DIR")
+            );
+            for runtime in [Runtime::Python, Runtime::Adapter] {
+                assert_ne!(runtime.startup_error(Some(78), previous), message);
+            }
+            assert_eq!(
+                Runtime::Native
+                    .startup_error(None, previous)
+                    .contains("previous connection"),
+                previous
+            );
+        }
+    }
     #[test]
     fn explicit_service_mode_must_match_the_health_response() {
         let python = serde_json::json!({"status":"ok"});

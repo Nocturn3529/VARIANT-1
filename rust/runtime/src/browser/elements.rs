@@ -30,7 +30,13 @@ const OBSERVE: &str = r#"nodes => ({
         const name = node.getAttribute('aria-label') || node.labels?.[0]?.innerText || node.placeholder || node.getAttribute('title') || node.innerText || node.getAttribute('name') || '';
         const disabled = node.matches(':disabled') || node.getAttribute('aria-disabled') === 'true' || !node.isConnected || input_type==='file';
         const editable = !node.readOnly && (kind==='textarea' || node.isContentEditable || ['text','email','number','password','search','tel','url','date','time','month','week','datetime-local','color','range'].includes(input_type));
-        return {name:String(name).slice(0,256), role:String(role).slice(0,64), input_type, disabled, editable, selectable:kind === "select"};
+        const aria = key => {
+            const flag = node.getAttribute(key);
+            return flag === 'true' ? true : flag === 'false' ? false : null;
+        };
+        const checked = ['radio','checkbox'].includes(input_type) ? !!node.checked : aria('aria-checked');
+        const selected = kind === 'option' ? !!node.selected : aria('aria-selected');
+        return {name:String(name).slice(0,256), role:String(role).slice(0,64), input_type, disabled, editable, checked, selected, selectable:kind === "select"};
     })
 })"#;
 
@@ -175,6 +181,10 @@ impl Observation {
     }
     pub async fn clear(&mut self, wire: &mut Wire) -> Result<()> {
         self.login = false;
+        self.expire(wire).await
+    }
+
+    pub(super) async fn expire(&mut self, wire: &mut Wire) -> Result<()> {
         self.epoch = 0;
         for target in std::mem::take(&mut self.targets).into_values() {
             wire.dispose_element(&target.handle).await?;
@@ -286,10 +296,14 @@ impl Observation {
                 .checked_add(1)
                 .context("Browser observation limit reached.")?;
             let reference = format!("b{epoch}-{}", next.counter);
-            elements.push(
-                json!({"ref":reference,"name":name,"role":role,"input_type":input_type,
-                "disabled":disabled,"actions":actions}),
-            );
+            let mut public = json!({"ref":reference,"name":name,"role":role,"input_type":input_type,
+                "disabled":disabled,"actions":actions});
+            for flag in ["checked", "selected"] {
+                if let Some(value) = row[flag].as_bool() {
+                    public[flag] = value.into();
+                }
+            }
+            elements.push(public);
             next.targets.insert(
                 reference,
                 Element {
@@ -305,7 +319,7 @@ impl Observation {
     }
 
     pub async fn input(
-        &self,
+        &mut self,
         wire: &mut Wire,
         page: &str,
         command: &Value,
@@ -362,7 +376,14 @@ impl Observation {
         if attached["value"]["b"] != true || wire.page(page).is_none_or(|p| p.epoch != self.epoch) {
             return Ok(stale());
         }
-        wire.call(&target.handle, method, params).await?;
+        if !wire
+            .input_confirmed(page, self.epoch, &target.handle, method, params)
+            .await?
+        {
+            self.expire(wire).await?;
+            return Ok(json!({"ok":false,"phase":"action","code":"UNCONFIRMED",
+                "error":"Browser input timed out. Observe the page before continuing."}));
+        }
         Ok(json!({}))
     }
 }

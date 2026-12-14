@@ -102,12 +102,12 @@ class KernelBridgeServer:
         server, self._server = self._server, None
         if server is not None:
             server.close()
-            server.abort_clients()
+            abort = getattr(server, "abort_clients", None)
+            if callable(abort):
+                abort()
         async with self._active_lock:
             for active in self._active.values():
                 active.cancellation.set()
-        if server is not None:
-            await asyncio.wait_for(server.wait_closed(), timeout=5.0)
         handlers = tuple(self._handlers)
         for handler in handlers:
             handler.cancel()
@@ -115,6 +115,8 @@ class KernelBridgeServer:
             _, pending = await asyncio.wait(handlers, timeout=5.0)
             if pending:
                 raise TimeoutError("Kernel bridge handlers did not settle")
+        if server is not None:
+            await asyncio.wait_for(server.wait_closed(), timeout=5.0)
 
     async def cancel_execution(self, execution_id: str, *, timeout_s: float) -> bool:
         """Cancel and settle this cell's admitted calls before kernel reuse."""

@@ -63,6 +63,7 @@ pub struct Smoke {
     desktop_review_ready: Option<Instant>,
     catalog_revision: u64,
     history_refresh: Option<Instant>,
+    capture_started: Option<Instant>,
     #[cfg(target_os = "macos")]
     browser_settings_ready: Option<Instant>,
     mcp_port: Option<u16>,
@@ -109,6 +110,15 @@ impl Smoke {
             });
         }
     }
+    fn capture_ready(&mut self) -> bool {
+        let started = self.capture_started.get_or_insert_with(Instant::now);
+        if started.elapsed() < Duration::from_millis(300) {
+            return false;
+        }
+        self.capture_started = None;
+        true
+    }
+
     fn snapshot(&self, ctx: &Context, name: &str) {
         let path = self.output.join(format!("{name}.png"));
         ctx.request_screenshot(move |pixels| {
@@ -317,7 +327,9 @@ impl Smoke {
             return;
         }
         let form = tasks.editor.as_ref();
+        let stage = env::var("VARIANT1_NATIVE_WORKER_REVIEW").unwrap_or_default();
         let mut hit = None;
+        let mut next = self.step + 1;
         match self.step {
             90 | 110 => hit = Some("Automations"),
             91 if tasks.open && tasks.tasks.is_empty() => hit = Some("New automation"),
@@ -362,6 +374,9 @@ impl Smoke {
                     .is_some_and(|t| t.fields.name == "Daily summary") =>
             {
                 assert!(!tasks.tasks[0].enabled);
+                if stage == "create" {
+                    fs::write(self.output.join("worker-task"), &tasks.tasks[0].id).unwrap();
+                }
                 self.snapshot(ctx, "automations");
             }
             103 if self.output.join("automations.png").is_file() => hit = Some("Run history"),
@@ -372,12 +387,52 @@ impl Smoke {
                 self.step = 14;
                 return;
             }
+            106 | 109 if tasks.review.is_some() => {
+                let preview = tasks.review.as_ref().unwrap().preview.as_ref().unwrap();
+                assert!(!preview.native);
+                assert_eq!(
+                    preview.rows,
+                    [
+                        ("Last accepted", "Build", 1),
+                        ("Python now", "Explore", 2),
+                        ("After approval", "Explore", 2)
+                    ]
+                );
+                if self.step == 106 {
+                    if !self.capture_ready() {
+                        return;
+                    }
+                    self.snapshot(ctx, "category-review");
+                } else {
+                    hit = Some("Confirm automation");
+                    next = 113;
+                }
+            }
+            107 if self.output.join("category-review.png").exists() => {
+                hit = Some("Cancel automation");
+            }
+            108 if tasks.review.is_none() => {
+                assert!(tasks.tasks[0].can_review());
+                hit = Some("Review category");
+            }
             111 if tasks.open && tasks.tasks.len() == 1 => {
                 assert_eq!(app.deck.active, self.second);
                 let task = &tasks.tasks[0];
                 assert_eq!(task.fields.name, "Daily summary");
                 assert!(!task.enabled && task.model.contains("restart-amber"));
-                hit = Some("Run now");
+                match stage.as_str() {
+                    "review" => {
+                        assert!(task.can_review());
+                        hit = Some("Review category");
+                        next = 106;
+                    }
+                    "verify" => {
+                        assert!(!task.needs_review);
+                        hit = Some("Run history");
+                        next = 114;
+                    }
+                    _ => hit = Some("Run now"),
+                }
             }
             112 if tasks
                 .confirm
@@ -385,6 +440,10 @@ impl Smoke {
                 .is_some_and(|(a, _)| *a == crate::automations::Action::Run) =>
             {
                 hit = Some("Confirm automation")
+            }
+            113 if stage == "review" && tasks.review.is_none() && !tasks.tasks[0].needs_review => {
+                assert!(!tasks.tasks[0].enabled && tasks.notice.contains("confirmed"));
+                hit = Some("Run history");
             }
             113 if tasks.confirm.is_none() && tasks.notice.contains("accepted") => {
                 hit = Some("Run history")
@@ -410,7 +469,12 @@ impl Smoke {
             115 if !tasks.history => {
                 assert!(!tasks.tasks[0].enabled);
                 assert_eq!(app.deck.current().unwrap().lines.len(), 2);
-                hit = Some("Delete");
+                if matches!(stage.as_str(), "pin" | "review") {
+                    hit = Some("Close automations");
+                    next = 118;
+                } else {
+                    hit = Some("Delete");
+                }
             }
             116 if tasks
                 .confirm
@@ -439,7 +503,7 @@ impl Smoke {
             self.click(*center);
             self.target = None;
         }
-        self.step += 1;
+        self.step = next;
         eprintln!("Native smoke step {}", self.step);
     }
 
@@ -1274,7 +1338,7 @@ impl Smoke {
                         &self.first,
                         port.parse().unwrap(),
                         if env::var_os("VARIANT1_NATIVE_NAVIGATION").is_some() {
-                            &["keyed", "two"]
+                            &["result?word=ok&go=1", "two"]
                         } else {
                             &["one", "two"]
                         }

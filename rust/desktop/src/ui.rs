@@ -565,10 +565,14 @@ impl Desktop {
                             "automations"
                                 | "automations:history"
                                 | "automation:accepted"
+                                | "automation:worker:reviewed"
+                                | "automation:worker:confirmed"
                                 | "automation:error"
                         )
                     ) {
-                        self.tasks.receive(&value);
+                        if !self.pinned {
+                            self.tasks.receive(&value);
+                        }
                         continue;
                     }
                     #[cfg(target_os = "macos")]
@@ -673,7 +677,7 @@ impl Desktop {
         }
         let cmd = self.tasks.tick(self.deck.epoch > 0);
         self.post(cmd);
-        if self.tasks.busy() {
+        if self.tasks.busy() || self.tasks.review.is_some() {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
         let cmd = self.deck.library.tick(self.deck.epoch > 0);

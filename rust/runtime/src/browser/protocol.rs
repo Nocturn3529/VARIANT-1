@@ -351,19 +351,108 @@ impl Wire {
     }
 
     pub async fn call(&mut self, id: &str, method: &str, params: Value) -> Result<Value> {
+        let mut reply = self.reply(id, method, params).await?;
+        ensure!(
+            reply.get("error").is_none(),
+            "Playwright could not confirm the browser operation."
+        );
+        Ok(reply["result"].take())
+    }
+
+    fn owns_document(&self, page: &str, epoch: u64) -> bool {
+        self.live()
+            && self.managed
+            && self.assigned.contains(page)
+            && self
+                .page(page)
+                .is_some_and(|p| p.context == self.events.context && p.epoch == epoch)
+    }
+
+    pub async fn input_confirmed(
+        &mut self,
+        page: &str,
+        epoch: u64,
+        element: &str,
+        method: &str,
+        params: Value,
+    ) -> Result<bool> {
+        let reply = self.reply(element, method, params).await?;
+        if reply.get("error").is_none() {
+            return Ok(true);
+        }
+        ensure!(
+            matches!(method, "click" | "press" | "fill" | "hover")
+                && action_timeout(&reply)
+                && self.owns_document(page, epoch)
+                && self.element(element),
+            INVALID
+        );
+        let frame = self.page(page).context(INVALID)?.frame.clone();
+        let check = self.call(&frame, "title", json!({})).await?;
+        ensure!(
+            check["value"].is_string()
+                && self.owns_document(page, epoch)
+                && self.page(page).is_some_and(|p| p.frame == frame),
+            INVALID
+        );
+        Ok(false)
+    }
+
+    async fn reply(&mut self, id: &str, method: &str, params: Value) -> Result<Value> {
         let seq = self.send(id, method, params).await?;
         self.pending.insert(seq);
         loop {
-            let mut msg = self.driver.recv().await?;
+            let msg = self.driver.recv().await?;
             if msg["id"].as_u64() == Some(seq) {
-                self.pending.remove(&seq);
-                ensure!(
-                    msg.get("error").is_none(),
-                    "Playwright could not confirm the browser operation."
-                );
-                return Ok(msg["result"].take());
+                ensure!(self.pending.remove(&seq), INVALID);
+                return Ok(msg);
             }
             self.event(msg).await?;
+        }
+    }
+}
+
+fn action_timeout(reply: &Value) -> bool {
+    let error = &reply["error"]["error"];
+    reply.as_object().is_some_and(|row| {
+        row.keys()
+            .all(|key| matches!(key.as_str(), "id" | "error" | "log"))
+    }) && reply["id"].as_u64().is_some_and(|id| id > 0)
+        && reply["error"].as_object().is_some_and(|e| e.len() == 1)
+        && error["name"] == "TimeoutError"
+        && error["message"].as_str().is_some_and(|m| !m.is_empty())
+        && error.get("stack").is_none_or(Value::is_string)
+        && reply["log"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string))
+}
+
+#[cfg(test)]
+mod action_tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_driver_timeouts_are_recoverable() {
+        let error = json!({"error":{"name":"TimeoutError","message":"expired","stack":"test"}});
+        let reply = json!({"id":5,"error":error,"log":["timeout"]});
+        assert!(action_timeout(&reply));
+        for key in ["id", "error", "log"] {
+            let mut partial = reply.clone();
+            partial.as_object_mut().unwrap().remove(key);
+            assert!(!action_timeout(&partial));
+        }
+        for name in ["TargetClosedError", "Error", "ProtocolError", "Timeout"] {
+            let mut damaged = reply.clone();
+            damaged["error"]["error"]["name"] = name.into();
+            assert!(!action_timeout(&damaged));
+        }
+        for damaged in [
+            json!({"id":5,"error":error,"result":null,"log":[]}),
+            json!({"id":5,"error":error,"method":"__dispose__","log":[]}),
+            json!({"id":5,"error":error,"log":[3]}),
+            json!({"id":5,"error":{"error":{"name":"TimeoutError"}},"log":[]}),
+        ] {
+            assert!(!action_timeout(&damaged));
         }
     }
 }

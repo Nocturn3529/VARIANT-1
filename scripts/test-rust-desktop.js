@@ -22,6 +22,7 @@ const {values} = parseArgs({
     browser: {type: 'boolean'},
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
+    'browser-states': {type: 'boolean'},
     'page-actions': {type: 'boolean'},
     'browser-navigation': {type: 'boolean'},
     'browser-history': {type: 'boolean'},
@@ -59,6 +60,7 @@ const {values} = parseArgs({
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
+    'worker-review': {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
     'spoken-replies': {type: 'boolean'},
@@ -95,7 +97,8 @@ const pageActions = browserNavigation || !!values['page-actions'];
 const browserHistory = !!values['browser-history'];
 if (browserHistory) values.screenshots = true;
 const browserInput = !!values['browser-input'] || pageActions || browserHistory;
-const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
+const browserStates = !!values['browser-states'];
+const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
 const nativeService =
   values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
 const binary =
@@ -360,6 +363,40 @@ function controlsCases() {
   ];
 }
 
+function keyboardFixture() {
+  return `
+    <form action="/submitted" method="post">
+      <input aria-label="Entry" id="entry" value="A🌍C">
+    </form>
+    <input aria-label="Adjacent" id="adjacent">
+    <form action="/forbidden">
+      <input aria-label="No submit">
+      <button disabled aria-label="Disabled"></button>
+    </form>
+    <form id="manual">
+      <input aria-label="Handled" id="handled">
+    </form>
+    <script>
+      const entry = document.querySelector('#entry');
+      document.addEventListener('focusin', event => {
+        document.documentElement.dataset.focused = event.target.id;
+        if (event.target === entry) entry.setSelectionRange(4, 4);
+      });
+      entry.onkeyup = () => {
+        entry.dataset.range = entry.selectionStart + '-' + entry.selectionEnd;
+      };
+      const manual = document.querySelector('#manual');
+      let submissions = 0;
+      manual.onsubmit = event => {
+        event.preventDefault();
+        manual.dataset.calls = String(++submissions);
+      };
+      manual.querySelector('input').onkeydown = event => {
+        if (event.key === 'Enter') manual.requestSubmit();
+      };
+    </script>`;
+}
+
 function historyCases(port, nonce) {
   return [
     'prior = current_refs()',
@@ -386,6 +423,22 @@ function historyCases(port, nonce) {
       'assert "東京 clicked ' + nonce + '" in first_tab.observe().text',
       'assert current_refs()["Advance"].keys("Enter").navigated',
       'assert first_tab.observe().text.strip() == "東京 keyed ' + nonce + '"',
+      'def key_moves(label, key, selector):',
+      '    current_refs()[label].keys(key)',
+      '    assert first_tab.wait(selector, state="attached", timeout_ms=0).value["state"] == "attached", key',
+      'key_moves("Entry", "Tab", "[data-focused=adjacent]")',
+      'key_moves("Adjacent", "Shift+Tab", "[data-focused=entry]")',
+      'key_moves("Entry", "ArrowLeft", "#entry[data-range=\'3-3\']")',
+      'key_moves("Entry", "Shift+ArrowLeft", "#entry[data-range=\'1-3\']")',
+      'key_moves("Entry", "ArrowRight", "#entry[data-range=\'3-3\']")',
+      'key_moves("Entry", "End", "#entry[data-range=\'4-4\']")',
+      'check_refusal(current_refs()["Entry"].keys, "PageUp")',
+      'check_refusal(current_refs()["No submit"].keys, "Enter")',
+      'key_moves("Handled", "Enter", "#manual[data-calls=\'1\']")',
+      'assert current_refs()["Entry"].keys("Enter").navigated',
+      'assert "東京 submitted ' + nonce + '" in first_tab.observe().text',
+      'assert current_refs()["Word"].keys("Enter").navigated',
+      'assert first_tab.observe().text.strip() == "東京 result?word=ok&go=1 ' + nonce + '"',
       'first_tab.navigate(action="select")',
       'assert res.session.pages()["current"].tab_id == first_tab.tab_id',
       'assert res.session.pages()["active"].tab_id == page.tab_id',
@@ -396,14 +449,56 @@ function historyCases(port, nonce) {
   ];
 }
 
+function stateFixture() {
+  return `
+    <label>Box<input type="checkbox" checked></label>
+    <label>One<input type="radio" name="r" checked></label>
+    <label>Two<input type="radio" name="r"></label>
+    <label>Readonly<input type="checkbox" disabled></label>
+    <button role="tab" aria-selected="true">Active</button>
+    <button role="tab" aria-selected="invalid">Unknown</button>
+    <input type="password" aria-label="Code" value="private-placeholder">
+    <script>
+      for (let i = 0; i < 300; i++) {
+        const button = document.createElement('button');
+        button.textContent = 'Action ' + i;
+        document.body.appendChild(button);
+      }
+    </script>`;
+}
+
+function stateCases() {
+  return [
+    'prior = first_tab.observe()',
+    'assert len(prior.elements) == 307 and len(prior.snapshot["elements"]) == 307',
+    'assert prior.elements[-1].metadata["name"] == "Action 299"',
+    'assert len({item.metadata["backend_ref"] for item in prior.elements}) == 307',
+    'for index, expected in enumerate([True, True, False, False]):',
+    '    assert prior.elements[index].metadata["checked"] is expected',
+    '    assert prior.snapshot["elements"][index]["checked"] is expected',
+    'assert prior.elements[3].metadata["disabled"] and not hasattr(prior.elements[3], "click")',
+    'assert prior.elements[4].metadata["selected"] is True',
+    'assert prior.snapshot["elements"][4]["selected"] is True',
+    'assert "selected" not in prior.elements[5].metadata and "selected" not in prior.snapshot["elements"][5]',
+    'assert "private-" + "placeholder" not in str([prior.snapshot, prior.elements[6].metadata])',
+    'prior.elements[2].click()',
+    'after = first_tab.observe(max_elements=3)',
+    'assert len(after.elements) == 3',
+    'assert after.elements[1].metadata["checked"] is False and after.elements[2].metadata["checked"] is True',
+    'assert prior.elements[1].metadata["checked"] is True',
+    'assert not first_tab.observe(max_elements=0).elements',
+  ];
+}
+
 function browserChecks(port, nonce) {
   const start = (path) => [
     'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '"' + (browserHistory ? ', include_screenshot=True)' : ')'),
     'first_tab = res.session.pages()["items"][0]',
-    'assert first_tab.observe().text.strip()' + (browserInput ? '.splitlines()[0]' : '') + ' == "東京 ' + path + ' ' + nonce + '"',
+    'assert first_tab.observe().text.strip()' + (browserInput || browserStates ? '.splitlines()[0]' : '') + ' == "東京 ' + path + ' ' + nonce + '"',
     'assert first_tab.owner_chat_id == session.status()["chat_id"]',
     'assert first_tab.tab_id and first_tab.storage_scope == "chat_until_quit"',
     'assert first_tab.shown and first_tab.opened_by == "agent"',
+    ...(browserStates && path === 'other' ? stateCases() : []),
     ...(browserInput ? inputCases() : []),
     ...(pageActions ? controlsCases() : []),
     ...(values.screenshots && !browserHistory
@@ -769,6 +864,31 @@ db.close()
   return [check, cancel, check];
 }
 
+function workerFixture(out, env, category) {
+  execFileSync(interpreter, ['-I', '-B', '-c', `
+import json, re, sys
+from pathlib import Path
+out = Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name == 'VariantData' and out.parent.parent.name.startswith('variant1-e2e-')
+assert (out/'fixture').read_text() == 'local' and not (out.parent/'backend.json').exists()
+task = (out/'worker-task').read_text()
+assert re.fullmatch('[a-f0-9]{12}', task)
+sys.path.insert(0, str(Path.cwd()/'backend'))
+from tests.test_rust_host_worker_review import legacy_category
+from session_runtime import SessionRuntimeRepository
+category = sys.argv[2]
+if category == 'verify':
+    saved = json.loads((out/'python-worker').read_text())
+    repo = SessionRuntimeRepository(str(out.parent/'data/astb/astb.sqlite3'))
+    assert repo.get_runtime('worker:automation:' + task).to_dict() == saved
+else:
+    row = legacy_category(out.parent, task, category)
+    assert row['mount_revision'] == {'build': 1, 'explore': 2}[category]
+    if category == 'explore':
+        (out/'python-worker').write_text(json.dumps(row))
+`, out, category], {env, cwd: root, timeout: 15000, windowsHide: true});
+}
+
 function replyFixture(out, env, phase) {
   execFileSync(interpreter, ['-I', '-B', '-c', `
 import json,sqlite3,sys
@@ -982,13 +1102,20 @@ async function main() {
   );
   assert.ok(!(values.browser && agentBrowser), 'Use one browser scenario at a time');
   if (review) assert.ok(!values.tools && !values.catalog, 'Run --patch-review separately from catalog and basic tools');
+  if (values['worker-review']) {
+    assert.ok(nativeService && Object.keys(values).every(k =>
+      ['worker-review', 'relaunch', 'abrupt', 'captures', 'bundled'].includes(k)),
+      'Run --worker-review separately against the native service');
+    values.relaunch = values.automations = true;
+  }
   if (values.manage || values.automations)
     assert.ok(
       !review && !values.tools && !values.capabilities && !values.questions && !agentBrowser,
       'Run chat or automation management without tools'
     );
   assert.ok(!(values.automations && values.manage), 'Use one management scenario at a time');
-  if (values.tools || values.capabilities || values.screenshots || browserInput || review)
+  if (browserStates) assert.ok(!browserInput && !values.screenshots, 'Use --browser-states as a separate browser check');
+  if (values.tools || values.capabilities || values.screenshots || browserInput || browserStates || review)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   if (values['desktop-status']) assert.ok(nativeService, 'Desktop status requires the native Rust service');
   if (values.turns) assert.ok(nativeService && !values.runtime, 'Use the native host and run --turns separately');
@@ -1087,8 +1214,10 @@ async function main() {
       return response.end(pcm);
     }
     const next = (pageActions && request.url === '/next') ||
-      (browserNavigation && ['/clicked', '/keyed'].includes(request.url));
+      (browserNavigation && ['/clicked', '/keyed', '/submitted', '/result?word=ok&go=1'].includes(request.url));
     if (!next && !['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
+    if (request.url === '/result?word=ok&go=1') assert.equal(request.method, 'GET');
+    if (request.url === '/submitted') assert.equal(request.method, 'POST');
     const first = request.url === '/one';
     const cookie = request.headers.cookie === 'fixture=first';
     pages.push([request.url, cookie]);
@@ -1102,6 +1231,10 @@ async function main() {
     const style = values.screenshots ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
     const form = browserNavigation && request.url === '/clicked'
       ? '<button aria-label="Advance" onkeydown="if(event.key===\'Enter\')location.assign(\'/keyed\')">Advance</button>'
+      : browserStates && request.url === '/other' ? stateFixture()
+      : browserNavigation && request.url === '/keyed' ? keyboardFixture()
+      : browserNavigation && request.url === '/submitted'
+      ? '<form action="/result"><input name="word" value="ok" aria-label="Word"><button name="go" value="1">Go</button></form>'
       : browserInput && !next && request.url !== '/two' ? inputFixture() + (pageActions ? controlsFixture() : '') : '';
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
@@ -1180,6 +1313,7 @@ async function main() {
       await fs.writeFile(path.join(out, 'mcp-port'), String(probe.address().port), {flag: 'wx', mode: 0o600});
     }
     if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
+    if (values['worker-review']) env.VARIANT1_NATIVE_WORKER_REVIEW = 'create';
     if (values['desktop-status']) env.VARIANT1_NATIVE_DESKTOP_STATUS = '1';
     if (turns) env.VARIANT1_NATIVE_TURNS = '1';
     if (toolCatalog) env.VARIANT1_NATIVE_TOOL_CATALOG = '1';
@@ -1443,10 +1577,15 @@ async function main() {
           expected.push(['/one', true], ['/next', true]);
           const historyNeededNetwork = pages[expected.length]?.[0] === '/one';
           if (historyNeededNetwork) expected.push(['/one', true]);
-          if (browserNavigation) expected.push(['/clicked', true], ['/keyed', true]);
+          if (browserNavigation) expected.push(['/clicked', true], ['/keyed', true], ['/submitted', true], ['/result?word=ok&go=1', true]);
         }
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
+      }
+      if (restore && env.VARIANT1_NATIVE_WORKER_REVIEW === 'review') {
+        const file = path.join(out, 'category-review.png');
+        assert.ok((await fs.stat(file)).size > 4000);
+        if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
         for (const name of setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
@@ -1535,6 +1674,16 @@ async function main() {
     if (values['reply-recovery']) replyFixture(out, env, 'restart');
     if (values.continuity) await unsignedPolicyFixture(out, env);
     const before = toolCatalog && await catalogFixture(out, env, null);
+    if (values['worker-review']) {
+      workerFixture(out, env, 'build');
+      env.VARIANT1_NATIVE_WORKER_REVIEW = 'pin';
+      await run(true);
+      workerFixture(out, env, 'explore');
+      env.VARIANT1_NATIVE_WORKER_REVIEW = 'review';
+      await run(true);
+      workerFixture(out, env, 'verify');
+      env.VARIANT1_NATIVE_WORKER_REVIEW = 'verify';
+    }
     if (values.relaunch) await run(true);
     if (values['reply-recovery']) replyFixture(out, env, 'verified');
     const liveReset = toolCatalog && await catalogFixture(out, env, before);
@@ -1553,6 +1702,7 @@ async function main() {
         questions: !!values.questions,
         agentBrowser,
         browserInput,
+        browserStates,
         browserHistory,
         pageActions,
         browserNavigation,
@@ -1561,6 +1711,7 @@ async function main() {
         screenshots: !!values.screenshots,
         manage: !!values.manage,
         automations: !!values.automations,
+        workerReview: !!values['worker-review'],
         desktopStatus: !!values['desktop-status'],
         runtime: !!values.runtime,
         controls: !!turns,
@@ -1600,7 +1751,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
