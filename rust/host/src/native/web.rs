@@ -1,3 +1,4 @@
+mod choices;
 mod config;
 mod credentials;
 mod storage;
@@ -7,6 +8,7 @@ use super::{
     field, send, Native, Peer,
 };
 use anyhow::{ensure, Context, Result};
+pub(super) use choices::ChoiceReview;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -73,6 +75,20 @@ impl SearchConfig {
     }
 
     fn read(config: &Value) -> Result<Self> {
+        let search = Self::effective(config);
+        if config.get("native_choice").is_none() {
+            return search;
+        }
+        match search {
+            Ok(valid) if valid.validate_choice().is_ok() => Ok(valid),
+            _ => Ok(Self {
+                isolated: true,
+                ..Self::checked(json!({"provider":"disabled"}))?
+            }),
+        }
+    }
+
+    fn effective(config: &Value) -> Result<Self> {
         match Self::checked(config.clone()) {
             Err(_)
                 if config.get("searxng").is_some()
@@ -91,10 +107,11 @@ impl SearchConfig {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Stamp {
     tools: [u8; 32],
     credentials: [u8; 32],
+    generation: u64,
 }
 
 #[derive(Clone)]
@@ -126,7 +143,7 @@ impl Reader {
         Ok(
             WebSearch::new(&config.active)?.with_credentials(Arc::new(move |provider| {
                 reader.inspect(stamp, |settings, config| {
-                    credentials::lookup(
+                    choices::lookup(
                         settings,
                         config,
                         reader.key.as_deref(),
@@ -148,7 +165,7 @@ pub(super) struct Web {
 }
 
 enum Update {
-    Settings(Value),
+    Settings(Value, Option<ChoiceReview>),
     Credential(String, Option<Zeroizing<String>>),
 }
 
@@ -163,6 +180,7 @@ impl Web {
         let stamp = Stamp {
             tools: snapshot.digest,
             credentials: document::inspect(&reader.dir, credentials::stamp)?,
+            generation: 0,
         };
         let config = SearchConfig::read(&snapshot.tools["web_search"])?;
         let service = reader.prepare(&config, stamp)?;
@@ -203,7 +221,7 @@ impl Web {
             for row in status["providers"].as_array_mut().context(FAILED)? {
                 let provider = field(row, "id");
                 let token = if credentials::destination(provider).is_some() {
-                    credentials::lookup(
+                    choices::lookup(
                         settings,
                         config,
                         self.reader.key.as_deref(),
@@ -276,36 +294,58 @@ impl Web {
         let key = self.reader.key.as_deref();
         let dir = &self.reader.dir;
         let disabled = WebSearch::new(&Value::Null)?;
+        let generation = state.generation.checked_add(1).context(FAILED)?;
         let (service, stamp) = match change {
-            Update::Settings(msg) => {
+            Update::Settings(msg, review) => {
                 let prior = snapshot.tools["web_search"]["searxng"].clone();
-                config::update(&mut snapshot.tools, &msg)?;
+                if let Some(review) = &review {
+                    review.select(&mut snapshot.tools["web_search"], &config::provider(&msg)?)?;
+                } else {
+                    config::update(&mut snapshot.tools, &msg)?;
+                }
                 let config = &snapshot.tools["web_search"];
                 let search = SearchConfig::read(config)?;
                 ensure!(!search.isolated || prior == config["searxng"], FAILED);
                 let (data, digest) = snapshot.encode()?;
                 let next = Stamp {
                     tools: digest,
+                    generation,
                     ..*state
                 };
-                let service = document::inspect(dir, |settings| {
-                    ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
-                    if msg.get("provider").is_some() {
-                        let provider = config::provider(&msg)?;
-                        if credentials::destination(&provider).is_some() {
-                            let configured =
-                                credentials::lookup(settings, config, key, &provider, |_| ())?
-                                    .is_some();
-                            ensure!(
-                                configured || !matches!(provider.as_str(), "brave-free" | "xai"),
-                                BAD_KEY
-                            );
+                let service = document::inspect_then(
+                    dir,
+                    |settings| {
+                        ensure!(state.credentials == credentials::stamp(settings)?, FAILED);
+                        if let Some(review) = &review {
+                            ensure!(search.active["provider"] == msg["provider"], FAILED);
+                            let choice = self.choice(settings, config, field(&msg, "provider"))?;
+                            ensure!(review.accepts(*state, &choice), FAILED);
+                            verify(settings)?;
+                        } else if msg.get("provider").is_some() {
+                            let provider = config::provider(&msg)?;
+                            if credentials::destination(&provider).is_some() {
+                                let configured =
+                                    credentials::lookup(settings, config, key, &provider, |_| ())?
+                                        .is_some();
+                                ensure!(
+                                    configured
+                                        || !matches!(provider.as_str(), "brave-free" | "xai"),
+                                    BAD_KEY
+                                );
+                            }
                         }
-                    }
-                    self.reader.prepare(&search, next)
-                })?;
-                self.managed
-                    .configure_with(&search.managed, || snapshot.save(&data))?;
+                        self.reader.prepare(&search, next)
+                    },
+                    |service| {
+                        self.managed.configure_with(&search.managed, || {
+                            if let Some(review) = &review {
+                                ensure!(review.valid(*state), FAILED);
+                            }
+                            snapshot.save(&data)
+                        })?;
+                        Ok(service)
+                    },
+                )?;
                 (service, next)
             }
             Update::Credential(provider, value) => {
@@ -322,6 +362,7 @@ impl Web {
                     )?;
                     let next = Stamp {
                         credentials: credentials::stamp(settings)?,
+                        generation,
                         ..*state
                     };
                     let service = self.reader.prepare(&SearchConfig::read(config)?, next)?;
@@ -395,7 +436,7 @@ impl Request {
                         )),
                     FAILED
                 );
-                Ok(Update::Settings(msg.clone()))
+                Ok(Update::Settings(msg.clone(), None))
             }
             "web_search.credential.set" | "web_search.credential.clear" => {
                 let name = config::provider(msg)?;
@@ -440,7 +481,7 @@ impl Native {
         let Ok(update) = request.parse(msg) else {
             return reject(BAD_INPUT).await;
         };
-        let error = if matches!(update, Update::Settings(_)) {
+        let error = if matches!(update, Update::Settings(..)) {
             FAILED
         } else {
             BAD_KEY

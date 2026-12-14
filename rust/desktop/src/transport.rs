@@ -20,6 +20,7 @@ pub enum Event {
         origin: String,
         chat_windows: bool,
         managed_capture: bool,
+        web_search_choices: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -115,6 +116,14 @@ fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
         && runtime == Runtime::Native
         && hello["view_role"] == "main"
         && hello["managed_tab_capture"] == true
+}
+
+fn offers_search_settings(runtime: Runtime, hello: &Value) -> bool {
+    runtime == Runtime::Native
+        && hello["type"] == "hello"
+        && hello["ready"] == true
+        && hello["view_role"] == "main"
+        && hello["web_search_choices"] == true
 }
 
 fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
@@ -223,6 +232,14 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
                         | "text"
                 )
             });
+        }
+        "web_search:choices" if runtime != Runtime::Native => return None,
+        "tools"
+            if runtime == Runtime::Native
+                && frame.get("request_id").is_none()
+                && frame.get("web_search").is_some() =>
+        {
+            return Some(serde_json::json!({"type":"tools","web_search":true}));
         }
         "tools" => {
             if frame["request_id"].as_str()?.is_empty() || frame["chat_id"].as_str()?.is_empty() {
@@ -394,6 +411,10 @@ impl Link {
                                         &frame,
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
+                                    web_search_choices: offers_search_settings(
+                                        config.runtime,
+                                        &frame,
+                                    ),
                                 }) {
                                     return;
                                 }
@@ -452,6 +473,33 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn web_search_uses_a_native_main_capability_and_a_content_free_change_notice() {
+        let hello =
+            json!({"type":"hello","ready":true,"view_role":"main","web_search_choices":true});
+        let edits =
+            json!({"type":"tools","web_search":{"credentials":"never forward"},"items":["hidden"]});
+        assert!(offers_search_settings(Runtime::Native, &hello));
+        assert_eq!(
+            desktop_frame(Runtime::Native, edits.clone()),
+            Some(json!({"type":"tools","web_search":true}))
+        );
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!offers_search_settings(runtime, &hello));
+            assert!(desktop_frame(runtime, edits.clone()).is_none());
+            assert!(desktop_frame(runtime, json!({"type":"web_search:choices"})).is_none());
+        }
+        for (key, value) in [
+            ("view_role", json!("detached_chat")),
+            ("web_search_choices", json!("true")),
+            ("ready", json!(false)),
+        ] {
+            let mut stale = hello.clone();
+            stale[key] = value;
+            assert!(!offers_search_settings(Runtime::Native, &stale));
+        }
+    }
+
     #[test]
     fn trial_indicator_requires_an_explicit_native_hello() {
         let mut hello = json!({"type":"hello","trial_profile":true,"ready":true});

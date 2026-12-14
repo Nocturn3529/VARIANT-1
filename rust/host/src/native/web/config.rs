@@ -97,6 +97,17 @@ fn block(config: &mut Value, name: &str, values: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn select(config: &mut Value, name: &str) -> Result<()> {
+    if config.is_null() {
+        *config = json!({});
+    }
+    let fields = config.as_object_mut().context(FAILED)?;
+    fields.remove("enabled");
+    fields.remove("native_choice");
+    config["provider"] = name.into();
+    Ok(())
+}
+
 pub(super) fn update(tools: &mut Value, msg: &Value) -> Result<()> {
     let config = &mut tools["web_search"];
     if config.is_null() {
@@ -104,8 +115,18 @@ pub(super) fn update(tools: &mut Value, msg: &Value) -> Result<()> {
     }
     let selected = msg.get("provider").map(|_| provider(msg)).transpose()?;
     if let Some(name) = &selected {
-        config["provider"] = name.clone().into();
-        config.as_object_mut().context(FAILED)?.remove("enabled");
+        select(config, name)?;
+    }
+    if config["native_choice"]["provider"] == "searxng"
+        && msg.as_object().is_some_and(|m| {
+            m.keys()
+                .any(|k| k == "searxng" || k.starts_with("searxng_"))
+        })
+    {
+        config
+            .as_object_mut()
+            .context(FAILED)?
+            .remove("native_choice");
     }
     for name in ["searxng", "variant1"] {
         if let Some(values) = msg.get(name) {

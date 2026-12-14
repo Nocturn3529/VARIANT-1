@@ -194,11 +194,16 @@ impl Storage {
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")?;
+        Self::migrate_schema(&mut db)?;
+        Ok(Self(Arc::new(Mutex::new(db))))
+    }
+
+    pub(crate) fn migrate_schema(db: &mut Connection) -> Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("storage/schema.sql"))?;
         Self::initialize_retirement(&tx)?;
         tx.commit()?;
-        Ok(Self(Arc::new(Mutex::new(db))))
+        Ok(())
     }
 
     fn transaction<T>(

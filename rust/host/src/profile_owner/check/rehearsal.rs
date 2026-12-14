@@ -20,6 +20,7 @@ pub(super) fn failure(key: &str) -> &'static str {
         "snapshots" => "snapshot_upgrade_failed",
         "execution" => "execution_upgrade_failed",
         "coding" => "coding_upgrade_failed",
+        "catalog" => "catalog_upgrade_failed",
         "tools" => "tool_upgrade_failed",
         _ => "cell_upgrade_failed",
     }
@@ -138,6 +139,54 @@ pub(super) fn verify(
                 ("work_operation", "operation_id,kind,status,scope_json,request_json FROM work_operation ORDER BY operation_id"),
                 ("work_event", "sequence,payload_json FROM work_event ORDER BY sequence"),
                 ("work_outbox", "* FROM work_outbox ORDER BY outbox_id"),
+            ]
+        }
+        "catalog" => {
+            variant1_runtime::catalog::Catalog::verify_upgrade(&mut copy)?;
+            &[
+                ("mounts", "* FROM mounts ORDER BY chat_id,mount_revision"),
+                (
+                    "catalog_layouts",
+                    "* FROM catalog_layouts ORDER BY release_id",
+                ),
+                ("catalog_peer", "* FROM catalog_peer ORDER BY chat_id"),
+                (
+                    "catalog_retired_chat",
+                    "* FROM catalog_retired_chat ORDER BY chat_id",
+                ),
+                (
+                    "mutation_operator",
+                    "* FROM mutation_operator ORDER BY singleton",
+                ),
+                (
+                    "mutation_authority",
+                    "* FROM mutation_authority ORDER BY chat_id",
+                ),
+                ("mutation_draft", "* FROM mutation_draft ORDER BY draft_id"),
+                (
+                    "mutation_version",
+                    "* FROM mutation_version ORDER BY chat_id,slot_id,version",
+                ),
+                (
+                    "mutation_activation",
+                    "* FROM mutation_activation ORDER BY chat_id,mount_revision",
+                ),
+                (
+                    "mutation_probation",
+                    "* FROM mutation_probation ORDER BY chat_id,epoch,slot_id",
+                ),
+                (
+                    "mutation_receipt",
+                    "* FROM mutation_receipt ORDER BY receipt_id",
+                ),
+                (
+                    "mutation_invocation",
+                    "* FROM mutation_invocation ORDER BY invocation_id",
+                ),
+                (
+                    "mutation_failure",
+                    "* FROM mutation_failure ORDER BY failure_id",
+                ),
             ]
         }
         "tools" => {

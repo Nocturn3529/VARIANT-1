@@ -21,6 +21,7 @@ mod foundry;
 mod google;
 mod helper;
 mod history;
+pub(crate) mod hub;
 mod keys;
 mod local_models;
 #[cfg(target_os = "macos")]
@@ -43,6 +44,7 @@ mod summaries;
 mod tab_image;
 mod tool_catalog;
 mod voice;
+mod web_search;
 mod windows;
 mod workspace;
 use crate::ui::Desktop;
@@ -820,7 +822,13 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {
-            self.setup(app, ctx);
+            if env::var("VARIANT1_NATIVE_SEARCH_CHOICES").as_deref() == Ok("1") {
+                self.search_settings(app, ctx);
+            } else if hub::enabled() {
+                self.model_library(app, ctx);
+            } else {
+                self.setup(app, ctx);
+            }
             return;
         }
         if env::var("VARIANT1_NATIVE_DETAILS_WINDOW").as_deref() == Ok("1")

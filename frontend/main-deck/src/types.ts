@@ -206,6 +206,7 @@ export type PlatformState = {
 };
 
 export type WebSearchProvider =
+  | "disabled"
   | "variant1" | "ddgs" | "brave-free" | "exa" | "firecrawl"
   | "keenable" | "parallel" | "searxng" | "tavily" | "xai";
 

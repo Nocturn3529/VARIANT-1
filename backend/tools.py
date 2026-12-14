@@ -620,12 +620,15 @@ class ToolsConfig:
             if not isinstance(cfg, dict):
                 cfg = {}
                 staged["web_search"] = cfg
+            if "provider" in updates or ("searxng" in updates and cfg.get("provider") == "searxng"):
+                cfg.pop("native_choice", None)
             if "provider" in updates:
+                cfg.pop("enabled", None)
                 cfg["provider"] = str(
                     updates.get("provider") or "variant1"
                 ).strip().lower()
             for key, value in updates.items():
-                if key == "provider" or not isinstance(value, dict):
+                if key in ("provider", "native_choice") or not isinstance(value, dict):
                     continue
                 if isinstance(value, dict):
                     block = cfg.setdefault(key, {})

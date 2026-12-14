@@ -1,4 +1,5 @@
 use super::catalog::{self, Catalog};
+use super::review::Review;
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{header, redirect, Client, Response, Url};
 use serde_json::Value;
@@ -12,6 +13,7 @@ pub(super) struct Hub {
     base: Url,
     client: Client,
     auth: Option<header::HeaderValue>,
+    pub(super) review: Option<Review>,
 }
 
 fn download_origin(url: &Url) -> bool {
@@ -33,6 +35,7 @@ impl Hub {
     pub(super) fn new(token: Option<String>) -> Result<Self> {
         let client = Client::builder()
             .no_proxy()
+            .retry(reqwest::retry::never())
             .redirect(redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
@@ -51,6 +54,7 @@ impl Hub {
             base: Url::parse(HUB)?,
             client,
             auth,
+            review: None,
         })
     }
 
@@ -70,10 +74,44 @@ impl Hub {
         }
     }
 
+    pub(super) async fn request(
+        &self,
+        url: Url,
+        catalog: bool,
+        original: bool,
+    ) -> Result<reqwest::RequestBuilder> {
+        let Some(review) = &self.review else {
+            return Ok(self.get(url));
+        };
+        if catalog {
+            review.check().await?;
+        }
+        let mut request = self.client.get(url.clone());
+        if let Some(resolve) = review
+            .lookup
+            .as_ref()
+            .filter(|_| original && url.origin() == self.base.origin())
+        {
+            let resolve = resolve.clone();
+            let secret = tokio::task::spawn_blocking(move || {
+                let token = Zeroizing::new(resolve()?);
+                ensure!(!token.trim().is_empty(), "empty model credential");
+                Ok::<_, anyhow::Error>(token)
+            })
+            .await??;
+            let bearer = Zeroizing::new(format!("Bearer {}", secret.as_str()));
+            let mut header = header::HeaderValue::from_str(&bearer)?;
+            header.set_sensitive(true);
+            request = request.header(header::AUTHORIZATION, header);
+        }
+        Ok(request)
+    }
+
     async fn json(&self, url: Url) -> Result<Value> {
         ensure!(url.origin() == self.base.origin(), "invalid catalog origin");
         let mut response = self
-            .get(url)
+            .request(url, true, true)
+            .await?
             .timeout(Duration::from_secs(20))
             .send()
             .await
@@ -136,9 +174,11 @@ impl Hub {
             .unwrap()
             .extend([owner, name, "resolve", revision])
             .extend(path.split('/'));
+        let mut original = true;
         for _ in 0..6 {
             let response = self
-                .get(url.clone())
+                .request(url.clone(), false, original)
+                .await?
                 .send()
                 .await
                 .map_err(|_| anyhow::anyhow!("download unavailable"))?;
@@ -151,6 +191,7 @@ impl Hub {
                         .context("missing redirect")?
                         .to_str()?;
                     url = url.join(location)?;
+                    original &= url.origin() == self.base.origin();
                     ensure!(
                         url.username().is_empty()
                             && url.password().is_none()

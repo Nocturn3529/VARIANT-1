@@ -291,6 +291,16 @@ async function testInterruptedForms() {
   assert.equal(button(card,"Save").disabled,false);assert.match(card.textContent!,/submitted key could not be verified/);
   assert.equal(sent.slice(before).some(row=>row.type!=="config:get"),false);
 
+  const beforeDisabled=sent.length;
+  await act(async()=>{
+    ingestAgentTools({type:"tools",web_search:{provider:"disabled",providers:[
+      {id:"variant1",name:"VARIANT-1 Search",auth:"none",available:true,active:false}]}});
+    root.render(<AgentToolsSettings/>);
+  });
+  assert.match(host.textContent!,/Web search is off/);
+  assert.doesNotMatch(host.textContent!,/Active search provider/);
+  assert.equal(button(host,"Use for search").disabled,false);
+  assert.equal(sent.length,beforeDisabled);
   const search=()=>ingestAgentTools({type:"tools",web_search:{provider:"tavily",providers:[
     {id:"tavily",name:"Tavily",auth:"api_key",configured:true}]}});
   await act(async()=>{search();root.render(<AgentToolsSettings/>);});

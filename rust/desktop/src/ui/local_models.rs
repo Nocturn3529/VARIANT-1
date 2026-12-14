@@ -1,3 +1,5 @@
+mod hub;
+
 use super::*;
 use crate::local_models::{Action, Inventory, Library};
 use std::time::Instant;
@@ -94,6 +96,15 @@ pub(super) fn draw(
     if let Some(note) = library.notice {
         ui.label(note);
     }
+    if let Some(panel) = library.hub.as_mut() {
+        panel.tick(now);
+        if !panel.busy() && !panel.blocked && panel.reviewing().is_none() {
+            hub::tabs(ui, panel, manager);
+        }
+        if panel.page != crate::local_models::hub::Page::Installed {
+            return hub::draw(ui, library, manager, now);
+        }
+    }
     if library.busy() {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -116,6 +127,7 @@ pub(super) fn draw(
         });
     });
     if engine {
+        library.hub = None;
         let panel = library.engine.insert(Default::default());
         return panel.refresh(now);
     }
@@ -171,7 +183,11 @@ pub(super) fn draw(
     if data.models.is_empty() {
         ui.add_space(12.);
         ui.label("No installed models found.");
-        ui.weak("Place a supported GGUF file in models/user in this profile and refresh.");
+        ui.weak(if library.hub.is_some() {
+            "Use Find models to download a GGUF file, or place one in models/user and refresh."
+        } else {
+            "Place a supported GGUF file in models/user in this profile and refresh."
+        });
         library.query.clear();
     } else if data.models.len() > 4 || !library.query.is_empty() {
         ui.add(

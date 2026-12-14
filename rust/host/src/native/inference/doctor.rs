@@ -112,7 +112,7 @@ fn check(host: &Native) -> Result<Value> {
                     } else {
                         "The selected local model is not loaded."
                     },
-                    "Choose or download a model in Settings → Models → Local models.",
+                    "Choose an installed model in Settings → Models → Local models. To add one, place a supported GGUF in this profile’s models/user folder and refresh.",
                 ));
             }
         } else {

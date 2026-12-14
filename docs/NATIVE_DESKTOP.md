@@ -166,6 +166,8 @@ Open **Settings → Local models** to see installed GGUF files, available memory
 
 The app checks the model file and running engine against the reviewed details. If either changes, refresh and review the new selection. Older hosts and externally managed engines allow browsing only.
 
+In the main window, open **Settings → Models → Local models → Find models** to search Hugging Face. Review each search, file listing and download separately. Each request starts anonymous. Select the saved key only for the action that needs it. Choose a complete model and an optional vision projector, then check the repository, commit, file sizes and SHA-256 values where available. **Downloads → Refresh** shows progress. To stop a transfer, review **Cancel download…** and confirm the transfer ID. Downloading leaves the model unloaded.
+
 Choose **Engine…** to inspect llama.cpp. On supported platforms, select a compute backend and review the proposed install, update or repair. Confirming lets VARIANT-1 download the selected build from GitHub if needed, verify it and activate it for this profile. Any running local model will restart, which can interrupt other chats. **Back** dismisses the review without starting a job.
 
 **Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
@@ -283,6 +285,10 @@ If the host supports launch, use **New session…** or **Resume…** beside a sa
 On supported Unix source builds, **Connect…** beside a live Grok session lets you review access for the current chat. Verify the session ID, connection number, leader PID, profile, executable, SHA-256 and directories. **Connect this chat** gives the chat’s runtime access to that session. It sends no prompt, grants no permissions and leaves inbox delivery unchanged. Choose **Refresh** to check the result. To end access, choose **Disconnect…** and confirm **Disconnect this chat**. Disconnect before connecting to another session. Changing chats, transferring the chat or losing the connection also ends access. After an uncertain result, refresh before taking any further action.
 
 To check for a tool request, choose **Refresh** in **Grok bridge**. If **Review permission…** appears beside the connected session, check the profile, session and full tool request. Choose **Reject once** or **Allow once** where offered, then confirm the selected response before the timer expires. Allowing a request lets Grok run that tool once with its existing access. **Cancel** leaves the request unanswered. A delivery receipt confirms only that the controller received your decision. Check the Grok session for the tool outcome. The app never resends a decision or grants ongoing access.
+
+## Choose a web search provider
+
+In the main window, open **Settings → Tools → Web search**. Choose **Review…** to check where searches will go, whether they use a saved key and whether managed SearXNG can start on a regular launch. Confirm **Use provider** or choose **Disable…** and confirm **Disable web search**. Either change applies to all chats and cancels searches in progress. Opening or refreshing this panel makes no search requests. Refresh after two minutes or if another window changes the settings.
 
 ## Review messaging access
 

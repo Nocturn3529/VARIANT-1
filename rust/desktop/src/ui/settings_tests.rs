@@ -804,6 +804,7 @@ fn owner_settings_are_unavailable_while_the_chat_is_detached() {
             ("Existing server", Page::Server),
             ("Peers", Page::Peers),
             ("Messaging", Page::Messaging),
+            ("Local models", Page::Local),
         ] {
             assert_eq!(draw(Some(labels[name])).1, owned.then_some(page));
         }

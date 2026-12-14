@@ -23,6 +23,17 @@ const CANCELLED: &str = "SearXNG operation cancelled.";
 const CLOSED: &str = "The SearXNG manager is shutting down.";
 const BUSY: &str = "Stop the managed SearXNG server before changing its configuration.";
 
+impl Config {
+    fn can_autostart(&self) -> bool {
+        self.selected && self.managed && self.autostart && self.local.is_some()
+    }
+}
+
+pub fn startup_options(web_search: &Value) -> Result<(bool, bool)> {
+    let cfg = Config::parse(web_search)?;
+    Ok((cfg.managed, cfg.can_autostart()))
+}
+
 pub fn normalized_config(web_search: &Value) -> Result<Value> {
     let cfg = Config::parse(web_search)?;
     let mut normalized = web_search.clone();
@@ -208,12 +219,7 @@ impl ManagedSearxng {
                 CANCELLED
             );
             ensure!(!state.closed || action == Action::Shutdown, CLOSED);
-            if action == Action::Start(false)
-                && !(state.cfg.selected
-                    && state.cfg.managed
-                    && state.cfg.autostart
-                    && state.cfg.local.is_some())
-            {
+            if action == Action::Start(false) && !state.cfg.can_autostart() {
                 return Ok(inner.status(&state));
             }
             state.active = Some(signal.clone());

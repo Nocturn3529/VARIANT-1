@@ -1,4 +1,5 @@
 mod account;
+pub(super) mod hub;
 mod records;
 
 use super::{catalog::document, field, send, Native, Peer};

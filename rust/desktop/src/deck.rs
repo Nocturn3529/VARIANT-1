@@ -448,6 +448,7 @@ pub struct Deck {
     pub(crate) catalog_loaded: bool,
     pub notice: String,
     pub epoch: u64,
+    pub(crate) web_search_choices: bool,
     client: String,
     origin: String,
     catalog_request: Option<(String, Instant)>,
@@ -536,6 +537,7 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        self.web_search_choices = false;
         self.history.clear();
         self.recovery.reset();
         self.library.offline();

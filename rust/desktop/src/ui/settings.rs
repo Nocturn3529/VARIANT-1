@@ -4,6 +4,7 @@ mod navigation;
 mod peers;
 mod server;
 mod setup;
+mod web_search;
 use super::*;
 use navigation::Page;
 use serde_json::json;
@@ -15,6 +16,7 @@ pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
     diagnostics: Option<Box<diagnostics::Panel>>,
+    search: Option<Box<web_search::Panel>>,
     guide: bool,
     browser: bool,
     pub(super) accounts: bool,
@@ -193,6 +195,7 @@ impl Settings {
     }
 
     pub(super) fn disconnect(&mut self) {
+        self.search = None;
         self.accounts = false;
         self.diagnostics = None;
         self.voice = None;
@@ -208,6 +211,12 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if value["type"] == "web_search:choices" {
+            if let Some(panel) = self.search.as_mut() {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
         if matches!(
             value["type"].as_str(),
             Some("doctor:result" | "inference:doctor")
@@ -238,6 +247,7 @@ impl Settings {
     pub(super) fn failed(&mut self, value: &Value) -> bool {
         if self.voice.as_mut().is_some_and(|p| p.failed(value))
             || self.diagnostics.as_mut().is_some_and(|p| p.failed(value))
+            || self.search.as_mut().is_some_and(|p| p.failed(value))
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
@@ -416,6 +426,14 @@ impl Desktop {
         match page {
             Page::General => (),
             Page::Guide => self.settings.guide = true,
+            Page::WebSearch => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, request) = web_search::Panel::open(&self.deck, now)?;
+                self.settings.search = Some(Box::new(panel));
+                return Some(request);
+            }
             Page::Diagnostics => {
                 if !self.pinned && !self.windows.contains(&self.deck.active) {
                     self.settings.diagnostics =
@@ -469,7 +487,17 @@ impl Desktop {
                 self.browser.preferences.cancel_managed();
                 return self.browser.preferences.refresh(&self.deck, now);
             }
-            Page::Local => return self.settings.local.get_or_insert_default().refresh(now),
+            Page::Local => {
+                if self.pinned
+                    || self.windows.contains(&self.deck.active)
+                    || self.deck.switching.is_some()
+                {
+                    return None;
+                }
+                let panel = self.settings.local.get_or_insert_default();
+                panel.viewer = self.deck.active.clone();
+                return panel.refresh(now);
+            }
             Page::Recipes => return self.settings.recipes.get_or_insert_default().refresh(now),
             Page::Voice => {
                 let (panel, query) = crate::voice::Panel::open(&self.deck, now);
@@ -483,6 +511,20 @@ impl Desktop {
     pub(super) fn preferences(&mut self, ctx: &Context) {
         if !self.settings.open {
             return;
+        }
+        if self.settings.search.as_ref().is_some_and(|p| {
+            self.pinned || self.windows.contains(&self.deck.active) || !p.current(&self.deck)
+        }) {
+            self.settings.search = None;
+        }
+        if self.settings.local.as_ref().is_some_and(|panel| {
+            self.pinned
+                || self.deck.epoch == 0
+                || self.deck.switching.is_some()
+                || self.deck.active != panel.viewer
+                || self.windows.contains(&panel.viewer)
+        }) {
+            self.settings.local = None;
         }
         if self.pinned || self.windows.contains(&self.deck.active) {
             self.settings.peers = None;
@@ -536,7 +578,10 @@ impl Desktop {
                         self.settings.voice.as_ref().map(|p| p.review().is_some()),
                         current,
                         self.settings.mcp.is_some(),
-                        self.settings.messaging.as_ref().map(|p| p.serial),
+                        (
+                            self.settings.messaging.as_ref().map(|p| p.serial),
+                            self.settings.search.as_ref().map(|p| p.serial),
+                        ),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.server.as_ref().map(|panel| panel.reviewing()),
                         self.accounts
@@ -546,6 +591,7 @@ impl Desktop {
                             (
                                 l.review().is_some(),
                                 l.engine.as_ref().map(|p| p.review().is_some()),
+                                l.hub.as_ref().map(|p| p.serial),
                             )
                         }),
                         self.settings
@@ -564,6 +610,8 @@ impl Desktop {
                             }
                         } else if let Some(panel) = self.settings.diagnostics.as_mut() {
                             checks = panel.draw(ui, self.deck.epoch, &mut self.manager);
+                        } else if let Some(panel) = self.settings.search.as_mut() {
+                            command = panel.draw(ui, &mut self.manager, Instant::now());
                         } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
                         } else if self.settings.server {

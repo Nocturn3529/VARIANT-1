@@ -225,7 +225,8 @@ export function AgentToolsSettings() {
   return <div className="search-settings">
     <div className="settings-status-bar">
       <span className={state.connected ? "tools-status tools-status--ready" : "tools-status tools-status--idle"}>
-        <i/>{state.connected ? `${providers.length} providers` : "Waiting for backend"}
+        <i/>{!state.connected ? "Waiting for backend" : state.webSearchProvider === "disabled"
+          ? "Web search is off" : `${providers.length} providers`}
       </span>
       <Button tone="quiet" onClick={refreshAgentTools}>Refresh</Button>
     </div>

@@ -2,6 +2,13 @@ use super::*;
 use reqwest::{header, RequestBuilder};
 use std::collections::HashSet;
 
+const EXA_MCP: &str = "https://mcp.exa.ai/mcp";
+const PARALLEL_MCP: &str = "https://search.parallel.ai/mcp";
+const EXA_API: &str = "https://api.exa.ai/search";
+const PARALLEL_API: &str = "https://api.parallel.ai/v1beta/search";
+const KEENABLE_API: &str = "https://api.keenable.ai/v1";
+const BRAVE_API: &str = "https://api.search.brave.com/res/v1/web/search";
+
 fn text(value: &Value, fields: &[&str]) -> String {
     fields
         .iter()
@@ -225,16 +232,41 @@ async fn json_data(request: RequestBuilder, label: &str, key: Option<&str>) -> R
 }
 
 impl WebSearch {
+    pub fn review_origins(config: &Value, keyed: bool) -> Result<Vec<String>> {
+        let settings = Settings::new(config)?;
+        let origin = |url: &Url| url.origin().ascii_serialization();
+        let target = match settings.provider {
+            "disabled" => return Ok(Vec::new()),
+            "variant1" => {
+                return Ok(settings
+                    .engines
+                    .iter()
+                    .map(|engine| match *engine {
+                        "ddg" => origin(&settings.ddg),
+                        _ => origin(&settings.bing),
+                    })
+                    .collect());
+            }
+            "ddgs" => settings.ddg,
+            "brave-free" => Url::parse(BRAVE_API)?,
+            "keenable" => Url::parse(KEENABLE_API)?,
+            "exa" => Url::parse(if keyed { EXA_API } else { EXA_MCP })?,
+            "parallel" => Url::parse(if keyed { PARALLEL_API } else { PARALLEL_MCP })?,
+            _ => settings.base.context("missing web search endpoint")?,
+        };
+        Ok(vec![origin(&target)])
+    }
+
     async fn mcp_search(&self, name: &str, query: &str, n: usize) -> Result<Vec<Row>> {
         let (url, tool, args) = if name == "exa" {
             (
-                "https://mcp.exa.ai/mcp",
+                EXA_MCP,
                 "web_search_exa",
                 json!({"query":query,"numResults":n}),
             )
         } else {
             (
-                "https://search.parallel.ai/mcp",
+                PARALLEL_MCP,
                 "web_search",
                 json!({"objective":query,"search_queries":[query],"session_id":self.settings.mcp_session}),
             )
@@ -296,7 +328,7 @@ impl WebSearch {
                 let token = key.context("Brave Search needs an API key")?;
                 let request = self
                     .client
-                    .get("https://api.search.brave.com/res/v1/web/search")
+                    .get(BRAVE_API)
                     .query(&[("q", query), ("count", &n.to_string())]);
                 let data = json_data(
                     secret_header(request, "x-subscription-token", token)?,
@@ -327,13 +359,12 @@ impl WebSearch {
             "exa" | "parallel" => {
                 let (request, body) = if provider == "exa" {
                     (
-                        post(Url::parse("https://api.exa.ai/search")?, 45)
-                            .header("x-exa-integration", "variant-1"),
+                        post(Url::parse(EXA_API)?, 45).header("x-exa-integration", "variant-1"),
                         json!({"query":query,"numResults":n,"contents":{"highlights":{"maxCharacters":1200}}}),
                     )
                 } else {
                     (
-                        post(Url::parse("https://api.parallel.ai/v1beta/search")?, 60),
+                        post(Url::parse(PARALLEL_API)?, 60),
                         json!({"objective":query,"search_queries":[query],"mode":"fast","max_results":n,"excerpts":{"max_chars_per_result":1200}}),
                     )
                 };
@@ -370,11 +401,8 @@ impl WebSearch {
                 } else {
                     "search/public"
                 };
-                let request = post(
-                    Url::parse(&format!("https://api.keenable.ai/v1/{path}"))?,
-                    45,
-                )
-                .header("x-keenable-title", "variant-1");
+                let request = post(Url::parse(&format!("{KEENABLE_API}/{path}"))?, 45)
+                    .header("x-keenable-title", "variant-1");
                 let request = payload(
                     bearer(request, key)?,
                     &json!({"query":query,"max_results":n}),

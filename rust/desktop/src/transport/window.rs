@@ -115,6 +115,7 @@ impl Link {
                                     origin: id.to_owned(),
                                     chat_windows: false,
                                     managed_capture: false,
+                                    web_search_choices: false,
                                     trial_profile: trial_profile(Runtime::Native, &frame),
                                 }) {
                                     break;

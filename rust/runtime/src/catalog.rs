@@ -68,6 +68,19 @@ fn mutation() -> Value {
 }
 
 impl Catalog {
+    pub fn verify_upgrade(copy: &mut rusqlite::Connection) -> Result<()> {
+        Storage::migrate_schema(copy)?;
+        Store::initialize_schema(copy)?;
+        let mut layouts = copy.prepare("SELECT release_id FROM catalog_layouts")?;
+        let mut rows = layouts.query([])?;
+        while let Some(row) = rows.next()? {
+            let release = row.get_ref(0)?.as_str()?;
+            ensure!(release.len() <= 64, "invalid catalog identifier");
+            state::source(copy, release)?;
+        }
+        Ok(())
+    }
+
     pub fn release_id(&self) -> &str {
         &self.0.layout.release
     }

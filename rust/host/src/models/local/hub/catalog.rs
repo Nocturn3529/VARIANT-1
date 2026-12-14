@@ -1,6 +1,6 @@
 use super::library::split;
 use anyhow::{ensure, Context, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,7 +91,7 @@ pub(super) fn search(data: &Value, limit: usize) -> Result<Value> {
     Ok(json!({"items":items}))
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Part {
     pub path: String,
     pub bytes: u64,
@@ -99,7 +99,7 @@ pub(super) struct Part {
     pub projector: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct Variant {
     label: String,
     paths: Vec<String>,
@@ -108,7 +108,7 @@ struct Variant {
     projector: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Catalog {
     pub repo: String,
     pub revision: String,

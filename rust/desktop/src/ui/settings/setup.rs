@@ -138,8 +138,8 @@ fn guide(
         ui,
         manager,
         "Browse local models",
-        "Use “Engine…” to check llama.cpp. To add a model, put a supported GGUF file in this profile’s models/user folder and refresh.",
-        Page::Local.enabled(deck),
+        "Check llama.cpp in Engine. Use Find models when available, or add a GGUF file to models/user and refresh.",
+        !detached && Page::Local.enabled(deck),
     );
     let server = setup_row(
         ui,
@@ -354,6 +354,7 @@ mod tests {
             let (labels, idle) = draw(None, true);
             assert!(idle.is_none());
             assert!(draw(Some(labels["Open model picker"]), true).1.is_none());
+            assert!(draw(Some(labels["Browse local models"]), true).1.is_none());
             assert!(
                 draw(Some(labels["Review existing server"]), true)
                     .1

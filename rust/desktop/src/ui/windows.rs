@@ -232,6 +232,7 @@ impl Window {
                     origin: id,
                     chat_windows: false,
                     managed_capture: false,
+                    web_search_choices: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;

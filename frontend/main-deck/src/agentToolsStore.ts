@@ -114,7 +114,7 @@ export function ingestAgentTools(message: Record<string, unknown>) {
     store.replaceState({
       ...state,
       connected: true,
-      webSearchProvider: (known.includes(prov as WebSearchProvider)
+      webSearchProvider: (prov === "disabled" || known.includes(prov as WebSearchProvider)
         ? prov
         : "variant1") as WebSearchProvider,
       webSearchProviders: providers,

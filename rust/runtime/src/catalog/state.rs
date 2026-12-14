@@ -53,8 +53,32 @@ impl Store {
             "PRAGMA trusted_schema=OFF;
              PRAGMA journal_mode=WAL;
              PRAGMA synchronous=FULL;
-             PRAGMA foreign_keys=ON;
-             CREATE TABLE IF NOT EXISTS catalog_layouts (release_id TEXT PRIMARY KEY, source BLOB NOT NULL);
+             PRAGMA foreign_keys=ON;",
+        )?;
+        Self::initialize_schema(&db)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Storage::initialize_retirement(&tx)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO catalog_layouts(release_id,source) VALUES(?1,?2)",
+            params![layout.release, layout.source],
+        )?;
+        ensure!(
+            source(&tx, &layout.release)? == layout.source,
+            "catalog release collision"
+        );
+        tx.commit()?;
+        Ok(Self {
+            db: Mutex::new(db),
+            layout,
+            worker,
+            pending: Mutex::default(),
+            root,
+        })
+    }
+
+    pub(super) fn initialize_schema(db: &Connection) -> Result<()> {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS catalog_layouts (release_id TEXT PRIMARY KEY, source BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS catalog_peer(
                 chat_id TEXT PRIMARY KEY,
                 stamp TEXT NOT NULL,
@@ -74,24 +98,7 @@ impl Store {
              CREATE INDEX IF NOT EXISTS retained ON mounts(chat_id, epoch, category_id, mount_revision);
              CREATE INDEX IF NOT EXISTS reset_grants ON mounts(chat_id, mount_revision) WHERE reason='explicit_reset';",
         )?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Storage::initialize_retirement(&tx)?;
-        tx.execute(
-            "INSERT OR IGNORE INTO catalog_layouts(release_id,source) VALUES(?1,?2)",
-            params![layout.release, layout.source],
-        )?;
-        ensure!(
-            source(&tx, &layout.release)? == layout.source,
-            "catalog release collision"
-        );
-        tx.commit()?;
-        Ok(Self {
-            db: Mutex::new(db),
-            layout,
-            worker,
-            pending: Mutex::default(),
-            root,
-        })
+        Ok(())
     }
 
     pub(super) fn connection(&self) -> Result<MutexGuard<'_, Connection>> {

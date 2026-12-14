@@ -1,6 +1,7 @@
 mod catalog;
 mod client;
 mod history;
+mod review;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -73,6 +74,7 @@ impl Downloads {
             .await??
         };
         if let Some(prior) = prior {
+            ensure!(api.review.is_none(), "previous download request");
             return Ok(prior);
         }
         let catalog = tokio::select! {
@@ -80,6 +82,13 @@ impl Downloads {
             result=api.files(repo,revision)=>result?,
         };
         let plan = catalog.plan(&paths)?;
+        if let Some(review) = &api.review {
+            ensure!(
+                plan.manifest() == review.manifest,
+                "download metadata changed"
+            );
+            review.check().await?;
+        }
         let target = library::download_id(repo, &catalog.revision, &paths);
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(|_| anyhow::anyhow!("job id unavailable"))?;
@@ -188,7 +197,11 @@ impl LocalEngine {
         message: &Value,
         credential: Option<String>,
     ) -> Result<Value> {
-        let api = Hub::new(credential)?;
+        self.send_hub_request(op, message, Hub::new(credential)?)
+            .await
+    }
+
+    async fn send_hub_request(&self, op: &str, message: &Value, api: Hub) -> Result<Value> {
         match op {
             "search" => {
                 api.search(

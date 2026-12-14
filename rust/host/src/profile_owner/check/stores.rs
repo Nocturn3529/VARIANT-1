@@ -197,6 +197,26 @@ fn cells(db: &Connection) -> Result<Value> {
     }))
 }
 
+fn catalog(db: &Connection) -> Result<Value> {
+    require(db, &["mounts"])?;
+    let mut report = json!({
+        "mounts": scalar(db, "SELECT count(*) FROM mounts")?,
+        "chats": scalar(db, "SELECT count(DISTINCT chat_id) FROM mounts")?,
+    });
+    for (key, table) in [
+        ("layouts", "catalog_layouts"),
+        ("drafts", "mutation_draft"),
+        ("versions", "mutation_version"),
+        ("receipts", "mutation_receipt"),
+    ] {
+        if db.table_exists(None, table)? {
+            require(db, &[table])?;
+            report[key] = scalar(db, &format!("SELECT count(*) FROM {table}"))?.into();
+        }
+    }
+    Ok(report)
+}
+
 fn tools(db: &Connection) -> Result<Value> {
     require(db, &["kernel_tool_admission", "kernel_tool_outcome"])?;
     Ok(json!({
@@ -308,6 +328,13 @@ impl Check {
             ("work", "work", "work.sqlite3", "check_work_store", work),
             (
                 "astb",
+                "catalog",
+                "kernel-mounts.sqlite3",
+                "check_catalog_store",
+                catalog,
+            ),
+            (
+                "astb",
                 "tools",
                 "kernel-tool-receipts.sqlite3",
                 "check_tool_store",
@@ -363,6 +390,13 @@ impl Check {
                     self.step = "coding_worktree_location_conflict";
                     CodingConfig::new(&data.path).check_bindings(&db)?;
                 }
+            }
+            if key == "catalog"
+                && ["drafts", "versions", "receipts"]
+                    .iter()
+                    .any(|key| report[key].as_u64().is_some_and(|n| n != 0))
+            {
+                self.warnings.push("preserve_custom_tools");
             }
             if report.get("active_automations").is_some() {
                 self.warnings.push("startup_automation_jobs");

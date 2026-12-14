@@ -155,6 +155,8 @@ struct Peer {
     grok_sessions: grok::sessions::Inventory,
     pairing_review: Option<variant1_host::gateway::PairingReview>,
     restore_review: Option<continuity::RestoreReview>,
+    hub_reviews: local::HubReviews,
+    search_review: Option<web::ChoiceReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
     origin: Arc<turn::input::Origin>,
@@ -630,6 +632,8 @@ impl Native {
         let mut peer = Peer {
             child_updates: Default::default(),
             restore_review: None,
+            hub_reviews: Default::default(),
+            search_review: None,
             pairing_review: None,
             grok_review: None,
             grok_control: Default::default(),
@@ -659,6 +663,7 @@ impl Native {
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
                 "chat_windows":true,"view_handoff":handoff,
                 "managed_tab_capture":peer.pinned.is_none(),"trial_profile":self.trial,
+                "web_search_choices":peer.pinned.is_none(),
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -745,6 +750,8 @@ impl Native {
             self.detach_server_owner(&peer.id);
             peer.child_updates.cancel();
             peer.restore_review = None;
+            peer.hub_reviews = Default::default();
+            peer.search_review = None;
             peer.grok_review = None;
             peer.grok_control = Default::default();
             peer.grok_sessions = Default::default();
@@ -829,6 +836,9 @@ impl Native {
         }
         if matches!(kind, "children:snapshot:get" | "children:detail:get") {
             return self.child_inspection(peer, msg).await;
+        }
+        if matches!(kind, "web_search:choices:get" | "web_search:choices:select") {
+            return self.search_choices(peer, msg).await;
         }
         if matches!(kind, "searxng:start" | "searxng:stop" | "searxng:status") {
             return self.searxng(peer, msg).await;

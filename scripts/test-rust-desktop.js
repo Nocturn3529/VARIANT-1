@@ -41,6 +41,8 @@ const {values} = parseArgs({
     summaries: {type: 'boolean'},
     recipes: {type: 'boolean'},
     'local-models': {type: 'boolean'},
+    'model-library': {type: 'boolean'},
+    'search-settings': {type: 'boolean'},
     'existing-server': {type: 'boolean'},
     engine: {type: 'boolean'},
     accounts: {type: 'boolean'},
@@ -113,6 +115,8 @@ if (browserHistory) values.screenshots = true;
 const browserInput = !!values['browser-input'] || pageActions || browserHistory;
 const browserStates = !!values['browser-states'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
+const searchSettings = !!values['search-settings'];
+const modelLibrary = !!values['model-library'];
 const historyPages = !!values['history-pages'];
 const trialProfile = !!values['trial-profile'];
 if (trialProfile && !values.bundled) {
@@ -1302,8 +1306,8 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const setup = !!values['get-started'] || trialProfile || historyPages;
-  const scenario = ['history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
+  const setup = !!values['get-started'] || trialProfile || historyPages || modelLibrary || searchSettings;
+  const scenario = ['search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1498,6 +1502,8 @@ async function main() {
       }
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (searchSettings) env.VARIANT1_NATIVE_SEARCH_CHOICES = '1';
+    if (modelLibrary) env.VARIANT1_NATIVE_HUB = '1';
     if (historyPages) env.VARIANT1_NATIVE_HISTORY = '1';
     if (setup) env.VARIANT1_NATIVE_SETUP = '1';
     if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
@@ -1798,7 +1804,21 @@ async function main() {
         const defaults = await fs.readFile(path.join(root, 'config', 'llm_config.default.json'));
         assert.ok(defaults.equals(await fs.readFile(settingsFile)), 'Setup changed the host’s initial model settings');
         assert.deepEqual(workers, []);
-        assert.equal(await fs.readFile(ready, 'utf8'), historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
+        if (modelLibrary) {
+          const models = path.join(profile.dataDir, 'models');
+          if (await exists(models)) {
+            const entries = await fs.readdir(models, {recursive: true, withFileTypes: true});
+            assert.ok(entries.every(entry => entry.isDirectory()), 'Synthetic library check created model files');
+          }
+        }
+        if (searchSettings) {
+          const config = path.join(profile.dataDir, 'config', 'tools.json');
+          if (await exists(config)) {
+            const saved = JSON.parse(await fs.readFile(config, 'utf8'));
+            assert.equal(saved.web_search.provider, 'variant1');
+          }
+        }
+        assert.equal(await fs.readFile(ready, 'utf8'), searchSettings ? 'search choices verified' : modelLibrary ? 'library verified' : historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
       }
       if (existingServer) {
         assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
@@ -1847,7 +1867,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of searchSettings ? ['search-choices.png', 'search-provider.png', 'search-disable.png', 'search-saved.png'] : modelLibrary ? ['hub-search.png', 'hub-files.png', 'hub-review.png', 'hub-cancel.png'] : historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1972,7 +1992,9 @@ async function main() {
         adapters: adapters.length,
         chats: setup || existingServer || checkpointRestore ? 1 : 2,
         existingServer,
-        getStarted: setup && !historyPages,
+        getStarted: setup && !historyPages && !modelLibrary && !searchSettings,
+        ...(searchSettings ? {searchSettings: true} : {}),
+        ...(modelLibrary ? {modelLibrary: true} : {}),
         historyPages,
         trialProfile,
         turns: checkpointRestore ? 2 : tools ? 3 : calls.length,

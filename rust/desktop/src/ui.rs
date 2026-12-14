@@ -197,6 +197,42 @@ impl Desktop {
         if self.pinned && !windows::allowed(&self.deck.active, &value) {
             return;
         }
+        #[cfg(feature = "smoke")]
+        if value["type"] == "web_search:choices:select"
+            && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        {
+            let smoke = self
+                .smoke
+                .as_ref()
+                .expect("Isolated search fixture required");
+            self.settings.receive(&smoke.search_receipt(&value));
+            return;
+        }
+        #[cfg(feature = "smoke")]
+        if std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+            && value["type"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("local-models:"))
+        {
+            if crate::smoke::hub::enabled() && value["type"] != "local-models:get" {
+                let smoke = self
+                    .smoke
+                    .as_ref()
+                    .expect("Isolated model library fixture required");
+                let ack = smoke.library_reply(&value);
+                let library = self
+                    .settings
+                    .local
+                    .as_mut()
+                    .expect("Local models must be visible");
+                assert!(library.receive(&ack, std::time::Instant::now()).is_none());
+                return;
+            }
+            assert!(matches!(
+                value["type"].as_str(),
+                Some("local-models:get" | "local-models:activate" | "local-models:eject")
+            ));
+        }
         if value["type"]
             .as_str()
             .is_some_and(|kind| kind.starts_with("messaging:"))
@@ -253,6 +289,9 @@ impl Desktop {
             value["type"].as_str(),
             Some(
                 "mcp-v2:server"
+                    | "web_search:choices:select"
+                    | "local-models:review"
+                    | "local-models:confirm"
                     | "voice:transcribe"
                     | "kernel:continuity:set"
                     | "kernel:capsule:inspect"
@@ -415,6 +454,7 @@ impl Desktop {
                     origin,
                     chat_windows,
                     managed_capture: _managed,
+                    web_search_choices,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -422,6 +462,7 @@ impl Desktop {
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
+                    self.deck.web_search_choices = web_search_choices;
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
                         #[cfg(target_os = "macos")]
@@ -455,6 +496,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if value["type"] == "tools" && value["web_search"] == true {
+                        self.settings.search_changed();
+                        continue;
+                    }
                     #[cfg(target_os = "macos")]
                     if self.trace_response(&mut value) || self.managed_response(ctx, &mut value) {
                         continue;
@@ -567,6 +612,12 @@ impl Desktop {
                         continue;
                     }
                     if value["type"] == "local-models:result" {
+                        #[cfg(feature = "smoke")]
+                        if crate::smoke::hub::enabled()
+                            && let Some(smoke) = self.smoke.as_ref()
+                        {
+                            smoke.library_inventory(&mut value);
+                        }
                         let refresh = self
                             .settings
                             .local

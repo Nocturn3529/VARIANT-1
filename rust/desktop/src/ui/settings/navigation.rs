@@ -13,6 +13,7 @@ pub(super) enum Page {
     #[cfg(target_os = "macos")]
     Browser,
     Mcp,
+    WebSearch,
     Peers,
     Messaging,
     Control,
@@ -34,6 +35,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             #[cfg(target_os = "macos")]
             Page::Browser,
             Page::Mcp,
+            Page::WebSearch,
             Page::Peers,
             Page::Messaging,
             Page::Control,
@@ -55,6 +57,7 @@ impl Page {
             #[cfg(target_os = "macos")]
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
+            Self::WebSearch => "Web search",
             Self::Peers => "Peers",
             Self::Messaging => "Messaging",
             Self::Control => "Desktop control",
@@ -78,6 +81,9 @@ impl Page {
 
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
+            Self::WebSearch => {
+                deck.web_search_choices && deck.epoch > 0 && deck.switching.is_none()
+            }
             Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
             Self::Accounts | Self::Local | Self::Recipes | Self::Messaging | Self::Diagnostics => {
                 deck.epoch > 0
@@ -94,6 +100,9 @@ impl Settings {
         }
         if self.diagnostics.is_some() {
             return Page::Diagnostics;
+        }
+        if self.search.is_some() {
+            return Page::WebSearch;
         }
         #[cfg(target_os = "macos")]
         if self.browser {
@@ -150,6 +159,9 @@ pub(super) fn sections(
             );
             ui.add_space(2.);
             for &page in pages.iter().filter(|p| p.visible(native)) {
+                if page == Page::WebSearch && (!owned || !deck.web_search_choices) {
+                    continue;
+                }
                 let selected = page == current;
                 let mut button = Button::new((page.name(), Atom::grow()))
                     .min_size(vec2(ui.available_width(), 27.))
@@ -164,6 +176,7 @@ pub(super) fn sections(
                                 || !matches!(
                                     page,
                                     Page::Peers
+                                        | Page::Local
                                         | Page::Server
                                         | Page::Messaging
                                         | Page::Diagnostics

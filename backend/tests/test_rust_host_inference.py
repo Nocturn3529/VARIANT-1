@@ -359,6 +359,8 @@ def test_prewarm_false_and_disabled_doctor_inspection_are_passive(tmp_path, simu
             assert doctor["summary"] == "warn"
             assert doctor["findings"][0]["title"] == "Local engine isn't ready"
             assert "Settings → Models → Local models" in doctor["findings"][0]["fix"]
+            assert "models/user" in doctor["findings"][0]["fix"]
+            assert "GGUF" in doctor["findings"][0]["fix"]
             assert "first.gguf" not in json.dumps(doctor)
             assert not ask(ws, "inference:telemetry")["engine_ready"]
             assert path.read_bytes() == before

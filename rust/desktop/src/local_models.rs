@@ -1,3 +1,5 @@
+pub(crate) mod hub;
+
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -181,6 +183,9 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Library {
+    pub hub: Option<Box<hub::Panel>>,
+    pub viewer: String,
+    pub downloads: bool,
     pub engine: Option<crate::engine::Panel>,
     pub data: Option<Inventory>,
     pub notice: Option<&'static str>,
@@ -191,7 +196,7 @@ pub(crate) struct Library {
 
 impl Library {
     pub fn busy(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.hub.as_ref().is_some_and(|h| h.busy())
     }
 
     pub fn review(&self) -> Option<Action> {
@@ -200,6 +205,10 @@ impl Library {
 
     pub fn choose(&mut self, action: Action, now: Instant) {
         if !self.busy()
+            && self
+                .hub
+                .as_ref()
+                .is_none_or(|h| h.page == hub::Page::Installed)
             && self.confirmation.is_none()
             && self.data.as_ref().is_some_and(|data| data.allowed(action))
         {
@@ -213,9 +222,13 @@ impl Library {
     }
 
     pub fn refresh(&mut self, now: Instant) -> Option<Value> {
-        if self.busy() || self.review().is_some() {
+        if self.busy()
+            || self.review().is_some()
+            || self.hub.as_ref().is_some_and(|h| h.reviewing().is_some())
+        {
             return None;
         }
+        self.hub = None;
         self.notice = None;
         self.data = None;
         let id = Uuid::new_v4().to_string();
@@ -250,6 +263,7 @@ impl Library {
             target: cmd["model_id"].as_str().map(str::to_owned),
             deadline: now + Duration::from_secs(120),
         });
+        self.hub = None;
         self.data = None;
         Some(cmd)
     }
@@ -263,6 +277,7 @@ impl Library {
     }
 
     fn uncertain(&mut self) {
+        self.hub = None;
         self.pending = None;
         self.confirmation = None;
         self.data = None;
@@ -273,6 +288,9 @@ impl Library {
     pub fn failed(&mut self, frame: &Value) -> bool {
         if let Some(engine) = &mut self.engine {
             return engine.failed(frame);
+        }
+        if self.hub.as_mut().is_some_and(|h| h.failed(frame)) {
+            return true;
         }
         if self
             .pending
@@ -287,6 +305,10 @@ impl Library {
 
     pub fn receive(&mut self, frame: &Value, now: Instant) -> Option<Value> {
         self.tick(now);
+        if let Some(panel) = self.hub.as_mut().filter(|p| p.busy()) {
+            panel.receive(frame, now);
+            return None;
+        }
         let pending = self.pending.as_ref()?;
         if frame["request_id"] != pending.id
             || frame["type"] != "local-models:result"
@@ -315,7 +337,19 @@ impl Library {
         }
         if frame["ok"] == true {
             self.data = Inventory::parse(result);
+            if self
+                .data
+                .as_ref()
+                .is_some_and(|d| !d.warning && !d.switching)
+                && let Some(mut hub) = hub::Panel::parse(result)
+            {
+                if self.downloads {
+                    hub.navigate(hub::Page::Downloads);
+                }
+                self.hub = Some(Box::new(hub));
+            }
         }
+        self.downloads = false;
         if self.data.is_none() {
             self.uncertain();
         }

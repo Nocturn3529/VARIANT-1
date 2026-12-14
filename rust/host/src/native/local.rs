@@ -3,14 +3,36 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+mod review;
+pub(super) use review::HubReviews;
+
 impl Native {
     async fn library_command(
         self: &Arc<Self>,
-        peer: &Peer,
+        peer: &mut Peer,
         op: &str,
         msg: &Value,
     ) -> Result<Value> {
+        if matches!(op, "review" | "confirm") {
+            return self.review_hub(peer, msg).await;
+        }
         if !matches!(op, "list" | "get") {
+            peer.hub_reviews = HubReviews::default();
+            ensure!(
+                ![
+                    "action",
+                    "review_id",
+                    "approved",
+                    "origin",
+                    "credential",
+                    "credential_revision",
+                    "catalog_id",
+                    "hub_review"
+                ]
+                .iter()
+                .any(|key| msg.get(key).is_some()),
+                "Unexpected review fields."
+            );
             ensure!(
                 peer.pinned.is_none(),
                 "Use the main window to change the local model."
@@ -25,7 +47,7 @@ impl Native {
         let engine = self.catalog.local.clone();
         match op {
             "list" => tokio::task::spawn_blocking(move || engine.models()).await?,
-            "get" => tokio::task::spawn_blocking(move || engine.library_snapshot()).await?,
+            "get" => self.hub_inventory(peer, msg).await,
             "search" | "files" | "download" => {
                 let host = self.clone();
                 let token = tokio::task::spawn_blocking(move || {
@@ -104,7 +126,11 @@ impl Native {
         }
     }
 
-    pub(super) async fn model_library(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
+    pub(super) async fn model_library(
+        self: &Arc<Self>,
+        peer: &mut Peer,
+        msg: &Value,
+    ) -> Result<()> {
         let kind = field(msg, "type");
         let modern = kind.starts_with("local-models:");
         let operation = kind.split_once(':').map(|(_, v)| v).unwrap_or_default();

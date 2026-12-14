@@ -167,10 +167,12 @@ async def start_optional_services(h: Any) -> None:
         mgr = getattr(h, "searxng", None)
         if mgr is not None and ws is not None:
             cfg = ws.web_search if hasattr(ws, "web_search") else {}
-            provider = str((cfg or {}).get("provider") or "variant1").lower()
+            from web_search.providers import provider_name
+            from web_search.selection import may_start
+            provider = provider_name(cfg or {})
             searx = (cfg or {}).get("searxng") if isinstance((cfg or {}).get("searxng"), dict) else {}
             mgr.configure(searx)
-            if provider == "searxng":
+            if provider == "searxng" and may_start(cfg):
                 await mgr.ensure_started_if_autostart()
                 print(
                     f"[variant1-backend] searxng "
