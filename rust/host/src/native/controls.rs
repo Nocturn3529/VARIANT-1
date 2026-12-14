@@ -108,7 +108,7 @@ impl Native {
                         self.kernels.release_idle(&chat, generation).await?
                     }
                 } else if msg.get("generation").is_none()
-                    && self.kernels.status(&chat)?["state"] == "absent"
+                    && self.kernels.live_status(&chat)?["state"] == "absent"
                 {
                     json!({"status":"absent"})
                 } else {
@@ -221,7 +221,7 @@ impl Native {
                 host.browser.external.release(&chat).await?;
                 host.integrations.grants.revoke(&chat, None);
                 host.integrations.connectors.disconnect_chat(&chat).await?;
-                let status = host.kernels.status(&chat)?;
+                let status = host.kernels.live_status(&chat)?;
                 if let Some(generation) = status["generation"].as_u64().filter(|n| *n > 0) {
                     host.kernels.retire(&chat, generation).await?;
                 }

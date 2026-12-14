@@ -890,6 +890,11 @@ plugins in bulk. Use it only with trusted folders.
 
 ### Worker controls and background work
 
+The kernel in `chat:session:get` and `chat:runtime:get` describes the live
+interpreter. Opening or refreshing a chat leaves a new kernel ledger free
+of checkpoint signing material. For saved checkpoint, restore and capsule
+details, request `kernel:continuity:get` for that chat.
+
 For notebook controls, start with `kernel:inventory:get`. Send
 `kernel:restart` with the displayed `chat_id`, positive `generation` and a fresh
 `request_id`. For `kernel:interrupt`, also send the exact

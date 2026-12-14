@@ -82,6 +82,16 @@ session on the target.
 
 The fixtures cover loopback providers and disposable data. Record separate
 results for signing, platform key storage, live services and device permissions
-before claiming support for them. On Windows, verify project file and Git
-review support separately. The current native panels use Unix file APIs.
-The [Windows installer process](RELEASING.md) still packages the Electron app.
+before claiming support for them. The [Windows installer process](RELEASING.md)
+still packages the Electron app.
+
+### Check Windows project files
+
+Run `cargo test --locked -p variant1-workbench-files` on Windows. The
+[read-only file checks](../rust/workbench-files/src/windows/tests.rs) cover
+a replaced project, a replaced file, a hard link and the 512 KiB limit.
+The [Windows backend](../rust/workbench-files/src/windows/disk.rs) compares
+the volume and [file identifier](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info)
+from the listing with the opened file. Use a disposable local project to
+check the window and file selection on the target machine. Saving and Git
+review need separate Windows support.

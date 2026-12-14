@@ -307,9 +307,9 @@ impl Monitor {
 
 impl KernelManager {
     pub fn status(&self, chat_id: &str) -> Result<Value> {
-        let mut result = json!({"state":"absent","generation":0,"pid":null,
-            "runtime_profile":super::worker::profile(&self.0.config.profile)?});
-        if let Ok(mut continuity) = self.continuity_status(chat_id) {
+        let continuity = self.continuity_status(chat_id);
+        let mut result = self.live_status(chat_id)?;
+        if let Ok(mut continuity) = continuity {
             for key in [
                 "latest_checkpoint",
                 "latest_recoverable_checkpoint",
@@ -320,6 +320,12 @@ impl KernelManager {
                 result[key] = continuity[key].take();
             }
         }
+        Ok(result)
+    }
+
+    pub fn live_status(&self, chat_id: &str) -> Result<Value> {
+        let mut result = json!({"state":"absent","generation":0,"pid":null,
+            "runtime_profile":super::worker::profile(&self.0.config.profile)?});
         let running = {
             let registry = self.registry()?;
             let Some(session) = registry.sessions.get(chat_id) else {

@@ -1,4 +1,5 @@
 use super::*;
+mod recent;
 mod release;
 use crate::{
     continuity::{Change, Setting},
@@ -89,6 +90,7 @@ impl Desktop {
             && !self.tools.writing();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let visible = visible && !self.files.quitting;
+        self.tick_recent(ctx, visible && !self.trial_profile);
         for command in self
             .continuity
             .update(&mut self.deck, visible, Instant::now())
@@ -110,10 +112,15 @@ impl Desktop {
     }
 
     pub(super) fn continuity_panel(&mut self, ui: &mut Ui) {
+        if self.recent_panel(ui) {
+            return;
+        }
         if self.release_panel(ui) {
             return;
         }
         let mut request_inventory = false;
+        let mut request_recent = false;
+        let recent_available = self.recent_available();
         let controller = &mut self.continuity;
         let ready = controller.active(&self.deck) && idle(&self.deck);
         ui.horizontal_wrapped(|ui| {
@@ -123,6 +130,11 @@ impl Desktop {
                 Button::new("Refresh").small(),
             );
             self.manager.watch("Refresh Python", &refresh);
+            if recent_available {
+                let recent = ui.add(Button::new("Recent cells…").small().corner_radius(3.));
+                self.manager.watch("Recent cells", &recent);
+                request_recent = recent.clicked();
+            }
             if refresh.clicked() {
                 controller.refresh();
                 if self.deck.kernel_release_review && !self.trial_profile && !self.pinned {
@@ -130,6 +142,10 @@ impl Desktop {
                 }
             }
         });
+        if request_recent {
+            self.request_recent();
+            return;
+        }
         if request_inventory {
             let cmd = self.deck.inventory();
             self.post(cmd);

@@ -461,6 +461,8 @@ pub struct Deck {
     pub(crate) prewarm_review: bool,
     pub(crate) plugin_review: bool,
     pub(crate) kernel_release_review: bool,
+    pub(crate) kernel_recent: bool,
+    pub(crate) kernel_cell_review: bool,
     pub(crate) release_worker: Option<(String, u64, u64)>,
     client: String,
     origin: String,
@@ -566,6 +568,8 @@ impl Deck {
         self.prewarm_review = false;
         self.plugin_review = false;
         self.kernel_release_review = false;
+        self.kernel_recent = false;
+        self.kernel_cell_review = false;
         self.release_worker = None;
         self.history.clear();
         self.recovery.reset();

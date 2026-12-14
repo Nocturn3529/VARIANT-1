@@ -32,7 +32,7 @@ mod transport;
 mod ui;
 mod voice;
 mod widgets;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod workbench;
 
 use eframe::egui;

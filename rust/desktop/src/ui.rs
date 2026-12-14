@@ -14,7 +14,7 @@ mod dictation;
 mod dock;
 use dock::{Dock, Pane};
 mod engine;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod files;
 mod history;
 mod local_models;
@@ -78,7 +78,7 @@ pub struct Desktop {
     logo: TextureHandle,
     sidebar: bool,
     list_only: bool,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     pub(super) files: crate::workbench::Files,
     inspector: bool,
     inspector_tab: turns::Tab,
@@ -95,6 +95,7 @@ pub struct Desktop {
     pub(super) computer: crate::review::ComputerReviews,
     pub(super) console: crate::console::Console,
     pub(super) continuity: crate::continuity::Continuity,
+    recent: Option<crate::continuity::recent::Recent>,
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
     pub(super) speech: crate::speech::Speech,
@@ -155,7 +156,7 @@ impl Desktop {
             failure: None,
             sidebar: true,
             list_only: false,
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
             files: Default::default(),
             inspector: false,
             inspector_tab: turns::Tab::default(),
@@ -170,6 +171,7 @@ impl Desktop {
             computer: Default::default(),
             console: Default::default(),
             continuity: Default::default(),
+            recent: None,
             tools: Default::default(),
             #[cfg(target_os = "macos")]
             speech: Default::default(),
@@ -334,8 +336,10 @@ impl Desktop {
             ));
         }
         #[cfg(feature = "smoke")]
-        if value["type"] == "kernel:release:confirm"
-            && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
+        if matches!(
+            value["type"].as_str(),
+            Some("kernel:release:confirm" | "kernel:cell:confirm")
+        ) && std::env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1")
         {
             assert_eq!(value["approved"], false);
         }
@@ -404,6 +408,9 @@ impl Desktop {
                     | "kernel:continuity:set"
                     | "kernel:release:confirm"
                     | "kernel:release:review"
+                    | "kernel:recent:get"
+                    | "kernel:cell:review"
+                    | "kernel:cell:confirm"
                     | "kernel:capsule:inspect"
                     | "kernel:capsule:restore"
                     | "terminal:write"
@@ -430,6 +437,7 @@ impl Desktop {
                 && !self.accounts.as_mut().is_some_and(|a| a.failed(&receipt))
                 && !self.server.as_mut().is_some_and(|p| p.failed(&receipt))
                 && !self.continuity.failed(&receipt)
+                && !self.recent.as_mut().is_some_and(|r| r.failed(&receipt))
                 && !self.console.failed(&receipt)
             {
                 #[cfg(target_os = "macos")]
@@ -533,11 +541,11 @@ impl Desktop {
         }
     }
     fn files_open(&self) -> bool {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             self.files.open
         }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             false
         }
@@ -552,7 +560,7 @@ impl Desktop {
         self.focus_search = search;
     }
     fn tick(&mut self, ctx: &Context) {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         self.poll_files(ctx);
         for _ in 0..256 {
             let Some(event) = self.link.as_ref().and_then(|l| l.events.try_recv().ok()) else {
@@ -575,6 +583,8 @@ impl Desktop {
                     prewarm_review,
                     plugin_review,
                     kernel_release_review,
+                    kernel_recent,
+                    kernel_cell_review,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -589,6 +599,9 @@ impl Desktop {
                     self.deck.prewarm_review = prewarm_review;
                     self.deck.plugin_review = plugin_review;
                     self.deck.kernel_release_review = kernel_release_review;
+                    self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
+                    self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;
+                    self.drop_recent();
                     self.post(Some(cmd));
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
                     if managed_browser_only
@@ -797,6 +810,20 @@ impl Desktop {
                     }
                     if matches!(
                         value["type"].as_str(),
+                        Some("kernel:recent" | "kernel:cell:reviewed" | "kernel:cell:confirmed")
+                    ) {
+                        if let Some(panel) = &mut self.recent {
+                            panel.receive(&self.deck, &value, std::time::Instant::now());
+                        }
+                        for path in ["/review/review_id", "/result/review_id"] {
+                            if let Some(Value::String(id)) = value.pointer_mut(path) {
+                                zeroize::Zeroize::zeroize(id);
+                            }
+                        }
+                        continue;
+                    }
+                    if matches!(
+                        value["type"].as_str(),
                         Some("kernel:release:reviewed" | "kernel:release:confirmed")
                     ) {
                         self.continuity.receive_release(
@@ -959,6 +986,7 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
@@ -975,6 +1003,7 @@ impl Desktop {
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    self.drop_recent();
                     self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
@@ -1233,6 +1262,8 @@ impl Desktop {
                 6.
             } else if cfg!(target_os = "linux") {
                 5.
+            } else if cfg!(target_os = "windows") {
+                4.
             } else {
                 3.
             };
@@ -1252,7 +1283,7 @@ impl Desktop {
                 self.toggle_pane(Pane::Terminal);
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
             let files = tool(
                 ui,
@@ -1262,6 +1293,12 @@ impl Desktop {
                 self.files.open,
             );
             self.manager.watch("Project files", &files);
+            if files.clicked() {
+                self.toggle_pane(Pane::Files);
+            }
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
             let changes = tool(
                 ui,
                 "Review changes",
@@ -1270,9 +1307,7 @@ impl Desktop {
                 self.files.changes.open,
             );
             self.manager.watch("Review changes", &changes);
-            if files.clicked() {
-                self.toggle_pane(Pane::Files);
-            } else if changes.clicked() {
+            if changes.clicked() {
                 self.toggle_pane(Pane::Changes);
             }
         }

@@ -524,6 +524,11 @@ impl ChatProfile {
             .map(|row| row.base)
     }
 
+    pub fn builtin_adapter(provider: &str, model: &str) -> Option<&'static str> {
+        Self::builtin_base(provider)?;
+        wire(provider, model).ok()?.api_key_adapter()
+    }
+
     pub fn builtin(provider: &str, model: &str) -> Result<Self, ResponseError> {
         Self::resolve_builtin(provider, model, None)
     }

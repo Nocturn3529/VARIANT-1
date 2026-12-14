@@ -68,10 +68,7 @@ fn append(
         selected
     };
     let (reasoning, vision) = ChatProfile::builtin_capabilities(id).unwrap_or((false, false));
-    let api = ChatProfile::builtin(id, model)
-        .ok()
-        .map(|p| p.adapter())
-        .unwrap_or("openai.chat_completions");
+    let api = ChatProfile::builtin_adapter(id, model).unwrap_or("openai.chat_completions");
     let detail = if configured {
         "Check the connection to verify current access."
     } else if !available {

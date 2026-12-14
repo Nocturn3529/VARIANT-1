@@ -426,6 +426,59 @@ impl Ledger {
         Ok(())
     }
 
+    pub(super) fn recent_cells(&self, chat: &str) -> Result<Value> {
+        self.history_scope(chat)?;
+        const MAX: u64 = (1 << 53) - 1;
+        let db = self.connection()?;
+        let mut query = db.prepare(
+            "SELECT sequence,kernel_generation,execution_count,
+                    CASE WHEN length(CAST(status AS BLOB))<=24 THEN status ELSE '' END,
+                    completed_at,duration_ms,error_code='kernel_host_interrupted',
+                    CASE WHEN length(CAST(work_scope_json AS BLOB))<=65536 THEN work_scope_json END
+             FROM kernel_cell_ledger WHERE chat_id=? COLLATE BINARY AND sequence>0
+             ORDER BY sequence DESC LIMIT 20",
+        )?;
+        let mut rows = query.query([chat])?;
+        let mut items = Vec::new();
+        let mut head = 0;
+        while let Some(row) = rows.next()? {
+            let seq = row.get::<_, u64>(0)?;
+            let generation = row.get::<_, u64>(1)?;
+            let count = row.get::<_, u64>(2)?;
+            let status = match row.get_ref(3)?.as_str()? {
+                s @ ("ok" | "error" | "cancelled" | "timed_out" | "kernel_died" | "interrupted"
+                | "unknown_effect") => s,
+                _ => "unknown",
+            };
+            let completed = row.get::<_, f64>(4)?;
+            let elapsed = row.get::<_, f64>(5)?;
+            let interrupted = row.get::<_, bool>(6)?;
+            let scope = variant1_kernel_supervisor::bridge::parse_payload(
+                row.get_ref(7)?.as_str()?.as_bytes(),
+            )?;
+            ensure!(
+                seq <= MAX
+                    && (1..=MAX).contains(&generation)
+                    && count <= MAX
+                    && (0.0..=MAX as f64).contains(&completed)
+                    && (0.0..=MAX as f64).contains(&elapsed)
+                    && scope.is_object()
+                    && (scope["chat_id"].is_null()
+                        || scope["chat_id"] == ""
+                        || scope["chat_id"] == chat)
+                    && (scope["kernel_generation"].is_null()
+                        || scope["kernel_generation"] == 0
+                        || scope["kernel_generation"] == generation),
+                "invalid recent cell metadata"
+            );
+            head = head.max(seq);
+            items.push(json!({"sequence":seq,"generation":generation,"execution_count":count,
+                "status":status,"completed_at":completed,"duration_ms":(!interrupted).then_some(elapsed)}));
+        }
+        items.reverse();
+        Ok(json!({"schema":"variant1.kernel-recent.v1","history_sequence":head,"items":items}))
+    }
+
     pub(super) fn history_head(&self, chat: &str) -> Result<u64> {
         self.history_scope(chat)?;
         let db = self.connection()?;

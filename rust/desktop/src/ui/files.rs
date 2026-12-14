@@ -3,12 +3,14 @@ use crate::workbench::{Action, Owner, Workspace};
 use std::path::Path;
 
 impl Desktop {
+    #[cfg(not(windows))]
     pub(super) fn confirm_quit(&mut self) -> bool {
         self.files.quitting =
             !self.files.allow_close && (self.files.busy() || self.files.dirty_count() > 0);
         self.files.quitting
     }
 
+    #[cfg(not(windows))]
     pub(super) fn changes_owner(&self) -> Option<Owner> {
         if !self.files.changes.open || !self.deck.ready() {
             return None;
@@ -21,18 +23,24 @@ impl Desktop {
     }
 
     pub(super) fn poll_files(&mut self, ctx: &Context) {
+        #[cfg(not(windows))]
         self.files
             .changes
             .poll(self.changes_owner().as_ref(), self.deck.epoch);
         self.files.poll();
-        if self.files.busy() || self.files.changes.busy() {
+        let busy = self.files.busy();
+        #[cfg(not(windows))]
+        let busy = busy || self.files.changes.busy();
+        if busy {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
+        #[cfg(not(windows))]
         if ctx.input(|i| i.viewport().close_requested()) && self.confirm_quit() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
         }
     }
 
+    #[cfg(not(windows))]
     pub(super) fn quit_with_drafts(&mut self, ctx: &Context) {
         let count = self.files.dirty_count();
         let mut discard = false;
@@ -92,6 +100,10 @@ impl Desktop {
             ui.weak("Choose a project for this chat to browse its files.");
             if ui.button("Choose project folder").clicked() {
                 self.deck.library.edit = Some(crate::library::Edit::new(item));
+                #[cfg(windows)]
+                {
+                    self.manager.focus_path = true;
+                }
             }
             return;
         };
@@ -110,6 +122,7 @@ impl Desktop {
             });
             ui.disable();
         }
+        #[cfg(not(windows))]
         if review {
             ui.push_id(&owner, |ui| {
                 super::changes::show(
@@ -179,6 +192,8 @@ fn file_tabs(ui: &mut Ui, manager: &mut Manager, state: &Workspace, action: &mut
 }
 
 fn directory(ui: &mut Ui, _manager: &mut Manager, state: &Workspace, action: &mut Option<Action>) {
+    #[cfg(windows)]
+    ui.weak("Read only · UTF-8 text up to 512 KiB");
     let listing = state.listing.as_ref();
     let path = listing
         .map(|l| l.path.as_path())
@@ -272,6 +287,7 @@ fn editor(
             .on_hover_text(path);
     }
     ui.horizontal(|ui| {
+        #[cfg(not(windows))]
         if state.confirming {
             let discard = ui.button("Discard edits");
             manager.watch("Discard edits", &discard);
@@ -281,20 +297,23 @@ fn editor(
             if ui.button("Keep editing").clicked() {
                 *action = Some(Action::Keep);
             }
-        } else {
+            return;
+        }
+        #[cfg(not(windows))]
+        {
             let save = ui.add_enabled(dirty, Button::new("Save"));
             manager.watch("Save file", &save);
             if save.clicked() {
                 *action = Some(Action::Save);
             }
-            if ui.add_enabled(!dirty, Button::new("Reload")).clicked() {
-                *action = Some(Action::Reload);
-            }
-            let close = ui.button("Close tab");
-            manager.watch("Close file", &close);
-            if close.clicked() {
-                *action = Some(Action::Close);
-            }
+        }
+        if ui.add_enabled(!dirty, Button::new("Reload")).clicked() {
+            *action = Some(Action::Reload);
+        }
+        let close = ui.button("Close tab");
+        manager.watch("Close file", &close);
+        if close.clicked() {
+            *action = Some(Action::Close);
         }
     });
     ui.add_space(5.);
@@ -312,16 +331,26 @@ fn editor(
                 .max_height(height)
                 .show(ui, |ui| {
                     let width = ui.available_width();
+                    #[cfg(windows)]
+                    let mut text = tab.text();
+                    #[cfg(windows)]
+                    let buffer: &mut dyn TextBuffer = &mut text;
+                    #[cfg(not(windows))]
+                    let buffer: &mut dyn TextBuffer = &mut tab.draft;
                     let response = ui.add_sized(
                         [width, height],
-                        TextEdit::multiline(&mut tab.draft)
+                        TextEdit::multiline(buffer)
                             .id(id)
                             .code_editor()
                             .desired_width(width)
                             .font(TextStyle::Monospace)
                             .frame(Frame::NONE),
                     );
+                    #[cfg(windows)]
+                    manager.watch("Read file", &response);
+                    #[cfg(not(windows))]
                     manager.watch("Edit file", &response);
+                    #[cfg(not(windows))]
                     if response.has_focus()
                         && response.enabled()
                         && !state.confirming
@@ -333,7 +362,9 @@ fn editor(
         });
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(if tab.dirty() {
+            RichText::new(if cfg!(windows) {
+                "Read only"
+            } else if tab.dirty() {
                 "Unsaved changes"
             } else {
                 "Saved"

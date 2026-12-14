@@ -20,6 +20,7 @@ fn spec(argv: &[&str], transport: Transport) -> SpawnSpec {
     }
 }
 
+#[track_caller]
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !ready() {
@@ -28,6 +29,7 @@ fn until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+#[track_caller]
 fn output(child: &Process, stream: Stream, needle: Option<&str>) -> String {
     let mut out = Vec::new();
     let mut buf = [0; 1024];
@@ -47,6 +49,7 @@ fn output(child: &Process, stream: Stream, needle: Option<&str>) -> String {
     out
 }
 
+#[track_caller]
 fn wait(child: &Process, expected: i64) {
     until(|| child.try_wait().unwrap().is_some());
     assert_eq!(child.try_wait().unwrap(), Some(expected));
@@ -280,19 +283,24 @@ fn controlling_pty_resizes_and_uses_the_foreground_jobs_interrupt_character() {
     output(&child, Stream::Terminal, Some("37 113"));
     until(|| child.active_process_count().unwrap() == 1);
     assert_eq!(child.active_process_ids().unwrap(), [child.pid()]);
-    child.write(b"sleep 15\n").unwrap();
+    child
+        .write(b"sh -c 'trap \"echo job-interrupted; exit 0\" INT; echo job-\"ready\"; read -r input'\n")
+        .unwrap();
+    output(&child, Stream::Terminal, Some("job-ready"));
     until(|| child.active_process_count().unwrap() == 2);
     let ids = child.active_process_ids().unwrap();
     assert!(ids.contains(&child.pid()));
     assert_eq!(ids.len(), 2);
     assert!(child.interrupt().unwrap());
+    let output_after_interrupt = output(&child, Stream::Terminal, Some("prompt> "));
+    assert!(output_after_interrupt.contains("job-interrupted"));
     until(|| child.active_process_count().unwrap() == 1);
     assert_eq!(child.try_wait().unwrap(), None);
     child
         .write(b"echo foreground-interrupted; exit 0\n")
         .unwrap();
-    output(&child, Stream::Terminal, Some("foreground-interrupted"));
+    let tail = output(&child, Stream::Terminal, None);
+    assert!(tail.contains("foreground-interrupted"));
     wait(&child, 0);
-    output(&child, Stream::Terminal, None);
     assert!(child.active_process_ids().unwrap().is_empty());
 }

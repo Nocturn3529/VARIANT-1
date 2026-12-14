@@ -205,7 +205,7 @@ impl Desktop {
                 }
             }
             Pane::Files => {
-                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
                 {
                     self.files.open = show;
                 }
@@ -436,9 +436,13 @@ impl Desktop {
             let mut child = sub(ui, rect, ("pane", pane));
             match pane {
                 Pane::Chat => self.conversation(&mut child, rect),
-                Pane::Files | Pane::Changes => {
+                Pane::Files => {
+                    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+                    self.files_panel(&mut child, rect, false);
+                }
+                Pane::Changes => {
                     #[cfg(any(target_os = "macos", target_os = "linux"))]
-                    self.files_panel(&mut child, rect, pane == Pane::Changes);
+                    self.files_panel(&mut child, rect, true);
                 }
                 Pane::Details => self.details(&mut child, rect),
                 Pane::Terminal => self.console_panel(&mut child, rect),

@@ -1,6 +1,7 @@
 use std::io::{Error, Result};
 
 pub(super) const LIMIT: usize = 512 * 1024;
+#[cfg(not(windows))]
 const BREAKS: [&str; 3] = ["\n", "\r\n", "\r"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -12,6 +13,9 @@ pub(super) struct Text {
 
 impl Text {
     pub fn decode(bytes: Vec<u8>) -> Result<Self> {
+        if bytes.len() > LIMIT {
+            return Err(Error::other("Open a text file no larger than 512 KiB."));
+        }
         let text = String::from_utf8(bytes).map_err(|_| Error::other("Open a UTF-8 text file."))?;
         let bom = text.starts_with('\u{feff}');
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -32,7 +36,9 @@ impl Text {
                 }
                 '\t' => body.push(c),
                 c if c.is_ascii_control() => {
-                    return Err(Error::other("Binary files cannot be edited here."));
+                    return Err(Error::other(
+                        "Choose a UTF-8 text file without binary data.",
+                    ));
                 }
                 c => body.push(c),
             }
@@ -40,6 +46,7 @@ impl Text {
         Ok(Self { body, bom, breaks })
     }
 
+    #[cfg(not(windows))]
     pub fn encode(&self, draft: &str) -> Result<Vec<u8>> {
         if draft.len() > LIMIT {
             return Err(Error::other("The file exceeds 512 KiB."));

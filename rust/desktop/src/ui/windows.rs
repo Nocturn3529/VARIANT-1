@@ -250,6 +250,8 @@ impl Window {
                     prewarm_review: false,
                     plugin_review: false,
                     kernel_release_review: false,
+                    kernel_recent: false,
+                    kernel_cell_review: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;

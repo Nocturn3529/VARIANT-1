@@ -31,6 +31,8 @@ pub enum Event {
         prewarm_review: bool,
         plugin_review: bool,
         kernel_release_review: bool,
+        kernel_recent: bool,
+        kernel_cell_review: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -217,7 +219,12 @@ fn setup_fields(item: &Value, review: bool) -> bool {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
-        "external-context:result" | "kernel:release:reviewed" | "kernel:release:confirmed"
+        "external-context:result"
+        | "kernel:release:reviewed"
+        | "kernel:release:confirmed"
+        | "kernel:recent"
+        | "kernel:cell:reviewed"
+        | "kernel:cell:confirmed"
             if runtime != Runtime::Native =>
         {
             return None;
@@ -613,6 +620,16 @@ impl Link {
                                         &frame,
                                         "kernel_release_review",
                                     ),
+                                    kernel_recent: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "kernel_recent",
+                                    ),
+                                    kernel_cell_review: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "kernel_cell_review",
+                                    ),
                                     plugin_review: regular_offer(
                                         config.runtime,
                                         &frame,
@@ -807,6 +824,53 @@ mod tests {
         for runtime in [Runtime::Python, Runtime::Adapter] {
             assert!(!main_offer(runtime, &hello, "usage_summary"));
             assert!(desktop_frame(runtime, msg.clone()).is_none());
+        }
+    }
+
+    #[test]
+    fn recent_cells_require_a_regular_main_native_window() {
+        let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+            "service_runtime":"native","trial_profile":false,"kernel_recent":true});
+        assert!(regular_offer(Runtime::Native, &hello, "kernel_recent"));
+        for runtime in [Runtime::Adapter, Runtime::Python] {
+            assert!(!regular_offer(runtime, &hello, "kernel_recent"));
+            for kind in [
+                "kernel:recent",
+                "kernel:cell:reviewed",
+                "kernel:cell:confirmed",
+            ] {
+                assert!(desktop_frame(runtime, json!({"type":kind})).is_none());
+            }
+        }
+        let mut control = hello.clone();
+        assert!(!regular_offer(
+            Runtime::Native,
+            &control,
+            "kernel_cell_review"
+        ));
+        control["kernel_cell_review"] = true.into();
+        assert!(regular_offer(
+            Runtime::Native,
+            &control,
+            "kernel_cell_review"
+        ));
+        control["trial_profile"] = true.into();
+        assert!(!regular_offer(
+            Runtime::Native,
+            &control,
+            "kernel_cell_review"
+        ));
+        for (field, value) in [
+            ("view_role", json!("detached_chat")),
+            ("kernel_recent", json!(1)),
+            ("trial_profile", Value::Null),
+            ("trial_profile", json!(true)),
+            ("service_runtime", json!("python")),
+            ("ready", json!(false)),
+        ] {
+            let mut invalid = hello.clone();
+            invalid[field] = value;
+            assert!(!regular_offer(Runtime::Native, &invalid, "kernel_recent"));
         }
     }
 

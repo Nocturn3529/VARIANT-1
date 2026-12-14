@@ -1,3 +1,4 @@
+pub(crate) mod recent;
 mod release;
 mod restore;
 use crate::{deck::Deck, tool_catalog::idle};

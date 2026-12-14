@@ -113,7 +113,7 @@ impl Native {
                     STALE
                 );
             }
-            let kernel = host.kernels.status(&sid).context(UNAVAILABLE)?;
+            let kernel = host.kernels.live_status(&sid).context(UNAVAILABLE)?;
             if kernel["state"] != "absent" {
                 ensure!(
                     !rebase && view["idle_reset_supported"] == true,

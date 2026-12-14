@@ -21,6 +21,8 @@ mod inference;
 mod input_meter;
 mod integrations;
 mod jobs;
+mod kernel_cell;
+mod kernel_recent;
 mod kernel_release;
 mod local;
 mod mcp;
@@ -162,6 +164,7 @@ struct Peer {
     plugin_review: Option<extensions::PluginReview>,
     searxng_review: Option<searxng::Review>,
     kernel_release_review: Option<kernel_release::Review>,
+    kernel_cell_review: Option<kernel_cell::Review>,
     key_review: Option<service_settings::KeyReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
@@ -645,6 +648,7 @@ impl Native {
             plugin_review: None,
             searxng_review: None,
             kernel_release_review: None,
+            kernel_cell_review: None,
             key_review: None,
             pairing_review: None,
             grok_review: None,
@@ -684,6 +688,8 @@ impl Native {
                 "plugin_review":peer.pinned.is_none() && !self.trial,
                 "searxng_review":peer.pinned.is_none() && !self.trial,
                 "usage_summary":peer.pinned.is_none(),
+                "kernel_recent":peer.pinned.is_none() && !self.trial,
+                "kernel_cell_review":peer.pinned.is_none() && !self.trial,
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
@@ -780,6 +786,7 @@ impl Native {
             peer.plugin_review = None;
             peer.searxng_review = None;
             peer.kernel_release_review = None;
+            peer.kernel_cell_review = None;
             peer.key_review = None;
             peer.grok_review = None;
             peer.grok_control = Default::default();
@@ -1250,6 +1257,10 @@ impl Native {
             | "kernel:capsule:inspect"
             | "kernel:capsule:restore"
             | "kernel:capsule:fork" => self.continuity(peer, msg).await,
+            "kernel:recent:get" => self.recent_cells(peer, msg).await,
+            "kernel:cell:review" | "kernel:cell:confirm" => {
+                self.reviewed_cell_control(peer, msg).await
+            }
             "kernel:get" | "kernel:history" | "kernel:namespace" => {
                 self.inspect_kernel(peer, msg).await
             }

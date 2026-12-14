@@ -126,6 +126,8 @@ impl Link {
                                     prewarm_review: false,
                                     plugin_review: false,
                                     kernel_release_review: false,
+                                    kernel_recent: false,
+                                    kernel_cell_review: false,
                                     trial_profile: trial_profile(Runtime::Native, &frame),
                                 }) {
                                     break;

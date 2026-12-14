@@ -3,6 +3,18 @@ use crate::credentials::subscription::google;
 use crate::sessions::SessionStore;
 use serde_json::{json, Value};
 
+impl Endpoint {
+    pub(super) fn api_key_adapter(self) -> Option<&'static str> {
+        match self {
+            Self::Cloud => Some("openai.chat_completions"),
+            Self::Responses => Some("openai.responses"),
+            Self::Anthropic => Some("anthropic.messages"),
+            Self::Gemini => Some("gemini.generate_content"),
+            Self::Local => None,
+        }
+    }
+}
+
 impl ChatProfile {
     pub fn base_url(&self) -> &str {
         &self.base_url
@@ -19,18 +31,14 @@ impl ChatProfile {
 
     pub fn adapter(&self) -> &'static str {
         match self.endpoint() {
-            Endpoint::Local => self.local_adapter,
-            Endpoint::Cloud => "openai.chat_completions",
             Endpoint::Responses if self.builtin == Some(super::builtin::CODEX) => {
                 "openai_codex.responses"
             }
             Endpoint::Responses if self.is_xai_subscription() => "xai.responses",
-            Endpoint::Responses => "openai.responses",
-            Endpoint::Anthropic => "anthropic.messages",
             Endpoint::Gemini if self.builtin == Some(google::PROVIDER) => {
                 "google_ai.generate_content"
             }
-            Endpoint::Gemini => "gemini.generate_content",
+            endpoint => endpoint.api_key_adapter().unwrap_or(self.local_adapter),
         }
     }
 

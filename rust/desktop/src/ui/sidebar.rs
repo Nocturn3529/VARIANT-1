@@ -3,7 +3,7 @@ use crate::library::{Action, Edit};
 
 #[derive(Default)]
 pub(crate) struct Manager {
-    focus_path: bool,
+    pub(super) focus_path: bool,
     #[cfg(target_os = "macos")]
     picker: Option<std::sync::mpsc::Receiver<Option<String>>>,
     #[cfg(feature = "smoke")]
@@ -378,12 +378,16 @@ impl Desktop {
             }
         }
         let enabled = self.deck.epoch > 0 && !edit.busy() && !picking;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         let files_locked = self.files.locked(id);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         let files_locked = false;
         let folder_hint = if files_locked {
-            "Finish saving or discard file edits before changing folders."
+            if cfg!(target_os = "windows") {
+                "Wait for the project files to load before changing folders."
+            } else {
+                "Finish saving or discard file edits before changing folders."
+            }
         } else if busy {
             "Finish the current turn before changing folders."
         } else {

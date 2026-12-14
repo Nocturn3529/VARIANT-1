@@ -10,6 +10,10 @@ pub(crate) enum CatalogEdit {
 }
 
 impl KernelManager {
+    pub fn recent_cells(&self, chat_id: &str) -> Result<Value> {
+        self.ledger()?.recent_cells(chat_id)
+    }
+
     pub fn history_head(&self, chat_id: &str) -> Result<u64> {
         self.ledger()?.history_head(chat_id)
     }

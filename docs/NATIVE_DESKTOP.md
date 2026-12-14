@@ -105,11 +105,13 @@ Use **Dock chat** or close the chat window when idle to return it. If a reply is
 
 If ownership is uncertain, choose **Check status**. A connection loss returns unsent text and attachments to the main window when possible. Check the conversation before sending anything again. The app never automatically resends a message or reopens detached windows after a restart. Unsent drafts live in memory until you quit.
 
-## Edit project files
+## Project files
 
-On macOS and Linux, open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs and edits, even when two chats share a folder.
+Open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs, even when two chats share a folder.
 
-Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
+On Windows, enter the full path to a local project, such as `C:\Projects\Notes`. You can select and copy text in the read-only view. **Reload** checks the original file and folder before reading again. If the file was replaced, close its tab, refresh the folder and open the new file. Network paths and linked files are unavailable.
+
+On macOS and Linux, use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. Hiding the Files panel leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs.
 
@@ -142,6 +144,12 @@ Use **Refresh list** after an update. Details are unavailable during cleanup. Th
 Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
 
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
+
+### Check recent Python cells
+
+In the main window of a regular profile, open **Context → Python → Recent cells…** to check the last 20 recorded cells for this chat. The newest appears first. Each row shows the process generation, execution count, outcome and timing when available. The list omits code and output. Use **Refresh** to check again.
+
+When available, **Review interrupt…** lets you request that the current Python cell stop. The chat turn can continue. If the cell takes too long to stop, Python may exit. **Review restart…** closes an idle Python process after confirmation. The next Python call starts a new one. Closing Python stops its background work and can lose variables even with checkpointing enabled. Check the process and generation before confirming. **Back** cancels the review. If the outcome is unclear, check the process and refresh Recent cells before trying again.
 
 ### Close an idle Python process
 

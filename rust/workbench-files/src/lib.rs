@@ -4,6 +4,9 @@ use std::path::Path;
 
 pub mod profile;
 
+#[cfg(any(windows, test))]
+pub mod windows;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod metadata;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

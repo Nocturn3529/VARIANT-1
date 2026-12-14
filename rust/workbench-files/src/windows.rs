@@ -1,0 +1,41 @@
+use std::path::PathBuf;
+
+#[cfg(windows)]
+mod disk;
+mod names;
+mod records;
+#[cfg(windows)]
+pub use disk::{list, load};
+#[cfg(test)]
+mod tests;
+
+const ROW_LIMIT: usize = 4096;
+#[cfg(windows)]
+const BYTE_LIMIT: u64 = 512 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Node {
+    volume: u64,
+    id: [u8; 16],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub root: Node,
+    pub parent: Node,
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+    pub node: Node,
+}
+
+#[derive(Debug)]
+pub struct Listing {
+    pub path: PathBuf,
+    pub entries: Vec<Entry>,
+    pub omitted: bool,
+    pub location: Location,
+}

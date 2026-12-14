@@ -74,7 +74,7 @@ impl Native {
             .record(move |ledger| ledger.budget_state(&identity))
             .await
             .unwrap_or_else(|_| json!({"budget_blocker":"runtime_unavailable"}));
-        let runtime = self.kernels.status(sid).unwrap_or_default();
+        let runtime = self.kernels.live_status(sid).unwrap_or_default();
         let active = self.active.lock().unwrap();
         let turn = active.get(sid).filter(|r| !r.ticket.is_empty());
         let pause = turn
@@ -133,7 +133,10 @@ impl Native {
             ensure!(auth["authority_revision"] == revision, STALE);
             ensure!(
                 !matches!(
-                    field(&host.kernels.status(&chat).context(UNAVAILABLE)?, "state"),
+                    field(
+                        &host.kernels.live_status(&chat).context(UNAVAILABLE)?,
+                        "state"
+                    ),
                     "busy" | "starting"
                 ),
                 BUSY
