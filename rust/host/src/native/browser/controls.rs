@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
-use variant1_runtime::browser::controls::{selection_values, wait_command, PAGE_ACTIONS};
+use variant1_runtime::browser::controls::{selection_values, viewport, wait_command, PAGE_ACTIONS};
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Controls(BTreeSet<&'static str>);
@@ -101,6 +101,19 @@ impl Request<'_> {
             .as_u64()
             .filter(|v| *v > 0)
             .context("Read the page to confirm the current document.")?;
+        if name == "set_viewport" {
+            ensure!(
+                self.managed_page(row),
+                "Resizing requires a verified managed page."
+            );
+            let size = viewport(args)?;
+            let mut command = json!({"action":name, "document_epoch":epoch, "mode":size["mode"]});
+            if size["mode"] == "fixed" {
+                command["width"] = size["width"].clone();
+                command["height"] = size["height"].clone();
+            }
+            return Ok(command);
+        }
         if name == "wait" {
             ensure!(
                 self.managed_page(row)
@@ -173,6 +186,17 @@ impl Request<'_> {
     ) -> Result<()> {
         let field_name = match name {
             "wait" => "value",
+            "set_viewport" => {
+                let size = viewport(args)?;
+                ensure!(
+                    result["value"] == json!({"viewport":size})
+                        && result["target"]["viewport"] == size
+                        && result["state"]["viewport"] == size
+                        && view["viewport"] == size,
+                    "Browser size was not confirmed."
+                );
+                "value"
+            }
             "select" => {
                 ensure!(
                     result["value"].is_array()

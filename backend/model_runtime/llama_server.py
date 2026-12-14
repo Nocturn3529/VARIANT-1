@@ -11,6 +11,7 @@ import sys
 
 import httpx
 
+from model_runtime.borrowed import BorrowedUnavailable, local_client
 from process_tree import (
     OwnedProcessTree,
     attach_process_and_reap,
@@ -652,12 +653,14 @@ class LlamaServer:
         if not isinstance(messages, list) or not messages:
             return None
         try:
-            async with httpx.AsyncClient(timeout=8.0, trust_env=False) as client:
+            async with local_client(self, timeout=8.0) as client:
                 try:
                     native = await client.post(
                         f"{self.base_url}/v1/chat/completions/input_tokens",
                         json=template_payload,
                     )
+                except BorrowedUnavailable:
+                    return None
                 except Exception:
                     native = None
                 if native is not None and native.status_code == 200:
@@ -703,7 +706,7 @@ class LlamaServer:
         if not self.ready or not text:
             return None
         try:
-            async with httpx.AsyncClient(timeout=8.0, trust_env=False) as client:
+            async with local_client(self, timeout=8.0) as client:
                 r = await client.post(f"{self.base_url}/tokenize",
                                       json={"content": text})
             if r.status_code == 200:

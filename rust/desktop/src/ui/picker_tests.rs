@@ -2,13 +2,7 @@ use super::*;
 use serde_json::json;
 use std::collections::HashMap;
 
-fn frame(
-    ctx: &Context,
-    picker: &mut Picker,
-    deck: &Deck,
-    hit: Option<Pos2>,
-    width: f32,
-) -> (HashMap<String, Pos2>, Option<(usize, Pick)>) {
+fn input_at(hit: Option<Pos2>, width: f32) -> RawInput {
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 450.))),
         ..RawInput::default()
@@ -24,6 +18,17 @@ fn frame(
             });
         }
     }
+    input
+}
+
+fn frame(
+    ctx: &Context,
+    picker: &mut Picker,
+    deck: &Deck,
+    hit: Option<Pos2>,
+    width: f32,
+) -> (HashMap<String, Pos2>, Option<(usize, Pick)>) {
+    let input = input_at(hit, width);
     let profile = tempfile::tempdir().unwrap();
     let mut pick = None;
     let mut output = ctx.run_ui(input, |ui| {
@@ -43,6 +48,43 @@ fn frame(
         }
     }
     (labels, pick)
+}
+
+#[test]
+fn reload_in_the_picker_only_reads_the_current_chat_once() {
+    let ctx = Context::default();
+    let mut picker = Picker::default();
+    let mut deck = Deck::default();
+    deck.online(1);
+    deck.active = "saved".into();
+    let reads = deck.ingest(json!({"type":"chat:session","session":{"id":"saved","messages":[]}}));
+    let mut frame = |deck: &mut Deck, hit| {
+        let mut request = None;
+        let mut output = ctx.run_ui(input_at(hit, 274.), |ui| {
+            if let Some(read) = picker.list_status(ui, deck) {
+                assert!(request.replace(read).is_none());
+            }
+        });
+        output.textures_delta.clear();
+        let button = output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == "Reload models" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        });
+        (request, button)
+    };
+    assert_eq!(frame(&mut deck, None), (None, None));
+    deck.failed_send(&reads[0]);
+    let (none, position) = frame(&mut deck, None);
+    assert!(none.is_none() && position.is_some());
+    let request = frame(&mut deck, position).0.unwrap();
+    assert_ne!(request["request_id"], reads[0]["request_id"]);
+    assert_eq!(
+        request,
+        json!({"type":"model:options","id":"saved","request_id":request["request_id"]})
+    );
+    assert_eq!(frame(&mut deck, position), (None, None));
 }
 
 fn deck() -> Deck {

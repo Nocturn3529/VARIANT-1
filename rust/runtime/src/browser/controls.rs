@@ -6,6 +6,27 @@ use tokio::time::{sleep, timeout_at, Instant};
 
 pub const PAGE_ACTIONS: &[&str] = &["back", "forward", "reload", "select", "wait"];
 
+pub fn viewport(args: &Value) -> Result<Value> {
+    const INVALID: &str =
+        "Use width 320–3840 and height 240–2160 in CSS pixels, or mode='auto' with no dimensions.";
+    let mode = args.get("mode").map_or(Some("fixed"), Value::as_str);
+    if mode == Some("auto") {
+        ensure!(args["width"].is_null() && args["height"].is_null(), INVALID);
+        return Ok(json!({"mode":"auto","width":1280,"height":800}));
+    }
+    ensure!(
+        matches!(mode, Some("fixed" | "explicit"))
+            && args["width"]
+                .as_u64()
+                .is_some_and(|n| (320..=3840).contains(&n))
+            && args["height"]
+                .as_u64()
+                .is_some_and(|n| (240..=2160).contains(&n)),
+        INVALID
+    );
+    Ok(json!({"mode":"fixed","width":args["width"],"height":args["height"]}))
+}
+
 pub fn wait_command(args: &Value, epoch: u64) -> Result<Value> {
     wait_options(args, epoch, "url")
 }

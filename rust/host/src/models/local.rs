@@ -48,6 +48,18 @@ pub struct LocalLease {
     server: Arc<Server>,
 }
 
+impl LocalLease {
+    pub fn borrowed_transport(&self) -> Option<&reqwest::Client> {
+        self.server.borrowed.as_ref().map(|_| &self.server.client)
+    }
+
+    pub fn borrowed_client(&self) -> Option<super::ChatClient> {
+        self.borrowed_transport()
+            .cloned()
+            .map(super::ChatClient::from_transport)
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalInstance {
     engine: std::sync::Weak<Inner>,
@@ -535,9 +547,13 @@ impl LocalEngine {
             .context("requested local model is not selected")?;
         let existing = self.state().live.clone();
         let running = match existing {
-            Some(server) if server.alive() => {
+            Some(server) if server.borrowed.is_some() || server.alive() => {
                 if let Err(error) = server.verify(&selected).await {
-                    self.stop().await?;
+                    if let Some(pin) = &server.borrowed {
+                        pin.revoke();
+                    } else {
+                        self.stop().await?;
+                    }
                     return Err(error);
                 }
                 server

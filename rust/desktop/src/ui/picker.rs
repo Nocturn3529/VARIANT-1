@@ -93,6 +93,25 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
+    fn list_status(&mut self, ui: &mut Ui, deck: &mut Deck) -> Option<Value> {
+        #[cfg(feature = "smoke")]
+        {
+            self.rows.clear();
+            self.targets.clear();
+        }
+        if deck.models_loading() {
+            ui.weak("Loading model list…");
+            return None;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Model list unavailable.");
+            ui.add_enabled(deck.ready(), Button::new("Reload models"))
+                .clicked()
+                .then(|| deck.refresh_models())
+        })
+        .inner
+    }
+
     pub(super) fn load(profile: &Path) -> Self {
         Self {
             prefs: Preferences::load(profile),
@@ -770,6 +789,11 @@ impl Desktop {
                     .inner_margin(11)
                     .show(ui, |ui| {
                         ui.set_width(w - 24.);
+                        if !self.deck.catalog_loaded {
+                            let request = self.models.list_status(ui, &mut self.deck);
+                            self.post(request);
+                            return;
+                        }
                         let mut height = height;
                         if self.config.runtime == Runtime::Native
                             && !self.models.future
@@ -782,7 +806,6 @@ impl Desktop {
                             height -= note.rect.height() + ui.spacing().item_spacing.y;
                         }
                         if self.config.runtime == Runtime::Native
-                            && self.deck.catalog_loaded
                             && matches!(self.models.page, Page::Models)
                             && !self.deck.catalog.iter().any(|choice| choice.disabled_reason.is_none()) {
                             let button = ui.button("Set up a model…");

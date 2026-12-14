@@ -1,7 +1,7 @@
 use super::{field, secret, send, Admission, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 pub(super) fn guard(
@@ -24,6 +24,7 @@ pub(super) fn guard(
 }
 
 struct Offer {
+    scope: Weak<()>,
     challenge: String,
     task: Value,
     legacy: bool,
@@ -105,7 +106,8 @@ impl Review {
         ensure!(
             pending
                 .as_ref()
-                .is_some_and(|review| review.issued.elapsed() < Duration::from_secs(300)
+                .is_some_and(|review| review.scope.strong_count() > 0
+                    && review.issued.elapsed() < Duration::from_secs(300)
                     && [
                         "session_id",
                         "task_id",
@@ -124,11 +126,8 @@ impl Review {
 impl Native {
     async fn recovery_offer(&self, peer: &Peer, sid: &str) -> Option<Value> {
         *peer.origin.review.0.lock().ok()? = None;
-        if peer.pinned.is_some()
-            || sid.is_empty()
-            || !self.admits(sid, &peer.id)
-            || self.active.lock().ok()?.contains_key(sid)
-        {
+        let scope = self.review_scope(sid, &peer.id)?;
+        if sid.is_empty() || self.active.lock().ok()?.contains_key(sid) {
             return None;
         }
         let challenge = secret().ok()?;
@@ -151,12 +150,14 @@ impl Native {
             .await
             .ok()??;
         if self.deletions.blocked(sid)
+            || scope.strong_count() == 0
             || !self.admits(sid, &peer.id)
             || self.active.lock().ok()?.contains_key(sid)
         {
             return None;
         }
         *peer.origin.review.0.lock().ok()? = Some(Offer {
+            scope,
             challenge,
             task: task.clone(),
             legacy,

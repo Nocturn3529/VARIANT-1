@@ -67,9 +67,28 @@ def _connected_default(router) -> dict | None:
     return None
 
 
+def _unconfigured_local(router) -> bool:
+    settings = getattr(router, "cfg", {})
+    if not isinstance(settings, dict):
+        return False
+    local = settings.get("local", {})
+    inference = settings.get("inference", {})
+    if not isinstance(local, dict) or not isinstance(inference, dict):
+        return False
+    runtime = inference.get("runtime", "llamacpp")
+    runtimes = inference.get("runtimes", {})
+    return (
+        local.get("autostart", True) is True
+        and local.get("model", "") == local.get("mmproj", "") == ""
+        and isinstance(runtime, str) and runtime.lower() == "llamacpp"
+        and isinstance(runtimes, dict) and runtimes.get("llamacpp", {}) == {}
+        and getattr(router, "inference_runtime_id", "llamacpp") == "llamacpp"
+    )
+
+
 def new_chat_default(router) -> tuple[dict, str]:
     configured = normalize_model_route(router)
-    if configured["mode"] == "local" and not local_default_model(router):
+    if configured["mode"] == "local" and _unconfigured_local(router) and not local_default_model(router):
         connected = _connected_default(router)
         if connected:
             return connected, "fallback"

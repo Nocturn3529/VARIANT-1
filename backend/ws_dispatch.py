@@ -398,7 +398,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         ) or ""
     except RecoveryInputUnverified as exc:
         await websocket.send_json({
-            "type": "chat:rejected", "error": "recovery_input_unverified", "text": str(exc),
+            "type": "chat:rejected", "error": exc.code, "text": str(exc),
             **_input_reply_fields(msg, bound_sid),
         })
         return

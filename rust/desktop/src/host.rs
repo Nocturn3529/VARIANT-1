@@ -1,6 +1,7 @@
 #[path = "bundle.rs"]
 mod bundle;
 mod handshake;
+mod trial;
 
 use serde::Deserialize;
 use std::{
@@ -72,29 +73,24 @@ pub struct Config {
 
 impl Config {
     pub fn load() -> Result<Self, String> {
-        let data = if let Some(dir) = env::var_os("VARIANT1_NATIVE_DATA_DIR") {
-            PathBuf::from(dir)
-        } else {
-            let home = PathBuf::from(
-                env::var_os(if cfg!(windows) {
-                    "LOCALAPPDATA"
-                } else {
-                    "HOME"
-                })
-                .ok_or("Set VARIANT1_NATIVE_DATA_DIR to a private absolute directory")?,
-            );
-            if cfg!(target_os = "macos") {
-                home.join("Library/Application Support/VARIANT-1 Native")
-            } else if cfg!(windows) {
-                home.join("VARIANT-1 Native")
-            } else {
-                home.join(".local/share/variant1-native")
-            }
+        let selected = env::var_os("VARIANT1_NATIVE_DATA_DIR");
+        let requested = trial::requested(
+            &env::args_os().skip(1).collect::<Vec<_>>(),
+            selected.as_deref(),
+            cfg!(feature = "bundled"),
+        )?;
+        let packaged_trial = requested.is_some();
+        let data = match requested.or_else(|| selected.map(PathBuf::from)) {
+            Some(path) => path,
+            None => trial::native_profile()?,
         };
         if !data.is_absolute() {
             return Err("Use an absolute directory for the native profile".into());
         }
         if cfg!(feature = "bundled") {
+            if packaged_trial {
+                trial::validate(&data)?;
+            }
             let desktop = env::current_exe().map_err(|_| "Could not locate the native desktop")?;
             let (root, host) = bundle::resolve(
                 &desktop,
@@ -103,7 +99,7 @@ impl Config {
                 env::consts::EXE_SUFFIX,
             )?;
             return Ok(Self {
-                trial: false,
+                trial: packaged_trial,
                 root,
                 data,
                 runtime: Runtime::Native,
@@ -124,8 +120,11 @@ impl Config {
         let mode = env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default();
         let runtime = Runtime::select(executable.is_some(), &mode)?;
         let trial = mode == "native-trial";
-        if trial && (env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none() || !data.is_dir()) {
-            return Err("Choose an existing trial copy with VARIANT1_NATIVE_DATA_DIR.".into());
+        if trial {
+            if env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none() || !trial::existing_copy(&data) {
+                return Err("Choose an existing trial copy with VARIANT1_NATIVE_DATA_DIR.".into());
+            }
+            trial::validate(&data)?;
         }
         if executable
             .as_ref()
@@ -273,6 +272,12 @@ impl Host {
         }
         if cfg!(feature = "bundled") {
             bundle::configure(&mut command, env::vars_os());
+            if config.trial {
+                command
+                    .arg("--trial-profile")
+                    .arg(data)
+                    .env_remove("VARIANT1_SECRETSTORE_KEY");
+            }
         } else {
             command.env_remove("VARIANT1_RUST_PACKAGED");
             if config.trial {

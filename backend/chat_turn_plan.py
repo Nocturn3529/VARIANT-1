@@ -17,9 +17,14 @@ class TranscriptCommitRequired(RuntimeError):
 
 
 class RecoveryInputUnverified(RuntimeError):
-    pass
+    code = "recovery_input_unverified"
 
 
+class RecoverySuperseded(RecoveryInputUnverified):
+    code = "recovery_superseded"
+
+
+SUPERSEDED_RECOVERY = "A newer turn is saved in this chat. The earlier task cannot resume here."
 UNVERIFIED_INPUT = "The original message could not be verified. The saved task is unchanged."
 
 
@@ -45,6 +50,8 @@ def transcript_guard(chat, *, resume=False, registry=None):
         snapshot = getattr(chat, "snapshot_resume_state", None)
         if callable(snapshot):
             state, error = snapshot(chat_id)
+            if resume and error == SUPERSEDED_RECOVERY:
+                raise RecoverySuperseded(SUPERSEDED_RECOVERY)
             if resume and state and recovery_input(state, chat_id, registry) is None:
                 raise RecoveryInputUnverified(UNVERIFIED_INPUT)
             if error == NATIVE_REPLY_PENDING or (not resume and is_terminal_commit_only_state(state)):

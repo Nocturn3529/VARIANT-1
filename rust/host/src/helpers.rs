@@ -64,6 +64,8 @@ pub(super) fn helper(args: &[OsString]) -> Option<i32> {
         "--stage-installation" => Some(crate::bundle::stage::command(&args[1..])),
         "--check-profile" => Some(inspect(&args[1..], Scope::Profile)),
         "--copy-profile" => Some(copy_profile(&args[1..], Scope::Profile)),
+        "--check-electron-profile" => Some(inspect(&args[1..], Scope::Electron)),
+        "--copy-electron-profile" => Some(copy_profile(&args[1..], Scope::Electron)),
         "--check-development-profile" => Some(inspect(&args[1..], Scope::Development)),
         "--copy-development-profile" => Some(copy_profile(&args[1..], Scope::Development)),
         "--workbench-file" => Some(workbench(&args[1..])),

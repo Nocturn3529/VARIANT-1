@@ -200,7 +200,10 @@ impl ModelCall<'_> {
         };
         let client = match connection {
             Some(server) => server.client().clone(),
-            None => self.native.catalog.client()?,
+            None => match lease.as_ref().and_then(|lease| lease.borrowed_client()) {
+                Some(verified) => verified,
+                None => self.native.catalog.client()?,
+            },
         };
         let profile = match (connection, &lease) {
             (Some(server), _) => server.profile(),

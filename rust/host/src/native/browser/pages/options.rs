@@ -16,6 +16,7 @@ fn can_capture(name: &str) -> bool {
             | "select"
             | "select_page"
             | "wait"
+            | "set_viewport"
             | "back"
             | "forward"
             | "reload"
@@ -68,7 +69,17 @@ pub(in crate::native::browser) fn methods(mut methods: Value) -> Value {
     methods
 }
 
-pub(super) fn page(base: Value, managed: bool) -> Value {
+pub(super) fn page(mut base: Value, managed: bool) -> Value {
+    if managed {
+        base.as_array_mut().unwrap().push(json!({
+            "name":"set_viewport","description":"Resize this managed tab in CSS pixels (320–3840 by 240–2160) or pass mode='auto' alone for 1280 by 800. Observe again before using elements.",
+            "params":[
+                {"name":"width","type":"int","required":false,"default":null},
+                {"name":"height","type":"int","required":false,"default":null},
+                {"name":"mode","type":"str","required":false,"default":"fixed"}
+            ],"returns":"object"
+        }));
+    }
     let mut list = methods(base);
     if managed {
         for method in list.as_array_mut().unwrap() {
@@ -163,6 +174,43 @@ impl Request<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_is_offered_only_on_verified_managed_handles() -> Result<()> {
+        assert_eq!(page(json!([]), false), json!([]));
+        let managed = page(json!([]), true);
+        assert_eq!(managed[0]["name"], "set_viewport");
+        let names: Vec<_> = managed[0]["params"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| field(p, "name"))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "width",
+                "height",
+                "mode",
+                "include_screenshot",
+                "idempotency_key"
+            ]
+        );
+        let allowed = &["width", "height", "mode"];
+        parse(
+            "set_viewport",
+            &json!({"mode":"auto","include_screenshot":true}),
+            allowed,
+        )?;
+        for invalid in [
+            json!({"mode":"auto","tab_id":"another"}),
+            json!({"width":500,"height":500,"include_html":true}),
+            json!({"mode":"auto","include_screenshot":1}),
+        ] {
+            assert!(parse("set_viewport", &invalid, allowed).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn wait_extensions_preserve_existing_positions_only_on_managed_pages() {

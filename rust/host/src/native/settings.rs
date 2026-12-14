@@ -140,6 +140,7 @@ impl Native {
                 let (default, source) = catalog.new_chat();
                 json!({"type":"model:options","schema":"variant1.model-options.v1",
                 "session_id":id,"request_id":request,"current":current,"default":default,
+                "local_default_guard":peer.pinned.is_none(),
                 "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current, peer.pinned.is_none().then_some(id))})
             }
             _ => self.input_meter(id, request, &current, &catalog).await?,
@@ -237,6 +238,7 @@ impl Native {
         if !request.is_empty()
             && !id.is_empty()
             && request.chars().count() <= 512
+            && msg.get("expected_local_model").is_none()
             && ["session_id", "chat_id"]
                 .iter()
                 .all(|key| msg.get(key).is_none_or(|v| v == "" || v == id))

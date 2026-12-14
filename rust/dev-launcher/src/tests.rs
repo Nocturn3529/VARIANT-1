@@ -157,6 +157,42 @@ fn development_profile_is_scoped_to_the_checkout_only_on_explicit_copy_or_check(
 }
 
 #[test]
+fn installed_electron_profile_commands_keep_the_selected_source_and_target() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let base = home.path().canonicalize()?;
+    let root = base.join("checkout");
+    let data = base.join("User Data Ω");
+    fs::create_dir(&root)?;
+    fs::create_dir(&data)?;
+    let source = data.into_os_string();
+    let target = base.join("trial").into_os_string();
+    let check = OsString::from("--check-electron-profile");
+    let copy = OsString::from("--copy-electron-profile");
+    for args in [
+        vec![
+            check.clone(),
+            source.clone(),
+            "--verify-upgrade".into(),
+            "--verify-copy".into(),
+            target.clone(),
+        ],
+        vec![copy.clone(), source.clone(), target],
+    ] {
+        assert_eq!(inspection_args(&root, &args)?, Some(args));
+    }
+    for bad in [
+        vec![check.clone()],
+        vec![check, root.clone().into_os_string()],
+        vec![copy.clone(), source.clone()],
+        vec![copy.clone(), source.clone(), source.clone()],
+        vec![copy, source, root.join("inside").into_os_string()],
+    ] {
+        assert!(inspection_args(&root, &bad).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()> {
     let base = tempfile::tempdir()?;
     let root = base.path().canonicalize()?.join("checkout");

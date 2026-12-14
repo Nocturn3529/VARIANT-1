@@ -364,6 +364,7 @@ def register(on):
                 "error": "Could not load the model catalog.",
             })
             return
+        payload["local_default_guard"] = getattr(session, "view_role", "main") == "main"
         await websocket.send_json(payload)
 
     @on("reasoning:effort:set")

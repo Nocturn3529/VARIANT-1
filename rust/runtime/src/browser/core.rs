@@ -343,6 +343,10 @@ impl BrowserRuntime {
             "Preview requires a managed browser."
         );
         ensure!(
+            action != "set_viewport" || selection["mode"] == "managed",
+            "Resizing requires a managed page."
+        );
+        ensure!(
             action != "hover" || selection["mode"] == "managed",
             "Hover requires a managed page."
         );

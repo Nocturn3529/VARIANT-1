@@ -644,3 +644,42 @@ async fn trace_only_seals_one_explicit_run_and_keeps_the_archive_private() -> Re
     }
     rt.shutdown().await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg"]
+async fn viewport_preserves_login_notice_and_checks_document_before_resizing() -> Result<()> {
+    let root = std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+        .context("Explicit local driver required")?;
+    let tmp = tempfile::tempdir()?;
+    let rt = runtime(Path::new(&root), tmp.path())?;
+    let url = page(r#"<!doctype html><input type=password aria-label="Fixture">
+        <div id="size"></div><script>
+        function measure(){document.getElementById("size").textContent = innerWidth+" by "+innerHeight}
+        addEventListener("resize",measure);measure()
+        </script>"#).await?;
+    let result = async {
+        call(&rt, "a", json!({"action":"new_page","url":url})).await?;
+        let read = call(&rt, "a", json!({"action":"read"})).await?;
+        assert_eq!(rt.state("a", &choice()).await?["state"], "login_required");
+        let epoch = &read["state"]["document_epoch"];
+        let resize =
+            json!({"action":"set_viewport","width":501,"height":311,"document_epoch":epoch});
+        let resized = call(&rt, "a", resize).await?;
+        assert_eq!(resized["state"]["document_epoch"], *epoch);
+        assert_eq!(rt.state("a", &choice()).await?["state"], "login_required");
+        let after = call(&rt, "a", json!({"action":"reload","document_epoch":epoch})).await?;
+        assert_ne!(after["state"]["document_epoch"], *epoch);
+        let old = json!({"action":"set_viewport","mode":"auto","document_epoch":epoch});
+        let denied = rt
+            .execute(command("a", old), choice(), Cancellation::default())
+            .await?;
+        assert_eq!(denied["code"], "STALE_ELEMENT_REFERENCE");
+        let current = call(&rt, "a", json!({"action":"read"})).await?;
+        assert_eq!(current["state"]["viewport"], resized["state"]["viewport"]);
+        assert!(current["text"].as_str().unwrap().contains("501 by 311"));
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    rt.shutdown().await?;
+    result
+}

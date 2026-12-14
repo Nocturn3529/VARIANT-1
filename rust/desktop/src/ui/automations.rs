@@ -2,6 +2,10 @@ use super::*;
 use crate::automations::{Action, Automations, DAYS, Editor, FREQUENCIES, Review, Task};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+#[path = "automation_tests.rs"]
+mod tests;
+
 const WARNING: Color32 = Color32::from_rgb(252, 175, 154);
 
 fn primary(text: &str) -> Button<'_> {
@@ -143,11 +147,54 @@ impl sidebar::Manager {
         ui.label(small("Automations run with your account permissions and can use tools without prompting you."));
     }
 
-    fn list(&mut self, ui: &mut Ui, tasks: &mut Automations, deck: &Deck) -> Option<String> {
+    fn toolbar(&mut self, ui: &mut Ui, tasks: &mut Automations, deck: &Deck, trial: bool) {
+        if trial {
+            ui.label("Trial profile · Schedules are read-only. Background jobs are paused.");
+        }
+        ui.add_enabled_ui(!tasks.busy() && deck.epoch > 0, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (history, label) in [(false, "Schedules"), (true, "Run history")] {
+                    let tab = ui.selectable_label(tasks.history == history, label);
+                    self.watch(label, &tab);
+                    if tab.clicked() && tasks.history != history {
+                        tasks.history = history;
+                        tasks.refresh();
+                    }
+                }
+                if ui.button("Refresh").clicked() {
+                    tasks.refresh();
+                }
+                if !trial {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let new =
+                            ui.add_enabled(deck.ready() && tasks.loaded, primary("New automation"));
+                        self.watch("New automation", &new);
+                        if new.clicked() {
+                            tasks.history = false;
+                            tasks.edit(None, deck);
+                        }
+                    });
+                }
+            });
+        });
+        ui.separator();
+    }
+
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        tasks: &mut Automations,
+        deck: &Deck,
+        trial: bool,
+    ) -> Option<String> {
         if !tasks.loaded {
             return None;
         }
         if tasks.tasks.is_empty() {
+            if trial {
+                ui.weak("No saved schedules in this profile.");
+                return None;
+            }
             ui.add_space(33.);
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
@@ -164,7 +211,16 @@ impl sidebar::Manager {
         let mut confirm = None;
         for task in &tasks.tasks {
             ui.push_id(&task.id, |ui| {
-                let (status, color) = if task.busy {
+                let (status, color) = if trial {
+                    (
+                        if task.enabled {
+                            "Saved as enabled"
+                        } else {
+                            "Saved as paused"
+                        },
+                        MUTED,
+                    )
+                } else if task.busy {
                     ("Running", GREEN)
                 } else if task.invalid {
                     ("Check schedule", WARNING)
@@ -186,7 +242,14 @@ impl sidebar::Manager {
                 });
                 ui.label(small(format!("{}   ·   {}", task.schedule, task.model)));
                 ui.add(Label::new(&task.fields.prompt).truncate());
-                if task.needs_review {
+                if trial {
+                    if task.invalid {
+                        ui.colored_label(WARNING, "Invalid schedule");
+                    }
+                    if task.needs_review {
+                        ui.label(small("The tool category needs review outside the trial."));
+                    }
+                } else if task.needs_review {
                     ui.horizontal_wrapped(|ui| {
                         let button =
                             ui.add_enabled(task.can_review(), Button::new("Review category…"));
@@ -201,7 +264,7 @@ impl sidebar::Manager {
                         }));
                     });
                 }
-                if task.fields.supported() {
+                if !trial && task.fields.supported() {
                     ui.horizontal_wrapped(|ui| {
                         let button = ui.button("Edit");
                         self.watch("Edit automation", &button);
@@ -236,7 +299,7 @@ impl sidebar::Manager {
                             }
                         }
                     });
-                } else {
+                } else if !trial {
                     ui.label(small("This trigger is read-only here."));
                 }
                 ui.add_space(6.);
@@ -320,7 +383,12 @@ impl Desktop {
             return;
         }
         let online = self.deck.epoch > 0;
-        let detail = t.editor.is_some() || t.confirm.is_some() || t.review.is_some();
+        let trial = self.trial_profile;
+        let editing = t.editor.is_some() || t.confirm.is_some() || t.review.is_some();
+        if trial && editing {
+            t.cancel();
+        }
+        let detail = !trial && editing;
         let mut review = None;
         let mut submit = false;
         let mut close = false;
@@ -329,7 +397,7 @@ impl Desktop {
             .frame(
                 Frame::new()
                     .fill(PANEL)
-                    .corner_radius(if t.review.is_some() { 4. } else { 12. })
+                    .corner_radius(if trial || t.review.is_some() { 4. } else { 12. })
                     .inner_margin(20)
                     .stroke((1., EDGE)),
             )
@@ -361,33 +429,7 @@ impl Desktop {
                 ui.add_space(6.);
                 let waiting = t.busy();
                 if !detail {
-                    ui.add_enabled_ui(!waiting && online, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            for (history, label) in [(false, "Schedules"), (true, "Run history")] {
-                                let tab = ui.selectable_label(t.history == history, label);
-                                self.manager.watch(label, &tab);
-                                if tab.clicked() && t.history != history {
-                                    t.history = history;
-                                    t.refresh();
-                                }
-                            }
-                            if ui.button("Refresh").clicked() {
-                                t.refresh();
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let new = ui.add_enabled(
-                                    self.deck.ready() && t.loaded,
-                                    primary("New automation"),
-                                );
-                                self.manager.watch("New automation", &new);
-                                if new.clicked() {
-                                    t.history = false;
-                                    t.edit(None, &self.deck);
-                                }
-                            });
-                        });
-                    });
-                    ui.separator();
+                    self.manager.toolbar(ui, t, &self.deck, trial);
                 }
                 let limit = (ctx.content_rect().height() - 224.).clamp(140., 466.);
                 ScrollArea::vertical()
@@ -405,7 +447,7 @@ impl Desktop {
                             } else if t.history {
                                 history(ui, t);
                             } else {
-                                review = self.manager.list(ui, t, &self.deck);
+                                review = self.manager.list(ui, t, &self.deck, trial);
                             }
                         });
                     });

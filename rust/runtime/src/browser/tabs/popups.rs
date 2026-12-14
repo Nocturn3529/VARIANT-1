@@ -30,6 +30,7 @@ impl Tabs {
                     title: String::new(),
                     epoch,
                     observed: Observation::default(),
+                    viewport: None,
                 },
             );
         }

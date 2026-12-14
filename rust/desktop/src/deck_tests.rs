@@ -163,6 +163,69 @@ fn non_durable_done_is_visible_even_if_the_following_frame_is_lost() {
 }
 
 #[test]
+fn a_cached_replacement_waits_for_its_own_chat_and_model_reads() {
+    let (mut d, _) = ready();
+    d.chats.get_mut("a").unwrap().draft = "keep this draft".into();
+    navigate(&mut d, "b");
+    let request = d.refresh_models();
+    d.ingest(json!({"type":"model:options","session_id":"b","request_id":request["request_id"],
+        "current":{"model":"second"},"providers":[{"id":"test","mode":"cloud","models":[{"id":"second"}]}]}));
+    assert!(d.ready() && d.catalog_loaded && !d.catalog.is_empty());
+    let next = d.ingest(json!({"type":"chat:sessions","items":[{"id":"a"}],"active_id":"a"}));
+    assert_eq!(next, [json!({"type":"chat:session:get","id":"a"})]);
+    assert!(!d.ready() && d.submit().is_none());
+    assert!(!d.catalog_loaded && d.catalog.is_empty());
+    assert_eq!(d.current().unwrap().draft, "keep this draft");
+    d.ingest(session("b"));
+    assert!(!d.ready());
+    assert!(
+        d.ingest(json!({"type":"chat:session","session":{"id":"a"}}))
+            .is_empty()
+    );
+    assert!(!d.ready() && d.reload_history().is_some());
+    d.ingest(session("a"));
+    assert!(d.ready() && !d.catalog_loaded);
+    assert_eq!(d.current().unwrap().draft, "keep this draft");
+    assert!(d.select(0, Pick::Session).is_none());
+}
+
+#[test]
+fn only_an_outstanding_model_read_can_update_the_saved_selection() {
+    let (mut deck, initial) = ready();
+    let reply = |req: &Value, model: &str| {
+        json!({"type":"model:options","request_id":req["request_id"],"session_id":"a",
+            "providers":[], "current":{"provider":"test","model":model}})
+    };
+    let latest = deck.refresh_models();
+    deck.failed_send(&initial[0]);
+    assert!(deck.models_loading());
+    deck.ingest(reply(&latest, "fresh"));
+    deck.ingest(reply(&latest, "stale"));
+    assert!(!deck.models_loading() && deck.catalog_loaded);
+    assert_eq!(deck.current().unwrap().route["model"], "fresh");
+    let timeout = deck.refresh_models();
+    deck.catalog_request.as_mut().unwrap().1 -= Duration::from_secs(16);
+    assert!(deck.expire(true).is_none());
+    deck.ingest(reply(&timeout, "late"));
+    assert!(!deck.models_loading() && !deck.catalog_loaded);
+    let failed = deck.refresh_models();
+    deck.failed_send(&failed);
+    deck.ingest(reply(&failed, "unsent"));
+    assert!(!deck.models_loading() && !deck.catalog_loaded);
+    let invalid = deck.refresh_models();
+    let mut bad = reply(&invalid, "malformed");
+    bad["providers"] = json!({});
+    deck.ingest(bad);
+    assert!(!deck.models_loading() && !deck.catalog_loaded);
+    let interrupted = deck.refresh_models();
+    deck.offline();
+    deck.online(2);
+    deck.ingest(reply(&interrupted, "disconnected"));
+    assert!(!deck.models_loading() && !deck.catalog_loaded);
+    assert_eq!(deck.current().unwrap().route["model"], "fresh");
+}
+
+#[test]
 fn stale_navigation_and_global_session_changes_leave_the_view_alone() {
     let (mut d, _) = ready();
     d.chats.get_mut("a").unwrap().draft = "first draft".to_owned();

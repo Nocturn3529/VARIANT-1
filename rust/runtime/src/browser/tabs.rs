@@ -16,6 +16,7 @@ struct Tab {
     title: String,
     epoch: u64,
     observed: Observation,
+    viewport: Option<Value>,
 }
 
 pub(super) struct Tabs {
@@ -55,12 +56,14 @@ impl Tabs {
         } else {
             ""
         };
-        Ok(
-            json!({"owner_chat_id":self.chat,"id":id,"tab_id":id,"url":url,
+        let mut row = json!({"owner_chat_id":self.chat,"id":id,"tab_id":id,"url":url,
             "title":tab.title,"active":active,"shown":active && self.visible(),
             "opened_by":if tab.run.is_empty(){"popup"}else{"agent"},"opened_run_id":tab.run,"kept":tab.mark,"document_epoch":page.epoch,
-            "storage_scope":if self.options["mode"]=="cdp"{"attached"}else{"chat"}}),
-        )
+            "storage_scope":if self.options["mode"]=="cdp"{"attached"}else{"chat"}});
+        if let Some(viewport) = &tab.viewport {
+            row["viewport"] = viewport.clone();
+        }
+        Ok(row)
     }
 
     fn inventory(&self, wire: &Wire) -> Result<Value> {
@@ -143,6 +146,7 @@ impl Tabs {
                 epoch,
                 title: String::new(),
                 observed: Observation::default(),
+                viewport: None,
             },
         );
         wire.scope(&self.items[id].page).await?;
@@ -166,6 +170,11 @@ impl Tabs {
         let action = field(cmd, "action");
         if matches!(action, "inspect_tabs" | "inspect_tab" | "preview_tab") {
             return self.inspect(wire, cmd).await;
+        }
+        if action == "set_viewport"
+            && (self.options["mode"] != "managed" || cmd["owner_chat_id"] != self.chat)
+        {
+            return Ok(json!({"ok":false,"phase":"admission","code":"UNSUPPORTED_VIEWPORT"}));
         }
         let managed_wait = action == "wait" && cmd["condition"] != "element";
         if managed_wait && (self.options["mode"] != "managed" || cmd["owner_chat_id"] != self.chat)
@@ -220,7 +229,8 @@ impl Tabs {
         let visible = self.visible();
         let tab = self.items.get_mut(id).context("Missing tab.")?;
         let page = wire.page(&tab.page).context("Page closed.")?;
-        let check_document = super::controls::PAGE_ACTIONS.contains(&action)
+        let check_document = action == "set_viewport"
+            || super::controls::PAGE_ACTIONS.contains(&action)
             || (action == "screenshot" && cmd.get("document_epoch").is_some());
         if check_document && !url_wait && cmd["document_epoch"] != page.epoch {
             return Ok(stale());
@@ -258,6 +268,21 @@ impl Tabs {
                 .await?;
             }
             "wait" => value = super::controls::wait(wire, &tab.page, cmd).await?,
+            "set_viewport" => {
+                let viewport = super::controls::viewport(cmd)?;
+                tab.observed.expire(wire).await?;
+                if !wire
+                    .page(&tab.page)
+                    .is_some_and(|p| cmd["document_epoch"] == p.epoch)
+                {
+                    return Ok(stale());
+                }
+                let size = json!({"width":viewport["width"],"height":viewport["height"]});
+                wire.call(&tab.page, "setViewportSize", json!({"viewportSize":size}))
+                    .await?;
+                tab.viewport = Some(viewport.clone());
+                value["value"] = json!({"viewport":viewport});
+            }
             "activate_page" => {
                 wire.call(&tab.page, "bringToFront", json!({})).await?;
                 self.active = id.into();
@@ -323,7 +348,8 @@ impl Tabs {
             if row["url"] != cmd["expected_url"] || value["value"]["url"] != row["url"] {
                 return Ok(stale());
             }
-        } else if (action == "wait" || (action == "screenshot" && check_document))
+        } else if (matches!(action, "wait" | "set_viewport")
+            || (action == "screenshot" && check_document))
             && row["document_epoch"] != cmd["document_epoch"]
         {
             return Ok(stale());

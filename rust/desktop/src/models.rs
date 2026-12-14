@@ -136,6 +136,7 @@ fn normalize(text: &str) -> String {
 pub struct Choice {
     pub key: ModelKey,
     pub(crate) account_binding: Option<String>,
+    local_default_guard: bool,
     pub provider_name: String,
     pub label: String,
     pub efforts: Vec<String>,
@@ -250,6 +251,7 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
             entries.push(Choice {
                 key,
                 account_binding: binding.map(str::to_owned),
+                local_default_guard: mode == "local" && frame["local_default_guard"] == true,
                 provider_name: provider_name.into(),
                 label: label.into(),
                 detail: detail.into(),
@@ -332,6 +334,8 @@ impl Choice {
         if !future || self.key.mode == "cloud" {
             cmd["provider"] = json!(self.key.provider);
             cmd["model"] = json!(self.key.model);
+        } else if self.local_default_guard {
+            cmd["expected_local_model"] = json!(self.key.model);
         }
         match pick {
             Pick::Effort(level) if self.efforts.contains(&level) => {

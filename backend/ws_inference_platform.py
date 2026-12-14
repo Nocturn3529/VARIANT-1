@@ -172,6 +172,7 @@ def register(on):
         job = srv.inference_benchmarks.start(
             str(msg.get("endpoint") or getattr(engine, "base_url", "")),
             str(msg.get("model") or getattr(engine, "api_model", "") or srv.router.model_name),
+            engine=engine,
             runtime_id=str(msg.get("runtime_id") or srv.router.inference_runtime_id),
             rounds=int(msg.get("rounds") or 3),
             prompt=str(msg.get("prompt") or "Explain why local inference is useful in three concise sentences."),

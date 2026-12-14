@@ -340,7 +340,19 @@ def _default_model_selection(router, msg: dict) -> dict:
     if mode == "local":
         if provider not in {"", "local"} or msg.get("model"):
             raise _DefaultModeError("invalid_local_selection", "Use the local model picker to load a model.")
-        return normalize_model_route(router, mode="local")
+        route = normalize_model_route(router, mode="local")
+        if "expected_local_model" in msg:
+            from model_runtime.new_chat import local_default_model
+
+            expected = msg["expected_local_model"]
+            if not expected or expected != route["model"] or expected != local_default_model(router):
+                raise _DefaultModeError(
+                    "local_model_changed", "The local model changed. Refresh the model list and choose again.",
+                )
+        return route
+
+    if "expected_local_model" in msg:
+        raise _DefaultModeError("invalid_scope", "Choose a local model for this default.")
 
     model = msg.get("model", "")
     if "model" in msg:
@@ -458,6 +470,9 @@ def register(on):
     @session_settings_command("mode:set")
     async def _mode_set(srv, websocket, session, msg):
         if str(msg.get("scope") or "").strip().lower() == "session":
+            if "expected_local_model" in msg:
+                await websocket.send_json({"type": "error", "error": "Choose the local default separately."})
+                return
             mode = str(msg.get("mode") or "").strip().lower()
             if mode not in {"local", "cloud"}:
                 await websocket.send_json({

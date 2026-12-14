@@ -836,6 +836,7 @@ impl Desktop {
         }
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
+            || self.deck.models_loading()
             || self.deck.recovery.waiting()
             || self.deck.questions.waiting()
             || self

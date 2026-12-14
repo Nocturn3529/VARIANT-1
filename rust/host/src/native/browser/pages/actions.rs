@@ -180,6 +180,9 @@ impl Request<'_> {
                     )
                 }
             }
+            ("page", "set_viewport") if self.approved_managed() => {
+                (method, id, &["width", "height", "mode"])
+            }
             ("page", "wait") if self.approved_managed() => (
                 method,
                 id,

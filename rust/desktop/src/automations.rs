@@ -461,6 +461,16 @@ impl Automations {
         let pending = self.pending.as_ref();
         let key = msg["request_id"].as_str().unwrap_or_default();
         let matches = pending.is_some_and(|p| p.key == key);
+        if kind == "automation:error"
+            && matches
+            && pending.is_some_and(|p| msg["action"] == p.action)
+            && msg["error"] == "trial_profile"
+        {
+            self.pending = None;
+            self.cancel();
+            self.error = "Schedules are read-only in a trial profile.";
+            return;
+        }
         if kind == "automations" {
             if !self.open {
                 return;

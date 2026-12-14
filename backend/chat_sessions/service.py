@@ -1318,6 +1318,18 @@ class ChatSessionService:
                 raise ConversationNotFound("appended conversation disappeared")
             return final_conversation, final_branch, True
 
+    def has_later_turn(self, sid: str, run_id: str, updated_at: float) -> bool:
+        with self.repository._read() as conn:
+            return conn.execute(
+                "SELECT 1 " + _SESSION_OWNER_JOIN +
+                " JOIN conversation_node n ON n.node_id=b.head_node_id AND n.conversation_id=b.conversation_id "
+                "JOIN conversation_turn t ON t.turn_id=n.turn_id AND t.branch_id=b.branch_id "
+                "AND t.conversation_id=b.conversation_id "
+                "WHERE b.runtime_chat_id=? AND " + _LIVE_SESSION_OWNER +
+                " AND n.created_at>? AND t.run_id<>'' AND t.run_id<>?",
+                (sid, updated_at, run_id),
+            ).fetchone() is not None
+
     def contains_finished_turn(self, sid: str, run_id: str, question: str, answer: str) -> bool:
         if not all(isinstance(value, str) and value for value in (sid, run_id, question, answer)):
             return False

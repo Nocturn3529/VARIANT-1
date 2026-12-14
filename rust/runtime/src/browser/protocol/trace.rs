@@ -217,6 +217,7 @@ impl Wire {
                     | "press"
                     | "hover"
                     | "selectOption"
+                    | "setViewportSize"
                     | "waitForSelector"
                     | "screenshot"
             )

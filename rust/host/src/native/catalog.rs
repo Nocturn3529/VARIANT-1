@@ -237,10 +237,22 @@ impl Catalog {
                     "Use the local model picker to load a model.",
                 ));
             }
-            return local::default(&self.local).ok_or((
+            let route = local::default(&self.local);
+            if let Some(expected) = msg.get("expected_local_model") {
+                if !route.as_ref().is_some_and(|r| r["model"] == *expected) {
+                    return Err((
+                        "local_model_changed",
+                        "The local model changed. Refresh the model list and choose again.",
+                    ));
+                }
+            }
+            return route.ok_or((
                 "model_unavailable",
                 "Load a local model before choosing it.",
             ));
+        }
+        if msg.get("expected_local_model").is_some() {
+            return Err(("invalid_scope", "Choose a local model for this default."));
         }
         if raw.is_empty() || raw.chars().count() > 80 || raw.chars().any(char::is_control) {
             return Err(("invalid_provider", "Choose a valid provider."));
@@ -371,8 +383,8 @@ impl Snapshot<'_> {
     pub(super) fn new_chat(&self) -> (Value, &'static str) {
         let default = self.default_route();
         if default.is_null() && self.state.configured["mode"] == "local" {
-            if let Some(route) = self.state.fallback.as_ref() {
-                return (route.clone(), "fallback");
+            if let Some(route) = self.state.new_chat_fallback(self.catalog) {
+                return (route, "fallback");
             }
         }
         (default, "configured")

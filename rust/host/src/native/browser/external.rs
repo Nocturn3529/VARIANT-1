@@ -192,7 +192,7 @@ impl Request<'_> {
                 .get(chat)
                 .filter(|r| r.id == *run && !r.finalizing && !r.ticket.is_empty())
                 .context("Browser requires an active turn")?;
-            let host = self.browser.inside.lock().unwrap();
+            let mut host = self.browser.inside.lock().unwrap();
             ensure!(
                 host.epoch == self.epoch
                     && turn.owner == host.owner
@@ -200,6 +200,15 @@ impl Request<'_> {
                     && !self.cancel.is_cancelled(),
                 "Browser owner changed"
             );
+            if command["action"] == "set_viewport" {
+                ensure!(
+                    self.approved_managed(),
+                    "Resizing requires an approved managed browser."
+                );
+                if let Some(review) = host.capture.as_mut() {
+                    review.forget_tab(chat, field(&command, "tab_id"));
+                }
+            }
             if input {
                 host.observations.authorize(
                     chat,

@@ -13,6 +13,8 @@ use std::{
 const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory | --trial-profile /absolute/copy]
 cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
+cargo native --check-electron-profile /absolute/userData [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
+cargo native --copy-electron-profile /absolute/userData /absolute/new-copy
 cargo native --check-development-profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-development-profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
@@ -25,6 +27,7 @@ Build both native components offline and start the source desktop.
 --verify-history compares saved conversations after a trial and allows new turns.
 --copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
 --check-development-profile and --copy-development-profile use this checkout's Electron development data.
+--check-electron-profile and --copy-electron-profile use only application directories from a stopped Electron installation.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
 --verify-installation compares a stopped bundle with a trusted staging report without running the bundle.
 --managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
@@ -196,8 +199,8 @@ fn inspection_args(root: &Path, argv: &[OsString]) -> Result<Option<Vec<OsString
     };
     let mut command = vec![mode.clone()];
     match mode.to_str() {
-        Some("--check-profile") => validate_inspection(root, args)?,
-        Some("--copy-profile") => validate_copy(root, args)?,
+        Some("--check-profile" | "--check-electron-profile") => validate_inspection(root, args)?,
+        Some("--copy-profile" | "--copy-electron-profile") => validate_copy(root, args)?,
         Some("--verify-installation") => validate_installation(args)?,
         Some("--check-development-profile") => {
             validate_checks(root, args)?;

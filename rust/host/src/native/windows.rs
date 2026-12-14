@@ -2,6 +2,7 @@ use super::{field, send, Listener, Native, Peer};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
 const UNAVAILABLE: &str = "window_unavailable";
 const STALE: &str = "stale_window";
@@ -75,9 +76,10 @@ pub(super) fn reads_history(listeners: &Roster, chat: &str, origin: &str) -> boo
         && can_admit(listeners, chat, origin)
 }
 
-fn invalidate_history(sockets: &mut Roster, chat: &str) {
+fn invalidate_view(sockets: &mut Roster, chat: &str) {
     for listener in sockets.values_mut().filter(|socket| socket.viewed == chat) {
         listener.history = None;
+        listener.review_scope = Arc::default();
     }
 }
 
@@ -116,6 +118,13 @@ impl Native {
             })
     }
 
+    pub(super) fn review_scope(&self, chat: &str, owner: &str) -> Option<Weak<()>> {
+        let sockets = self.listeners.lock().ok()?;
+        let socket = sockets.get(owner)?;
+        (socket.pinned.is_none() && can_admit(&sockets, chat, owner))
+            .then(|| Arc::downgrade(&socket.review_scope))
+    }
+
     pub(super) fn claim_window(&self, chat: &str, owner: &str) -> Option<Submission<'_>> {
         let mut sockets = self.listeners.lock().unwrap();
         if !can_admit(&sockets, chat, owner) {
@@ -144,7 +153,7 @@ impl Native {
             ..
         }) = sockets.remove(leaving)
         {
-            invalidate_history(&mut sockets, &chat);
+            invalidate_view(&mut sockets, &chat);
             if let Some(parent) = sockets.get(&main) {
                 let mut event = response(&chat, "", leaving, "docked");
                 event["reason"] = "disconnected".into();
@@ -227,7 +236,7 @@ impl Native {
             .map_err(|_| UNAVAILABLE)?;
         let event = response(chat, request, id, state);
         sockets.get_mut(id).ok_or(STALE)?.window = next;
-        invalidate_history(&mut sockets, chat);
+        invalidate_view(&mut sockets, chat);
         self.detach_server_chat(chat);
         self.browser.clear_capture(chat);
         parent.send(event.clone());

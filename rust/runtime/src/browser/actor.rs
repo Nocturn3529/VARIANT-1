@@ -74,6 +74,10 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             &["max_chars", "max_elements", "include_html"]
         }
         "back" | "forward" | "reload" => &["document_epoch"],
+        "set_viewport" => {
+            super::controls::viewport(command)?;
+            &["document_epoch", "mode", "width", "height"]
+        }
         "wait" => {
             super::controls::validate_wait(command)?;
             &[
@@ -98,7 +102,7 @@ pub(super) fn validate(command: &Value) -> Result<()> {
         "keys" => &["target", "document_epoch", "keys"],
         _ => bail!("Unsupported browser action."),
     };
-    if super::controls::PAGE_ACTIONS.contains(&action) {
+    if action == "set_viewport" || super::controls::PAGE_ACTIONS.contains(&action) {
         ensure!(
             command["document_epoch"].as_u64().is_some_and(|n| n > 0),
             "Missing browser document."
@@ -405,6 +409,46 @@ impl Owner {
 mod tests {
     use super::*;
     use crate::browser::controls::wait_command;
+
+    #[test]
+    fn viewport_needs_one_owned_document_and_exact_css_dimensions() -> Result<()> {
+        let size = |mut fields: Value| {
+            fields["action"] = "set_viewport".into();
+            fields["tab_id"] = "owned".into();
+            fields["document_epoch"] = 7.into();
+            fields
+        };
+        for (width, height) in [(320, 240), (3840, 2160)] {
+            validate(&size(json!({"width":width,"height":height})))?;
+        }
+        let mut automatic = size(json!({"mode":"auto"}));
+        validate(&automatic)?;
+        assert_eq!(
+            crate::browser::controls::viewport(&automatic)?,
+            json!({"mode":"auto","width":1280,"height":800})
+        );
+        for bad in [json!(0), json!(-1), Value::Null, json!(1.5), json!(true)] {
+            automatic["document_epoch"] = bad;
+            assert!(validate(&automatic).is_err());
+        }
+        for bad in [
+            json!({}),
+            json!({"mode":"auto","height":240}),
+            json!({"mode":"auto","width":320}),
+            json!({"width":true,"height":240}),
+            json!({"width":320,"height":240.0}),
+            json!({"width":319,"height":240}),
+            json!({"width":3841,"height":240}),
+            json!({"width":320,"height":239}),
+            json!({"width":320,"height":2161}),
+            json!({"width":"800","height":600}),
+            json!({"width":800,"height":600,"mode":" auto "}),
+            json!({"width":320,"height":240,"url":"about:blank"}),
+        ] {
+            assert!(validate(&size(bad)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn waits_have_unambiguous_conditions_and_do_not_request_navigation() -> Result<()> {

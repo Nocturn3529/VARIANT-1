@@ -102,6 +102,33 @@ Work notifications have a separate queue. The `pending_work_notifications` warni
 
 In a profile with child-task accounting, `pending_child_charges` counts recorded usage awaiting a parent budget update. `unconfirmed_child_usage` counts interrupted runs awaiting reconciliation. `unknown_child_usage` counts runs whose usage recovery could not confirm. A limited budget can remain on hold. Do not resubmit tasks to settle a budget.
 
+### Copy data from an installed Electron app
+
+Quit both apps and stop other writers. Keep a separate backup. Use the installed Electron app’s user data directory, which contains `config` and `data`. Choose a new private destination outside the source and both installations.
+
+The host inside a [verified staged application](#test-a-relocated-installation) can check and copy the data offline. The commands below use macOS paths. On Linux or Windows use `bin/variant1-host` or `bin/variant1-host.exe` in the staged application. Run from outside the installation.
+
+```sh
+HOST="/absolute/path/to/VARIANT-1.app/Contents/Resources/bin/variant1-host"
+SOURCE="/absolute/path/to/Electron user data"
+TRIAL="/absolute/path/to/new-copy"
+"$HOST" --check-electron-profile "$SOURCE" --verify-upgrade
+"$HOST" --copy-electron-profile "$SOURCE" "$TRIAL"
+"$HOST" --check-electron-profile "$SOURCE" --verify-copy "$TRIAL" --verify-upgrade
+```
+
+Review each report before continuing. From a checkout, `cargo native` accepts the same options in place of `"$HOST"`. Inspection and copying start no desktop, service, model or worker.
+
+The `electron` scope lists the application directories found in the source. It selects `config`, `data`, `models`, `attachments`, `artifacts` and `terminals`. These can contain saved credentials, browser state, private files and model weights. Other top-level entries, including Electron’s Chromium caches, logs and installer runtimes, stay in the original. The `electron_runtime_excluded` warning identifies an excluded runtime directory. Links and unsupported files inside the selected directories block copying. Verification compares these directories against the entire destination.
+
+If the report says `electron_owner_unverified`, Electron’s instance lock or socket is still present. Quit the app fully and check for other instances before trying again. Preserve the ownership files. A missing lock alone cannot prove that all writers have stopped.
+
+After verification, [open the copy in trial mode](#open-a-copy-with-background-work-paused). Quit the trial before comparing the saved history.
+
+```sh
+"$HOST" --check-electron-profile "$SOURCE" --verify-history "$TRIAL"
+```
+
 ### Copy an Electron development profile
 
 When you run the Electron app from source, it can keep its data in the checkout. Quit both apps, stop any other writers and keep an independent backup. From that checkout, use these commands with a new private directory outside it.
@@ -162,7 +189,17 @@ Use a verified copy in an isolated environment for the first launch. Keep the or
 cargo native --trial-profile "/absolute/path/to/new-copy"
 ```
 
-The source desktop checks that the host reports a paused scheduler before connecting. The trial leaves queued work, expired job leases and the outbox for a later normal startup. It blocks new job submissions and changes to automations. It also skips pending deletion cleanup, Git worktree reconciliation, messaging links, peer discovery, local model prewarming and managed search autostart. The launcher clears inherited credential, project and database selectors. The profile can still contain its own saved credentials.
+For a [staged native application](#stage-a-private-native-application-with-cargo), quit the running app and start the desktop executable directly. For example, on macOS run the following command.
+
+```sh
+"/absolute/path/to/VARIANT-1.app/Contents/MacOS/variant1-desktop" --trial-profile "/absolute/path/to/new-copy"
+```
+
+On Linux and Windows the executable is `variant1-desktop` or `variant1-desktop.exe` at the root of the staged application. Supply the same arguments. The bundled desktop rejects unrecognized options before opening a profile. Unset `VARIANT1_NATIVE_DATA_DIR` or make sure it matches the argument exactly.
+
+Both desktops require an existing trial directory outside the checkout or installation and separate from the usual app profiles. Use the directory itself. A link or a path containing `..` will be refused. The argument selects a directory for this launch. It cannot prove that the directory is a backup. Verify the copy before use.
+
+Both desktops check that the host reports a paused scheduler before connecting. Look for **Trial profile · Background jobs paused**. The trial leaves queued work, expired job leases and the outbox for a later normal startup. It blocks new job submissions and changes to automations. It also skips pending deletion cleanup, Git worktree reconciliation, messaging links, peer discovery, local model prewarming and managed search autostart. The launcher clears inherited credential, project and database selectors. The profile can still contain its own saved credentials.
 
 **The copy is writable.** The host can migrate its databases, reconcile session state and save new turns. Inspect the active model, projects and tools before sending a message. An explicit turn or service action can still use a provider, launch a process, run code or change external files. Use `--check-profile` for offline inspection with no running host.
 
@@ -352,6 +389,8 @@ After a lost response, request `chat:window:get` with the session ID and a fresh
 
 ### Model selection and credentials
 
+When the main window receives `local_default_guard: true` in `model:options`, use the exact nonempty `local_model` from the reviewed list as `expected_local_model` on a local `mode:set` with `scope: "default"`. Omit `model`. This operation selects the current local model for future chats and never loads a file. If another window changes the model first, the host rejects the write with `local_model_changed`. Refresh the list and let the user choose again. Older clients that omit the field continue to select whichever model is current when the host receives the request.
+
 By default, native mode accepts qualified endpoints on explicit loopback addresses. Supported transports include OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini. The fixtures in [test_rust_host.py](../backend/tests/test_rust_host.py) and [test_native_host_providers.py](../backend/tests/test_native_host_providers.py) show the model entries and trusted-local support matrix. Built-in provider fixtures use explicit loopback overrides and `synthetic_auth: true` with a fixed test credential.
 
 Changing the default affects future chats and sends no prompt. Existing chats keep their pinned models. When a chat changes models, the host checks the target context limit before changing the saved route. A chat that fits sends no preparation request. A longer chat may require one billed summary request to its current model. That call has no tools or replay context. If the current route is unavailable, the summary fails, or the target still cannot fit the chat, the switch is rejected. Read the correlated `session:settings:ack` and refresh the saved route if the connection closes during preparation. Never automatically repeat the action. Run the native desktop fixture with `--catalog --manage --relaunch` to check search, favorites, recent models, the saved default and separate routes across a restart.
@@ -409,6 +448,8 @@ The native executable can run the following operations without opening the liste
 - `--cleanup-searxng <absolute-profile>` runs after the owning host exits. It checks ownership and local managed settings before attempting cleanup. A missing container record requires no action.
 
 ### Local inference
+
+For an already running llama.cpp server with `local.autostart` set to `false`, configure the absolute path of the selected GGUF. Both the Rust and Python hosts check the model path reported by `/props` on the HTTP connection that will receive the prompt. Use a trusted server that supports persistent HTTP/1.1 connections. A closed connection or a different model can leave a request unavailable. Verify the server and model before trying again. A matching path is a claim by the server and does not authenticate the process.
 
 The `hello` and `config` messages report `engine_ready` for the local process. For a local route, `model_ready` also requires that the ready engine matches the selected model and has finished switching. An ejected model stays selected and reports `model_ready: false`. Reading these fields does not start the engine. A configured cloud route can be ready while the local engine is off.
 

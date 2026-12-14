@@ -61,15 +61,36 @@ fn selection(settings: &Value) -> Result<[u8; 32]> {
     Ok(stamp.finalize().into())
 }
 
-fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
-    if let Some(inference) = settings.get("inference") {
-        let runtime = inference
-            .as_object()?
-            .get("runtime")
-            .map_or(Some("llamacpp"), Value::as_str)?;
-        if !runtime.eq_ignore_ascii_case("llamacpp") {
-            return None;
+fn unconfigured_local(settings: &Value) -> bool {
+    if let Some(local) = settings.get("local") {
+        if !local.is_object()
+            || local.get("autostart").is_some_and(|v| v != true)
+            || ["model", "mmproj"]
+                .iter()
+                .any(|key| local.get(key).is_some_and(|v| v != ""))
+        {
+            return false;
         }
+    }
+    let Some(inference) = settings.get("inference") else {
+        return true;
+    };
+    inference.is_object()
+        && inference.get("runtime").is_none_or(|v| {
+            v.as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("llamacpp"))
+        })
+        && inference.get("runtimes").is_none_or(|rows| {
+            rows.is_object()
+                && rows
+                    .get("llamacpp")
+                    .is_none_or(|row| row.as_object().is_some_and(|v| v.is_empty()))
+        })
+}
+
+fn fallback(settings: &Value, models: &ModelCatalog) -> Option<Value> {
+    if !unconfigured_local(settings) {
+        return None;
     }
     let cloud = &settings["cloud"];
     let selected = field(cloud, "provider");
@@ -111,13 +132,23 @@ pub(super) struct Generation {
     pub(super) connections: Arc<BTreeMap<String, Value>>,
     pub(super) client: ChatClient,
     pub(super) configured: Value,
-    pub(super) fallback: Option<Value>,
+    fallback: Option<Value>,
     pub(super) policy: RequestPolicy,
     binding: [u8; 32],
     selection: [u8; 32],
 }
 
 impl Generation {
+    pub(super) fn new_chat_fallback(&self, catalog: &Catalog) -> Option<Value> {
+        let route = self.fallback.as_ref()?;
+        let settings = document::load(&catalog.dir).ok()?;
+        (unconfigured_local(&settings)
+            && super::local::digest(&settings).ok()? == *catalog.local_settings.lock().ok()?
+            && selection(&settings).ok()? == self.selection
+            && binding(&settings).ok()? == self.binding)
+            .then(|| route.clone())
+    }
+
     pub(super) fn load(
         settings: &Value,
         key: Option<&Path>,

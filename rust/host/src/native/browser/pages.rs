@@ -383,7 +383,9 @@ impl Request<'_> {
             }
             "read" => actions::read_command(args)?,
             "screenshot" => json!({"action":"screenshot"}),
-            "back" | "forward" | "reload" | "wait" => self.page_command(name, &id, args, &rows)?,
+            "back" | "forward" | "reload" | "wait" | "set_viewport" => {
+                self.page_command(name, &id, args, &rows)?
+            }
             "click" | "fill" | "keys" | "select" | "hover" => {
                 self.element_input(name, &id, args, &rows)?
             }
@@ -415,11 +417,13 @@ impl Request<'_> {
             } else {
                 self.command(command).await
             };
-            if matches!(name, "close" | "navigate" | "back" | "forward" | "reload")
-                || (modifying
-                    && result
-                        .as_ref()
-                        .is_err_and(|error| !error.is::<super::elements::UnobservedAction>()))
+            if matches!(
+                name,
+                "close" | "navigate" | "back" | "forward" | "reload" | "set_viewport"
+            ) || (modifying
+                && result
+                    .as_ref()
+                    .is_err_and(|error| !error.is::<super::elements::UnobservedAction>()))
             {
                 self.forget_elements(&id);
             }
@@ -485,7 +489,7 @@ impl Request<'_> {
         }
         let input = matches!(
             name,
-            "click" | "fill" | "keys" | "select" | "hover" | "wait"
+            "click" | "fill" | "keys" | "select" | "hover" | "wait" | "set_viewport"
         );
         let history = matches!(name, "back" | "forward" | "reload");
         let confirmed = |value: &Value| -> Result<Value> {
@@ -536,6 +540,12 @@ impl Request<'_> {
                 if self.managed_page(prior) {
                     self.check_journal_selection().await?;
                 }
+            } else if name == "set_viewport" {
+                ensure!(
+                    self.managed_page(&row) && row["document_epoch"] == prior["document_epoch"],
+                    "The page changed during resizing."
+                );
+                self.check_journal_selection().await?;
             } else if row["document_epoch"] != prior["document_epoch"] {
                 let (_, target) = super::elements::split(field(self.element_handle(), "id"))?;
                 ensure!(

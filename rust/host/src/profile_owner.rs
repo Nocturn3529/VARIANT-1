@@ -5,6 +5,7 @@ pub(super) enum Scope {
     #[default]
     Profile,
     Development,
+    Electron,
 }
 
 pub(super) fn copy_profile(args: &[std::ffi::OsString], scope: Scope) -> i32 {

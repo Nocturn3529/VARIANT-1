@@ -26,6 +26,19 @@ def orphaned_task_payload(h, chat_id: str = '') -> dict | None:
         return None
 
 
+def _superseded(sessions, sid, state):
+    if not sid or not state:
+        return False
+    check = getattr(sessions, "has_later_turn", None)
+    if not callable(check):
+        return False
+    run_id = state.get("run_id")
+    updated = state.get("updated_at") or state.get("created_at")
+    if not isinstance(run_id, str) or not run_id or type(updated) not in (float, int):
+        return False
+    return check(sid, run_id, updated) is True
+
+
 def _terminal_already_saved(sessions, sid, state) -> bool:
     import sqlite3
     from message_context_extents import HOST_CONTEXT_EXTENTS_REVISION, strip_recorded_host_context
@@ -110,6 +123,10 @@ def snapshot_resume_state(h, chat_id: str = ""):
         current_chat_id=scoped_chat_id,
         thread_ids=thread_ids,
     )
+    if _superseded(sessions, scoped_chat_id, state):
+        from chat_turn_plan import SUPERSEDED_RECOVERY
+
+        return None, SUPERSEDED_RECOVERY
     if _terminal_already_saved(sessions, scoped_chat_id, state):
         return None, "the prior reply is already saved in this chat"
     if route_error and not is_terminal_commit_only_state(state):
@@ -150,12 +167,17 @@ def snapshot_follow_up_state(h, chat_id: str = ""):
             )
         except Exception:
             thread_ids = ()
-    return load_main_chat_follow_up_state(
+    candidate, error = load_main_chat_follow_up_state(
         current_chat_id=scoped_chat_id,
         thread_ids=thread_ids,
         snapshot_store=runtime.session_runtimes.snapshot_store,
         last_run_receipt=sessions.get_last_run_receipt(scoped_chat_id),
     )
+    if candidate and _superseded(sessions, scoped_chat_id, candidate.state):
+        from chat_turn_plan import SUPERSEDED_RECOVERY
+
+        return None, SUPERSEDED_RECOVERY
+    return candidate, error
 
 
 async def check_orphaned_task(h) -> None:

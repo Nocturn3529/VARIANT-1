@@ -1,7 +1,9 @@
 use super::*;
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 pub(in crate::native) struct RestoreReview {
+    scope: Weak<()>,
     id: String,
     expires: Instant,
     binding: Value,
@@ -12,7 +14,9 @@ const TTL: Duration = Duration::from_secs(30);
 
 impl RestoreReview {
     fn matches(&self, id: &Value) -> bool {
-        id.as_str() == Some(self.id.as_str()) && Instant::now() < self.expires
+        self.scope.strong_count() > 0
+            && id.as_str() == Some(self.id.as_str())
+            && Instant::now() < self.expires
     }
 
     fn preview(&self) -> Value {
@@ -151,6 +155,7 @@ impl Native {
             .context("kernel_control_interrupted")?;
         }
         let review = RestoreReview {
+            scope: self.review_scope(&command.chat, &peer.id).context(STALE)?,
             id: crate::secret()?,
             expires: Instant::now() + TTL,
             binding,
@@ -167,7 +172,9 @@ mod tests {
 
     #[test]
     fn review_expires_and_invalid_receipts_never_suggest_a_retry() -> Result<()> {
+        let owner = Arc::new(());
         let mut review = RestoreReview {
+            scope: Arc::downgrade(&owner),
             id: crate::secret()?,
             expires: Instant::now() + TTL,
             binding: json!({"seal":{"values":2,"target_generation":4,"capsule_ref":"ref"}}),

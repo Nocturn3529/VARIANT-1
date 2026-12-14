@@ -103,7 +103,7 @@ impl Stamp {
 
 type Inventory = BTreeMap<PathBuf, Stamp>;
 
-const DEVELOPMENT_DIRS: &[&str] = &[
+const APPLICATION_DIRS: &[&str] = &[
     "config",
     "data",
     "models",
@@ -112,9 +112,9 @@ const DEVELOPMENT_DIRS: &[&str] = &[
     "terminals",
 ];
 
-pub(super) fn development_dirs(root: &Directory) -> Result<Vec<&'static str>> {
+pub(super) fn application_dirs(root: &Directory) -> Result<Vec<&'static str>> {
     let mut names = Vec::new();
-    for &name in DEVELOPMENT_DIRS {
+    for &name in APPLICATION_DIRS {
         if super::child(root, name)?.is_some() {
             names.push(name);
         }
@@ -129,8 +129,8 @@ fn scan(root: &Path, scope: Scope) -> Result<Inventory> {
         let dir = Directory::open(&root.join(&relative), false)?;
         let initial = Stamp::read(&dir.path)?;
         ensure!(initial.directory, "directory changed");
-        if scope == Scope::Development && relative.as_os_str().is_empty() {
-            pending.extend(development_dirs(&dir)?.into_iter().map(PathBuf::from));
+        if scope != Scope::Profile && relative.as_os_str().is_empty() {
+            pending.extend(application_dirs(&dir)?.into_iter().map(PathBuf::from));
         } else {
             for entry in fs::read_dir(&dir.path)? {
                 let name = entry?.file_name();

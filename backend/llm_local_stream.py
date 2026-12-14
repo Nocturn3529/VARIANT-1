@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
+from model_runtime.borrowed import binding
 from model_runtime.llama_server import LocalEngineError
 from llm_cloud_stream import STREAM_TIMEOUT
 from model_runtime.message_graph import build_message_graph, render_openai_chat
@@ -214,6 +215,7 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
     for attempt in range(attempts):
         attempt_thoughts = ReasoningBuffer(summary_sink=reasoning_sink) if display_reasoning else None
         summary_status = "discarded"
+        transport = binding(router.engine)
         url = f"{router.engine.base_url}/v1/chat/completions"
         telemetry_id, telemetry = router._inference.start(router.model_name)
         await router._publish_inference(telemetry, force=True)
@@ -244,7 +246,7 @@ async def call_local_inner(router, messages: list, sampling: dict, json_mode: bo
             decoder = OpenAIChatSSEDecoder()
             async with httpx.AsyncClient(
                     timeout=STREAM_TIMEOUT, trust_env=False,
-                    event_hooks=event_hooks) as client:
+                    transport=transport, event_hooks=event_hooks) as client:
                 async with client.stream(
                     "POST",
                     url,

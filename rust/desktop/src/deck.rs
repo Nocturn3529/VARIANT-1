@@ -366,7 +366,8 @@ impl Chat {
     }
 
     fn hydrate(&mut self, s: &Value) -> bool {
-        if self.history_unavailable && !s["messages"].is_array() {
+        if !s["messages"].is_array() {
+            self.unreadable();
             return false;
         }
         let mut current = string(&s["runtime"]["active_run_id"]);
@@ -449,7 +450,7 @@ pub struct Deck {
     pub epoch: u64,
     client: String,
     origin: String,
-    catalog_id: String,
+    catalog_request: Option<(String, Instant)>,
     pub switching: Option<(String, Instant)>,
     pub setting: Option<Change>,
     pub default_model: Value,
@@ -521,12 +522,16 @@ impl Deck {
         }
         json!({"type":"chat:sessions"})
     }
-    fn clear_catalog(&mut self) {
+    fn invalidate_choices(&mut self) {
+        self.catalog_request = None;
         self.catalog.clear();
         self.catalog_loaded = false;
+        self.local_model.clear();
+    }
+    fn clear_catalog(&mut self) {
+        self.invalidate_choices();
         self.catalog_revision = self.catalog_revision.wrapping_add(1);
         self.default_model = Value::Null;
-        self.local_model.clear();
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
@@ -638,7 +643,11 @@ impl Deck {
         )
     }
     pub fn select(&mut self, index: usize, pick: Pick) -> Option<Value> {
-        if !self.ready() || self.current()?.pending.is_some() || !self.current()?.controls_idle() {
+        if !self.ready()
+            || !self.catalog_loaded
+            || self.current()?.pending.is_some()
+            || !self.current()?.controls_idle()
+        {
             return None;
         }
         let choice = self.catalog.get(index)?;
@@ -696,6 +705,12 @@ impl Deck {
                 }
             }
             Some("chat:session:new" | "chat:session:switch") => self.switching = None,
+            Some("model:options") => {
+                if cmd["id"] == self.active && self.matches_catalog_request(cmd) {
+                    self.catalog_request = None;
+                }
+                return;
+            }
             Some("mode:set") => {
                 if !self
                     .setting
@@ -721,6 +736,13 @@ impl Deck {
     }
     pub fn expire(&mut self, native: bool) -> Option<Value> {
         let now = Instant::now();
+        if self
+            .catalog_request
+            .as_ref()
+            .is_some_and(|(_, sent)| now.duration_since(*sent) >= Duration::from_secs(15))
+        {
+            self.catalog_request = None;
+        }
         if let Some(read) = self.recovery.expire(&self.active, now) {
             return Some(read);
         }
@@ -754,15 +776,25 @@ impl Deck {
             .is_some_and(|change| change.expired(native, now))
         {
             self.setting = None;
+            self.invalidate_choices();
             self.notice = "Model change was not confirmed. Checking the saved route.".into();
             return Some(json!({"type":"chat:session:get","id":self.active}));
         }
         None
     }
     pub fn refresh_models(&mut self) -> Value {
-        self.catalog_loaded = false;
-        self.catalog_id = nonce();
-        json!({"type":"model:options","id":self.active,"request_id":self.catalog_id})
+        self.invalidate_choices();
+        let id = nonce();
+        self.catalog_request = Some((id.clone(), Instant::now()));
+        json!({"type":"model:options","id":self.active,"request_id":id})
+    }
+    pub fn models_loading(&self) -> bool {
+        self.catalog_request.is_some()
+    }
+    fn matches_catalog_request(&self, msg: &Value) -> bool {
+        self.catalog_request
+            .as_ref()
+            .is_some_and(|(key, _)| msg["request_id"] == *key)
     }
     fn refresh(&mut self) -> Vec<Value> {
         let options = self.refresh_models();
@@ -878,7 +910,13 @@ impl Deck {
                     {
                         if self.setting.as_ref().is_some_and(|s| s.owner != target) {
                             self.setting = None;
+                        }
+                        if target != self.active {
                             self.clear_catalog();
+                            if let Some(chat) = self.chats.get_mut(&target) {
+                                chat.loaded = false;
+                                chat.inline_attachments = false;
+                            }
                         }
                         self.recovery.reset();
                         self.history.clear();
@@ -913,6 +951,11 @@ impl Deck {
                     let hydrated = chat.hydrate(s);
                     if self.active == session_id {
                         self.history.clear();
+                        if chat.history_unavailable {
+                            self.recovery.reset();
+                            self.clear_catalog();
+                            return vec![];
+                        }
                         if hydrated && self.recovery.native && chat.pending.is_none() {
                             self.history.bind(
                                 self.epoch,
@@ -946,14 +989,23 @@ impl Deck {
                     self.switching = None;
                 }
             }
-            "model:options" | "model:options:error"
-                if id == self.active && msg["request_id"] == self.catalog_id =>
+            "error"
+                if (id.is_empty() || id == self.active) && self.matches_catalog_request(&msg) =>
             {
-                if kind == "model:options:error" {
-                    self.notice = string(&msg["error"])
-                } else {
+                self.catalog_request = None;
+            }
+            "model:options" | "model:options:error"
+                if id == self.active && self.matches_catalog_request(&msg) =>
+            {
+                self.catalog_request = None;
+                if kind == "model:options"
+                    && msg["providers"].is_array()
+                    && msg
+                        .get("current")
+                        .is_some_and(|route| route.is_object() || route.is_null())
+                {
                     self.catalog = catalog(&msg);
-                    self.catalog_loaded = msg["providers"].is_array();
+                    self.catalog_loaded = true;
                     self.catalog_revision = self.catalog_revision.wrapping_add(1);
                     self.default_model = msg["default"].clone();
                     self.automatic_default = msg["default_source"] == "fallback";
@@ -1028,6 +1080,7 @@ impl Deck {
                 self.notice = string(&msg["error"]);
             }
             "chat:session:error" if id == self.active => {
+                self.clear_catalog();
                 self.recovery.reset();
                 if msg["error"] == "session_unavailable" {
                     self.chats.entry(id).or_default().unreadable();

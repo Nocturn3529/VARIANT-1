@@ -13,6 +13,7 @@ import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from model_runtime.borrowed import BorrowedUnavailable, borrowed, local_client
 from model_runtime.openai_sse import OpenAIChatSSEDecoder
 
 
@@ -188,9 +189,14 @@ async def tokenize(host, request: Request) -> Response:
         count = await engine.count_tokens(text)
         if count is not None:
             return JSONResponse({"count": int(count)})
+        if text and borrowed(engine):
+            raise HTTPException(status_code=503, detail="Local token count unavailable")
         upstream = f"{str(engine.base_url).rstrip('/')}/tokenize"
-        async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
-            response = await client.post(upstream, json=body, headers=_headers(engine))
+        try:
+            async with local_client(engine, timeout=30.0) as client:
+                response = await client.post(upstream, json=body, headers=_headers(engine))
+        except BorrowedUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
     return Response(response.content, status_code=response.status_code, media_type=response.headers.get("content-type", "application/json"))
 
 
@@ -216,7 +222,7 @@ async def chat_completions(host, request: Request) -> Response:
                 endpoint = f"{str(engine.base_url).rstrip('/')}/v1/chat/completions"
                 runtime_id = str(getattr(engine, "runtime_id", "llamacpp"))
                 runtime_name = str(getattr(engine, "display_name", runtime_id))
-                async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=600.0), trust_env=False) as client:
+                async with local_client(engine, timeout=httpx.Timeout(30.0, read=600.0)) as client:
                     response = await client.post(endpoint, json=body, headers=_headers(engine))
             try:
                 payload = response.json() if response.content else {}
@@ -240,6 +246,8 @@ async def chat_completions(host, request: Request) -> Response:
                 "model": body["model"], "latency_ms": (time.perf_counter() - started) * 1000,
                 "error": str(exc), "source": "gateway",
             })
+            if isinstance(exc, BorrowedUnavailable):
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             raise
 
     lease, engine = await _acquire_ready_engine(host)
@@ -253,7 +261,7 @@ async def chat_completions(host, request: Request) -> Response:
         endpoint = f"{str(engine.base_url).rstrip('/')}/v1/chat/completions"
         runtime_id = str(getattr(engine, "runtime_id", "llamacpp"))
         runtime_name = str(getattr(engine, "display_name", runtime_id))
-        client = resources.client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=600.0), trust_env=False)
+        client = resources.client = local_client(engine, timeout=httpx.Timeout(30.0, read=600.0))
         upstream_request = client.build_request("POST", endpoint, json=body, headers=_headers(engine))
         upstream = resources.upstream = await client.send(upstream_request, stream=True)
         if not upstream.is_success:
@@ -275,6 +283,8 @@ async def chat_completions(host, request: Request) -> Response:
             "model": body["model"], "latency_ms": (time.perf_counter() - started) * 1000,
             "error": str(exc), "source": "gateway",
         })
+        if isinstance(exc, BorrowedUnavailable):
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         raise
 
     async def stream():

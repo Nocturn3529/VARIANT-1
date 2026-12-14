@@ -270,6 +270,17 @@ export async function runModelSetupCases() {
     const installed = {id: "local", name: "first.gguf", path: "/models/first.gguf", source};
     await local("get", {...inventory, installed: [installed], jobs: [{...job, request_id: last("local-models:download").request_id, status: "done"}]});
     await click("Continue");
+    await emit({...config, mode:"cloud"});
+    await click("Use this model");
+    const localSave = last("mode:set");
+    assert.equal(localSave.scope, "default");
+    assert.equal(localSave.expected_local_model, installed.path);
+    assert.equal(localSave.model, undefined);
+    await emit({type:"mode:ack", request_id:localSave.request_id, status:"applied",
+      route:{mode:"local", provider:"local", model:"/models/other.gguf"}});
+    assert.equal(last("mode:set"), localSave, "the chat must stay unchanged after a mismatched default receipt");
+    assert.match(host.textContent || "", /default model was not confirmed/);
+    await emit(config);
     await click("Use this model");
     await confirmSession({mode: "local", provider: "local", model: installed.path});
     assert.equal(sent.some(item => item.type === "chat" || item.type === "chat:send"), false);

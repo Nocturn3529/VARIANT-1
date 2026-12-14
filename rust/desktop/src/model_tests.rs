@@ -113,16 +113,42 @@ fn loaded() -> Deck {
     let msg = json!({"type":"chat:session","session":{"id":"first","messages":[],
         "model_route":{"mode":"cloud","provider":"go","model":"alpha"}}});
     let refresh = deck.ingest(msg);
+    respond(&mut deck, &refresh[0]);
+    assert!(deck.ready());
+    deck
+}
+
+fn respond(deck: &mut Deck, request: &Value) {
+    deck.ingest(model_list(request));
+}
+
+fn model_list(request: &Value) -> Value {
     let mut rows = options();
     rows["type"] = json!("model:options");
     rows["session_id"] = json!("first");
-    rows["request_id"] = refresh[0]["request_id"].clone();
+    rows["request_id"] = request["request_id"].clone();
     rows["current"] = json!({"mode":"cloud","provider":"go","model":"alpha"});
     rows["default"] = rows["current"].clone();
     rows["local_model"] = json!("loaded.gguf");
-    deck.ingest(rows);
-    assert!(deck.ready());
-    deck
+    rows
+}
+
+#[test]
+fn refreshing_models_blocks_cached_choices_through_failure_and_late_replies() {
+    let mut deck = loaded();
+    let route = deck.current().unwrap().route.clone();
+    let request = deck.refresh_models();
+    assert!(deck.select(8, Pick::Default).is_none());
+    assert!(deck.select(0, Pick::Session).is_none());
+    deck.ingest(json!({"type":"model:options:error","session_id":"first",
+        "request_id":request["request_id"],"error":"unknown_session"}));
+    respond(&mut deck, &request);
+    assert!(!deck.catalog_loaded && deck.select(1, Pick::Toggle(true)).is_none());
+    assert_eq!(deck.current().unwrap().route, route);
+    let retry = deck.refresh_models();
+    assert_ne!(retry["request_id"], request["request_id"]);
+    respond(&mut deck, &retry);
+    assert!(deck.catalog_loaded && deck.select(8, Pick::Default).is_some());
 }
 
 #[test]
@@ -159,15 +185,55 @@ fn new_chat_selection_never_changes_the_current_chat_or_recent_history() {
 }
 
 #[test]
+fn only_a_guarded_local_default_echoes_the_reviewed_model() {
+    let mut deck = loaded();
+    let request = deck.refresh_models();
+    let mut rows = model_list(&request);
+    rows["local_default_guard"] = json!(true);
+    deck.ingest(rows);
+    for (index, pick) in [(8, Pick::Session), (1, Pick::Default)] {
+        let command = deck.select(index, pick).unwrap();
+        assert!(command.get("expected_local_model").is_none());
+        assert!(command["model"].is_string());
+        deck.failed_send(&command);
+    }
+    assert!(deck.select(9, Pick::Default).is_none());
+    let command = deck.select(8, Pick::Default).unwrap();
+    assert_eq!(
+        command,
+        json!({"type":"mode:set","scope":"default","mode":"local",
+        "request_id":command["request_id"],"expected_local_model":"loaded.gguf"})
+    );
+    let refresh = deck.ingest(json!({"type":"mode:ack","request_id":command["request_id"],
+        "status":"rejected","code":"local_model_changed","error":"The loaded model changed."}));
+    assert_eq!(deck.notice, "The loaded model changed.");
+    assert_eq!(deck.default_model["model"], "alpha");
+    assert_eq!(deck.current().unwrap().route["model"], "alpha");
+    assert!(refresh.iter().all(|msg| msg["type"] != "mode:set"));
+    assert!(deck.select(8, Pick::Default).is_none());
+    let mut updated = model_list(&refresh[0]);
+    updated["local_model"] = json!("other.gguf");
+    updated["local_default_guard"] = json!(true);
+    deck.ingest(updated);
+    assert!(deck.select(8, Pick::Default).is_none());
+    let next = deck.select(9, Pick::Default).unwrap();
+    assert_eq!(next["expected_local_model"], "other.gguf");
+    assert_ne!(next["request_id"], command["request_id"]);
+}
+
+#[test]
 fn only_loaded_local_model_can_become_the_default_and_rejections_allow_retry() {
     let mut deck = loaded();
     assert!(deck.select(9, Pick::Default).is_none());
     let cmd = deck.select(8, Pick::Default).unwrap();
     assert_eq!(cmd["mode"], "local");
+    assert!(cmd.get("expected_local_model").is_none());
     assert!(cmd.get("model").is_none() && cmd.get("provider").is_none());
-    deck.ingest(json!({"type":"mode:ack","status":"rejected","error":"Engine unavailable","request_id":cmd["request_id"]}));
+    let refresh = deck.ingest(json!({"type":"mode:ack","status":"rejected","error":"Engine unavailable","request_id":cmd["request_id"]}));
     assert_eq!(deck.notice, "Engine unavailable");
     assert_eq!(deck.default_model["model"], "alpha");
+    assert!(deck.select(8, Pick::Default).is_none());
+    respond(&mut deck, &refresh[0]);
     let next = deck.select(8, Pick::Default).unwrap();
     deck.failed_send(&cmd);
     assert!(!deck.ready());
@@ -183,6 +249,7 @@ fn only_loaded_local_model_can_become_the_default_and_rejections_allow_retry() {
 #[test]
 fn only_a_matching_chat_ack_updates_the_switch_and_recents() {
     let mut deck = loaded();
+    let target = deck.catalog[1].key.clone();
     let cmd = deck.select(1, Pick::Toggle(false)).unwrap();
     let mut ack = json!({"type":"session:settings:ack","operation":"mode:set","session_id":"other","request_id":cmd["request_id"],"status":"applied",
         "route":{"mode":"cloud","provider":"go","model":"alpha","reasoning_enabled":false}});
@@ -190,7 +257,7 @@ fn only_a_matching_chat_ack_updates_the_switch_and_recents() {
     assert!(deck.applied.is_none());
     ack["session_id"] = json!("first");
     deck.ingest(ack.clone());
-    assert_eq!(deck.applied.take(), Some(deck.catalog[1].key.clone()));
+    assert_eq!(deck.applied.take(), Some(target));
     assert_eq!(
         deck.current().unwrap().model_label(),
         "alpha · Reasoning off"
@@ -265,10 +332,13 @@ fn only_native_session_choices_wait_for_history_and_local_startup() {
 #[test]
 fn prepared_model_switch_preserves_transcript_and_refreshes_only_its_meter() {
     let mut deck = loaded();
-    deck.ingest(json!({"type":"chat:session","session":{"id":"first",
+    let refresh = deck.ingest(json!({"type":"chat:session","session":{"id":"first",
         "messages":[{"role":"user","text":"What about 東京?"},{"role":"assistant","text":"Original reply"}],
         "model_route":{"mode":"cloud","provider":"go","model":"alpha"}}}));
     deck.chats.get_mut("first").unwrap().draft = "Next question".into();
+    assert!(deck.select(0, Pick::Session).is_none());
+    respond(&mut deck, &refresh[0]);
+    let target = deck.catalog[0].key.clone();
     let cmd = deck.select(0, Pick::Session).unwrap();
     deck.setting.as_mut().unwrap().sent -= Duration::from_secs(121);
     assert!(deck.expire(true).is_none());
@@ -281,7 +351,7 @@ fn prepared_model_switch_preserves_transcript_and_refreshes_only_its_meter() {
     ack["session_id"] = json!("first");
     let refresh = deck.ingest(ack.clone());
     assert!(deck.ready() && deck.ingest(ack).is_empty());
-    assert_eq!(deck.applied.take(), Some(deck.catalog[0].key.clone()));
+    assert_eq!(deck.applied.take(), Some(target));
     assert!(refresh.iter().all(|item| item["type"] != "mode:set"));
     let meter = refresh
         .iter()

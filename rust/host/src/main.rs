@@ -28,6 +28,7 @@ const RUNTIME_HEADER: &str = "x-variant1-runtime";
 struct Config {
     root: PathBuf,
     packaged: bool,
+    packaged_trial: bool,
     port_file: PathBuf,
     port: u16,
     previous_record: Option<String>,
@@ -39,6 +40,7 @@ impl Config {
         let mut root = None;
         let mut port = None;
         let mut previous_record = None;
+        let mut trial = None;
         for pair in args.chunks(2) {
             let [flag, value] = pair else {
                 bail!("expected a value for each host argument")
@@ -51,6 +53,7 @@ impl Config {
                     port_file = Some(path);
                 }
                 "--port" if port.is_none() => port = Some(value.parse::<u16>()?),
+                "--trial-profile" if trial.is_none() => trial = Some(PathBuf::from(value)),
                 "--recover-record"
                     if previous_record.is_none() && identity::record_digest(value) =>
                 {
@@ -76,6 +79,16 @@ impl Config {
                 "packaged host requires explicit native mode and --app-root"
             );
         }
+        if let Some(path) = &trial {
+            ensure!(
+                packaged
+                    && path.is_absolute()
+                    && path.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    && env::var_os("VARIANT1_DATA_DIR").as_deref() == Some(path.as_os_str())
+                    && port_file.as_ref() == Some(&path.join("backend.json")),
+                "packaged trial requires the selected existing profile and its port file"
+            );
+        }
         let root = root.unwrap_or(env::current_dir()?).canonicalize()?;
         ensure!(
             packaged || root.join("backend/server.py").is_file(),
@@ -84,6 +97,7 @@ impl Config {
         Ok(Self {
             root,
             packaged,
+            packaged_trial: trial.is_some(),
             port_file: port_file.context("missing --port-file")?,
             port: port.unwrap_or(0),
             previous_record,
@@ -192,6 +206,7 @@ fn run(config: Config) -> Result<ExitCode> {
         .as_str()
     {
         "" | "adapter" => Mode::Adapter,
+        "native" if config.packaged_trial => Mode::Trial,
         "native" => Mode::Native,
         "native-trial" => Mode::Trial,
         _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),

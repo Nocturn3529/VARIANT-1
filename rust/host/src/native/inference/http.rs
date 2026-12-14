@@ -88,7 +88,10 @@ async fn buffered(mut response: Reply) -> anyhow::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn client(tokenize: bool) -> reqwest::Result<Client> {
+fn client(lease: &LocalLease, tokenize: bool) -> reqwest::Result<Client> {
+    if let Some(verified) = lease.borrowed_transport() {
+        return Ok(verified.clone());
+    }
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -254,7 +257,7 @@ impl Native {
             return Json(json!({"object":"list","data":[{"id":model,"object":"model","created":now().unwrap_or_default() as u64,
                 "owned_by":"variant1","runtime":"llamacpp"}]})).into_response();
         }
-        let Ok(client) = client(tokenize) else {
+        let Ok(client) = client(&lease, tokenize) else {
             return unavailable();
         };
         let url = lease.profile.url();
@@ -269,6 +272,7 @@ impl Native {
                 .unwrap_or_default();
             let Ok(response) = client
                 .post(format!("{base}/tokenize"))
+                .timeout(Duration::from_secs(30))
                 .json(&json!({"content":content}))
                 .send()
                 .await

@@ -1,3 +1,4 @@
+use super::super::attachment::SingleConnection;
 use super::{
     library::{key, Selection, Stamp},
     options::Options,
@@ -189,7 +190,11 @@ impl Drop for Owner {
 }
 
 async fn get(client: &Client, base: &str, path: &str) -> Result<Value> {
-    let mut res = client.get(format!("{base}{path}")).send().await?;
+    let mut res = client
+        .get(format!("{base}{path}"))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await?;
     ensure!(res.status() == 200, "local runtime unavailable");
     let mut body = Vec::new();
     while let Some(chunk) = res.chunk().await? {
@@ -225,6 +230,7 @@ fn loaded_context(props: &Value) -> Option<i64> {
 
 pub(super) struct Server {
     owner: Option<Owner>,
+    pub(super) borrowed: Option<SingleConnection>,
     pub base: String,
     pub status: Value,
     pub(super) client: Client,
@@ -251,9 +257,11 @@ impl Server {
     }
 
     pub fn alive(&self) -> bool {
-        self.owner
-            .as_ref()
-            .is_none_or(|p| matches!(p.child.try_wait(), Ok(None)))
+        self.borrowed.as_ref().is_none_or(SingleConnection::live)
+            && self
+                .owner
+                .as_ref()
+                .is_none_or(|p| matches!(p.child.try_wait(), Ok(None)))
     }
 
     async fn identify(&self, selected: &Selection, props: Option<&Value>) -> Result<()> {
@@ -331,6 +339,7 @@ impl Server {
         };
         let mut server = Self {
             owner,
+            borrowed: None,
             started_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs_f64(),
@@ -355,7 +364,15 @@ impl Server {
                 }
                 sleep(Duration::from_millis(100)).await;
             }
-            let props = get(&server.client, &server.base, "/props").await.ok();
+            let props = if options.managed {
+                get(&server.client, &server.base, "/props").await.ok()
+            } else {
+                let pin = SingleConnection::new();
+                server.client = pin.client()?;
+                let props = get(&server.client, &server.base, "/props").await?;
+                server.borrowed = Some(pin);
+                Some(props)
+            };
             server.identify(selection, props.as_ref()).await?;
             if let Some(data) = &props {
                 let template = data.to_string().to_lowercase();
@@ -388,6 +405,9 @@ impl Server {
     }
 
     pub async fn stop(&self) -> Result<()> {
+        if let Some(pin) = &self.borrowed {
+            pin.revoke();
+        }
         if let Some(owner) = &self.owner {
             owner.stop().await?;
         }

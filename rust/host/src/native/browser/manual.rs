@@ -38,6 +38,12 @@ impl Browser {
 }
 
 impl Review {
+    pub(super) fn forget_tab(&mut self, chat: &str, tab: &str) {
+        if self.chat == chat {
+            self.targets.retain(|row| row["tab_id"] != tab);
+        }
+    }
+
     fn target(&self, msg: &Value, confirm: bool) -> Result<Value> {
         ensure!(
             self.expires > Instant::now()

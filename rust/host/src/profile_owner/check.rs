@@ -137,13 +137,30 @@ impl Check {
     fn run(&mut self, path: &Path, key: Option<&Path>) -> Result<Value> {
         self.step = "profile_unavailable";
         let root = Directory::open(path, false)?;
-        let development_dirs = if self.scope == super::Scope::Development {
-            if present(&root.path.join("runtime"))? {
-                self.warnings.push("development_runtime_excluded");
+        let source = match self.scope {
+            super::Scope::Profile => None,
+            super::Scope::Development => {
+                if present(&root.path.join("runtime"))? {
+                    self.warnings.push("development_runtime_excluded");
+                }
+                Some(("development", copy::application_dirs(&root)?))
             }
-            Some(copy::development_dirs(&root)?)
-        } else {
-            None
+            super::Scope::Electron => {
+                self.step = "electron_owner_unverified";
+                for name in ["SingletonLock", "SingletonSocket"] {
+                    let path = root.path.join(name);
+                    ensure!(!present(&path)?, "desktop may be running");
+                    self.entries.push(Entry {
+                        path,
+                        observed: None,
+                    });
+                }
+                self.step = "profile_unavailable";
+                if present(&root.path.join("runtime"))? || present(&root.path.join("runtimes"))? {
+                    self.warnings.push("electron_runtime_excluded");
+                }
+                Some(("electron", copy::application_dirs(&root)?))
+            }
         };
         for (key, name) in [
             (
@@ -296,8 +313,8 @@ impl Check {
         let mut report = json!({"schema":FORMAT,"status":if self.warnings.is_empty() {"ok"}else{"review"},
             "warnings":self.warnings,"stores":self.stores,"model_settings":configured,
             "saved_model_accounts":accounts,"host_locks_verified":guarded});
-        if let Some(names) = development_dirs {
-            report["profile_scope"] = "development".into();
+        if let Some((scope, names)) = source {
+            report["profile_scope"] = scope.into();
             report["included_directories"] = json!(names);
         }
         if self.verify_upgrade {

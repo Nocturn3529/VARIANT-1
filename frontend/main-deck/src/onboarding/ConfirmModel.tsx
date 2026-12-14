@@ -46,13 +46,14 @@ export function ConfirmModel({choice, back, finish}: Pick<PathProps, "back" | "f
     request.current = requestId("default");
     setPending("default");
     if (!send({type: "mode:set", scope: "default", mode: choice.mode, provider: choice.provider,
-      ...(!local && {model: choice.model}), request_id: request.current})) fail("Could not send the model choice.");
+      ...(local ? {expected_local_model: choice.model} : {model: choice.model}),
+      request_id: request.current})) fail("Could not send the model choice.");
   }
 
   useEffect(() => onDefaultModelResult(message => {
     if (message.type === "config" && pending === "verify") {
-      const saved = message.mode === choice.mode && (local ||
-        (message.provider === choice.provider && message.cloud_model === choice.model));
+      const saved = !local && message.mode === choice.mode &&
+        message.provider === choice.provider && message.cloud_model === choice.model;
       setDefaultSaved(saved);
       fail(saved ? "Default saved. Confirm again to apply this model to your draft."
         : "Could not confirm the saved default. Try again.");
@@ -61,8 +62,8 @@ export function ConfirmModel({choice, back, finish}: Pick<PathProps, "back" | "f
     if (!request.current || message.request_id !== request.current) return;
     request.current = "";
     const route = asRecord(message.route);
-    if (message.status !== "applied" || route.mode !== choice.mode ||
-      (!local && (route.provider !== choice.provider || route.model !== choice.model))) {
+    if (message.status !== "applied" || route.mode !== choice.mode || route.model !== choice.model ||
+      (!local && route.provider !== choice.provider)) {
       fail(String(message.error || "The default model was not confirmed."));
       return;
     }

@@ -193,6 +193,29 @@ async def test_legacy_mode_only_and_provider_only_keep_their_replies(host):
     assert socket.messages[-1]["type"] == "error"
 
 
+async def test_default_selection_checks_the_exact_reviewed_local_model_before_writing(host, tmp_path):
+    await select(host, Socket(), CHOICE)
+    saved = host.path.read_bytes()
+    host.tasks.clear()
+    file = tmp_path / "changed model Ω.gguf"
+    file.touch()
+    binary = tmp_path / "llama-server"
+    binary.touch()
+    host.router.engine.model = str(file)
+    host.router.engine.binary = str(binary)
+    for invalid in [None, "", True, {}, [], str(file) + " ", file.name, str(tmp_path / "previous.gguf")]:
+        socket = Socket()
+        await select(host, socket, {"mode": "local", "scope": "default", "expected_local_model": invalid})
+        reply, = socket.messages
+        assert reply["status"] == "rejected" and reply["code"] == "local_model_changed"
+        assert host.path.read_bytes() == saved and host.router.mode == "cloud" and not host.tasks
+    socket = Socket()
+    await select(host, socket, {"mode": "local", "scope": "default", "expected_local_model": str(file)})
+    reply, _ = socket.messages
+    assert reply["status"] == "applied" and reply["route"]["model"] == str(file)
+    assert host.router.mode == "local"
+
+
 async def test_switch_back_to_local_does_not_replace_either_saved_model(host):
     await select(host, Socket(), CHOICE)
     previous = deepcopy(host.router.cfg)
@@ -215,6 +238,8 @@ def test_websocket_setup_confirms_the_default_separately_from_the_open_chat(serv
         ws.send_json({"type": "chat:session:new", "request_id": "start"})
         sid = receive_until(ws, "chat:session")["navigation"]["effective_id"]
         original = sessions.get_model_route(sid)
+        ws.send_json({"type": "model:options", "id": sid, "request_id": "options"})
+        assert receive_until(ws, "model:options")["local_default_guard"] is True
         ws.send_json({"type": "mode:set", "scope": "default", **CHOICE, "request_id": "default-1"})
         reply = receive_until(ws, "mode:ack", forbidden=("session:settings:ack",))
         assert reply == {"type": "mode:ack", "status": "applied", "request_id": "default-1", "route": CHOICE}

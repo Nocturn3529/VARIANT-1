@@ -136,6 +136,7 @@ pub struct Native {
 
 struct Listener {
     history: Option<history::Cursor>,
+    review_scope: Arc<()>,
     window: windows::Window,
     submitting: Option<String>,
     local_telemetry: bool,
@@ -596,6 +597,7 @@ impl Native {
             id.clone(),
             Listener {
                 history: None,
+                review_scope: Arc::default(),
                 window: windows::Window::new(handoff),
                 submitting: None,
                 local_telemetry: false,

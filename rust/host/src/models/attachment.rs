@@ -35,7 +35,7 @@ enum State {
 
 #[derive(Clone)]
 pub(super) struct Guard {
-    state: watch::Sender<State>,
+    connection: SingleConnection,
     url: Arc<str>,
     model: Arc<str>,
 }
@@ -43,22 +43,22 @@ pub(super) struct Guard {
 impl Guard {
     fn new(profile: &ChatProfile) -> Self {
         Self {
-            state: watch::channel(State::Initial).0,
+            connection: SingleConnection::new(),
             url: profile.url().into(),
             model: profile.model().into(),
         }
     }
 
     pub(super) fn live(&self) -> bool {
-        *self.state.borrow() == State::Connected
+        self.connection.live()
     }
 
     pub(super) fn revoke(&self) {
-        self.state.send_replace(State::Revoked);
+        self.connection.revoke();
     }
 
     pub(super) async fn revoked(&self) {
-        let mut changes = self.state.subscribe();
+        let mut changes = self.connection.state.subscribe();
         let _ = changes.wait_for(|s| *s == State::Revoked).await;
     }
 
@@ -79,12 +79,53 @@ impl Guard {
 }
 
 #[derive(Clone)]
+pub(super) struct SingleConnection {
+    state: watch::Sender<State>,
+}
+
+impl SingleConnection {
+    pub(super) fn new() -> Self {
+        Self {
+            state: watch::channel(State::Initial).0,
+        }
+    }
+
+    pub(super) fn live(&self) -> bool {
+        *self.state.borrow() == State::Connected
+    }
+
+    pub(super) fn revoke(&self) {
+        self.state.send_replace(State::Revoked);
+    }
+
+    pub(super) fn client(&self) -> Result<Client> {
+        Client::builder()
+            .no_proxy()
+            .no_gzip()
+            .no_deflate()
+            .no_brotli()
+            .no_zstd()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .http1_only()
+            .pool_max_idle_per_host(1)
+            .pool_idle_timeout(None)
+            .connect_timeout(PROBE)
+            .read_timeout(Duration::from_secs(180))
+            .connector_layer(self.clone())
+            .build()
+            .ok()
+            .context(UNAVAILABLE)
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Connector<S> {
-    guard: Guard,
+    guard: SingleConnection,
     inner: S,
 }
 
-impl<S> Layer<S> for Guard {
+impl<S> Layer<S> for SingleConnection {
     type Service = Connector<S>;
 
     fn layer(&self, inner: S) -> Self::Service {
@@ -295,23 +336,7 @@ impl LocalAttachment {
             .ok()
             .context(UNAVAILABLE)?;
         let guard = Guard::new(&profile);
-        let client = Client::builder()
-            .no_proxy()
-            .no_gzip()
-            .no_deflate()
-            .no_brotli()
-            .no_zstd()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .http1_only()
-            .pool_max_idle_per_host(1)
-            .pool_idle_timeout(None)
-            .connect_timeout(PROBE)
-            .read_timeout(Duration::from_secs(180))
-            .connector_layer(guard.clone())
-            .build()
-            .ok()
-            .context(UNAVAILABLE)?;
+        let client = guard.connection.client()?;
         tokio::time::timeout(PROBE, listing(&client, base, address, model))
             .await
             .ok()
@@ -443,7 +468,7 @@ mod tests {
         let profile = ChatProfile::local("http://127.0.0.1:8123/v1", MODEL, None).unwrap();
         let guard = Guard::new(&profile);
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut service = guard.layer(tower::service_fn({
+        let mut service = guard.connection.layer(tower::service_fn({
             let calls = calls.clone();
             move |()| {
                 calls.fetch_add(1, Ordering::Relaxed);

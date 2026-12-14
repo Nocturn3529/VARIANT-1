@@ -582,11 +582,15 @@ impl ChatClient {
             .read_timeout(Duration::from_secs(180))
             .build()
             .map_err(|_| ResponseError::Configuration)?;
-        Ok(Self {
+        Ok(Self::from_transport(client))
+    }
+
+    pub(super) fn from_transport(client: Client) -> Self {
+        Self {
             client,
             attached: None,
             identity: None,
-        })
+        }
     }
 
     pub(super) fn restricted(client: Client, guard: super::attachment::Guard) -> Self {

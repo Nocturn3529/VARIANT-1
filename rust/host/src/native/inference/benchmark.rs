@@ -291,13 +291,16 @@ async fn execute(mut plan: Plan, engine: LocalEngine, report: &Report) -> Result
     report
         .publish(json!({"status":"running","endpoint":plan.endpoint}))
         .await?;
-    let client = Client::builder()
-        .no_proxy()
-        .retry(reqwest::retry::never())
-        .redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(180))
-        .build()?;
+    let client = match lease.as_ref().and_then(|lease| lease.borrowed_transport()) {
+        Some(verified) => verified.clone(),
+        None => Client::builder()
+            .no_proxy()
+            .retry(reqwest::retry::never())
+            .redirect(redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(180))
+            .build()?,
+    };
     let mut samples = Vec::with_capacity(plan.rounds as usize);
     for round in 1..=plan.rounds {
         let sample = tokio::select! {

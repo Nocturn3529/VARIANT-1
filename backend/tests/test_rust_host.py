@@ -45,11 +45,13 @@ def environment(profile, owner):
 
 
 class Host:
-    def __init__(self, profile, owner, mode):
+    def __init__(self, profile, owner, mode, *, packaged_trial=False):
         self.profile = profile
         self.record = profile / "backend.json"
         self.log = profile / "host.log"
         self.cmd = [BINARY, "--app-root", str(ROOT), "--port-file", str(self.record), "--port", "0"]
+        if packaged_trial:
+            self.cmd.extend(["--trial-profile", str(profile)])
         self.env = environment(profile, owner)
         if mode:
             self.env["VARIANT1_RUST_HOST_MODE"] = mode
@@ -100,9 +102,9 @@ class Host:
 
 
 @contextmanager
-def running(profile, owner=None, mode=None):
+def running(profile, owner=None, mode=None, *, packaged_trial=False):
     assert Path(BINARY).is_absolute()
-    host = Host(profile, owner or os.getpid(), mode)
+    host = Host(profile, owner or os.getpid(), mode, packaged_trial=packaged_trial)
     try:
         health = host.ready()
         assert health["host_runtime"] == host.info["host_runtime"] == "rust"

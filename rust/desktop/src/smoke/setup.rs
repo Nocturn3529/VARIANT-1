@@ -5,14 +5,24 @@ impl Smoke {
         if !app.deck.ready() || !app.deck.catalog_loaded {
             return;
         }
-        assert_eq!(
-            app.trial_profile,
+        let trial = if cfg!(feature = "bundled") {
+            env::args_os()
+                .nth(1)
+                .is_some_and(|arg| arg == "--trial-profile")
+        } else {
             env::var("VARIANT1_RUST_HOST_MODE").as_deref() == Ok("native-trial")
-        );
+        };
+        assert_eq!(app.trial_profile, trial);
         let chat = app.deck.current().unwrap();
         assert!(chat.pending.is_none() && chat.lines.is_empty() && chat.draft.is_empty());
         assert!(app.deck.setting.is_none());
         let ready = |label| app.manager.targets.contains_key(label);
+        if trial {
+            assert!(app.tasks.error.is_empty(), "{}", app.tasks.error);
+            if app.tasks.open && (!app.tasks.loaded || app.tasks.busy()) {
+                return;
+            }
+        }
         let target = match self.step {
             0 | 30 => {
                 assert!(!app.settings.open && !app.menu && app.accounts.is_none());
@@ -71,7 +81,25 @@ impl Smoke {
             13 if app.settings.open && !app.menu && ready("Open Accounts") => "Close settings",
             31 if app.settings.open => "Get started",
             32 if ready("Open Accounts") && app.accounts.is_none() => "Close settings",
-            14 | 33 if !app.menu && !app.settings.open && ready("Set up a model") => {
+            14 | 33 if trial && !app.menu && !app.settings.open => "Automations",
+            15 | 34 if app.tasks.open && app.tasks.loaded && ready("Run history") => {
+                assert!(!ready("New automation"));
+                "Run history"
+            }
+            16 | 35 if app.tasks.history && ready("Schedules") => {
+                assert!(!ready("New automation"));
+                "Schedules"
+            }
+            17 | 36 if !app.tasks.history && ready("Run history") => {
+                assert!(!ready("New automation"));
+                "Close automations"
+            }
+            14 | 33 | 18 | 37
+                if !app.menu
+                    && !app.settings.open
+                    && !app.tasks.open
+                    && ready("Set up a model") =>
+            {
                 fs::write(self.output.join("ready"), b"no provider configured").unwrap();
                 self.step = 22;
                 return;
@@ -82,6 +110,10 @@ impl Smoke {
             let Some(&pos) = app.manager.targets.get(target) else {
                 return;
             };
+            if trial && self.target.replace(pos) != Some(pos) {
+                return;
+            }
+            self.target = None;
             self.click(pos);
         }
         self.step += 1;

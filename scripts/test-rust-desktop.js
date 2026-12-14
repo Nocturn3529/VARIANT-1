@@ -115,8 +115,8 @@ const browserStates = !!values['browser-states'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
 const historyPages = !!values['history-pages'];
 const trialProfile = !!values['trial-profile'];
-if (trialProfile) {
-  assert.ok(!values.bundled && process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native-trial',
+if (trialProfile && !values.bundled) {
+  assert.ok(process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native-trial',
     'Use the source desktop and an explicit native-trial host with --trial-profile');
 }
 const nativeService =
@@ -1212,6 +1212,32 @@ function turnChecks(out, calls) {
   };
 }
 
+async function checkTrialConflict(home, env) {
+  const selected = await fs.mkdtemp(path.join(home, 'Trial copy 東京 '));
+  const ambient = await fs.mkdtemp(path.join(home, 'Different profile '));
+  const snapshot = async () => Promise.all([selected, ambient].map(async (dir) => {
+    const {ino, mtimeNs, ctimeNs} = await fs.stat(dir, {bigint: true});
+    return {ino, mtimeNs, ctimeNs, files: await fs.readdir(dir)};
+  }));
+  const before = await snapshot();
+  for (const [flag, dataDir, message] of [
+    ['--trial-profile', ambient, 'Trial profile conflicts with VARIANT1_NATIVE_DATA_DIR'],
+    ['--trail-profile', selected, 'Use --trial-profile'],
+    ['--Trial-profile', selected, 'Use --trial-profile'],
+  ]) {
+    await assert.rejects(
+      promisify(execFile)(binary, [flag, selected], {
+        cwd: home,
+        env: {...env, VARIANT1_NATIVE_DATA_DIR: dataDir},
+        timeout: 10000,
+        windowsHide: true,
+      }),
+      (err) => err.code === 1 && err.stderr.includes(message)
+    );
+    assert.deepEqual(await snapshot(), before, `Rejected ${flag} launch touched a profile`);
+  }
+}
+
 async function main() {
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
@@ -1378,6 +1404,7 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
+    if (bundleBin && trialProfile) await checkTrialConflict(home, env);
     if (existingServer) {
       probe.keepAliveTimeout = 30000;
       probe.listen(0, '127.0.0.1');
@@ -1639,7 +1666,8 @@ async function main() {
         await fs.rm(path.join(out, 'close'), {force: true});
         env.VARIANT1_NATIVE_RESTORE = '1';
       }
-      child = spawn(binary, [], {
+      const launchArgs = bundleBin && trialProfile ? ['--trial-profile', profile.dataDir] : [];
+      child = spawn(binary, launchArgs, {
         cwd: bundleBin ? home : root,
         env: bundleBin
           ? {
