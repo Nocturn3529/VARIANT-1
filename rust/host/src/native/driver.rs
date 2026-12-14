@@ -141,6 +141,12 @@ impl ModelCall<'_> {
                 result.as_ref().map(|turn| &turn.usage).map_err(|e| *e),
             )
             .await;
+        if self.chat.is_some() && result.is_ok() {
+            self.native.usage.lock().unwrap().insert(
+                self.sid.to_owned(),
+                super::input_meter::Sample::measured(route, &admitted, &frame),
+            );
+        }
         self.native.notify(self.sid, frame, None);
         if let Some(chat) = self.chat.filter(|_| !goal.is_empty()) {
             let final_usage=result.as_ref().ok().map(|turn|json!({"input_tokens":turn.usage.input_tokens,
@@ -487,20 +493,6 @@ impl<'a> Driver<'a> {
                         .child_request(json!({"action":"ack","job":job,"message_ids":incoming}))
                         .await?;
                 }
-            }
-            if let Some(tokens) = response
-                .usage
-                .input_tokens
-                .filter(|_| self.chat().is_some())
-            {
-                self.native.usage.lock().unwrap().insert(
-                    self.sid.to_owned(),
-                    (
-                        field(route, "provider").into(),
-                        field(route, "model").into(),
-                        tokens,
-                    ),
-                );
             }
             if response.disposition == Disposition::Stop && !response.text.trim().is_empty() {
                 if let Some(chat) = self.chat() {

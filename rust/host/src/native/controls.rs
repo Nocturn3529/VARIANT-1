@@ -4,6 +4,123 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 impl Native {
+    pub(super) async fn pause_after_stop(&self, sid: &str) -> Value {
+        let view = self
+            .goal(json!({"action":"pause_for_stop","chat_id":sid}))
+            .await
+            .unwrap_or_else(
+                |_| json!({"status":"failed","error":"Could not save the paused goal."}),
+            );
+        if view["status"] == "paused" {
+            if let Ok(goal) = self.goal(json!({"action":"current","chat_id":sid})).await {
+                self.notify(
+                    sid,
+                    json!({"type":"goal:updated","session_id":sid,"goal":goal}),
+                    None,
+                );
+            }
+        }
+        self.speech.cancel(sid).await;
+        view
+    }
+
+    pub(super) async fn runtime_action(
+        self: &Arc<Self>,
+        peer: &mut Peer,
+        msg: &Value,
+    ) -> Result<()> {
+        let chat = match msg.get("id") {
+            None => peer.viewed.clone(),
+            Some(id) => id.as_str().unwrap_or_default().to_owned(),
+        };
+        let action = field(msg, "action");
+        let reject = |error: &str| json!({"type":"chat:session:error","id":chat,"request_id":msg["request_id"],"error":error});
+        if chat.trim().is_empty()
+            || chat.trim() != chat
+            || ["chat_id", "session_id"]
+                .iter()
+                .any(|k| msg.get(k).is_some_and(|v| v != &chat))
+            || self.deletions.blocked(&chat)
+        {
+            return send(&peer.out, reject("Invalid chat for this action.")).await;
+        }
+        let outcome = match action {
+            "stop_cell" => {
+                let run = self.active.lock().unwrap().get(&chat).cloned();
+                let target = run
+                    .as_ref()
+                    .filter(|r| r.owner != "gateway" && !r.ticket.is_empty() && !r.finalizing);
+                let pinned = msg.get("run_id").is_some() || msg.get("admission_id").is_some();
+                if pinned
+                    && target
+                        .is_none_or(|r| r.id != msg["run_id"] || r.admission != msg["admission_id"])
+                {
+                    return send(&peer.out, reject("The active turn has changed.")).await;
+                }
+                if let Some(r) = target {
+                    r.cancel.send_replace(true);
+                } else if run.is_some()
+                    || !self.interactive_chat(&chat).await
+                    || !self.has_session(&chat).await
+                {
+                    return send(&peer.out, reject("This chat cannot be stopped.")).await;
+                }
+                let pause = self.pause_after_stop(&chat).await;
+                json!({"cancel_requested":target.is_some(),"goal_pause":pause})
+            }
+            "restart_kernel" | "stop_kernel" => {
+                let Ok(_guard) = Admission::reserve(self, &chat, peer, "") else {
+                    return send(
+                        &peer.out,
+                        reject("Stop the active turn before closing the kernel."),
+                    )
+                    .await;
+                };
+                if !self.interactive_chat(&chat).await || !self.has_session(&chat).await {
+                    return send(&peer.out, reject("Session unavailable.")).await;
+                }
+                let generation = self.kernels.generation(&chat)?;
+                if msg
+                    .get("generation")
+                    .is_some_and(|g| g.as_u64() != Some(generation))
+                {
+                    return send(&peer.out, reject("The kernel generation has changed.")).await;
+                }
+                let state = if action == "restart_kernel" {
+                    self.kernels.restart(&chat, Some(generation)).await?
+                } else {
+                    self.kernels.release_idle(&chat, generation).await?
+                };
+                if !matches!(field(&state, "status"), "closed" | "absent") {
+                    return send(
+                        &peer.out,
+                        reject("Kernel could not be closed. Check its status before retrying."),
+                    )
+                    .await;
+                }
+                json!({"kernel_closed":state["status"]=="closed"})
+            }
+            "reset_session_tools" => {
+                return send(
+                    &peer.out,
+                    reject("Open the current chat’s tool catalog and confirm Reset there."),
+                )
+                .await
+            }
+            _ => return send(&peer.out, reject("Unknown runtime action.")).await,
+        };
+        send(
+            &peer.out,
+            json!({"type":"chat:runtime:action:done","id":chat,"request_id":msg["request_id"],
+            "action":action,"goal_pause":outcome["goal_pause"],"outcome":outcome}),
+        )
+        .await?;
+        if chat == peer.viewed {
+            self.session(peer, &chat, None).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn edit_session(&self, peer: &Peer, msg: &Value) -> Result<()> {
         let id = field(msg, "id").to_owned();
         let kind = field(msg, "type").to_owned();

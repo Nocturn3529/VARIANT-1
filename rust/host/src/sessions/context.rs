@@ -262,6 +262,14 @@ impl SessionStore {
     }
 
     pub fn provider_projection(&self, head: &SessionHead, route: &Value) -> Result<Value> {
+        self.projection(head, route, true)
+    }
+
+    pub fn inspect_projection(&self, head: &SessionHead, route: &Value) -> Result<Value> {
+        self.projection(head, route, false)
+    }
+
+    fn projection(&self, head: &SessionHead, route: &Value, repair: bool) -> Result<Value> {
         let (canonical, saved) = self.read(|snapshot| {
             let db = snapshot.db;
             ensure!(
@@ -310,7 +318,7 @@ impl SessionStore {
                 Err(_) => invalid = true,
             }
         }
-        if invalid {
+        if invalid && repair {
             let _ = self.clear_context_projection(&head.session_id, &saved);
         }
         let messages = match projected {

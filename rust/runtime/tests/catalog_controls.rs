@@ -691,3 +691,66 @@ fn retirement_is_shared_across_catalog_profiles_and_precedes_optional_authoring_
     assert_eq!(store.lease(neighbor, 3, false)?.generation, 3);
     Ok(())
 }
+
+#[test]
+fn browser_actions_follow_the_bound_observation_contract_on_discovery_and_mount() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let query = "fill a web form in the browser";
+    let current = json!({"category_id":"explore","alias":"browser",
+        "schema_revision":"variant1.browser.native.v2",
+        "handler_revision":"variant1.browser.native-handler.v2",
+        "methods":[{"name":"read"},{"name":"navigate"},{"name":"screenshot"},{"name":"tabs"}]});
+    let mut legacy_schema = current.clone();
+    legacy_schema["schema_revision"] = json!("variant1.browser.native.v1");
+    let mut legacy_handler = current.clone();
+    legacy_handler["handler_revision"] = json!("variant1.browser.native-handler.v1");
+    let mut no_read = current.clone();
+    no_read["methods"] = json!([{"name":"tabs"}]);
+    let mut remapped = current.clone();
+    remapped["methods"][0]["operation"] = json!("list_tabs");
+    for (i, desc) in [legacy_schema, legacy_handler, no_read, remapped]
+        .into_iter()
+        .enumerate()
+    {
+        let catalog = Catalog::open(dir.path(), vec![desc])?;
+        let chat = format!("older-browser-{i}");
+        let discovery = catalog.runtime_prompt_projection(&chat, 1, query, false)?;
+        let receipt = catalog.select(&chat, "explore")?;
+        for text in [&discovery["turn"], &receipt["mount_card"]] {
+            let text = text.as_str().unwrap();
+            assert!(
+                !text.contains("result.elements") && !text.contains("element.click()"),
+                "{text}"
+            );
+        }
+    }
+    let catalog = Catalog::open(dir.path(), vec![current])?;
+    let other = catalog.runtime_prompt_projection("v2", 1, "search source code", false)?;
+    assert!(!other["turn"].as_str().unwrap().contains("result.elements"));
+    let discovery = catalog.runtime_prompt_projection("v2", 1, query, false)?;
+    let receipt = catalog.select("v2", "explore")?;
+    let selected = catalog.runtime_prompt_projection("v2", 1, query, false)?;
+    for text in [
+        &discovery["turn"],
+        &receipt["mount_card"],
+        &selected["turn"],
+    ] {
+        let text = text.as_str().unwrap();
+        assert_eq!(text.matches("result.elements").count(), 1, "{text}");
+        for fragment in [
+            "browser.read(tab_id=",
+            "element.metadata",
+            "document_epoch",
+            "actions",
+            "element.fill(text)",
+            "element.click()",
+            "element.keys('Enter')",
+            "before submitting",
+            "outcome is uncertain",
+        ] {
+            assert!(text.contains(fragment), "{text}");
+        }
+        assert!(!text.contains("browser.click(") && !text.contains("browser.fill("));
+    }
+    Ok(())
+}

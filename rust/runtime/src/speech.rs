@@ -10,6 +10,7 @@ mod whisper;
 use anyhow::{bail, ensure, Context, Result};
 use assets::Assets;
 use config::{config_key, definition, options, provider, speed, voice};
+pub use providers::SpokenReply;
 use reqwest::{header::HeaderValue, Client, Request};
 use serde_json::{json, Value};
 pub use session::SpeechSession;

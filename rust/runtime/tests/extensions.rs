@@ -4,6 +4,9 @@ use std::fs;
 use std::path::Path;
 use variant1_runtime::extensions::Extensions;
 
+#[path = "extensions/legacy.rs"]
+mod legacy;
+
 const ID: &str = "com.example.demo";
 const MANIFEST: &str = "variant1.plugin.json";
 

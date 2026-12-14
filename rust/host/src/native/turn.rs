@@ -28,6 +28,7 @@ pub(super) struct Run {
 }
 
 pub(super) struct Admission {
+    speech: Option<super::speech::Reply>,
     goal_launch: Value,
     cursor: Mutex<Option<(SessionHead, String)>>,
     native: Arc<Native>,
@@ -84,7 +85,11 @@ impl Admission {
             "session busy"
         );
         active.insert(sid.to_owned(), run.clone());
+        if !ticket.is_empty() {
+            native.speech.supersede(sid);
+        }
         Ok(Self {
+            speech: None,
             goal_launch: Value::Null,
             cursor: Mutex::default(),
             native: native.clone(),
@@ -183,7 +188,7 @@ impl Admission {
             .await
     }
 
-    async fn run(self, input: Prompt) {
+    async fn run(mut self, input: Prompt) {
         let Start {
             head,
             route,
@@ -338,6 +343,11 @@ impl Admission {
                 done["goal_event"] = event;
             }
         }
+        let speech = self
+            .speech
+            .take()
+            .filter(|_| durable && status == "ok" && !cancelled)
+            .map(|output| output.send(text.as_str().into()));
         done["text"] = text.into();
         done["status"] = status.into();
         done["durable"] = durable.into();
@@ -347,7 +357,7 @@ impl Admission {
         settled["status"] = status.into();
         settled["durable"] = durable.into();
         eprintln!("[op] level=info source=run event=task:done status={status}");
-        let _ = send(&self.out, done).await;
+        let delivered = send(&self.out, done).await.is_ok();
         let out = self.out.clone();
         let continuation =
             (durable && status == "ok" && goal["status"] == "active" && !*self.run.cancel.borrow())
@@ -363,6 +373,8 @@ impl Admission {
         if send(&out, settled).await.is_ok() {
             if let Some((native, sid, owner)) = continuation {
                 native.schedule_goal(&sid, &owner, &out, field(&goal, "goal_id"));
+            } else if let Some(output) = speech.filter(|_| delivered) {
+                tokio::spawn(output);
             }
         }
     }
@@ -415,9 +427,14 @@ impl Native {
         if self.submit_active(peer, sid, msg, explicit).await? {
             return Ok(());
         }
-        let Ok(guard) = Admission::reserve(self, sid, peer, ticket) else {
+        let Ok(mut guard) = Admission::reserve(self, sid, peer, ticket) else {
             return send(&peer.out, rejection("Chat is busy.")).await;
         };
+        if sid == peer.viewed && !explicit {
+            guard.speech =
+                self.speech
+                    .reply(&peer.speech, sid, &guard.run.id, &guard.run.admission);
+        }
         tokio::spawn(guard.start_ticket(msg.clone(), peer.origin.clone())).await?;
         Ok(())
     }

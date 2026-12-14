@@ -71,7 +71,8 @@ def test_catalog_rebase_requires_idle_main_owner_and_exact_revisions(tmp_path, p
             assert worker_reply(provider)["status"] == "ok"
             state = catalog(ws)
             assert state["selected_category_id"] == "build"
-            assert control(ws, sid, state, "reset") == "release_kernel_first"
+            assert state["idle_reset_supported"] is True
+            assert control(ws, sid, state, "reset", expected_generation=0) == "invalid_catalog_request"
             assert catalog(ws)["mount_revision"] == state["mount_revision"]
         host.shutdown()
     prior = previous_layout(tmp_path, sid, state["catalog_release_id"])
@@ -80,6 +81,7 @@ def test_catalog_rebase_requires_idle_main_owner_and_exact_revisions(tmp_path, p
             assert native_session(ws) == sid
             stale = catalog(ws)
             assert stale["rebase_required"] and stale["catalog_release_id"] == prior
+            assert not stale["idle_reset_supported"]
             assert not any(row["enabled"] for row in stale["catalog_index"])
             assert control(ws, sid, stale, "rebase", confirmed=False) == "invalid_catalog_request"
             assert control(ws, sid, stale, "rebase", chat_id="other") == "catalog_owner_required"
@@ -118,3 +120,59 @@ def test_catalog_changes_cannot_overtake_a_running_turn(tmp_path, provider):
             provider.release.set()
         frame(ws, "run:settled", session_id=sid)
         assert runtime_status(ws, sid)["kernel"]["state"] == "absent"
+
+
+@pytest.mark.parametrize("writable", [True, False])
+def test_confirmed_idle_reset_preserves_python_and_revokes_old_tools(tmp_path, provider, writable):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        toggle_mutation(ws, sid, True, 0, "done")
+
+        def cell(ticket, source):
+            provider.tool = {"category": "build", "code": source}
+            submit(ws, sid, ticket, "run local check")
+            finish(ws, sid, ticket)
+            result = worker_reply(provider)
+            assert result["status"] == "ok", result["text"]
+            return result
+
+        cell("load", """
+import os
+resident_value = {"pid": os.getpid(), "n": 54}
+def local_sum(n):
+    return n + 7
+report = toolbelt.synthesize(local_sum, slot=7, invoke={"n": 2})
+assert report["installed"] and report["result"] == 9
+old_calculation = tools.local_sum
+assert old_calculation(3) == 10
+""")
+        if not writable:
+            toggle_mutation(ws, sid, False, 1, "done")
+        state = catalog(ws)
+        assert state["idle_reset_supported"] and len(state["active_slots"]) == 1
+        kernel = runtime_status(ws, sid)["kernel"]
+        assert kernel["state"] == "ready" and kernel["generation"] == state["control_generation"]
+        assert control(ws, sid, state, "reset", confirmed=False) == "invalid_catalog_request"
+        assert control(ws, sid, state, "reset", expected_generation=kernel["generation"] + 1) == "stale_catalog"
+        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+            frame(detached, "hello")
+            assert control(detached, sid, state, "reset") == "catalog_owner_required"
+        reset = control(ws, sid, state, "reset", ok=True)
+        assert reset["mutation_reset"]["reset_slots"] == int(writable)
+        assert control(ws, sid, state, "reset") == "stale_catalog"
+        changed = catalog(ws)
+        assert changed["selected_category_id"] is None
+        assert len(changed["active_slots"]) == int(not writable)
+        assert changed["mutation_enabled"] == writable
+        result = cell("verify", """
+assert resident_value == {"pid": os.getpid(), "n": 54}
+try:
+    old_calculation(9)
+except Exception:
+    pass
+else:
+    raise AssertionError("the saved proxy was still authorized after reset")
+""" + ("assert 'local_sum' not in tools.aliases()\n" if writable else "assert tools.local_sum(9) == 16\n") +
+            "print(resident_value['pid'])")
+        assert int(result["text"].strip()) == kernel["pid"]
+        assert runtime_status(ws, sid)["kernel"]["generation"] == kernel["generation"]

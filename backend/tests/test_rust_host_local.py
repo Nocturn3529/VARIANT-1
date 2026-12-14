@@ -127,10 +127,24 @@ def test_cancelling_local_model_start_stops_the_loading_process(tmp_path, simula
         sid = native_session(ws)
         submit(ws, sid, "loading", "wait")
         turn = frame(ws, "start", session_id=sid)
-        deadline = time.monotonic() + 6
-        while time.monotonic() < deadline and not list(directory.glob("*.child")):
-            time.sleep(.02)
-        assert list(directory.glob("*.child"))
+        # The host allows ten seconds for the separate --help probe before
+        # starting the model server. Cancel only after its child is live.
+        deadline = time.monotonic() + 10 + 6
+        while time.monotonic() < deadline:
+            children = list(directory.glob("*.child"))
+            if children:
+                assert len(children) == 1
+                server = int(children[0].stem)
+                child = children[0].read_text()
+                if child.isdecimal() and any(p.pid == int(child) for p in psutil.Process(server).children()):
+                    break
+            try:
+                event = json.loads(ws.recv(timeout=.05))
+            except TimeoutError:
+                continue
+            assert event["type"] not in {"done", "run:settled", "error"}, event["type"]
+        else:
+            pytest.fail("local simulator did not confirm a live child after the launch probe")
         ws.send(json.dumps({"type": "cancel", "session_id": sid,
                             "run_id": turn["run_id"], "admission_id": turn["admission_id"]}))
         frame(ws, "cancelling", accepted=True)

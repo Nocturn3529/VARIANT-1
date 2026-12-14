@@ -24,6 +24,14 @@ pub struct CatalogModel {
     controls: Controls,
 }
 
+impl CatalogModel {
+    pub fn reasoning_options(&self) -> Value {
+        let mut options = json!({});
+        self.controls.write(&mut options);
+        options
+    }
+}
+
 pub(super) struct Rule {
     provider: Pattern,
     model: Pattern,

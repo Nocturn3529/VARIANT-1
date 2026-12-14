@@ -2,7 +2,7 @@ use super::*;
 use eframe::egui::Key;
 
 impl Smoke {
-    fn review_root(&self) -> PathBuf {
+    pub(super) fn fixture_root(&self) -> PathBuf {
         let base = self.output.canonicalize().unwrap();
         let temp = env::temp_dir().canonicalize().unwrap();
         let run = base.parent().unwrap().parent().unwrap();
@@ -14,7 +14,11 @@ impl Smoke {
                 .starts_with("variant1-e2e-")
         );
         assert_eq!(base, run.join("VariantData/native-smoke"));
-        let root = base.join("Review project");
+        base
+    }
+
+    fn review_root(&self) -> PathBuf {
+        let root = self.fixture_root().join("Review project");
         assert_eq!(root, root.canonicalize().unwrap());
         root
     }

@@ -1,4 +1,5 @@
 mod review;
+mod tool_catalog;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
 use std::{
@@ -17,6 +18,7 @@ pub struct Smoke {
     target: Option<Pos2>,
     answer_step: usize,
     review_project_for: String,
+    catalog_revision: u64,
     history_refresh: Option<Instant>,
     deadline: Option<Instant>,
 }
@@ -667,6 +669,10 @@ impl Smoke {
         let catalog = env::var_os("VARIANT1_NATIVE_CATALOG").is_some();
         let runtime = env::var("VARIANT1_NATIVE_RUNTIME").as_deref() == Ok("1");
         let turns = env::var_os("VARIANT1_NATIVE_TURNS").is_some();
+        if self.step >= 200 {
+            self.tool_catalog(app, ctx);
+            return;
+        }
         if self.step >= 150 {
             self.turns(app, ctx);
             return;
@@ -858,6 +864,10 @@ impl Smoke {
                     app.deck.chats[&self.second].lines[1].text,
                     "The indigo notebook is here."
                 );
+                if env::var_os("VARIANT1_NATIVE_TOOL_CATALOG").is_some() {
+                    self.step = 200;
+                    return;
+                }
                 if env::var_os("VARIANT1_NATIVE_TOOL_PROBE").is_some() {
                     self.click(app.composer.left_top() + vec2(65., 23.));
                     self.step = 23;
@@ -1082,6 +1092,10 @@ impl Smoke {
                             serde_json::to_vec(&ids).unwrap(),
                         )
                         .unwrap();
+                        if env::var_os("VARIANT1_NATIVE_TOOL_CATALOG").is_some() {
+                            self.step = 220;
+                            return;
+                        }
                     }
                 }
                 #[cfg(target_os = "macos")]

@@ -1022,3 +1022,4 @@ async fn due(deadline: Option<Instant>) {
 }
 
 mod control;
+pub(crate) use control::CatalogEdit;

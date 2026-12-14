@@ -135,7 +135,7 @@ function SearxngEditor() {
   function save(event: FormEvent) {
     event.preventDefault();
     sendAgentTools({
-      type: "web_search:set",
+      type: "web_search:set", request_id: crypto.randomUUID(),
       searxng: {base_url: baseUrl.trim() || "http://127.0.0.1:8888"},
     });
   }
@@ -166,7 +166,7 @@ function SearxngEditor() {
       <Switch checked={state.searxngAutostart} disabled={!state.searxngManaged}
         aria-label="Auto-start SearXNG"
         onChange={value => sendAgentTools({
-          type: "web_search:set", searxng: {autostart: value},
+          type: "web_search:set", request_id: crypto.randomUUID(), searxng: {autostart: value},
         })}/>
     </div>
   </section>;
@@ -190,7 +190,7 @@ function VariantSearchStatus() {
 }
 
 function ProviderDetail({provider}: {provider: WebSearchProviderInfo}) {
-  const activate = () => sendAgentTools({type: "web_search:set", provider: provider.id});
+  const activate = () => sendAgentTools({type: "web_search:set", request_id: crypto.randomUUID(), provider: provider.id});
   const needsCredential = ["api_key", "optional", "shared"].includes(provider.auth);
   return <article className="search-provider-detail">
     <header>

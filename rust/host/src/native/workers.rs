@@ -81,32 +81,68 @@ impl Native {
         for mut frame in frames {
             if frame["type"] == "automations" {
                 let manager = self.kernels.clone();
-                let mut states = tokio::task::spawn_blocking(move || manager.live_inventory())
-                    .await??
-                    .into_iter()
-                    .filter_map(|row| {
-                        let id = field(&row, "chat_id").to_owned();
-                        id.starts_with("worker:automation:").then_some((id, row))
-                    })
-                    .collect::<HashMap<_, _>>();
+                let tools = self.tools.clone();
+                frame = tokio::task::spawn_blocking(move || -> Result<Value> {
+                    let mut states = manager
+                        .live_inventory()?
+                        .into_iter()
+                        .filter_map(|row| {
+                            let id = field(&row, "chat_id").to_owned();
+                            id.starts_with("worker:automation:").then_some((id, row))
+                        })
+                        .collect::<HashMap<_, _>>();
+                    for item in frame["items"]
+                        .as_array_mut()
+                        .context("missing automation items")?
+                    {
+                        let mut receipt = match tools.worker_status("automation", field(item, "id"))
+                        {
+                            Ok(Some(pin))
+                                if pin["runtime_id"] == item["runtime"]["runtime_id"]
+                                    && pin["source"] == "automation"
+                                    && pin["parent_chat_id"].is_null()
+                                    && pin["restricted"] == true
+                                    && pin["mutation_enabled"] == false =>
+                            {
+                                pin
+                            }
+                            Ok(None) => continue,
+                            _ => {
+                                item["runtime"]["error"] = "Worker assignment unavailable.".into();
+                                continue;
+                            }
+                        };
+                        let runtime = &mut item["runtime"];
+                        if let Some(kernel) = states.remove(field(runtime, "runtime_id")) {
+                            runtime["kernel"] = kernel;
+                        }
+                        for key in [
+                            "assignment_state",
+                            "lifecycle_state",
+                            "action_surface",
+                            "trust_profile",
+                            "graph_revision",
+                            "provider_tool_schema_revision",
+                            "catalog_release_id",
+                            "selected_category_id",
+                            "mount_revision",
+                            "restricted",
+                        ] {
+                            runtime[key] = receipt[key].take();
+                        }
+                        runtime["warning"] =
+                            "Trusted local Python runs with your account permissions.".into();
+                    }
+                    Ok(frame)
+                })
+                .await??;
                 for item in frame["items"]
                     .as_array_mut()
                     .context("missing automation items")?
                 {
                     let runtime = &mut item["runtime"];
-                    let id = field(runtime, "runtime_id");
-                    let busy = self.workers.busy(id);
-                    let kernel = states.remove(id);
-                    if busy || kernel.is_some() {
-                        runtime["busy"] = busy.into();
-                        runtime["assignment_state"] = "pinned".into();
-                        runtime["lifecycle_state"] = if busy { "running" } else { "idle" }.into();
-                        runtime["action_surface"] = "trusted-local.v1".into();
-                        runtime["warning"] =
-                            "Trusted local Python runs with your account permissions.".into();
-                        if let Some(kernel) = kernel {
-                            runtime["kernel"] = kernel;
-                        }
+                    if runtime["assignment_state"] == "pinned" {
+                        runtime["busy"] = self.workers.busy(field(runtime, "runtime_id")).into();
                     }
                 }
             }
@@ -180,6 +216,28 @@ impl Native {
         ensure!(
             !*stopping.borrow() && !ctx.cancellation_requested(),
             "worker cancelled before admission"
+        );
+        let source = worker.source;
+        let key = worker.key.clone();
+        let parent = worker
+            .job
+            .as_ref()
+            .map(|job| field(&job["scope"], "chat_id"));
+        let owner = parent.map(str::to_owned);
+        let tools = self.tools.clone();
+        let receipt = tokio::task::spawn_blocking(move || {
+            tools.worker_assignment(source, &key, owner.as_deref())
+        })
+        .await??;
+        ensure!(
+            receipt["runtime_id"] == sid
+                && receipt["source"] == source
+                && receipt["restricted"] == true
+                && receipt["mutation_enabled"] == false
+                && receipt["parent_chat_id"] == json!(parent)
+                && !*stopping.borrow()
+                && !ctx.cancellation_requested(),
+            "worker assignment unavailable"
         );
         if worker.source == "child" {
             self.child_request(json!({"action":"bind_run","job":ctx.job(),"run_id":run}))

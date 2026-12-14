@@ -21,6 +21,7 @@ const {values} = parseArgs({
     relaunch: {type: 'boolean'},
     browser: {type: 'boolean'},
     'agent-browser': {type: 'boolean'},
+    'browser-input': {type: 'boolean'},
     screenshots: {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
@@ -29,6 +30,7 @@ const {values} = parseArgs({
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
+    'tool-catalog': {type: 'boolean'},
     'patch-review': {type: 'boolean'},
     runtime: {type: 'boolean'},
     catalog: {type: 'boolean'},
@@ -36,7 +38,14 @@ const {values} = parseArgs({
   },
 });
 const review = !!values['patch-review'];
-const agentBrowser = !!values['agent-browser'] || !!values.screenshots;
+const toolCatalog = !!values['tool-catalog'];
+if (toolCatalog) {
+  assert.ok(!values.tools && !values.catalog && !values.browser, 'Run --tool-catalog separately');
+  values.capabilities = true;
+  values.relaunch = true;
+}
+const browserInput = !!values['browser-input'];
+const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
 const nativeService =
   values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
 const binary =
@@ -140,14 +149,94 @@ function questionChecks() {
   ];
 }
 
+function inputFixture() {
+  return `
+    <form>
+      <input aria-label="Draft" value="previous">
+      <input type="password" aria-label="Private" value="fixture-private-value">
+      <div role="textbox" contenteditable="true" aria-label="Editor">old note</div>
+      <button type="button" aria-label="Check">Check</button>
+      <button type="button" disabled aria-label="Blocked">Blocked</button>
+      <button type="button" aria-label="Background">Background</button>
+      <input type="text" aria-label="Reverting" value="">
+      <output>idle</output>
+    </form>
+    <script>
+      const form = document.querySelector('form');
+      const [draft, password, rejected] = form.querySelectorAll('input');
+      const background = form.querySelector('[aria-label="Background"]');
+      const check = form.querySelector('button');
+      const editor = form.querySelector('div');
+      const result = form.querySelector('output');
+      let clicks = 0, submissions = 0, keys = 0, edits = 0, attempts = 0, wrong = 0;
+      const report = () => {
+        const good = draft.value === 'Δ-東京 "sample" & <test>' && editor.innerText === 'Rich Ω' &&
+          edits === 1 && keys === 1 && password.value === 'fixture-private-value';
+        result.textContent = [good ? 'verified' : 'unexpected', clicks, submissions, attempts, wrong].join('-');
+      };
+      form.onsubmit = event => { event.preventDefault(); submissions++; report(); };
+      draft.onkeydown = event => {
+        if (event.key === 'Enter' && event.shiftKey) {
+          event.preventDefault();
+          keys++;
+        }
+      };
+      draft.oninput = () => edits++;
+      rejected.oninput = () => {
+        attempts++;
+        setTimeout(() => { rejected.value = ''; report(); }, 10);
+      };
+      let hidden = 0;
+      background.onclick = () => { result.textContent = 'background-' + (++hidden); };
+      check.onclick = () => {
+        clicks++;
+        const copy = check.cloneNode(true);
+        copy.onclick = () => { wrong++; report(); };
+        check.replaceWith(copy);
+        report();
+      };
+    </script>`;
+}
+
+function inputCases() {
+  return [
+    'observed = first_tab.observe()',
+    'refs = {el.metadata["name"]: el for el in observed.elements}',
+    'assert {"Draft","Editor","Check","Blocked","Reverting","Private"} <= set(refs)',
+    'assert "fixture-" + "private-value" not in str([i.metadata for i in observed.elements])',
+    'assert not hasattr(refs["Blocked"],"click")',
+    'assert all(i.metadata["tab_id"] == first_tab.tab_id for i in observed.elements)',
+    'assert all(i.metadata["owner_chat_id"] == first_tab.owner_chat_id for i in observed.elements)',
+    'assert all(i.metadata["document_epoch"] > 0 for i in observed.elements)',
+    'refs["Draft"].fill(\'Δ-東京 "sample" & <test>\')',
+    'await refs["Draft"].keys.async_("Shift+Enter")',
+    'refs["Editor"].fill("")',
+    'refs["Editor"].fill("Rich Ω")',
+    'refs["Check"].click()',
+    'def check_refusal(fn, *args):',
+    '    try:',
+    '        fn(*args)',
+    '    except Exception as exc:',
+    '        assert "private-" + "input" not in str(exc)',
+    '    else:',
+    '        raise AssertionError("unsafe browser input accepted")',
+    'check_refusal(refs["Check"].click)',
+    'check_refusal(refs["Draft"].keys, "private-" + "input")',
+    'check_refusal(refs["Reverting"].fill, "private-" + "input")',
+    'assert "verified-1-0-1-0" in first_tab.observe().text',
+    'check_refusal(refs["Draft"].fill, "old reference")',
+  ];
+}
+
 function browserChecks(port, nonce) {
   const start = (path) => [
     'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '")',
     'first_tab = res.session.pages()["items"][0]',
-    'assert first_tab.observe().text.strip() == "東京 ' + path + ' ' + nonce + '"',
+    'assert first_tab.observe().text.strip()' + (browserInput ? '.splitlines()[0]' : '') + ' == "東京 ' + path + ' ' + nonce + '"',
     'assert first_tab.owner_chat_id == session.status()["chat_id"]',
     'assert first_tab.tab_id and first_tab.storage_scope == "chat_until_quit"',
     'assert first_tab.shown and first_tab.opened_by == "agent"',
+    ...(browserInput ? inputCases() : []),
     ...(values.screenshots
       ? [
           'shot = browser.screenshot(tab_id=first_tab.tab_id)',
@@ -160,7 +249,8 @@ function browserChecks(port, nonce) {
     start('other'),
     [
       'res = browser.read(tab_id=first_tab.tab_id)',
-      'assert res.text.strip() == "東京 one ' + nonce + '"',
+      'assert res.text.strip()' + (browserInput ? '.splitlines()[0]' : '') + ' == "東京 one ' + nonce + '"',
+      ...(browserInput ? ['assert "verified-1-0-1-0" in res.text'] : []),
       'items = res.session.pages()["items"]',
       'assert len(items) == 1 and items[0].tab_id == first_tab.tab_id and not items[0].shown',
       'page = res.session.new_page("http://127.0.0.1:' + port + '/two")',
@@ -182,6 +272,13 @@ function browserChecks(port, nonce) {
           ]
         : []),
       'assert len(res.session.pages()["items"]) == 2',
+      ...(browserInput ? [
+        'hidden = next(e for e in res.elements if e.metadata["name"] == "Background")',
+        'hidden.click()',
+        'assert res.session.pages()["active"].tab_id == page.tab_id',
+        'assert not res.session.pages()["items"][0].shown',
+        'assert "background-1" in first_tab.observe().text',
+      ] : []),
       ...(nativeService
         ? [
             'assert res.session.pages()["current"].tab_id == page.tab_id',
@@ -291,6 +388,11 @@ function notebookProbe(cells) {
       const results = body.messages.slice(user + 1).filter((row) => row.role === 'tool');
       turn.requests++;
       if (agentBrowser && nativeService) checkTabImage(body.messages, turn);
+      if (browserInput) {
+        const wire = JSON.stringify(body);
+        assert.ok(!wire.includes('fixture-private-value') && !wire.includes('private-input'),
+          'Browser value or rejected input escaped its guest');
+      }
       if (turn.requests === 1) {
         assert.equal(results.length, 0);
         assert.ok(body.tools.some((tool) => tool.function?.name === 'ipython'));
@@ -385,6 +487,46 @@ function notebookProbe(cells) {
       return [first.pid, second.pid];
     },
   };
+}
+
+async function catalogFixture(out, env, before) {
+  const {stdout} = await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
+import json,sqlite3,sys
+from pathlib import Path
+from hashlib import sha256
+out=Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
+assert not (out.parent / "backend.json").exists()
+first,second=json.loads((out / "owners.json").read_text())
+assert first and second and first!=second
+live=json.loads((out / "live-reset.json").read_text())
+db=sqlite3.connect((out.parent/"data/astb/kernel-mounts.sqlite3").resolve(strict=True))
+def mounts(owner):
+    return db.execute("SELECT catalog_release_id,mount_revision,category_id,reason FROM mounts WHERE chat_id=? ORDER BY mount_revision",(owner,)).fetchall()
+before=json.loads(sys.argv[2])
+with db:
+    a,b=mounts(first),mounts(second)
+    if before is None:
+        release,revision,category,_=a[-1]
+        assert category==b[-1][2]=="build"
+        assert sum(row[3]=="explicit_reset" for row in a)==int(live)
+        assert all(row[3]!="explicit_reset" for row in b)
+        source,=db.execute("SELECT source FROM catalog_layouts WHERE release_id=?",(release,)).fetchone()
+        layout=json.loads(source)
+        layout["bindings"][0]["binding"]["schema_revision"]="desktop-fixture-previous"
+        body=json.dumps(layout,separators=(",",":"),sort_keys=True,ensure_ascii=False).encode()
+        prior="astb.catalog."+sha256(body).hexdigest()[:24]+".v0"
+        db.execute("INSERT INTO catalog_layouts(release_id,source) VALUES(?,?)",(prior,body))
+        assert db.execute("UPDATE mounts SET catalog_release_id=? WHERE chat_id=? AND catalog_release_id=?",(prior,first,release)).rowcount
+        print(json.dumps([release,revision,b]))
+    else:
+        release,revision,original=before
+        assert [list(row) for row in b]==original
+        assert a[-2:]==[(release,revision+1,"","explicit_structural_rebase"),(release,revision+2,"","explicit_reset")]
+        print(json.dumps(live))
+db.close()
+`, out, JSON.stringify(before)], {env, cwd: root, timeout: 5000, windowsHide: true});
+  return JSON.parse(stdout);
 }
 
 async function checkHost(record, env, workers) {
@@ -485,7 +627,7 @@ async function main() {
       'Run chat or automation management without tools'
     );
   assert.ok(!(values.automations && values.manage), 'Use one management scenario at a time');
-  if (values.tools || values.capabilities || values.screenshots || review)
+  if (values.tools || values.capabilities || values.screenshots || browserInput || review)
     assert.ok(nativeService, 'The structured tool fixture requires the native Rust host');
   if (values['desktop-status']) assert.ok(nativeService, 'Desktop status requires the native Rust service');
   if (values.turns) assert.ok(nativeService && !values.runtime, 'Use the native host and run --turns separately');
@@ -555,7 +697,8 @@ async function main() {
     response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
     const color = first ? '#ee3333' : request.url === '/other' ? '#22cc33' : '#3355ee';
     const style = values.screenshots ? '<style>html {background:' + color + '}</style>' : '';
-    response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>`);
+    const form = browserInput && request.url !== '/two' ? inputFixture() : '';
+    response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
     if (values.browser || agentBrowser) {
@@ -568,6 +711,7 @@ async function main() {
     if (values.automations) env.VARIANT1_NATIVE_AUTOMATIONS = '1';
     if (values['desktop-status']) env.VARIANT1_NATIVE_DESKTOP_STATUS = '1';
     if (turns) env.VARIANT1_NATIVE_TURNS = '1';
+    if (toolCatalog) env.VARIANT1_NATIVE_TOOL_CATALOG = '1';
     if (values.runtime) env.VARIANT1_NATIVE_RUNTIME = '1';
     if (values.manage) {
       const folder = path.join(out, 'Violet project');
@@ -724,8 +868,8 @@ async function main() {
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
       }
-      if (!restore)
-        for (const name of [
+      if (!restore || toolCatalog)
+        for (const name of restore ? ['tool-catalog.png'] : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -767,7 +911,9 @@ async function main() {
       return {health, adapters, workers};
     }
     const {health, adapters, workers} = await run(false);
+    const before = toolCatalog && await catalogFixture(out, env, null);
     if (values.relaunch) await run(true);
+    const liveReset = toolCatalog && await catalogFixture(out, env, before);
     console.log(
       JSON.stringify({
         host: health.host_runtime || 'python',
@@ -781,6 +927,7 @@ async function main() {
         capabilities: !!values.capabilities,
         questions: !!values.questions,
         agentBrowser,
+        browserInput,
         screenshots: !!values.screenshots,
         manage: !!values.manage,
         automations: !!values.automations,
@@ -788,12 +935,14 @@ async function main() {
         runtime: !!values.runtime,
         controls: !!turns,
         patchReview: review,
+        toolCatalog,
+        liveReset,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
           3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + (turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + (turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

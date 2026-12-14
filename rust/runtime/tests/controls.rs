@@ -73,6 +73,10 @@ async fn idle_release_rejects_stale_controls_and_preserves_durable_history() -> 
     assert_eq!(status["pid"], first.pid);
     assert_eq!(status["generation"], 1);
     assert_eq!(status["state"], "ready");
+    assert_eq!(status["resources"]["limits"]["status"], "disabled");
+    assert_eq!(status["resources"]["limits"]["generation"], 1);
+    assert!(status["resources"]["pressure"]["process_memory_limit_bytes"].is_null());
+    assert!(status["resources"]["pressure"]["process_memory_ratio"].is_null());
     assert_eq!(manager.release_idle("demo", 2).await?["status"], "stale");
     assert_eq!(manager.restart("demo", Some(2)).await?["status"], "stale");
     assert_eq!(
@@ -105,6 +109,9 @@ async fn idle_release_rejects_stale_controls_and_preserves_durable_history() -> 
         )
         .await?;
     assert_eq!(second.text, "False");
+    let next = manager.status("demo")?;
+    assert_eq!(next["resources"]["limits"]["generation"], 2);
+    assert_eq!(next["runtime_profile"], status["runtime_profile"]);
     let tail = manager.history("demo", 900, 1, Some(1), false)?;
     assert_eq!(tail["items"][0]["execution_id"], "two");
     assert_eq!(tail["next_sequence"], 2);
@@ -307,7 +314,14 @@ async fn monitor_tracks_scoped_resources_and_separates_late_background_output() 
     };
     let limit = 1024 * 1024 * 1024;
     config.job_limits.process_memory_bytes = limit;
+    config.job_limits.job_memory_bytes = 2 * limit;
+    config.job_limits.max_processes = 8;
+    config.job_limits.cpu_percent = 90;
+    let requested = json!(config.job_limits);
     let manager = KernelManager::open(config)?;
+    let before = manager.status("demo")?;
+    assert_eq!(before["state"], "absent");
+    assert!(before["resources"].is_null());
     let (_send, token) = watch::channel(false);
     let (progress, _rx) = mpsc::channel(4);
     let mut cell = request(
@@ -347,6 +361,31 @@ print("active")
         history["items"][0]["workspace_fingerprint"]
     );
     let info = &row["resources"];
+    assert_eq!(row["runtime_profile"], before["runtime_profile"]);
+    assert_eq!(
+        first.to_dict()["runtime_profile"],
+        before["runtime_profile"]
+    );
+    assert_eq!(info["limits"]["generation"], first.generation);
+    assert_eq!(info["limits"]["requested"], requested);
+    if cfg!(windows) {
+        assert_eq!(info["limits"]["status"], "applied");
+        assert_eq!(info["limits"]["ownership"], "windows_job");
+        assert_eq!(info["limits"]["applied"], requested);
+    } else {
+        assert_eq!(info["limits"]["status"], "unsupported");
+        assert_eq!(info["limits"]["ownership"], "posix_session");
+        assert_eq!(
+            info["limits"]["applied"],
+            json!({
+                "process_memory_bytes":null,"job_memory_bytes":null,"max_processes":null,"cpu_percent":null
+            })
+        );
+    }
+    assert_eq!(
+        info["pressure"]["process_memory_basis"],
+        "interpreter_rss_over_requested_process_memory"
+    );
     assert_eq!(info["measurement_source"], "live_interpreter");
     assert_eq!(info["process"]["pid"], first.pid);
     let rss = info["process"]["rss_bytes"].as_u64().unwrap();
@@ -398,6 +437,74 @@ print("active")
     let status = manager.status("demo")?;
     assert_eq!(status["namespace_sync"]["skipped"], 2);
     assert_eq!(status["resources"]["tree"]["processes"], 1);
+    assert_eq!(status["resources"]["limits"], info["limits"]);
+    assert_eq!(
+        manager.release_idle("demo", first.generation).await?["status"],
+        "closed"
+    );
+    assert!(manager.status("demo")?["resources"].is_null());
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn data_profile_keeps_its_pinned_identity_and_default_resource_policy() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let Some(mut config) = config(root.path())? else {
+        return Ok(());
+    };
+    config.profile = "data.v1".into();
+    let python = config.command[0].clone();
+    let manager = KernelManager::open(config)?;
+    let before = manager.status("demo")?;
+    let profile = &before["runtime_profile"];
+    assert_eq!(profile["profile_id"], "data.v1");
+    assert!(before["resources"].is_null());
+    let check = std::process::Command::new(python)
+        .current_dir(root.path())
+        .args([
+            "-I",
+            "-B",
+            "-c",
+            r#"
+import importlib.metadata as m, json, sys
+try:
+    if not all(m.version(k) == v for k, v in json.loads(sys.argv[1]).items()):
+        sys.exit(3)
+except m.PackageNotFoundError:
+    sys.exit(3)
+"#,
+        ])
+        .arg(profile["packages"].to_string())
+        .status()?;
+    if check.code() == Some(3) {
+        eprintln!("Skipping data profile import because optional package pins are unavailable");
+        return manager.shutdown().await;
+    }
+    ensure!(check.success(), "failed to inspect the data profile");
+    let (_keep, cancel) = watch::channel(false);
+    let (tx, _rx) = mpsc::channel(8);
+    let mut cell = request(
+        root.path(),
+        "data",
+        1,
+        r#"
+import pandas as pd, pyarrow as pa
+frame = pd.DataFrame({"n":[2,3]})
+round_trip = pa.Table.from_pandas(frame).to_pandas()
+print(int(round_trip["n"].sum()))
+"#,
+    );
+    cell.timeout = Some(Duration::from_secs(90));
+    let result = manager.execute(cell, reject(), cancel, tx).await?;
+    ensure!(result.status == "ok", "{}", result.to_dict());
+    assert_eq!(result.text, "5");
+    let row = manager.status("demo")?;
+    assert_eq!(row["runtime_profile"], *profile);
+    assert_eq!(result.to_dict()["runtime_profile"], *profile);
+    assert_eq!(row["resources"]["limits"]["status"], "disabled");
+    assert_eq!(row["resources"]["limits"]["generation"], result.generation);
+    assert!(row["resources"]["pressure"]["process_memory_ratio"].is_null());
+    assert!(row["resources"]["process"]["rss_bytes"].as_u64().unwrap() > 0);
     manager.shutdown().await
 }
 

@@ -24,6 +24,14 @@ fn strings(values: &Value) -> impl Iterator<Item = String> + '_ {
         .filter_map(|value| value.as_str().map(str::to_owned))
 }
 
+pub struct SpokenReply(String);
+
+impl From<&str> for SpokenReply {
+    fn from(text: &str) -> Self {
+        Self(spoken_lead(text))
+    }
+}
+
 fn spoken_lead(reply: &str) -> String {
     let reply = reply.trim();
     let Some((cut, _)) = reply.char_indices().nth(600) else {
@@ -198,7 +206,18 @@ impl Speech {
         reply: &str,
         current: impl Fn() -> bool,
     ) -> Result<Option<Value>> {
-        if reply.trim().is_empty() || reply.trim() == "…" || !current() {
+        self.speak_if(chat, reply.into(), current, std::future::ready(true))
+            .await
+    }
+
+    pub async fn speak_if(
+        &self,
+        chat: &str,
+        reply: SpokenReply,
+        current: impl Fn() -> bool,
+        authorized: impl std::future::Future<Output = bool>,
+    ) -> Result<Option<Value>> {
+        if reply.0.is_empty() || reply.0 == "…" || !current() {
             return Ok(None);
         }
         let cfg = self.config();
@@ -219,13 +238,12 @@ impl Speech {
             .rows(&cfg, "tts", local)
             .iter()
             .any(|r| r["id"] == id && r["available"] == true)
+            || !authorized.await
             || !current()
         {
             return Ok(None);
         }
-        let audio = self
-            .synthesize_snapshot(&cfg, &spoken_lead(reply), None, "")
-            .await?;
+        let audio = self.synthesize_snapshot(&cfg, &reply.0, None, "").await?;
         if !current() {
             return Ok(None);
         }

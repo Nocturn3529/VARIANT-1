@@ -3,6 +3,7 @@ mod picker;
 mod review;
 mod settings;
 mod sidebar;
+mod tools;
 mod turns;
 use crate::{
     art::*,
@@ -83,6 +84,7 @@ pub struct Desktop {
     pub(super) manager: sidebar::Manager,
     pub(super) tasks: crate::automations::Automations,
     pub(super) reviews: crate::review::Reviews,
+    pub(super) tools: crate::tool_catalog::Tools,
     review_view: review::View,
     animate: bool,
     focus_search: bool,
@@ -132,6 +134,7 @@ impl Desktop {
             manager: sidebar::Manager::default(),
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
+            tools: Default::default(),
             review_view: Default::default(),
             animate: true,
             focus_search: false,
@@ -150,6 +153,7 @@ impl Desktop {
                 .link
                 .as_ref()
                 .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
+            && !self.tools.failed(&value)
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
             && !self.reviews.failed(&mut self.deck, &value)
@@ -213,7 +217,11 @@ impl Desktop {
                         self.post(cmd);
                         continue;
                     }
-                    if self.settings.receive(&value) {
+                    if self
+                        .tools
+                        .receive(&self.deck, &value, std::time::Instant::now())
+                        || self.settings.receive(&value)
+                    {
                         continue;
                     }
                     if matches!(
@@ -274,6 +282,7 @@ impl Desktop {
                 }
             }
         }
+        self.tick_tools(ctx);
         if self.reviews.waiting() {
             let cmd = self.reviews.tick(&mut self.deck, std::time::Instant::now());
             self.post(cmd);
@@ -333,6 +342,8 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.menu {
                 self.menu = self.models.back()
+            } else if self.tools.confirming() {
+                self.tools.cancel();
             } else if !self.deck.library.query.is_empty() {
                 self.deck.library.query.clear()
             } else if self.list_only {

@@ -1,6 +1,7 @@
 pub(crate) mod catalog;
 mod install;
 mod launch;
+mod legacy;
 mod library;
 mod manifest;
 mod publication;
@@ -46,9 +47,12 @@ impl Extensions {
     ) -> Result<Self> {
         let version = semver::Version::parse(variant1_version)?;
         let root = Directory::open(&data_root.as_ref().join("extensions"), true)?.path;
-        let db = catalog::connect(&root, true)?;
+        let mut db = catalog::connect(&root, true)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")?;
-        db.execute_batch(include_str!("extensions/schema.sql"))?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("extensions/schema.sql"))?;
+        legacy::retire(&tx)?;
+        tx.commit()?;
         Ok(Self {
             root,
             version,

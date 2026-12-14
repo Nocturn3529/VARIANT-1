@@ -8,6 +8,7 @@ pub(super) enum Tab {
     Details,
     Queue,
     Goal,
+    Tools,
 }
 
 fn button(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
@@ -111,7 +112,11 @@ impl Desktop {
                 ("Details", Tab::Details),
                 ("Queue", Tab::Queue),
                 ("Goal", Tab::Goal),
+                ("Tools", Tab::Tools),
             ] {
+                if tab == Tab::Tools && self.config.runtime != Runtime::Native {
+                    continue;
+                }
                 let hit = ui.selectable_label(self.inspector_tab == tab, label);
                 self.manager.watch(&format!("{label} tab"), &hit);
                 if hit.clicked() {
@@ -126,6 +131,9 @@ impl Desktop {
         ui.add_space(6.);
         ui.add(Label::new(RichText::new(self.deck.title()).strong()).truncate());
         ui.add_space(8.);
+        if self.inspector_tab == Tab::Tools {
+            return self.tools_panel(ui);
+        }
         let available = self.deck.ready() && !self.deck.questions.pending(&self.deck.active);
         let Some(chat) = self.deck.chats.get_mut(&self.deck.active) else {
             return;

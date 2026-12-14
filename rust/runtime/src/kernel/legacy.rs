@@ -5,7 +5,15 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod worker;
+
 const SURFACE: &str = "trusted-local.v1";
+
+enum Projection<'a> {
+    Runtime,
+    Session,
+    Worker(Option<&'a str>),
+}
 
 pub(super) fn regular(path: &Path) -> Result<bool> {
     let exists = regular_or_missing(path)?;
@@ -28,11 +36,11 @@ pub(super) fn database(root: &Path, name: &str) -> Result<Option<PathBuf>> {
 }
 
 pub fn legacy_runtime(root: &Path, chat: &str) -> Result<Option<Value>> {
-    runtime_record(root, chat, false)
+    runtime_record(root, chat, Projection::Runtime)
 }
 
 pub(super) fn session_runtime(root: &Path, chat: &str) -> Result<Value> {
-    Ok(runtime_record(root, chat, true)?.unwrap_or_else(|| json!({})))
+    Ok(runtime_record(root, chat, Projection::Session)?.unwrap_or_else(|| json!({})))
 }
 
 fn budget(row: &rusqlite::Row<'_>, column: &str) -> Result<Value> {
@@ -58,7 +66,7 @@ fn budget(row: &rusqlite::Row<'_>, column: &str) -> Result<Value> {
     Ok(budget)
 }
 
-fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value>> {
+fn runtime_record(root: &Path, chat: &str, projection: Projection<'_>) -> Result<Option<Value>> {
     ensure!(
         !chat.is_empty() && chat == chat.trim() && !chat.chars().any(char::is_control),
         "invalid kernel chat"
@@ -77,6 +85,15 @@ fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value
     db.busy_timeout(Duration::from_secs(5))?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")?;
     let tx = db.transaction()?;
+    if let Projection::Worker(Some(run)) = projection {
+        worker::check_history(&tx, chat, Some(run))?;
+    }
+    let absent = || -> Result<Option<Value>> {
+        if matches!(projection, Projection::Worker(_)) {
+            worker::check_history(&tx, chat, None)?;
+        }
+        Ok(None)
+    };
     let kind = tx
         .query_row(
             "SELECT type FROM pragma_table_list WHERE schema='main' AND name='astb_chat_runtime'",
@@ -84,13 +101,13 @@ fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    let Some(kind) = kind else { return Ok(None) };
+    let Some(kind) = kind else { return absent() };
     ensure!(kind == "table", "invalid legacy runtime table");
     let mut query =
         tx.prepare("SELECT * FROM astb_chat_runtime WHERE chat_id=?1 COLLATE BINARY LIMIT 2")?;
     let mut rows = query.query([chat])?;
     let Some(row) = rows.next()? else {
-        return Ok(None);
+        return absent();
     };
     let mut record = json!({});
     for name in [
@@ -151,7 +168,14 @@ fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value
             record[name] = stamp.into();
         }
     }
-    if session {
+    if !matches!(projection, Projection::Runtime) {
+        if matches!(projection, Projection::Worker(_)) {
+            for name in ["budget_limits_json", "budget_used_json", "mount_revision"] {
+                row.as_ref()
+                    .column_index(name)
+                    .context("incomplete legacy worker profile")?;
+            }
+        }
         record["budget_limits"] = budget(row, "budget_limits_json")?;
         record["budget_used"] = budget(row, "budget_used_json")?;
     }
@@ -173,7 +197,10 @@ fn runtime_record(root: &Path, chat: &str, session: bool) -> Result<Option<Value
         record["action_surface"] == SURFACE && record["trust_profile"] == SURFACE,
         "incompatible chat runtime profile"
     );
-    if session {
+    if let Projection::Worker(run) = projection {
+        return Ok(Some(worker::identity(&tx, &record, run)?));
+    }
+    if matches!(projection, Projection::Session) {
         let mut result = json!({
             "budget_limits":record["budget_limits"].take(),
             "budget_used":record["budget_used"].take()

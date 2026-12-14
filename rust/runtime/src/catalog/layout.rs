@@ -472,11 +472,47 @@ impl Layout {
             })
     }
 
-    pub fn card(&self, selected: &str, revision: u64) -> String {
-        Self::render_card(selected, revision, &self.index)
+    pub(super) fn registered(
+        &self,
+        row: &Value,
+        alias: &str,
+        schema: &str,
+        handler: &str,
+    ) -> Option<&Binding> {
+        if row["alias"] != alias || row["session_local"] == true || row["enabled"] != true {
+            return None;
+        }
+        self.bindings.iter().find(|binding| {
+            binding.alias == alias
+                && row["slot_id"] == binding.slot(&self.release)
+                && binding.contract["schema_revision"] == schema
+                && binding.contract["handler_revision"] == handler
+        })
     }
 
-    pub fn render_card(selected: &str, revision: u64, index: &[Value]) -> String {
+    pub(super) fn browser_elements(&self, row: &Value) -> bool {
+        self.registered(
+            row,
+            "browser",
+            "variant1.browser.native.v2",
+            "variant1.browser.native-handler.v2",
+        )
+        .is_some_and(|binding| {
+            binding
+                .methods
+                .iter()
+                .any(|m| m["alias"] == "read" && m["operation"] == "read")
+                && row["methods"]
+                    .as_array()
+                    .is_some_and(|ms| ms.iter().any(|m| m["alias"] == "read"))
+        })
+    }
+
+    pub fn card(&self, selected: &str, revision: u64) -> String {
+        self.render_card(selected, revision, &self.index)
+    }
+
+    pub fn render_card(&self, selected: &str, revision: u64, index: &[Value]) -> String {
         let Some(category) = CATEGORIES.iter().find(|c| c.id == selected) else {
             return "No capability category is mounted.".into();
         };
@@ -522,6 +558,9 @@ impl Layout {
                         lines.push("Use browser.tabs() to check the current tab and browser.read() to read page text. A retained tab can be hidden.".into());
                     }
                 }
+                if self.browser_elements(row) {
+                    lines.push(BROWSER_ELEMENTS.into());
+                }
             } else if let Some(signature) = row["signature"].as_str() {
                 lines.push(format!("- slot {position}  {namespace}.{signature}"));
             }
@@ -529,3 +568,5 @@ impl Layout {
         lines.join("\n")
     }
 }
+
+pub(super) const BROWSER_ELEMENTS: &str = "Use `result = browser.read(tab_id=tab_id)` and inspect `result.elements`. Match `element.metadata` fields `tab_id`, `document_epoch`, `name`, `role` and `actions` to your intended target. Use `element.fill(text)`, `element.click()` or `element.keys('Enter')` only for listed actions. Read the same tab again after editing, before submitting or when a handle is stale. Verify the new observation. Never automatically repeat an action whose outcome is uncertain.";

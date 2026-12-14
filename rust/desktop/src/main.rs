@@ -14,6 +14,7 @@ mod questions;
 mod review;
 #[cfg(feature = "smoke")]
 mod smoke;
+mod tool_catalog;
 mod transport;
 mod ui;
 mod widgets;

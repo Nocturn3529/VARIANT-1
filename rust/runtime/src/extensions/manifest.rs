@@ -66,7 +66,7 @@ const RESOURCES: &[&str] = &[
     "connection_types",
 ];
 
-fn identifier(id: &str) -> Result<()> {
+pub(super) fn identifier(id: &str) -> Result<()> {
     static ID: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9._-]{1,127}$").unwrap());
     ensure!(ID.is_match(id), "invalid extension identifier: {id}");

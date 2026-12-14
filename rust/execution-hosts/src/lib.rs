@@ -51,6 +51,12 @@ pub struct JobLimits {
     pub cpu_percent: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JobLimitReport {
+    pub requested: JobLimits,
+    pub applied: Option<JobLimits>,
+}
+
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
@@ -110,6 +116,7 @@ impl SpawnSpec {
 pub struct Process {
     child: platform::Child,
     transport: Transport,
+    limits: JobLimitReport,
 }
 
 impl Process {
@@ -120,11 +127,23 @@ impl Process {
     pub fn spawn_with_limits(mut spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
         spec.validate()?;
         spec.env.retain(|key, _| child_variable(key));
-        let child = platform::Child::spawn(&spec, limits)?;
+        let applied = cfg!(windows).then_some(JobLimits {
+            cpu_percent: limits.cpu_percent.min(100),
+            ..limits
+        });
+        let child = platform::Child::spawn(&spec, applied.unwrap_or_default())?;
         Ok(Self {
             child,
             transport: spec.transport,
+            limits: JobLimitReport {
+                requested: limits,
+                applied,
+            },
         })
+    }
+
+    pub fn job_limits(&self) -> JobLimitReport {
+        self.limits
     }
 
     pub fn pty_available() -> bool {

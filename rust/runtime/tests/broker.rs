@@ -482,6 +482,13 @@ print(session.status()["chat_id"])
         request.chat_id = worker_runtime_id(source, raw)?;
         request.generation = app.manager.generation(&request.chat_id)?;
         assert!(app.tools.prepare(&mut request, "build").is_err());
+        if source == "child" {
+            assert!(app
+                .tools
+                .prepare_worker(&mut request, "build", source, raw)
+                .is_err());
+            app.tools.worker_assignment(source, raw, Some("alpha"))?;
+        }
         let handler = app
             .tools
             .prepare_worker(&mut request, "build", source, raw)?;
@@ -565,7 +572,7 @@ assert tools.read_file('approved.txt') == 'after'
 }
 
 #[tokio::test]
-async fn catalog_inspection_is_read_only_and_changes_require_a_retired_owner() -> Result<()> {
+async fn catalog_inspection_is_read_only_and_pinned_or_stale_edits_are_refused() -> Result<()> {
     let Some(f) = Fixture::new(ToolRegistry::default())? else {
         return Ok(());
     };
@@ -635,9 +642,11 @@ async fn catalog_inspection_is_read_only_and_changes_require_a_retired_owner() -
     assert_eq!(inventory()?["catalog"]["selected_category_id"], "build");
     let generation = f.manager.generation("alpha")?;
     f.invoke("", "selection", "resident=41").await?;
+    let pin = f.manager.pin_chat("alpha")?;
     assert!(services
         .catalog_reset("alpha", generation, release, revision)
         .is_err());
+    drop(pin);
     assert!(services
         .catalog_rebase("alpha", generation, release, revision, release)
         .is_err());
@@ -667,6 +676,69 @@ async fn catalog_inspection_is_read_only_and_changes_require_a_retired_owner() -
         .is_err());
     assert!(services.catalog_status("alpha")?["selected_category_id"].is_null());
     assert_eq!(services.catalog_status("beta")?["source"], "absent");
+    f.close().await
+}
+
+#[tokio::test]
+async fn idle_reset_keeps_the_interpreter_and_revokes_saved_proxies_across_remount() -> Result<()> {
+    let Some(f) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    fs::write(f.cwd.join("probe"), "inside")?;
+    let first = f
+        .invoke(
+            "build",
+            "before",
+            r#"
+import sys
+resident = 42
+reader = tools.read_file
+old_search = toolbelt.search
+old_handle = tools.run_command(argv=[sys.executable, "-c", "pass"])["process"]
+assert reader(path="probe") == "inside"
+assert old_handle.inspect()["state"] == "exited"
+"#,
+        )
+        .await?;
+    let current = f.tools.catalog_status("alpha")?;
+    assert_eq!(current["idle_reset_supported"], true);
+    let release = current["catalog_release_id"].as_str().unwrap();
+    let revision = current["mount_revision"].as_u64().unwrap();
+    assert!(f
+        .tools
+        .catalog_rebase("alpha", first.generation, release, revision, release)
+        .is_err());
+    let reset = f
+        .tools
+        .catalog_reset("alpha", first.generation, release, revision)?;
+    assert_eq!(reset["mount_revision"], revision + 1);
+    assert_eq!(reset["mutation_reset"]["preserved"], true);
+    let after = f.invoke("", "after", r#"
+assert resident == 42
+assert "read_file" not in tools.aliases()
+def check_revoked():
+    for old in (lambda: reader(path="probe"), lambda: old_search(query="read_file"), old_handle.inspect):
+        try:
+            old()
+        except Exception:
+            pass
+        else:
+            raise AssertionError("retired reference still authorized")
+check_revoked()
+"#).await?;
+    assert_eq!((first.generation, first.pid), (after.generation, after.pid));
+    let fresh = f
+        .invoke(
+            "build",
+            "remount",
+            r#"
+check_revoked()
+assert tools.read_file(path="probe") == "inside"
+assert resident == 42
+"#,
+        )
+        .await?;
+    assert_eq!(fresh.pid, first.pid);
     f.close().await
 }
 
@@ -783,5 +855,55 @@ print('ok')
         assert_eq!(cell.text.trim(), "ok");
         assert_eq!(*pid.get_or_insert(cell.pid), cell.pid);
     }
+    f.close().await
+}
+
+#[tokio::test]
+async fn checkpoint_between_reset_and_next_cell_restores_values_without_tool_grants() -> Result<()>
+{
+    let Some(f) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    f.manager.configure_continuity(
+        "alpha",
+        &json!({"restore_on_boot":true,"configured_by":{"principal_actor_id":"operator"}}),
+    )?;
+    let first = f
+        .invoke(
+            "build",
+            "original",
+            r#"
+values = [17, 24]
+archived = tools.read_file
+with open("marker", "a") as marker:
+    marker.write("once")
+"#,
+        )
+        .await?;
+    let catalog = f.tools.catalog_status("alpha")?;
+    let reset = f.tools.catalog_reset(
+        "alpha",
+        first.generation,
+        catalog["catalog_release_id"].as_str().unwrap(),
+        catalog["mount_revision"].as_u64().unwrap(),
+    )?;
+    let closed = f.manager.release_idle("alpha", first.generation).await?;
+    assert_eq!(closed["checkpoint"]["status"], "captured", "{closed}");
+    let resumed = f
+        .invoke(
+            "",
+            "after-restore",
+            r#"
+assert values == [17,24]
+assert "read_file" not in tools.aliases()
+assert "archived" not in globals()
+"#,
+        )
+        .await?;
+    assert_eq!(resumed.generation, first.generation + 1);
+    assert_eq!(fs::read_to_string(f.cwd.join("marker"))?, "once");
+    let state = f.tools.catalog_status("alpha")?;
+    assert_eq!(state["mount_revision"], reset["mount_revision"]);
+    assert!(state["selected_category_id"].is_null());
     f.close().await
 }

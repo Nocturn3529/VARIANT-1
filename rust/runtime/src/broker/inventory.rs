@@ -1,4 +1,5 @@
 use super::{headless, Catalog, ToolRuntime};
+use crate::kernel::CatalogEdit;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -22,6 +23,10 @@ impl ToolRuntime {
     pub fn catalog_status(&self, chat: &str) -> Result<Value> {
         let mut status = self.interactive_catalog(chat)?.peek(chat)?;
         status["control_generation"] = self.0.manager.catalog_generation(chat)?.into();
+        status["idle_reset_supported"] = (status["source"] == "native"
+            && status["rebase_required"] == false
+            && status["catalog_release_id"] == status["current_catalog_release_id"])
+            .into();
         Ok(status)
     }
 
@@ -44,9 +49,11 @@ impl ToolRuntime {
         expected_revision: u64,
     ) -> Result<Value> {
         let catalog = self.interactive_catalog(chat)?;
-        self.0.manager.edit_retired_catalog(chat, generation, || {
-            catalog.reset_checked(chat, generation, expected_release, expected_revision)
-        })
+        self.0
+            .manager
+            .edit_idle_catalog(chat, generation, CatalogEdit::Reset, || {
+                catalog.reset_checked(chat, generation, expected_release, expected_revision)
+            })
     }
 
     pub fn catalog_rebase(
@@ -62,9 +69,11 @@ impl ToolRuntime {
             catalog.release_id() == target_release,
             "stale catalog target"
         );
-        self.0.manager.edit_retired_catalog(chat, generation, || {
-            catalog.structural_rebase(chat, expected_release, expected_revision)
-        })
+        self.0
+            .manager
+            .edit_idle_catalog(chat, generation, CatalogEdit::Rebase, || {
+                catalog.structural_rebase(chat, expected_release, expected_revision)
+            })
     }
 
     pub fn tools_state(

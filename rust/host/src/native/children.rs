@@ -86,9 +86,14 @@ impl Native {
             .child_request(json!({"action":"begin","job":ctx.job()}))
             .await?;
         let chat = field(&assignment, "child_chat_id");
+        let parent = field(&assignment, "parent_chat_id");
         let cwd = PathBuf::from(field(&assignment, "cwd"));
         ensure!(
             assignment["work_scope"]["chat_id"] == chat
+                && !parent.is_empty()
+                && parent != chat
+                && assignment["scope"]["chat_id"] == parent
+                && ctx.job()["scope"]["chat_id"] == parent
                 && assignment["child_id"] == ctx.job()["input_manifest"]["child_id"]
                 && assignment["generation"] == ctx.job()["input_manifest"]["generation"]
                 && assignment["work_job_id"] == ctx.job()["job_id"]

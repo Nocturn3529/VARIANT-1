@@ -1,4 +1,5 @@
 mod capture;
+mod elements;
 mod pages;
 pub(super) use capture::Images;
 
@@ -26,6 +27,7 @@ struct Host {
     out: Option<mpsc::Sender<Value>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
     touched: HashMap<String, String>,
+    observations: elements::Observations,
 }
 
 struct Pending {
@@ -169,6 +171,7 @@ impl Browser {
         epoch: u64,
         mut command: Value,
         touch: bool,
+        revision: Option<u64>,
     ) -> Result<(Pending, oneshot::Receiver<Value>)> {
         let id = secret()?;
         command["owner_chat_id"] = json!(chat);
@@ -183,6 +186,9 @@ impl Browser {
             let mut host = self.inside.lock().unwrap();
             ensure!(host.epoch == epoch, "browser connection changed");
             ensure!(!*turn.cancel.borrow(), "browser request cancelled");
+            if elements::is_input(&command) {
+                host.observations.authorize(chat, &command, revision)?;
+            }
             ensure!(host.pending.len() < 64, "browser host is busy");
             host.out
                 .as_ref()
@@ -205,7 +211,7 @@ impl Browser {
 
     pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
         let epoch = self.inside.lock().unwrap().epoch;
-        let Ok((_pending, rx)) = self.post(chat, run, epoch, json!({"action":"tabs"}), false)
+        let Ok((_pending, rx)) = self.post(chat, run, epoch, json!({"action":"tabs"}), false, None)
         else {
             return Value::Null;
         };
@@ -222,6 +228,7 @@ impl Browser {
 
 impl Request<'_> {
     async fn command(&self, command: Value) -> Result<Value> {
+        let input = elements::is_input(&command);
         let modifying = !matches!(
             field(&command, "action"),
             "tabs" | "read" | "state" | "screenshot"
@@ -233,16 +240,20 @@ impl Request<'_> {
             self.epoch,
             command,
             true,
+            self.call.args["handle"]["revision"].as_u64(),
         )?;
         let result = tokio::select! {
             value=rx=>value.ok(),
             _=self.cancel.cancelled()=>None,
             _=tokio::time::sleep(Duration::from_secs(35))=>None,
         }
-        .filter(|result| {
-            result["ok"] == true && self.browser.inside.lock().unwrap().epoch == self.epoch
-        });
-        result.ok_or_else(|| {
+        .filter(|_| self.browser.inside.lock().unwrap().epoch == self.epoch);
+        if input {
+            if let Some(reason) = result.as_ref().and_then(elements::refusal) {
+                anyhow::bail!(reason);
+            }
+        }
+        result.filter(|value| value["ok"] == true).ok_or_else(|| {
             if modifying {
                 variant1_runtime::broker::unknown_effect(
                     "Browser command outcome unknown. Inspect the tab before retrying.",

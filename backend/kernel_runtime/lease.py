@@ -1185,6 +1185,15 @@ class KernelLease:
             if isinstance(content.get("process"), dict)
             else {}
         )
+        measurement = {}
+        for key in ("rss_bytes", "virtual_bytes", "threads"):
+            value = process.get(key)
+            if type(value) is int and 0 <= value < 2**64:
+                measurement[key] = value
+        for key in ("cpu_user_s", "cpu_system_s"):
+            value = process.get(key)
+            if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+                measurement[key] = float(value)
         namespace = (
             content.get("namespace")
             if isinstance(content.get("namespace"), dict)
@@ -1204,17 +1213,7 @@ class KernelLease:
         ]
         self._resource_snapshot = {
             "schema": "variant1.kernel-resource-snapshot.v1",
-            "process": {
-                "rss_bytes": max(0, int(process.get("rss_bytes") or 0)),
-                "virtual_bytes": max(
-                    0, int(process.get("virtual_bytes") or 0)
-                ),
-                "cpu_user_s": max(0.0, float(process.get("cpu_user_s") or 0.0)),
-                "cpu_system_s": max(
-                    0.0, float(process.get("cpu_system_s") or 0.0)
-                ),
-                "threads": max(0, int(process.get("threads") or 0)),
-            },
+            "process": measurement,
             "namespace": {
                 "values": max(0, int(namespace.get("values") or 0)),
                 "estimated_bytes": max(

@@ -38,6 +38,14 @@ On macOS the first data import can take tens of seconds to load native libraries
 
 The Rust host can reuse a validated font index after orderly shutdown for up to 24 hours. It keys the copy by chat, workspace binding, worker command and system font policy. Each generation gets a fresh settings directory. A missing or invalid index triggers normal font discovery.
 
+## Inspect worker resource use
+
+For a live kernel, read `resources.limits` on the kernel status. The report records the generation, process ownership, requested settings and values actually applied by the host. A zero request disables that setting. An applied value of `null` means the host enforces no limit for that field.
+
+Windows uses a Job Object for process count, per-process memory, aggregate memory and CPU limits. macOS and Linux use a process session for ownership and cleanup. They report nonzero Job settings as `unsupported`. The process memory pressure ratio compares the interpreter’s resident memory to the requested per-process amount. It can be present even on a system that cannot apply that limit.
+
+An unavailable memory reading gives an unknown ratio. A measured zero stays zero. Rebuild older packaged workers to distinguish missing samples from zero. These settings leave the core and data profile identities unchanged.
+
 ## Scope
 
 The package contains the core and data profiles, the Python tool authoring worker and the extension worker. Extension dependencies installed from compatible wheels have local test coverage. Builds that require an external compiler or a Python build backend need separate qualification. The packaged host runs Edge synthesis in a gated worker when the user requests it. That provider sends the supplied text to an external service. Discovery stays offline. Optional local speech engines use their own explicitly configured runtimes. The worker runs with the local user's privileges and the launch gate establishes process ownership. Only install trusted extensions.

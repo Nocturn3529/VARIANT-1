@@ -646,6 +646,7 @@ async fn session_goals_and_child_reports_are_exposed_only_to_their_own_interpret
     let job = work.claim(&task)?;
     let assignment = work.apply(&json!({"action":"begin","job":job}))?;
     let chat = task["child_chat_id"].as_str().unwrap();
+    tools.worker_assignment("child", chat, assignment["scope"]["chat_id"].as_str())?;
     work.apply(&json!({"action":"bind_run","job":job,"run_id":"bound"}))?;
     let execute =
         async |id: &str, owner: &str, run: &str, role: &str, key: &str, code: &str| -> Result<()> {

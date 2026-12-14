@@ -721,6 +721,12 @@ async fn automatic_speech_only_emits_the_active_turn_and_trims_at_a_paragraph() 
     speech.set_config("auto_tts", &json!(true))?;
     assert!(speech.speak("chat", "hello", || false).await?.is_none());
     assert!(speech.speak("chat", "…", || true).await?.is_none());
+    assert!(timeout(
+        Duration::from_secs(1),
+        speech.speak_if("chat", "revoked".into(), || true, async { false })
+    )
+    .await??
+    .is_none());
     let active = Arc::new(AtomicBool::new(true));
     let next = active.clone();
     let worker = speech.clone();

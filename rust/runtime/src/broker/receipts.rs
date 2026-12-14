@@ -1,6 +1,6 @@
 use super::ToolCall;
-use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection};
+use anyhow::{bail, ensure, Context, Result};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -21,6 +21,12 @@ fn fingerprint(value: &Value) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&copy)?)))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum WorkerAccess<'a> {
+    Inspect,
+    Assign(Option<&'a str>),
+}
+
 pub(super) struct Receipts(Mutex<Connection>);
 
 impl Receipts {
@@ -32,6 +38,9 @@ impl Receipts {
              PRAGMA synchronous=FULL;
              CREATE TABLE IF NOT EXISTS kernel_worker_binding(
                 chat_id TEXT PRIMARY KEY, source TEXT NOT NULL, key_hash TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS kernel_worker_profile(
+                chat_id TEXT PRIMARY KEY REFERENCES kernel_worker_binding(chat_id),
+                parent_chat_id TEXT NOT NULL, identity_json TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS kernel_tool_admission(
                 id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, run_id TEXT NOT NULL, generation INTEGER NOT NULL,
                 origin TEXT NOT NULL, capability TEXT NOT NULL, request_sha256 TEXT NOT NULL,
@@ -48,19 +57,84 @@ impl Receipts {
         Ok(Self(Mutex::new(connection)))
     }
 
-    pub fn bind_worker(&self, chat: &str, source: &str, key: &str) -> Result<()> {
-        let db = self
+    pub(super) fn worker_owner(
+        &self,
+        chat: &str,
+        source: &str,
+        key: &str,
+        access: WorkerAccess<'_>,
+        profile: &Value,
+    ) -> Result<Option<String>> {
+        let mut db = self
             .0
             .lock()
             .map_err(|_| anyhow::anyhow!("receipt lock failed"))?;
         let hash = fingerprint(&json!([source, key]))?;
-        db.execute(
-            "INSERT OR IGNORE INTO kernel_worker_binding VALUES (?,?,?)",
-            params![chat, source, hash],
-        )?;
-        let owned:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM kernel_worker_binding WHERE chat_id=? AND source=? AND key_hash=?)",params![chat,source,hash],|r|r.get(0))?;
-        ensure!(owned, "worker identity already bound to a different key");
-        Ok(())
+        let identity = serde_json::to_string(profile)?;
+        let parent = match access {
+            WorkerAccess::Inspect => None,
+            WorkerAccess::Assign(parent) => parent,
+        };
+        let assigning = matches!(access, WorkerAccess::Assign(_))
+            && (source == "automation" || parent.is_some());
+        let tx = db.transaction_with_behavior(if assigning {
+            TransactionBehavior::Immediate
+        } else {
+            TransactionBehavior::Deferred
+        })?;
+        if assigning {
+            tx.execute(
+                "INSERT OR IGNORE INTO kernel_worker_binding VALUES (?,?,?)",
+                params![chat, source, hash],
+            )?;
+            tx.execute(
+                "INSERT OR IGNORE INTO kernel_worker_profile VALUES (?1,?2,?3)",
+                (chat, parent.unwrap_or_default(), &identity),
+            )?;
+        }
+        let owned: Option<bool> = tx
+            .query_row(
+                "SELECT source=?2 AND key_hash=?3 FROM kernel_worker_binding WHERE chat_id=?1",
+                params![chat, source, hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        ensure!(
+            owned != Some(false),
+            "worker identity already bound to a different key"
+        );
+        let pinned: Option<(String, String)> = tx
+            .query_row(
+                "SELECT parent_chat_id,identity_json FROM kernel_worker_profile WHERE chat_id=?1",
+                [chat],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let inherited = profile["legacy"]["child"]["parent_chat_id"].as_str();
+        let owner = if let Some((owner, saved)) = pinned {
+            ensure!(
+                owned == Some(true)
+                    && saved == identity
+                    && (source == "automation") == owner.is_empty()
+                    && parent.is_none_or(|p| p == owner)
+                    && inherited.is_none_or(|p| p == owner),
+                "worker profile or owner changed"
+            );
+            owner
+        } else if matches!(access, WorkerAccess::Inspect) {
+            if owned.is_none() && profile["legacy"].is_null() {
+                return Ok(None);
+            }
+            ensure!(
+                source == "automation" || inherited.is_some(),
+                "worker parent unavailable"
+            );
+            inherited.unwrap_or_default().to_owned()
+        } else {
+            bail!("child requires a verified parent assignment")
+        };
+        tx.commit()?;
+        Ok(Some(owner))
     }
 
     pub(super) fn pending_chat(&self, chat: &str) -> Result<usize> {

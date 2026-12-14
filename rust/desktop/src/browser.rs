@@ -19,6 +19,12 @@ use wry::{
 
 type Storage = OnceCell<Retained<WKWebsiteDataStore>>;
 
+fn next_document() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 fn permitted(url: &str) -> bool {
     Url::parse(url).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
@@ -117,7 +123,7 @@ impl Tab {
             .with_on_page_load_handler(move |event, _| {
                 match event {
                     wry::PageLoadEvent::Started => {
-                        document.set(document.get().wrapping_add(1));
+                        document.set(next_document());
                         loading.set(true);
                     }
                     wry::PageLoadEvent::Finished => loading.set(false),

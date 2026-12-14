@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use variant1_execution_hosts::Process;
+use variant1_execution_hosts::{JobLimitReport, JobLimits, Process};
 
 pub(super) struct QueueEntry(Arc<AtomicUsize>);
 
@@ -36,6 +36,29 @@ fn ratio(n: u64, limit: u64) -> f64 {
     ((n.min(limit) as f64 / limit.max(1) as f64) * 1e6).round() / 1e6
 }
 
+fn generation_limits(generation: u64, report: JobLimitReport) -> Value {
+    let status = if report.requested == JobLimits::default() {
+        "disabled"
+    } else if report.applied.is_some() {
+        "applied"
+    } else {
+        "unsupported"
+    };
+    let applied = report.applied.unwrap_or_default();
+    json!({
+        "generation": generation,
+        "ownership": if report.applied.is_some() { "windows_job" } else { "posix_session" },
+        "status": status,
+        "requested": report.requested,
+        "applied": {
+            "process_memory_bytes": (applied.process_memory_bytes > 0).then_some(applied.process_memory_bytes),
+            "job_memory_bytes": (applied.job_memory_bytes > 0).then_some(applied.job_memory_bytes),
+            "max_processes": (applied.max_processes > 0).then_some(applied.max_processes),
+            "cpu_percent": (applied.cpu_percent > 0).then_some(applied.cpu_percent)
+        }
+    })
+}
+
 struct State {
     used: Instant,
     current: Value,
@@ -52,16 +75,35 @@ pub(super) struct Monitor {
     child: Weak<Process>,
     created: Instant,
     workspace: Value,
+    limits: Value,
+    memory_limit: Option<u64>,
     state: Mutex<State>,
 }
 
 impl Monitor {
     pub fn new(child: &Arc<Process>, request: &CellRequest) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self::for_generation(
+            Arc::downgrade(child),
+            request.workspace()?,
+            request.generation,
+            child.job_limits(),
+        )))
+    }
+
+    fn for_generation(
+        child: Weak<Process>,
+        workspace: Value,
+        generation: u64,
+        report: JobLimitReport,
+    ) -> Self {
         let created = Instant::now();
-        Ok(Arc::new(Self {
-            child: Arc::downgrade(child),
+        let memory = report.requested.process_memory_bytes;
+        Self {
+            child,
             created,
-            workspace: request.workspace()?,
+            workspace,
+            limits: generation_limits(generation, report),
+            memory_limit: (memory > 0).then_some(memory),
             state: Mutex::new(State {
                 used: created,
                 current: Value::Null,
@@ -73,7 +115,7 @@ impl Monitor {
                 syncs: 0,
                 skipped: 0,
             }),
-        }))
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -144,10 +186,16 @@ impl Monitor {
                 let process = &input["process"];
                 let mut measurement = json!({});
                 for key in ["rss_bytes", "virtual_bytes", "threads"] {
-                    measurement[key] = json!(process[key].as_u64().unwrap_or_default());
+                    if let Some(value) = process[key].as_u64() {
+                        measurement[key] = value.into();
+                    }
                 }
                 for key in ["cpu_user_s", "cpu_system_s"] {
-                    measurement[key] = json!(process[key].as_f64().unwrap_or_default().max(0.0));
+                    if let Some(value) =
+                        process[key].as_f64().filter(|v| v.is_finite() && *v >= 0.0)
+                    {
+                        measurement[key] = value.into();
+                    }
                 }
                 let contributors:Vec<_>=ns["contributors"].as_array().into_iter().flatten().filter(|v|v.is_object()).take(20).map(|v|json!({
                     "name":crate::display::text(&v["name"],256,false),"type":crate::display::text(&v["type"],500,false),
@@ -196,7 +244,7 @@ impl Monitor {
         self.created.elapsed()
     }
 
-    fn describe(&self, result: &mut Value, memory_limit: u64) {
+    fn describe(&self, result: &mut Value) {
         let live = self.child.upgrade().and_then(|child| {
             process::measure(&child, u32::try_from(result["pid"].as_u64()?).ok()?)
         });
@@ -206,12 +254,11 @@ impl Monitor {
             .get("process")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let mut source = if snapshot.is_null() {
-            "unavailable"
+        let (mut source, mut at) = if measurement.as_object().is_some_and(|m| !m.is_empty()) {
+            ("worker_snapshot", snapshot["received_at"].clone())
         } else {
-            "worker_snapshot"
+            ("unavailable", Value::Null)
         };
-        let mut at = snapshot["received_at"].clone();
         let mut tree = json!({"rss_bytes":null,"processes":null,"complete":false});
         if let Some((values, group)) = live {
             if let Some(fields) = values.as_object() {
@@ -226,14 +273,15 @@ impl Monitor {
         let ns=snapshot.get("namespace").cloned().unwrap_or_else(||json!({"values":0,"estimated_bytes":0,"contributors":[],"contributors_truncated":false}));
         let estimate = ns["estimated_bytes"].as_u64().unwrap_or_default();
         let capsule_limit = 32 * 1024 * 1024;
-        let limit = (memory_limit > 0).then_some(memory_limit);
+        let limit = self.memory_limit;
         let pressure = limit
             .zip(measurement["rss_bytes"].as_u64())
             .map(|(bytes, rss)| ratio(rss, bytes));
         result["resources"] = json!({"schema":"variant1.kernel-resource-status.v1",
             "measurement_source":source,"sampled_at":at,"process":measurement,"namespace":ns,
-            "tree":tree,"snapshot_received_at":snapshot["received_at"],"output":state.output,
+            "tree":tree,"snapshot_received_at":snapshot["received_at"],"output":state.output,"limits":self.limits,
             "pressure":{"process_memory_ratio":pressure,"process_memory_limit_bytes":limit,
+                "process_memory_basis":"interpreter_rss_over_requested_process_memory",
                 "capsule_estimate_ratio":ratio(estimate,capsule_limit),"capsule_limit_bytes":capsule_limit}});
         result["current_cell"] = state.current.clone();
         result["age_s"] = json!(self.age().as_secs_f64());
@@ -294,7 +342,7 @@ impl KernelManager {
             session.monitor.clone()
         };
         if let Some(monitor) = running {
-            monitor.describe(&mut result, self.0.config.job_limits.process_memory_bytes);
+            monitor.describe(&mut result);
         }
         Ok(result)
     }
@@ -423,5 +471,115 @@ impl KernelManager {
             .retire_with_checkpoint(&self.ledger()?, reason, config.shutdown_grace)
             .await?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_snapshots_clear_stale_usage_and_preserve_measured_zeroes() {
+        let monitor = Monitor::for_generation(
+            Weak::new(),
+            json!({}),
+            7,
+            JobLimitReport {
+                requested: JobLimits {
+                    process_memory_bytes: 100,
+                    ..JobLimits::default()
+                },
+                applied: None,
+            },
+        );
+        let mut status = json!({});
+        monitor.describe(&mut status);
+        assert_eq!(status["resources"]["measurement_source"], "unavailable");
+        assert!(status["resources"]["pressure"]["process_memory_ratio"].is_null());
+        let sample = |process: Value| {
+            assert!(monitor.accept(&json!({
+                "type":"resource_snapshot",
+                "content":{"schema":"variant1.kernel-resource-snapshot.v1",
+                    "process":process,"namespace":{"values":2}}
+            })));
+            let mut view = json!({});
+            monitor.describe(&mut view);
+            view["resources"].take()
+        };
+        let measured = sample(json!({"rss_bytes":75,"threads":1}));
+        assert_eq!(measured["pressure"]["process_memory_ratio"], 0.75);
+        let missing = sample(json!({}));
+        assert_eq!(missing["measurement_source"], "unavailable");
+        assert_eq!(missing["process"], json!({}));
+        assert!(missing["sampled_at"].is_null());
+        assert!(missing["snapshot_received_at"].is_number());
+        assert_eq!(missing["namespace"]["values"], 2);
+        assert!(missing["pressure"]["process_memory_ratio"].is_null());
+        let zero = sample(json!({"rss_bytes":0,"cpu_user_s":0.0}));
+        assert_eq!(zero["measurement_source"], "worker_snapshot");
+        assert_eq!(zero["process"]["rss_bytes"], 0);
+        assert_eq!(zero["process"]["cpu_user_s"], 0.0);
+        assert_eq!(zero["pressure"]["process_memory_ratio"], 0.0);
+        let partial =
+            sample(json!({"rss_bytes":null,"virtual_bytes":false,"cpu_system_s":-1,"threads":4}));
+        assert_eq!(partial["process"], json!({"threads":4}));
+        assert!(partial["pressure"]["process_memory_ratio"].is_null());
+        assert_eq!(partial["limits"], measured["limits"]);
+    }
+
+    #[test]
+    fn policy_distinguishes_disabled_fields_from_accepted_and_unsupported_limits() {
+        let requested = JobLimits {
+            process_memory_bytes: 1024,
+            cpu_percent: 105,
+            ..JobLimits::default()
+        };
+        let applied = JobLimits {
+            cpu_percent: 100,
+            ..requested
+        };
+        let job = generation_limits(
+            9,
+            JobLimitReport {
+                requested,
+                applied: Some(applied),
+            },
+        );
+        assert_eq!(job["generation"], 9);
+        assert_eq!(job["requested"]["cpu_percent"], 105);
+        assert_eq!(job["applied"]["cpu_percent"], 100);
+        assert_eq!(job["applied"]["process_memory_bytes"], 1024);
+        assert!(job["applied"]["job_memory_bytes"].is_null());
+        assert!(job["applied"]["max_processes"].is_null());
+        assert_eq!(job["status"], "applied");
+        let session = generation_limits(
+            10,
+            JobLimitReport {
+                requested,
+                applied: None,
+            },
+        );
+        assert_eq!(session["status"], "unsupported");
+        assert_eq!(session["requested"], job["requested"]);
+        assert!(session["applied"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_null));
+        for applied in [None, Some(JobLimits::default())] {
+            let view = generation_limits(
+                11,
+                JobLimitReport {
+                    requested: JobLimits::default(),
+                    applied,
+                },
+            );
+            assert_eq!(view["status"], "disabled");
+            assert!(view["applied"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(Value::is_null));
+        }
     }
 }

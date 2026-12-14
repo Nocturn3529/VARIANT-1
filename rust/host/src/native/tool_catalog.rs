@@ -95,10 +95,18 @@ impl Native {
                     STALE
                 );
             }
-            ensure!(
-                host.kernels.status(&sid).context(UNAVAILABLE)?["state"] == "absent",
-                "release_kernel_first"
-            );
+            let kernel = host.kernels.status(&sid).context(UNAVAILABLE)?;
+            if kernel["state"] != "absent" {
+                ensure!(
+                    !rebase && view["idle_reset_supported"] == true,
+                    "release_kernel_first"
+                );
+                ensure!(
+                    kernel["state"] == "ready" && kernel["queued_cells"] == 0,
+                    "session_busy"
+                );
+                ensure!(kernel["generation"] == generation, STALE);
+            }
             ensure!(
                 host.kernels.generation(&sid).context(UNAVAILABLE)? == generation,
                 STALE

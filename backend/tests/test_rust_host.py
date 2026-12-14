@@ -412,6 +412,45 @@ def test_native_cancel_fences_and_releases_only_matching_turn(tmp_path, provider
         host.shutdown()
 
 
+def test_native_runtime_action_rejects_stale_operations_and_stops_current_turn(tmp_path, provider):
+    def action(ws, sid, command, rejected=False, **extra):
+        ws.send(json.dumps({"type": "chat:runtime:action", "id": sid, "action": command, **extra}))
+        if rejected:
+            return frame(ws, "chat:session:error", id=sid)
+        return frame(ws, "chat:runtime:action:done", id=sid, action=command)["outcome"]
+
+    with running(tmp_path, mode="native") as host, host.ws() as ws, host.ws() as other:
+        sid = native_session(ws)
+        native_session(other)
+        submit(ws, sid, "busy", "hold")
+        turn = frame(ws, "start", session_id=sid)
+        assert provider.hold.wait(4)
+        try:
+            action(other, sid, "stop_cell", True, run_id=turn["run_id"], admission_id="stale")
+            action(other, sid, "stop_kernel", True)
+            action(other, sid, "stop_cell", True, chat_id="different")
+            other.send(json.dumps({"type":"reasoning:effort:set","request_id":"late","id":sid,"effort":"low"}))
+            ack = frame(other, "session:settings:ack", request_id="late", status="rejected")
+            assert ack["error"] == "session_busy"
+            result = action(other, sid, "stop_cell")
+            assert result["cancel_requested"] and "goal_pause" in result
+            frame(ws, "done", status="cancelled", durable=True)
+            frame(ws, "run:settled", session_id=sid)
+        finally:
+            provider.release.set()
+        assert "confirm" in action(other, sid, "reset_session_tools", True)["error"].lower()
+        assert not action(other, sid, "stop_kernel")["kernel_closed"]
+        for request in ("restart_kernel", "stop_kernel"):
+            provider.tool = {"category": "build", "code": "print('started')"}
+            submit(ws, sid, request, request)
+            finish(ws, sid, request)
+            row, = inventory(ws)
+            action(other, sid, request, True, generation=row["generation"] + 1)
+            assert inventory(ws)[0]["pid"] == row["pid"]
+            assert action(other, sid, request, generation=row["generation"])["kernel_closed"]
+            assert not inventory(ws)
+
+
 def worker_reply(provider):
     request = provider.calls[-1]
     assert request["messages"][-2]["tool_calls"][0]["id"] == "test-call"
@@ -1186,6 +1225,8 @@ print(session.status()["chat_id"], index)
                 ws.send('{"type":"automation:list"}')
                 runtime = frame(ws, "automations")["items"][0]["runtime"]
                 assert runtime["assignment_state"] == "pinned" and runtime["busy"] is False
+                assert runtime["restricted"] and runtime["graph_revision"] == "worker.ipython.v2"
+                assert runtime["trust_profile"] == "trusted-local.v1" and runtime["catalog_release_id"]
                 assert runtime["kernel"]["pid"] > 0 and runtime["kernel"]["state"] == "ready"
                 assert not runtime["mutation_enabled"]
             provider.tool = {"category": "operate", "code": "assert 'index' not in globals(); print(session.status()['chat_id'])"}
@@ -1196,6 +1237,14 @@ print(session.status()["chat_id"], index)
     with running(tmp_path, mode="native") as host:
         with host.ws() as ws:
             assert native_session(ws) == sid
+            ws.send('{"type":"automation:list"}')
+            restored = frame(ws, "automations")["items"][0]["runtime"]
+            assert restored["assignment_state"] == "pinned" and restored["busy"] is False
+            assert restored["kernel"]["state"] == "absent"
+            for field in ("runtime_id", "catalog_release_id", "action_surface", "trust_profile",
+                          "graph_revision", "selected_category_id", "mount_revision"):
+                assert restored[field] == runtime[field]
+            assert not inventory(ws)
             for kind in ("automation:run:get", "automation:run"):
                 ws.send(json.dumps({**request, "type": kind}))
                 ack = frame(ws, "automation:accepted", action="run", request_id=request["request_id"])

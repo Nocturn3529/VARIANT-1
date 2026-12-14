@@ -1,8 +1,8 @@
-use super::{Catalog, ToolRuntime};
+use super::{receipts::WorkerAccess, Catalog, ToolRuntime};
 use crate::bridge::InvokeHandler;
 use crate::kernel::CellRequest;
-use anyhow::{bail, ensure, Result};
-use serde_json::Value;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
@@ -69,8 +69,73 @@ pub(super) fn allowed(row: &Value) -> bool {
     )
 }
 
+fn category(name: &str, empty: bool) -> Result<()> {
+    let id = name.trim().to_ascii_lowercase();
+    ensure!(
+        (empty && id.is_empty()) || matches!(id.as_str(), "build" | "explore" | "operate"),
+        "invalid worker category"
+    );
+    Ok(())
+}
+
 impl ToolRuntime {
-    fn restricted(&self, chat: &str, source: &str, key: &str) -> Result<&Catalog> {
+    fn worker_parent(&self, owner: &str) -> Result<()> {
+        ensure!(
+            !owner.is_empty()
+                && owner.len() <= 512
+                && owner.trim() == owner
+                && !owner.chars().any(char::is_control),
+            "invalid worker parent"
+        );
+        interactive(owner)?;
+        self.0.manager.check_worker_parent(owner)
+    }
+
+    pub fn worker_assignment(
+        &self,
+        source: &str,
+        key: &str,
+        parent_chat_id: Option<&str>,
+    ) -> Result<Value> {
+        let chat = worker_runtime_id(source, key)?;
+        ensure!(
+            (source == "child") == parent_chat_id.is_some(),
+            "invalid worker owner"
+        );
+        if let Some(parent) = parent_chat_id {
+            self.worker_parent(parent)?;
+        }
+        let (_, receipt) = self.restricted(&chat, source, key, parent_chat_id, None)?;
+        Ok(receipt)
+    }
+
+    pub fn worker_status(&self, source: &str, key: &str) -> Result<Option<Value>> {
+        let chat = worker_runtime_id(source, key)?;
+        Ok(self
+            .worker_projection(&chat, source, key, WorkerAccess::Inspect, None)?
+            .map(|(_, receipt)| receipt))
+    }
+
+    fn restricted(
+        &self,
+        chat: &str,
+        source: &str,
+        key: &str,
+        parent: Option<&str>,
+        run: Option<&str>,
+    ) -> Result<(&Catalog, Value)> {
+        self.worker_projection(chat, source, key, WorkerAccess::Assign(parent), run)?
+            .context("missing worker assignment")
+    }
+
+    fn worker_projection(
+        &self,
+        chat: &str,
+        source: &str,
+        key: &str,
+        access: WorkerAccess<'_>,
+        run: Option<&str>,
+    ) -> Result<Option<(&Catalog, Value)>> {
         ensure!(
             !self.0.closing.load(std::sync::atomic::Ordering::Acquire),
             "tool runtime closed"
@@ -79,34 +144,99 @@ impl ToolRuntime {
             worker_runtime_id(source, key)? == chat,
             "worker does not own this runtime"
         );
-        ensure!(!self.0.manager.is_tombstoned(chat)?, "tool chat retired");
-        self.0.receipts.bind_worker(chat, source, key.trim())?;
-        Ok(if source == "child" {
+        let legacy = self.0.manager.legacy_worker(chat, run)?;
+        let mut profile = json!({
+            "source":source,"runtime_id":chat,"action_surface":"trusted-local.v1","trust_profile":"trusted-local.v1",
+            "graph_revision":"worker.ipython.v2","provider_tool_schema_revision":"ipython.portable.v6",
+            "restricted":true,"mutation_enabled":false,"legacy":legacy
+        });
+        let inspected = if matches!(access, WorkerAccess::Inspect) {
+            let Some(owner) =
+                self.0
+                    .receipts
+                    .worker_owner(chat, source, key.trim(), access, &profile)?
+            else {
+                return Ok(None);
+            };
+            Some(owner)
+        } else {
+            None
+        };
+        let catalog = if source == "child" {
             self.0.child.as_ref().unwrap_or(&self.0.headless)
         } else {
             &self.0.headless
-        })
+        };
+        let status = catalog.peek(chat)?;
+        ensure!(
+            status["rebase_required"] == false
+                && status["mutation_enabled"] == false
+                && status["overlay_revision"] == 0,
+            "stale_catalog_release: unattended worker requires explicit rebase"
+        );
+        let selected = status["selected_category_id"].as_str().unwrap_or_default();
+        let revision = status["mount_revision"].as_u64().unwrap_or_default();
+        ensure!(
+            matches!(selected, "" | "build" | "explore" | "operate")
+                && (selected.is_empty() || revision > 0)
+                && revision < i64::MAX as u64,
+            "invalid worker mount"
+        );
+        let owner = if let Some(owner) = inspected {
+            owner
+        } else {
+            self.0
+                .receipts
+                .worker_owner(chat, source, key.trim(), access, &profile)?
+                .context("missing worker assignment")?
+        };
+        if !matches!(access, WorkerAccess::Assign(Some(_))) && !owner.is_empty() {
+            self.worker_parent(&owner)?;
+        }
+        profile.as_object_mut().unwrap().remove("legacy");
+        profile["schema"] = "variant1.astb.worker-surface.v1".into();
+        profile["parent_chat_id"] = if owner.is_empty() {
+            Value::Null
+        } else {
+            owner.into()
+        };
+        profile["catalog_release_id"] = catalog.release_id().into();
+        profile["selected_category_id"] = selected.into();
+        profile["mount_revision"] = revision.into();
+        profile["assignment_state"] = "pinned".into();
+        profile["lifecycle_state"] = "active".into();
+        Ok(Some((catalog, profile)))
     }
 
     pub fn select_worker(
         &self,
         chat_id: &str,
-        category: &str,
+        category_name: &str,
         source: &str,
         key: &str,
     ) -> Result<Value> {
-        self.restricted(chat_id, source, key)?
-            .select(chat_id, category)
+        category(category_name, false)?;
+        self.restricted(chat_id, source, key, None, None)?
+            .0
+            .select(chat_id, category_name)
     }
 
     pub fn prepare_worker(
         &self,
         request: &mut CellRequest,
-        category: &str,
+        category_name: &str,
         source: &str,
         key: &str,
     ) -> Result<Arc<dyn InvokeHandler>> {
-        let catalog = self.restricted(&request.chat_id, source, key)?;
-        self.prepare_in(request, category, catalog, Some(source))
+        category(category_name, true)?;
+        ensure!(
+            !request.run_id.is_empty()
+                && request.run_id.trim() == request.run_id
+                && !request.run_id.chars().any(char::is_control),
+            "invalid worker run identity"
+        );
+        let (catalog, _) =
+            self.restricted(&request.chat_id, source, key, None, Some(&request.run_id))?;
+        self.prepare_in(request, category_name, catalog, Some(source))
     }
 }

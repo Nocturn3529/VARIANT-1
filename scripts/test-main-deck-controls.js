@@ -240,7 +240,9 @@ assert.doesNotMatch(platformSettings, /RuntimeEndpointPanel|RemoteNodeSettings|I
 assert.match(read('frontend/main-deck/src/ui/Overlay.tsx'), /showModal\(\)/, 'native modal stacking must support nested editors');
 assert.doesNotMatch(voiceSettings, /fields\.voice|const \[voice, setVoice\]/);
 assert.match(agentToolsStore, /searxng:status/);
-assert.doesNotMatch(agentToolsSettings, /type: "web_search:set", provider: "searxng"/);
+assert.doesNotMatch(agentToolsSettings, /type: "web_search:set",[^}]*provider: "searxng"/);
+assert.equal((agentToolsSettings.match(/type: "web_search:set", request_id: crypto\.randomUUID\(\)/g) || []).length, 3,
+  'Provider, endpoint and autostart edits each need a fresh request ID');
 assert.match(messagingSettings, /<PlatformDetail key=\{selected\.id\}/);
 assert.match(pluginsStore, /package_id[\s\S]*plugins\.map[\s\S]*active/);
 

@@ -1,3 +1,6 @@
+mod output;
+pub(super) use output::Reply;
+
 use super::{
     catalog::{document, Catalog},
     field, send,
@@ -225,10 +228,12 @@ struct Session {
     session: SpeechSession,
     out: mpsc::Sender<Value>,
     closed: AtomicBool,
+    output: Mutex<Option<output::Playback>>,
 }
 impl Session {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.invalidate(None, None);
         self.session.close();
     }
 }
@@ -356,6 +361,9 @@ impl SpeechHost for Host {
             stamp(voice)
         })?;
         self.current.lock().unwrap_or_else(|e| e.into_inner()).voice = revision;
+        for session in self.sessions() {
+            session.invalidate(None, None);
+        }
         Ok(())
     }
 
@@ -516,6 +524,7 @@ impl SpeechRuntime {
             session: self.runtime.session(out.clone()),
             out,
             closed: AtomicBool::new(false),
+            output: Mutex::default(),
         });
         let mut list = self.host.sessions.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|entry| entry.strong_count() > 0);
@@ -529,6 +538,7 @@ impl SpeechRuntime {
     }
 
     pub(super) async fn cancel(&self, chat: &str) -> bool {
+        self.supersede(chat);
         let sessions = self.host.sessions();
         futures_util::future::join_all(sessions.iter().map(|s| s.session.cancel(chat)))
             .await
@@ -565,6 +575,7 @@ impl SpeechPeer {
     }
 
     pub(super) async fn cancel_transcription(&self, chat: &str) -> bool {
+        self.0.invalidate(Some(chat), None);
         self.0.session.cancel_transcription(chat).await
     }
 

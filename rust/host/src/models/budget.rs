@@ -38,6 +38,7 @@ pub struct AdmittedRequest {
     pub prompt_limit: u64,
     pub output_reserve: u32,
     pub fallback_context: bool,
+    pub input_size: InputSize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,32 +87,54 @@ fn text_len(text: &str) -> u64 {
     text.chars().count() as u64
 }
 
-fn estimate(history: &[Value], ipython: bool) -> u64 {
-    let mut chars = 0;
-    let mut images = 0;
+#[derive(Default, Clone, Copy, Debug)]
+pub struct InputSize {
+    pub messages: u64,
+    pub tools: u64,
+    pub other: u64,
+}
+
+impl InputSize {
+    pub fn total(self) -> u64 {
+        self.messages + self.tools + self.other
+    }
+
+    pub fn projected(history: &[Value]) -> u64 {
+        text_size(history).0.total() / 3
+    }
+}
+
+fn text_size(history: &[Value]) -> (InputSize, InputSize) {
+    let mut text = InputSize::default();
+    let mut images = InputSize::default();
     for message in history {
+        let (chars, pictures) = match message["role"].as_str() {
+            Some("system" | "developer") => (&mut text.other, &mut images.other),
+            Some("tool") => (&mut text.tools, &mut images.tools),
+            _ => (&mut text.messages, &mut images.messages),
+        };
         let content = &message["content"];
         if let Some(text) = content.as_str() {
-            chars += text_len(text);
+            *chars += text_len(text);
         }
         for part in content.as_array().into_iter().flatten() {
             if matches!(
                 part["type"].as_str(),
                 Some("image" | "image_url" | "input_image")
             ) {
-                images += 1;
+                *pictures += 1;
             } else if let Some(text) = part
                 .as_str()
                 .or_else(|| part["text"].as_str())
                 .or_else(|| part["content"].as_str())
             {
-                chars += text_len(text);
+                *chars += text_len(text);
             }
         }
         for call in message["tool_calls"].as_array().into_iter().flatten() {
             let function = &call["function"];
-            chars += function["name"].as_str().map_or(0, text_len);
-            chars += match &function["arguments"] {
+            text.tools += function["name"].as_str().map_or(0, text_len);
+            text.tools += match &function["arguments"] {
                 Value::Null => 0,
                 Value::String(text) => text_len(text),
                 value => text_len(&value.to_string()),
@@ -120,17 +143,29 @@ fn estimate(history: &[Value], ipython: bool) -> u64 {
         if message["role"] == "tool" {
             let mut separated = content.as_str().is_some_and(|s| !s.is_empty());
             for part in message["attachments"].as_array().into_iter().flatten() {
-                if let Some(text) = part["text"].as_str() {
-                    chars += text_len(text) + if separated { 2 } else { 0 };
+                if let Some(value) = part["text"].as_str() {
+                    text.tools += text_len(value) + if separated { 2 } else { 0 };
                     separated = true;
                 } else {
-                    images += 1;
+                    images.tools += 1;
                 }
             }
         }
     }
+    (text, images)
+}
+
+fn estimate(history: &[Value], ipython: bool) -> InputSize {
+    let (text, images) = text_size(history);
     let schema = if ipython { *SCHEMA_TOKENS } else { 0 };
-    chars / 3 + schema + 8 * history.len() as u64 + 64 + images * IMAGE_TOKENS
+    InputSize {
+        messages: text.messages / 3 + images.messages * IMAGE_TOKENS,
+        tools: text.tools / 3 + images.tools * IMAGE_TOKENS + schema,
+        other: text.total() / 3 - text.messages / 3 - text.tools / 3
+            + images.other * IMAGE_TOKENS
+            + 8 * history.len() as u64
+            + 64,
+    }
 }
 
 impl RequestPolicy {
@@ -169,7 +204,8 @@ impl RequestPolicy {
         let output_reserve = u64::from(requested).min(context_limit / 2).max(1) as u32;
         let prompt_limit = context_limit.saturating_sub(FRAME_RESERVE + u64::from(output_reserve));
         let ipython = kind != RequestKind::Gateway;
-        let prompt_tokens = exact.unwrap_or_else(|| estimate(history, ipython));
+        let input_size = estimate(history, ipython);
+        let prompt_tokens = exact.unwrap_or_else(|| input_size.total());
         let exact = exact.is_some();
         let fallback_context = limit.is_none();
         if prompt_tokens > prompt_limit {
@@ -183,6 +219,7 @@ impl RequestPolicy {
             });
         }
         Ok(AdmittedRequest {
+            input_size,
             options: ChatOptions {
                 max_tokens: output_reserve,
                 temperature: self.temperature,

@@ -10,6 +10,16 @@ With the native Rust service, type above the model picker during a turn. Press E
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
+## Manage a chat’s tools
+
+With the native Rust service, open **Context → Tools**. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
+
+- **Reset tools** keeps the same catalog. It clears the selected category and revokes grants and saved tool references. When Mutation can write, active slots return to their original versions or empty slots. With Mutation off or frozen, activated tools stay in place. Drafts and version history survive. A host that supports reset while Python is idle keeps ordinary variables in the running process.
+- **Update catalog** is offered for incompatible releases. It removes native category history, grants, activations, drafts, versions, trial and run records, and receipts for this chat, even with Mutation frozen. The native authoring preference is kept. For a legacy Python catalog the original stays intact and native authoring starts off.
+- **Close Python** appears first if the operation requires a stopped process. Closing Python can lose in-memory work and has its own confirmation. Review the refreshed catalog separately before changing it.
+
+Each confirmation lasts 30 seconds. Escape or **Cancel** dismisses it. Switching chats, a changed revision or a disconnect invalidates it. Refresh after an uncertain result. The desktop never retries a change automatically.
+
 ## Review proposed file changes
 
 With the native Rust service, an `apply_patch` proposal opens in the main window for the active chat and turn. Check the project folder, kernel generation and project revision. Use **Next file** and **Previous** to inspect every affected path and its changes. The preview uses plain text and marks CRLF line endings. **Apply once** becomes available after you reach the end of each file. The host checks the project and file versions again before writing. The tool result reports whether the write succeeded.
@@ -34,6 +44,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | --- | --- |
 | `--tools` | Three scripted `ipython` calls in chat order A, B, A. Check unique execution IDs, persistent state, independent worker PIDs and ownership under the Rust host. Requires native host mode. |
 | `--capabilities` | Includes the tool checks. Chat A reads a Unicode file in two ranges across turns. B awaits a command using `/usr/bin/printf`. The test compares hashes, worker generations and inventory IDs. |
+| `--tool-catalog` | Run the native capability scenario with a disposable profile. Cancel the first review, then reset during idle Python if the host supports it. Verify continuity in chat A, then simulate an incompatible catalog for A while the app is stopped. Relaunch, update and reset A, checking both saved revisions and the untouched history of B. Includes `--relaunch`. Run separately from the model picker scenario. |
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
@@ -44,6 +55,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--questions` | In chat A, answer a single-choice question, advance to a multiple-choice question and submit both answers. Skip the form in chat B, then check the original response in A. Works with the Python service and the native Rust service. |
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
+| `--browser-input` | With the native Rust service, drive real WebKit controls on local test pages in two chats. Replace plain and rich text, clear an editor, send a key chord and click a control once. Check rejection after element replacement, a page undoing an edit, invalid input, fresh observations and interaction with a hidden tab. Can be combined with `--screenshots`. |
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
@@ -80,6 +92,10 @@ node scripts/test-rust-desktop.js --turns --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --patch-review --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --tool-catalog
 ```
 
 For comparison, exercise the Python host and the Rust host with its private Python adapter. Both commands run the same desktop. Start with both host selectors unset.
@@ -119,6 +135,7 @@ The Rust host in native mode runs its own API and store. Python cells still exec
 - When an agent needs an answer, the chat shows a question above its composer. Choose an option, type a custom answer, or skip. A question mark identifies other chats waiting for input. The desktop checks outstanding questions on reconnect and never resends an answer automatically.
 - In the macOS browser, **+** opens another tab for this chat. Each chat has an in-memory WebKit data store for the lifetime of the app. Hiding the panel leaves pages alive. The profile remembers tab order, selection and eligible HTTP(S) addresses. URL fragments are removed and credentials and common authentication queries are excluded. Other paths and query strings can contain private information. Reopening the panel restores addresses without loading pages. Press **Go** to revisit one. Logins end on Quit.
 - An agent opening a new page in the displayed chat reveals the browser. Reading an existing hidden tab leaves the panel hidden. Tabs shown to the user and pages marked for handoff or delivery survive run cleanup. Unshown temporary tabs are eligible for cleanup. Agents can list, open, navigate, select, read text from and close tabs in their own chat.
+- With the native Rust service, `browser.read().elements` exposes controls on the current top-level page. A handle can click its element, replace editable text or send one supported key chord. Each handle belongs to one chat, tab, document and observation. Inspect again after navigation or a fresh read. WebKit dispatches events inside the page. Sites that require trusted hardware events may ignore them. Fill checks the field after the edit settles. The desktop never retries uncertain input.
 - On macOS, an explicit agent screenshot request captures the specified WebKit tab, including when hidden. The image can go to the selected model provider. The desktop checks tab ownership and rejects a page change or resize during capture. It limits PNG output to 3840 × 2160 pixels and 6 MB. The capture excludes the rest of the app and the desktop.
 
 ## Stage a private native build
@@ -153,7 +170,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, browser element interactions, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

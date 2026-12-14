@@ -368,6 +368,66 @@ def catalog(tmp_path):
         thread.join(2)
 
 
+def test_native_pinned_reasoning_command_and_context_meter(tmp_path, catalog):
+    def meter(ws, sid):
+        ws.send(json.dumps({"type": "chat:context", "request_id": "usage", "id": sid}))
+        return frame(ws, "chat:context", session_id=sid, request_id="usage")
+
+    def set_effort(ws, sid, value, status="applied", **extra):
+        ws.send(json.dumps({"type": "reasoning:effort:set", "request_id": "level", "id": sid,
+                            "effort": value, **extra}))
+        return frame(ws, "session:settings:ack", operation="reasoning:effort:set",
+                     session_id=sid, request_id="level", status=status)
+
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            sid = native_session(ws)
+            ws.send(json.dumps({"type": "mode:set", "id": sid, "mode": "cloud", "scope": "session",
+                                "provider": "opencode-go", "model": "glm-5.4", "request_id": "pin"}))
+            frame(ws, "session:settings:ack", request_id="pin", status="applied")
+            empty = meter(ws, sid)
+            assert empty["status"] == "empty" and empty["used_tokens"] == 0
+            assert {"low", "max"} <= set(empty["reasoning_efforts"])
+            assert empty["model"] == "glm-5.4" and empty["provider"] == "opencode-go"
+            set_effort(ws, sid, "unknown", "rejected")
+            set_effort(ws, sid, "max", "rejected", model="another")
+            set_effort(ws, sid, "low", "rejected", session_id="other")
+            set_effort(ws, sid, "low", "rejected", scope="default")
+            chosen = set_effort(ws, sid, " Low ")
+            assert chosen["route"]["reasoning_effort"] == "low"
+            assert not catalog
+            submit(ws, sid, "round", "check the pinned model")
+            assert finish(ws, sid, "round") == "confirmed Ω"
+            assert catalog[0][1]["reasoning_effort"] == "low"
+            observed = meter(ws, sid)
+            assert observed["used_tokens"] == 321 and observed["measurement"] == "provider_reported"
+            assert sum(row["tokens"] for row in observed["categories"]) == 321
+            assert observed["cached_input_tokens_reported"] is False
+            assert observed["manifest_id"] and observed["captured_at"] > 0
+            set_effort(ws, sid, "max")
+            current = meter(ws, sid)
+            assert current["manifest_id"] == observed["manifest_id"] and current["reasoning_effort"] == "max"
+            ws.send('{"type":"chat:session:new","request_id":"new"}')
+            other = frame(ws, "chat:session")["navigation"]["effective_id"]
+            assert meter(ws, other)["model"] == "kimi-k3.1-pro"
+            with host.ws(f"&view_role=detached_chat&view_chat_id={other}") as detached:
+                frame(detached, "hello")
+                detached.send(json.dumps({"type": "reasoning:effort:set", "request_id": "change",
+                                          "id": sid, "effort": "low"}))
+                frame(detached, "error", error="detached_chat_owner_mismatch")
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            frame(ws, "hello")
+            snapshot = meter(ws, sid)
+            assert snapshot["model"] == "glm-5.4" and snapshot["reasoning_effort"] == "max"
+            assert snapshot["measurement"] == "estimated_projection"
+            assert snapshot["used_tokens"] > 0 and snapshot["captured_at"] is None
+            assert snapshot["manifest_id"] == "" and len(catalog) == 1
+            submit(ws, sid, "again", "confirm")
+            assert finish(ws, sid, "again") == "confirmed Ω"
+            assert len(catalog) == 2 and catalog[1][1]["reasoning_effort"] == "max"
+
+
 def test_native_builtin_model_options_and_selection_survive_restart(tmp_path, catalog):
     def options(ws, sid):
         ws.send(json.dumps({"type": "model:options", "request_id": "pick", "id": sid}))

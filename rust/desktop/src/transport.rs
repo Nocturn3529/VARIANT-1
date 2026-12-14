@@ -26,6 +26,25 @@ pub struct Link {
     worker: Option<JoinHandle<()>>,
 }
 
+fn desktop_frame(mut frame: Value) -> Option<Value> {
+    match frame["type"].as_str()? {
+        "tools" => {
+            if frame["request_id"].as_str()?.is_empty() || frame["chat_id"].as_str()?.is_empty() {
+                return None;
+            }
+            frame.as_object_mut()?.retain(|key, _| {
+                matches!(key.as_str(), "type" | "request_id" | "chat_id" | "catalog")
+            });
+        }
+        "tool:activity" | "model:request_manifest" | "config" | "engine" => return None,
+        "activity" if !matches!(frame["event"].as_str(), Some("tool:start" | "tool:result")) => {
+            return None;
+        }
+        _ => {}
+    }
+    Some(frame)
+}
+
 impl Link {
     pub fn launch(config: Config, ctx: egui::Context) -> Self {
         let (tx, events) = mpsc::sync_channel(128);
@@ -103,18 +122,7 @@ impl Link {
                                 if !notify(Event::Online(epoch, origin.to_owned())) {
                                     return;
                                 }
-                            } else if !matches!(
-                                kind,
-                                "tool:activity"
-                                    | "model:request_manifest"
-                                    | "tools"
-                                    | "config"
-                                    | "engine"
-                            ) && (kind != "activity"
-                                || matches!(
-                                    frame["event"].as_str(),
-                                    Some("tool:start" | "tool:result")
-                                ))
+                            } else if let Some(frame) = desktop_frame(frame)
                                 && !notify(Event::Frame(frame))
                             {
                                 return;
@@ -160,5 +168,27 @@ impl Drop for Link {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn only_correlated_catalog_replies_reach_the_inspector() {
+        let msg =
+            json!({"type":"tools","catalog":{"source":"native"},"chat_id":"a","request_id":"read"});
+        let mut full = msg.clone();
+        full["items"] = json!([{"alias":"extra"}]);
+        full["web_search"] = json!({"providers":[{}]});
+        assert_eq!(desktop_frame(full), Some(msg.clone()));
+        for key in ["chat_id", "request_id"] {
+            let mut missing = msg.clone();
+            missing[key] = Value::Null;
+            assert!(desktop_frame(missing).is_none());
+        }
+        assert!(desktop_frame(json!({"type":"activity","event":"other"})).is_none());
+        assert!(desktop_frame(json!({"type":"activity","event":"tool:result"})).is_some());
     }
 }

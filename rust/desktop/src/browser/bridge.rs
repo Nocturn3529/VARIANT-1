@@ -4,12 +4,13 @@ use eframe::egui::Context;
 use serde_json::{Value, json};
 use std::{
     collections::{HashSet, VecDeque},
-    sync::mpsc::{self, Receiver, TryRecvError},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 use wry::dpi::{LogicalPosition, LogicalSize};
 
+#[path = "document.rs"]
+mod document;
 #[path = "snapshot.rs"]
 mod snapshot;
 
@@ -125,7 +126,7 @@ impl Tab {
         self.address = if blank { String::new() } else { url.into() };
         self.loaded = self.address.clone();
         self.loading.set(self.view.is_some());
-        self.document.set(self.document.get().wrapping_add(1));
+        self.document.set(super::next_document());
         Ok(())
     }
 }
@@ -149,6 +150,17 @@ impl Group {
         let action = field(command, "action");
         if action == "tabs" {
             return Ok(PendingPage::default());
+        }
+        if document::input(action) {
+            if field(command, "tab_id").is_empty() || requested != command["tab_id"] {
+                return Err(document::stale());
+            }
+            let index = self.resolve(requested).ok_or_else(missing)?;
+            document::validate(&self.tabs[index], command)?;
+            return Ok(PendingPage {
+                tab: requested.into(),
+                ..Default::default()
+            });
         }
         let run = field(command, "run_id");
         let internal = command["internal"] == true;
@@ -303,16 +315,10 @@ struct Envelope {
     received: Instant,
 }
 
-struct Read {
-    result: Receiver<String>,
-    document: u64,
-    max_chars: usize,
-}
-
 struct Job {
     envelope: Envelope,
     tab: String,
-    read: Option<Read>,
+    page: Option<document::Operation>,
     capture: Option<snapshot::Capture>,
     navigated: bool,
 }
@@ -351,6 +357,13 @@ impl Browser {
     }
 
     pub fn disconnect(&mut self) {
+        if self.bridge.registered {
+            for tab in self.groups.values().flat_map(|group| &group.tabs) {
+                if tab.document.get() != 0 {
+                    tab.document.set(super::next_document());
+                }
+            }
+        }
         self.bridge = Bridge::default();
     }
 
@@ -482,7 +495,7 @@ impl Browser {
                     self.bridge.jobs.push(Job {
                         envelope,
                         tab: page.tab,
-                        read: None,
+                        page: None,
                         capture: None,
                         navigated: page.navigated,
                     });
@@ -567,67 +580,8 @@ impl Job {
                 json!({"ok":true,"state":target,"navigated":self.navigated,"already_current":!self.navigated})
             }
             "screenshot" => return snapshot::poll(&mut self.capture, tab, command, target, ctx),
-            "read" => {
-                if let Some(read) = &self.read {
-                    if tab.document.get() != read.document {
-                        return Some(failure(
-                            "STALE_DOCUMENT",
-                            "The page changed during the read.",
-                        ));
-                    }
-                    let raw = match read.result.try_recv() {
-                        Ok(raw) => raw,
-                        Err(TryRecvError::Empty) => return None,
-                        Err(_) => {
-                            return Some(failure("GUEST_NOT_READY", "Could not read this page."));
-                        }
-                    };
-                    let Ok([url, title, text]) = serde_json::from_str::<[String; 3]>(&raw) else {
-                        return Some(failure(
-                            "GUEST_NOT_READY",
-                            "The page returned no readable document.",
-                        ));
-                    };
-                    if url != target["url"] {
-                        return Some(failure(
-                            "STALE_DOCUMENT",
-                            "The page changed during the read.",
-                        ));
-                    }
-                    let text = text.chars().take(read.max_chars).collect::<String>();
-                    json!({"ok":true,"state":target,"title":title,"url":url,"text":text,"elements":[]})
-                } else if let Some(view) = &tab.view {
-                    let (tx, rx) = mpsc::sync_channel(1);
-                    let repaint = ctx.clone();
-                    let max_chars =
-                        command["max_chars"].as_u64().unwrap_or(200000).min(200000) as usize;
-                    let script = "[location.href,document.title.slice(0,512),(document.body?.innerText||'').slice(0,200000)]";
-                    if view
-                        .evaluate_script_with_callback(script, move |result| {
-                            let _ = tx.try_send(result);
-                            repaint.request_repaint();
-                        })
-                        .is_err()
-                    {
-                        return Some(failure(
-                            "GUEST_NOT_READY",
-                            "Could not inspect the web page.",
-                        ));
-                    }
-                    self.read = Some(Read {
-                        result: rx,
-                        document: tab.document.get(),
-                        max_chars,
-                    });
-                    return None;
-                } else if tab.loaded.is_empty() {
-                    json!({"ok":true,"text":"","title":"","url":"about:blank","elements":[],"state":target})
-                } else {
-                    failure(
-                        "GUEST_NOT_READY",
-                        "This restored address has not been loaded. Open it first.",
-                    )
-                }
+            "read" | "keys" | "fill" | "click" => {
+                return document::poll(&mut self.page, tab, command, target, ctx);
             }
             "state" => json!({"ok":true,"state":target,"tabs":group.rows(owner)}),
             "drain_downloads" | "downloads" => json!({"ok":true,"downloads":[]}),

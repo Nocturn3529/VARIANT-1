@@ -156,6 +156,12 @@ def test_durable_cost_identity_and_python_rollup_compatibility(tmp_path, wire):
             assert manifests["usage_totals"]["calls"] == 3
             assert manifests["usage_totals"]["total_tokens"] == 48
             assert manifests["usage_totals"]["cached_input_tokens"] == 12
+            meter = query(ws, "chat:context", id=sid, request_id="meter")
+            assert meter["manifest_id"] == manifests["items"][-1]["manifest_id"]
+            assert meter["used_tokens"] == 10 and meter["cached_input_tokens"] == 4
+            assert meter["cached_input_tokens_reported"] is True
+            assert sum(item["tokens"] for item in meter["categories"]) == 10
+            assert HIDDEN not in json.dumps(meter)
             assert len(set(item["manifest_id"] for item in manifests["items"])) == 3
             assert HIDDEN not in json.dumps(manifests)
             for item, size in zip(manifests["items"], wire.sizes, strict=True):

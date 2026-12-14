@@ -79,7 +79,6 @@ impl Native {
                 Err(error) => return Err(error),
             };
         let catalog = self.catalog.snapshot();
-        let model = catalog.resolve(&current);
         let response = match kind {
             "session:settings:get" => {
                 let pending = self
@@ -96,25 +95,7 @@ impl Native {
                 "session_id":id,"request_id":request,"current":current,"default":default,
                 "default_source":source,"local_model":self.catalog.local.default_model(),"providers":catalog.providers_for(&current)})
             }
-            _ => {
-                let used = self
-                    .usage
-                    .lock()
-                    .unwrap()
-                    .get(id)
-                    .filter(|(p, m, _)| current["provider"] == *p && current["model"] == *m)
-                    .map(|(_, _, n)| *n);
-                let (limit, configured) = if current["mode"] == "local" {
-                    catalog
-                        .local_status(&current)
-                        .map(|status| (status["effective_context"].clone(), true))
-                        .unwrap_or((Value::Null, false))
-                } else {
-                    (json!(model.and_then(|m| m.limit)), model.is_some())
-                };
-                json!({"type":"chat:context","session_id":id,"request_id":request,
-                    "used_tokens":used,"context_limit_tokens":limit,"model_configured":configured})
-            }
+            _ => self.input_meter(id, request, &current, &catalog).await?,
         };
         send(&peer.out, response).await
     }
@@ -156,9 +137,45 @@ impl Native {
         self: &Arc<Self>,
         peer: &Peer,
         msg: &Value,
+        id: &str,
         guard: Admission,
     ) -> Result<Value> {
-        let id = field(msg, "id").to_owned();
+        let id = id.to_owned();
+        if field(msg, "type") == "reasoning:effort:set" {
+            let effort = field(msg, "effort").to_ascii_lowercase();
+            ensure!(
+                !effort.is_empty()
+                    && effort.len() <= 24
+                    && msg.get("scope").is_none_or(|scope| scope == "session")
+                    && [
+                        "model",
+                        "mode",
+                        "provider",
+                        "reasoning_effort",
+                        "reasoning_enabled"
+                    ]
+                    .iter()
+                    .all(|key| msg.get(key).is_none()),
+                "invalid reasoning choice"
+            );
+            let host = self.clone();
+            return self
+                .db(move |store| {
+                    let _guard = guard;
+                    ensure!(!store.is_gateway(&id)?, "gateway settings are pinned");
+                    let mut pinned = store.model_route(&id)?.context("no model selected")?;
+                    ensure!(pinned["mode"] == "cloud", "unsupported reasoning effort");
+                    pinned["reasoning_effort"] = effort.into();
+                    let route = host
+                        .catalog
+                        .normalized_route(&pinned)
+                        .context("unsupported reasoning effort")?;
+                    ensure!(route == pinned, "model pin changed");
+                    store.set_model_route(&id, &route)?;
+                    Ok(route)
+                })
+                .await;
+        }
         let sid = id.clone();
         self.db(move |s| {
             s.head(&sid)?;
@@ -197,23 +214,30 @@ impl Native {
     }
 
     pub(super) async fn change_model(self: &Arc<Self>, peer: &Peer, msg: &Value) -> Result<()> {
-        if !field(msg, "scope").eq_ignore_ascii_case("session") {
+        let effort = field(msg, "type") == "reasoning:effort:set";
+        if !effort && !field(msg, "scope").eq_ignore_ascii_case("session") {
             return self.change_default(peer, msg).await;
         }
         let request = field(msg, "request_id");
-        let id = field(msg, "id");
+        let id = match (effort, msg.get("id")) {
+            (true, None) => peer.viewed.as_str(),
+            _ => field(msg, "id"),
+        };
         let out = &peer.out;
         let mut ack = json!({"type":"session:settings:ack","request_id":request,"session_id":id,
-                    "operation":"mode:set","status":"rejected","error":"model_unavailable"});
+                    "operation":msg["type"],"status":"rejected","error":if effort {"unsupported_reasoning_effort"} else {"model_unavailable"}});
         if !request.is_empty()
+            && !id.is_empty()
             && request.chars().count() <= 512
             && ["session_id", "chat_id"]
                 .iter()
                 .all(|key| msg.get(key).is_none_or(|v| v == "" || v == id))
         {
             if let Ok(guard) = Admission::reserve(self, id, peer, "") {
-                if let Ok(route) = self.apply_session_model(peer, msg, guard).await {
-                    self.usage.lock().unwrap().remove(id);
+                if let Ok(route) = self.apply_session_model(peer, msg, id, guard).await {
+                    if !effort {
+                        self.usage.lock().unwrap().remove(id);
+                    }
                     ack["status"] = "applied".into();
                     ack["route"] = route;
                     ack.as_object_mut().unwrap().remove("error");
@@ -222,6 +246,12 @@ impl Native {
                 ack["error"] = "session_busy".into()
             }
         }
-        send(out, ack).await
+        let refresh = effort && ack["status"] == "applied";
+        send(out, ack).await?;
+        if refresh {
+            self.read_settings(peer, &json!({"type":"chat:context","id":id}))
+                .await?;
+        }
+        Ok(())
     }
 }

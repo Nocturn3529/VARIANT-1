@@ -4,6 +4,11 @@ use serde_json::json;
 use std::sync::atomic::Ordering;
 use tokio::time::timeout;
 
+pub(crate) enum CatalogEdit {
+    Reset,
+    Rebase,
+}
+
 impl KernelManager {
     pub fn history_head(&self, chat_id: &str) -> Result<u64> {
         self.ledger()?.history_head(chat_id)
@@ -180,10 +185,11 @@ impl KernelManager {
             .next_generation(chat)
     }
 
-    pub(crate) fn edit_retired_catalog(
+    pub(crate) fn edit_idle_catalog(
         &self,
         chat: &str,
         generation: u64,
+        edit: CatalogEdit,
         apply: impl FnOnce() -> Result<Value>,
     ) -> Result<Value> {
         let _active = self.0.active.try_read().context("kernel manager busy")?;
@@ -205,10 +211,13 @@ impl KernelManager {
                 .try_lock_owned()
                 .context("kernel busy")?
         };
-        ensure!(
-            guard.is_none(),
-            "release the chat kernel before changing the catalog"
-        );
+        if let Some(worker) = guard.as_ref() {
+            ensure!(
+                matches!(edit, CatalogEdit::Reset),
+                "release the chat kernel before changing the catalog"
+            );
+            ensure!(worker.live(), "kernel exited before catalog reset");
+        }
         apply()
     }
 

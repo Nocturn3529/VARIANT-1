@@ -226,27 +226,20 @@ fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
     let mut h = Harness::new();
     h.call("a", json!({"action":"new_page","tab_id":"one"}));
     let group = h.browser.groups.get_mut("a").unwrap();
-    let job = |document, url: &str| {
-        let (sender, result) = mpsc::sync_channel(1);
-        sender
-            .send(json!([url, "Title", "東京🪴 entry"]).to_string())
-            .unwrap();
-        Job {
-            envelope: Envelope {
-                id: "observation".into(),
-                owner: "a".into(),
-                body: json!({"action":"read"}),
-                received: Instant::now(),
-            },
-            tab: "one".into(),
-            capture: None,
-            read: Some(Read {
-                document,
-                result,
-                max_chars: 3,
-            }),
-            navigated: false,
-        }
+    let job = |document, url: &str| Job {
+        envelope: Envelope {
+            id: "observation".into(),
+            owner: "a".into(),
+            body: json!({"action":"read","max_chars":3}),
+            received: Instant::now(),
+        },
+        tab: "one".into(),
+        capture: None,
+        page: Some(document::Operation::fixture(
+            document,
+            json!({"url":url,"title":"Title","text":"東京🪴 entry","elements":[]}),
+        )),
+        navigated: false,
     };
     let current = group.tabs[0].document.get();
     assert_eq!(
@@ -287,4 +280,56 @@ fn only_retained_and_user_tabs_are_restored_without_loading_them() {
     let read = h.call("b", json!({"action":"read","tab_id":first["id"]}));
     assert_eq!(read["code"], "GUEST_NOT_READY");
     assert!(h.browser.groups["b"].tabs[0].view.is_none());
+}
+
+#[test]
+fn input_is_scoped_to_the_chat_tab_and_current_document_without_switching() {
+    let mut h = Harness::new();
+    for (chat, id) in [("a", "first"), ("a", "selected"), ("b", "other")] {
+        h.call(chat, json!({"action":"new_page","tab_id":id}));
+    }
+    h.browser.open = false;
+    let pages = h.call("a", json!({"action":"tabs"}));
+    let first = pages["tabs"][0]["document_epoch"].as_u64().unwrap();
+    let other = pages["tabs"][1]["document_epoch"].as_u64().unwrap();
+    assert_ne!(first, other);
+    let mut input = json!({"action":"click","tab_id":"first","target":format!("b{first}-1"), "document_epoch":first});
+    for action in ["click", "fill", "keys"] {
+        input["action"] = action.into();
+        assert_eq!(h.call("b", input.clone())["code"], "TAB_NOT_FOUND");
+        for (name, value) in [
+            ("tab_id", json!("selected")),
+            ("tab_id", json!("")),
+            ("run_id", Value::Null),
+            ("document_epoch", json!(other)),
+            ("document_epoch", json!(first.to_string())),
+            ("target", json!("b123-bogus")),
+        ] {
+            let mut invalid = input.clone();
+            invalid[name] = value;
+            let receipt = h.call("a", invalid);
+            assert_eq!(receipt["code"], "STALE_ELEMENT_REFERENCE");
+            assert_eq!(receipt["phase"], "element");
+        }
+    }
+    input["keys"] = "private invalid chord".into();
+    let refused = h.call("a", input.clone());
+    assert_eq!(refused["code"], "UNSUPPORTED_BROWSER_KEY");
+    assert_eq!(refused["phase"], "keys");
+    assert!(!refused.to_string().contains("private"));
+    input["action"] = "fill".into();
+    for value in [
+        Value::Null,
+        json!("private\0text"),
+        json!("a".repeat(262145)),
+    ] {
+        input["text"] = value;
+        assert_eq!(h.call("a", input.clone())["code"], "INVALID_BROWSER_INPUT");
+    }
+    let group = &h.browser.groups["a"];
+    assert_eq!(group.tabs[group.current].meta.id, "selected");
+    assert_eq!(group.bound, "selected");
+    assert!(!h.browser.open);
+    h.browser.disconnect();
+    assert_ne!(h.browser.groups["a"].tabs[0].document.get(), first);
 }

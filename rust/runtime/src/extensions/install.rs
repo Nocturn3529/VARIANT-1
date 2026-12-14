@@ -1,6 +1,6 @@
 use super::launch::Action;
 use super::{
-    catalog,
+    catalog, legacy,
     manifest::Manifest,
     publication,
     source::{check, Snapshot},
@@ -65,6 +65,7 @@ impl Extensions {
 
     fn prepare(&self, path: &Path, cancelled: &dyn Fn() -> bool) -> Result<(Snapshot, Manifest)> {
         let snapshot = Snapshot::read(path, cancelled)?;
+        legacy::check_source(&catalog::connect(&self.root, false)?, &snapshot.digest)?;
         let manifest = Manifest::read(path, &snapshot)?;
         for row in &manifest.contributions {
             if row["kind"] == "mcp_server" {
@@ -249,6 +250,7 @@ impl Extensions {
             "out_of_process":true,"build":build});
         self.transaction(|db| {
             check(cancelled)?;
+            legacy::check_source(db, hash)?;
             consume_mount(db)?;
             if current(db)?.is_some() {
                 if enable {
@@ -333,6 +335,7 @@ impl Extensions {
         let (snapshot, manifest) = self.prepare(&root, &|| false)?;
         self.transaction(|db| {
             catalog::check_chat(db, chat)?;
+            legacy::check_source(db, &snapshot.digest)?;
             db.execute(
                 "INSERT OR REPLACE INTO extension_dev_mount_v2 VALUES(?,?,?,?,?,?)",
                 params![

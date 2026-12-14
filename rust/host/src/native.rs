@@ -14,6 +14,7 @@ mod driver;
 mod execution;
 mod extensions;
 mod inference;
+mod input_meter;
 mod integrations;
 mod jobs;
 mod local;
@@ -112,7 +113,7 @@ pub struct Native {
     catalog: Catalog,
     active: ActiveRuns,
     listeners: Mutex<HashMap<String, Listener>>,
-    usage: Mutex<HashMap<String, (String, String, u64)>>,
+    usage: Mutex<HashMap<String, input_meter::Sample>>,
     stopping: watch::Sender<bool>,
     drained: tokio::sync::Notify,
     deletions: deletion::Deletions,
@@ -724,6 +725,7 @@ impl Native {
                         self.patches.enabled(peer),
                     )
                     .await?;
+                reply["chat_id"] = peer.viewed.clone().into();
                 reply["request_id"] = request.into();
                 send(out, reply).await
             }
@@ -750,6 +752,7 @@ impl Native {
             "chat:session:get" => self.session(peer, id, None).await,
             "chat:session:new" | "chat:session:switch" => self.navigate(peer, msg).await,
             "chat:runtime:mutation:set" => self.change_mutation(peer, msg).await,
+            "chat:runtime:action" => self.runtime_action(peer, msg).await,
             "chat:runtime:get" => {
                 let chat = [id, sid, &peer.viewed]
                     .into_iter()
@@ -763,31 +766,16 @@ impl Native {
             "model:options" | "config:get" | "chat:context" | "session:settings:get" => {
                 self.read_settings(peer, msg).await
             }
-            "mode:set" => self.change_model(peer, msg).await,
+            "mode:set" | "reasoning:effort:set" => self.change_model(peer, msg).await,
             "goal:submit" | "goal:current:get" | "goal:control" => {
                 self.goal_command(peer, msg).await
             }
             "chat" => self.submit(peer, msg).await,
             "cancel" => {
                 let (accepted, pending) = self.cancel(sid, msg, out);
+                peer.speech.stop_reply(sid, msg);
                 if accepted {
-                    if let Ok(view) = self
-                        .goal(json!({"action":"pause_for_stop","chat_id":sid}))
-                        .await
-                    {
-                        if view["status"] == "paused" {
-                            if let Ok(goal) =
-                                self.goal(json!({"action":"current","chat_id":sid})).await
-                            {
-                                self.notify(
-                                    sid,
-                                    json!({"type":"goal:updated","session_id":sid,"goal":goal}),
-                                    None,
-                                );
-                            }
-                        }
-                    }
-                    self.speech.cancel(sid).await;
+                    self.pause_after_stop(sid).await;
                 }
                 if let Some(reply) = pending {
                     send(out, reply).await?;

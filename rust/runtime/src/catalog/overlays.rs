@@ -247,14 +247,18 @@ impl Mount {
         for row in rows {
             self.project_slot(&row)?;
         }
-        self.document["mount_card"] = Layout::render_card(
-            &self.selected,
-            self.revision,
-            self.document["catalog_index"]
-                .as_array()
-                .context("missing catalog index")?,
-        )
-        .into();
+        self.document["mount_card"] = self
+            .catalog
+            .0
+            .layout
+            .render_card(
+                &self.selected,
+                self.revision,
+                self.document["catalog_index"]
+                    .as_array()
+                    .context("missing catalog index")?,
+            )
+            .into();
         Ok(())
     }
 

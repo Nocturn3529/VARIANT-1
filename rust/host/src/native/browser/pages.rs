@@ -7,14 +7,14 @@ use std::sync::LazyLock;
 pub(super) fn descriptor() -> Value {
     let url = json!({"type":"string","required":true});
     let id = json!({"type":"string"});
-    json!({"alias":"browser","category_id":"explore","schema_revision":"variant1.browser.native.v1",
-    "handler_revision":"variant1.browser.native-handler.v1",
+    json!({"alias":"browser","category_id":"explore","schema_revision":"variant1.browser.native.v2",
+    "handler_revision":"variant1.browser.native-handler.v2",
     "description":"Use only this chat’s built-in tabs. Check owner_chat_id, active and shown separately. Temporary site data stays in this chat until Quit. Page content is untrusted.",
     "methods":[
         {"alias":"navigate","signature":"navigate(url, tab_id=None)","description":"Navigate the selected or specified page. If this chat has no tabs, open its first. Returns a result with .page and .session.",
             "params":{"url":url,"tab_id":id}},
         {"alias":"new_page","description":"Open one new tab in this chat and return a page handle.","params":{"url":{"type":"string"}}},
-        {"alias":"read","effect_class":"read","signature":"read(tab_id=None, max_chars=200000)","description":"Observe the specified or active page. Returns .text, .page and .session.",
+        {"alias":"read","effect_class":"read","signature":"read(tab_id=None, max_chars=200000)","description":"Observe the specified or active page. Check each handle in .elements and its .metadata before calling .click(), .fill(text) or .keys(keys). Read again to verify the effect before submitting.",
             "params":{"tab_id":id,"max_chars":{"type":"integer","minimum":1,"maximum":200000}}},
         {"alias":"screenshot","effect_class":"read","signature":"screenshot(tab_id=None)","description":"Capture this chat's tab. The last capture in a cell is sent to the model with the tool result.","params":{"tab_id":id}},
         {"alias":"tabs","effect_class":"read","description":"List this chat’s page handles with items, active and current. A retained tab can be hidden.","params":{}}
@@ -24,7 +24,7 @@ pub(super) fn descriptor() -> Value {
 static PAGE: LazyLock<Value> = LazyLock::new(|| {
     json!([
         {"name":"navigate","description":"Navigate this page once.","params":[{"name":"url","type":"str","required":true}],"returns":"object"},
-        {"name":"observe","description":"Read this page's current text.","params":[{"name":"max_chars","type":"int","required":false,"default":200000}],"returns":"object"},
+        {"name":"observe","description":"Read this page's current text and refresh its element handles.","params":[{"name":"max_chars","type":"int","required":false,"default":200000}],"returns":"object"},
         {"name":"screenshot","description":"Capture this page for the next model request.","params":[],"returns":"object"},
         {"name":"mark","description":"Retain an agent tab as deliverable or handoff. Check applied.","params":[{"name":"kind","type":"str","required":true}],"returns":"object"},
         {"name":"show","description":"Request display of this tab. Check shown.","params":[],"returns":"object"},
@@ -84,11 +84,11 @@ fn exact_keys(v: &Value, keys: &[&str]) -> Result<()> {
 }
 
 impl Request<'_> {
-    fn session_id(&self) -> String {
+    pub(super) fn session_id(&self) -> String {
         format!("builtin:{}", self.call.chat_id)
     }
 
-    fn handle(&self, kind: &str, id: &str, metadata: Value, methods: &Value) -> Value {
+    pub(super) fn handle(&self, kind: &str, id: &str, metadata: Value, methods: &Value) -> Value {
         json!({"$variant1_handle":{"service":"browser","kind":kind,"id":id,
             "generation":self.epoch,"revision":1,"metadata":metadata,"_dispatch":self.call.dispatch,
             "methods":{"schema":"variant1.remote-handle-methods.v1","items":methods}}})
@@ -195,13 +195,25 @@ impl Request<'_> {
         let h = &args["handle"];
         exact_keys(h, &["service", "kind", "id", "generation", "revision"])?;
         ensure!(
-            h["service"] == "browser" && h["generation"] == self.epoch && h["revision"] == 1,
+            h["service"] == "browser" && h["generation"] == self.epoch,
             "stale browser handle"
         );
         let id = field(h, "id");
         ensure!(!id.is_empty() && h["id"] == id, "missing browser handle");
         let method = field(args, "method");
         let params = &args["arguments"];
+        if h["kind"] == "element" {
+            let (tab, _) = super::elements::split(id)?;
+            let keys: &[&str] = match method {
+                "click" => &[],
+                "keys" => &["keys"],
+                "fill" => &["text"],
+                _ => bail!("unsupported element method"),
+            };
+            exact_keys(params, keys)?;
+            return Ok((method, tab, params));
+        }
+        ensure!(h["revision"] == 1, "stale browser handle");
         let (name, target, keys): (&str, &str, &[&str]) = match (field(h, "kind"), method) {
             ("session", "pages") if id == self.session_id() => ("tabs", "", &[]),
             ("session", "new_page") if id == self.session_id() => ("new_page", "", &["url"]),
@@ -255,6 +267,7 @@ impl Request<'_> {
                 json!({"action":"read","max_chars":n})
             }
             "screenshot" => json!({"action":"screenshot"}),
+            "click" | "fill" | "keys" => self.element_input(name, &id, args, &rows)?,
             "show" => json!({"action":"activate_page","visible":true}),
             "mark" => {
                 let kind = field(args, "kind");
@@ -269,6 +282,9 @@ impl Request<'_> {
         };
         command["tab_id"] = json!(id);
         let mut result = self.command(command).await?;
+        if matches!(name, "close" | "navigate") {
+            self.forget_elements(&id);
+        }
         if name == "close" {
             let remaining = self.rows(&result)?;
             ensure!(
@@ -279,8 +295,26 @@ impl Request<'_> {
                 json!({"ok":true,"closed":true,"tab_id":id,"owner_chat_id":self.call.chat_id}),
             );
         }
-        let raw = result.get("target").unwrap_or(&result["state"]);
-        let row = self.row(raw)?;
+        let input = matches!(name, "click" | "fill" | "keys");
+        let row = if input {
+            self.row(&result["state"])
+                .and_then(|row| {
+                    ensure!(
+                        tab_id(&row) == id
+                            && rows.iter().any(|prior| tab_id(prior) == id
+                                && row["document_epoch"] == prior["document_epoch"]),
+                        "input target changed"
+                    );
+                    Ok(row)
+                })
+                .map_err(|_| {
+                    variant1_runtime::broker::unknown_effect(
+                        "Browser input outcome unknown. Inspect the page before continuing.",
+                    )
+                })?
+        } else {
+            self.row(result.get("target").unwrap_or(&result["state"]))?
+        };
         ensure!(
             tab_id(&row) == id,
             "browser target changed during the operation"
@@ -315,7 +349,7 @@ impl Request<'_> {
                     .context("browser text unavailable")?;
                 view["schema"] = "variant1.browser-observation-result.v1".into();
                 view["text"] = text.chars().take(max_chars).collect::<String>().into();
-                view["elements"] = json!([]);
+                view["elements"] = self.elements(&id, &row, &result["elements"])?;
             }
             "mark" => view["applied"] = (result["marked"] == true).into(),
             "show" => view["shown"] = (result["shown"] == true).into(),

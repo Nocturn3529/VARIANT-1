@@ -70,7 +70,7 @@ fn public_worker(mut worker: Value) -> Value {
     worker
 }
 
-fn revision(db: &Connection) -> Result<String> {
+pub(super) fn revision(db: &Connection) -> Result<String> {
     let mut stmt = db.prepare(
         "SELECT package_digest,kind,contribution_id,descriptor_digest
         FROM extension_activation_v2 JOIN extension_contribution_v2 USING(package_digest)
@@ -90,7 +90,8 @@ fn revision(db: &Connection) -> Result<String> {
     }
     let revision = digest(&Value::Array(items))?;
     db.execute(
-        "INSERT OR REPLACE INTO extension_catalog_pointer_v2 VALUES(1,?,?)",
+        "INSERT INTO extension_catalog_pointer_v2 VALUES(1,?,?)
+         ON CONFLICT(singleton) DO UPDATE SET catalog_revision=excluded.catalog_revision,updated_at=excluded.updated_at",
         params![revision, now()],
     )?;
     Ok(revision)
@@ -102,6 +103,16 @@ pub(super) fn activate(db: &Connection, id: &str, hash: &str) -> Result<String> 
     db.execute("INSERT INTO extension_activation_v2 VALUES(?,?,'','',?)
         ON CONFLICT(package_id) DO UPDATE SET predecessor_digest=CASE WHEN package_digest!=excluded.package_digest THEN package_digest ELSE predecessor_digest END,
         package_digest=excluded.package_digest,activated_at=excluded.activated_at",params![id,hash,now()])?;
+    validate_dependencies(db)?;
+    let revision = revision(db)?;
+    db.execute(
+        "UPDATE extension_activation_v2 SET catalog_revision=? WHERE package_id=?",
+        params![revision, id],
+    )?;
+    Ok(revision)
+}
+
+pub(super) fn validate_dependencies(db: &Connection) -> Result<()> {
     let mut stmt=db.prepare("SELECT package_id,version,manifest_json FROM extension_activation_v2 JOIN extension_package_v2 USING(package_id,package_digest)")?;
     let mut rows = stmt.query([])?;
     let mut versions = BTreeMap::new();
@@ -132,12 +143,7 @@ pub(super) fn activate(db: &Connection, id: &str, hash: &str) -> Result<String> 
             "unsatisfied plugin dependency for {package}: {key} {expr}"
         );
     }
-    let revision = revision(db)?;
-    db.execute(
-        "UPDATE extension_activation_v2 SET catalog_revision=? WHERE package_id=?",
-        params![revision, id],
-    )?;
-    Ok(revision)
+    Ok(())
 }
 
 impl Extensions {
