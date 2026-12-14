@@ -68,6 +68,7 @@ impl Drop for Outbound {
         }
         for key in [
             "before",
+            "cursor",
             "recovery_proof",
             "review_id",
             "expected_review_id",

@@ -27,6 +27,8 @@ fn compile(
     let mut cmd = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cmd.current_dir(root)
         .env_remove("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT")
+        .env_remove("VARIANT1_RUST_GROK_HOME")
+        .env_remove("VARIANT1_RUST_GROK_EXECUTABLE")
         .env_remove("VARIANT1_RUST_MODEL_CREDENTIALS")
         .env_remove("VARIANT1_RUST_SERVICE_CREDENTIALS")
         .env_remove("VARIANT1_SECRETSTORE_KEY")

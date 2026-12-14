@@ -1,5 +1,5 @@
 use super::driver::Worker;
-use super::{field, ActiveRuns, Native};
+use super::{field, ActiveRuns, Catalog, Native};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -30,7 +30,7 @@ pub(super) fn register(
                         && !parent.finalizing
                         && !*parent.cancel.borrow()
                         && !parent.ticket.is_empty()
-                        && parent.model_route.is_object(),
+                        && Catalog::delegable(&parent.model_route),
                     "parent turn unavailable"
                 );
                 parent.model_route.clone()

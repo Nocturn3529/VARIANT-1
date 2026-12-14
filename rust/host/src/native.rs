@@ -15,6 +15,7 @@ mod driver;
 mod execution;
 mod extensions;
 mod foundry;
+mod grok;
 mod history;
 mod inference;
 mod input_meter;
@@ -99,6 +100,7 @@ fn registry(
 
 pub struct Native {
     trial: bool,
+    grok: Option<grok::Config>,
     access: onboarding::Access,
     desktop: Arc<variant1_desktop_control::DesktopControl>,
     computer: variant1_runtime::computer::Computer,
@@ -148,6 +150,8 @@ struct Listener {
 
 struct Peer {
     child_updates: child_inspection::Updates,
+    grok_review: Option<grok::Review>,
+    grok_sessions: grok::sessions::Inventory,
     pairing_review: Option<variant1_host::gateway::PairingReview>,
     restore_review: Option<continuity::RestoreReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -356,6 +360,11 @@ impl Native {
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
             trial,
+            grok: if packaged || trial {
+                None
+            } else {
+                grok::Config::selected(data)
+            },
             access,
             desktop,
             oauth: oauth::OAuth::new(packaged),
@@ -615,6 +624,8 @@ impl Native {
             child_updates: Default::default(),
             restore_review: None,
             pairing_review: None,
+            grok_review: None,
+            grok_sessions: Default::default(),
             installs: Default::default(),
             speech: self.speech.session(out.clone()),
             origin,
@@ -726,6 +737,8 @@ impl Native {
             self.detach_server_owner(&peer.id);
             peer.child_updates.cancel();
             peer.restore_review = None;
+            peer.grok_review = None;
+            peer.grok_sessions = Default::default();
             let owned = self.owns_desktop(peer);
             self.reviews.navigate(&peer.id, sid);
             if owned {
@@ -1060,7 +1073,24 @@ impl Native {
                 None
             };
             let busy = busy_chats(&self.active);
-            if let Some(reply) = self.peers.handle(msg, pinned, &busy).await {
+            if kind == "peers:grok:setup" {
+                peer.grok_sessions = Default::default();
+                let reply = self.setup_grok(peer, msg).await;
+                return send(&peer.out, reply).await;
+            }
+            if kind == "peers:grok:sessions" {
+                peer.grok_review = None;
+                let reply = self.grok_sessions(peer, msg).await;
+                return send(&peer.out, reply).await;
+            }
+            if let Some(mut reply) = self.peers.handle(msg, pinned, &busy).await {
+                if kind == "peers:grok:status"
+                    && self.grok.is_some()
+                    && reply["result"]["published"] == true
+                {
+                    reply["result"]["guarded_setup"] = true.into();
+                    reply["result"]["guarded_sessions"] = true.into();
+                }
                 return send(out, reply).await;
             }
         }

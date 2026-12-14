@@ -2,7 +2,7 @@ mod review;
 
 use super::driver::{Driver, Worker};
 use super::receipts::Totals;
-use super::{field, secret, send, Native, Peer};
+use super::{field, secret, send, Catalog, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -51,8 +51,10 @@ impl Native {
     pub(super) fn register_workers(self: &Arc<Self>) -> Result<()> {
         let weak = Arc::downgrade(self);
         self.automations.set_route_validator(move |route| {
-            weak.upgrade()
-                .is_some_and(|host| host.catalog.profile_for(route).is_some())
+            Catalog::delegable(route)
+                && weak
+                    .upgrade()
+                    .is_some_and(|host| host.catalog.profile_for(route).is_some())
         })?;
         let weak = Arc::downgrade(self);
         self.automations.register_executor(2, move |ctx| {
@@ -73,16 +75,16 @@ impl Native {
         let route = match field(msg, "type") {
             "automation:add" => {
                 let sid = peer.viewed.clone();
-                let route = self
-                    .db(move |store| store.delegable_model_route(&sid))
-                    .await?;
-                route.and_then(|r| self.catalog.normalized_route(&r))
+                self.db(move |store| store.delegable_model_route(&sid))
+                    .await?
             }
-            "automation:update" if msg.get("model_route").is_some() => {
-                self.catalog.normalized_route(&msg["model_route"])
-            }
+            "automation:update" => msg.get("model_route").cloned(),
             _ => None,
         };
+        let route = route
+            .as_ref()
+            .filter(|r| Catalog::delegable(r))
+            .and_then(|r| self.catalog.normalized_route(r));
         let frames = self
             .automations
             .handle(msg, route.as_ref())

@@ -434,7 +434,12 @@ impl Desktop {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
                 }
-                let (panel, command) = crate::peers::Panel::open(&self.deck, now)?;
+                let (panel, command) = crate::peers::Panel::open(
+                    &self.deck,
+                    now,
+                    self.config.runtime,
+                    self.trial_profile,
+                )?;
                 self.settings.peers = Some(panel);
                 return Some(command);
             }

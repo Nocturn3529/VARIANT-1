@@ -105,6 +105,8 @@ fn desktop(root: &Path, ui: &Path, host: &Path, args: &Args) -> Command {
             "VARIANT1_RUST_MESSAGING",
             "VARIANT1_RUST_MESSAGING_PLUGINS",
             "VARIANT1_RUST_PEER_DISCOVERY",
+            "VARIANT1_RUST_GROK_HOME",
+            "VARIANT1_RUST_GROK_EXECUTABLE",
             "VARIANT1_RUST_PROVISION_CREDENTIALS",
             "VARIANT1_RUST_MODEL_CREDENTIALS",
             "VARIANT1_RUST_SERVICE_CREDENTIALS",

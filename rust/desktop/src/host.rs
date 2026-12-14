@@ -270,6 +270,11 @@ impl Host {
         if config.runtime != Runtime::Native {
             command.env_remove("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT");
         }
+        if config.runtime != Runtime::Native || config.trial || cfg!(feature = "bundled") {
+            command
+                .env_remove("VARIANT1_RUST_GROK_HOME")
+                .env_remove("VARIANT1_RUST_GROK_EXECUTABLE");
+        }
         if cfg!(feature = "bundled") {
             bundle::configure(&mut command, env::vars_os());
             if config.trial {

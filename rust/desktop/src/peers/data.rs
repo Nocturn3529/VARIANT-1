@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 use zeroize::Zeroizing;
 
-fn hidden(c: char) -> bool {
+pub(super) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
@@ -188,6 +188,9 @@ fn messages(chat: &str, query: &Query, raw: &Value) -> Option<(Data, Option<Quer
 
 pub struct Bridge {
     pub published: bool,
+    pub(super) profile: String,
+    pub(super) guarded_setup: bool,
+    pub(super) guarded_sessions: bool,
     pub rows: Vec<Connection>,
 }
 
@@ -265,7 +268,13 @@ impl Bridge {
                     .filter(|r| *r <= i64::MAX as u64)?,
             });
         }
-        Some(Self { published, rows })
+        Some(Self {
+            published,
+            profile: profile.to_owned(),
+            guarded_setup: raw["guarded_setup"] == true,
+            guarded_sessions: raw["guarded_sessions"] == true,
+            rows,
+        })
     }
 }
 

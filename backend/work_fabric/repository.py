@@ -1745,7 +1745,16 @@ class WorkRepository:
                     row["retry_policy_json"], expected=dict,
                     field="work_job.retry_policy_json",
                 )
-                if bool(row["cancel_requested"]):
+                if (
+                    old_status == "running"
+                    and row["kind"] == "automation.execute.v1"
+                    and row["owner_kind"] == "automation"
+                    and _load_json(
+                        row["progress_json"], expected=dict, field="work_job.progress_json",
+                    ).get("native_automation_started") is True
+                ):
+                    target = "unknown_effect"
+                elif bool(row["cancel_requested"]):
                     target = "cancelled"
                 elif old_status == "leased":
                     target = (

@@ -225,7 +225,13 @@ impl Desktop {
         #[cfg(feature = "smoke")]
         if matches!(
             value["type"].as_str(),
-            Some("inference:install" | "inference:install:cancel" | "peers:grok:delivery")
+            Some(
+                "inference:install"
+                    | "inference:install:cancel"
+                    | "peers:grok:delivery"
+                    | "peers:grok:setup"
+                    | "peers:grok:sessions"
+            )
         ) {
             assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
         }
@@ -250,6 +256,8 @@ impl Desktop {
                     | "kernel:capsule:restore"
                     | "terminal:write"
                     | "peers:grok:delivery"
+                    | "peers:grok:setup"
+                    | "peers:grok:sessions"
                     | "browser:managed:tabs:get"
                     | "browser:managed:capture"
                     | "browser:managed:confirm"
@@ -511,6 +519,14 @@ impl Desktop {
                                 panel.receive(&self.deck, &value, std::time::Instant::now())
                             });
                         if let Some(Value::String(token)) = value.pointer_mut("/result/review_id") {
+                            zeroize::Zeroize::zeroize(token);
+                        }
+                        if let Some(Value::String(cursor)) = value.pointer_mut("/result/cursor") {
+                            zeroize::Zeroize::zeroize(cursor);
+                        }
+                        if let Some(Value::String(token)) =
+                            value.pointer_mut("/result/review/review_id")
+                        {
                             zeroize::Zeroize::zeroize(token);
                         }
                         if let Some(rows) = value

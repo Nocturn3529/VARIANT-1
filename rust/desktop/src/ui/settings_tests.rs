@@ -366,6 +366,130 @@ fn peers_requires_a_separate_click_to_save_the_reviewed_preference() {
 }
 
 #[test]
+#[cfg(not(feature = "bundled"))]
+fn grok_session_pages_need_separate_clicks_and_never_display_private_handles() {
+    use crate::peers::tests::sessions_tests::source::{offer, page, preview};
+    for width in [280., 550.] {
+        for cancel in [true, false] {
+            let ctx = Context::default();
+            let (deck, mut panel) = offer(Instant::now());
+            let draw = |hit, panel: &mut crate::peers::Panel| {
+                render(&ctx, hit, width, |ui| {
+                    peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                })
+            };
+            let (labels, cmd) = draw(None, &mut panel);
+            assert!(cmd.is_none() && !labels.contains_key("List sessions"));
+            let read = draw(Some(labels["Saved sessions…"]), &mut panel).1.unwrap();
+            assert!(read["review"] == true && read.get("confirmed").is_none());
+            let source = preview(&read, "d");
+            assert!(panel.receive(&deck, &source, Instant::now()).is_none());
+            let (labels, cmd) = draw(None, &mut panel);
+            assert!(cmd.is_none());
+            for key in [
+                "profile_id",
+                "executable",
+                "executable_sha256",
+                "home",
+                "cwd",
+            ] {
+                let value = source["result"]["review"][key].as_str().unwrap();
+                assert!(labels.contains_key(value), "missing {key} at {width}");
+            }
+            assert!(
+                labels
+                    .keys()
+                    .any(|s| s.contains("temporary Grok helper") && s.contains("account"))
+            );
+            assert!(labels.keys().all(|s| !s.contains(&"d".repeat(48))));
+            let hit = labels[if cancel { "Cancel" } else { "List sessions" }];
+            let confirmed = draw(Some(hit), &mut panel).1;
+            if cancel {
+                assert!(confirmed.is_none() && panel.sessions.is_none());
+                continue;
+            }
+            let confirmed = confirmed.unwrap();
+            assert_eq!(confirmed["confirmed"], true);
+            assert!(draw(None, &mut panel).1.is_none());
+            assert!(
+                panel
+                    .receive(&deck, &page(&confirmed), Instant::now())
+                    .is_none()
+            );
+            let (labels, cmd) = draw(None, &mut panel);
+            assert!(cmd.is_none());
+            for field in ["Changes · 東京", "a_1-2:3.4", "/Demo/Tree", "no-title"] {
+                assert!(labels.contains_key(field));
+            }
+            assert!(labels.keys().all(|s| !s.contains(&"c".repeat(48))));
+            let next = draw(Some(labels["Review next page…"]), &mut panel)
+                .1
+                .unwrap();
+            assert!(next["review"] == true && next.get("confirmed").is_none());
+            assert_eq!(next["cursor"], "c".repeat(48));
+            assert!(draw(None, &mut panel).1.is_none());
+        }
+    }
+}
+
+#[test]
+#[cfg(not(feature = "bundled"))]
+fn grok_setup_shows_the_exact_change_before_a_separate_decision() {
+    use crate::peers::tests::setup_tests::source::{offer, preview};
+    for width in [280., 550.] {
+        for (verb, previous, button) in [
+            ("install", String::new(), "Install adapter"),
+            ("repair", "a".repeat(32), "Repair adapter"),
+            ("switch", "b".repeat(32), "Switch profile"),
+        ] {
+            for cancel in [true, false] {
+                let ctx = Context::default();
+                let now = Instant::now();
+                let (deck, mut panel) = offer(now);
+                let draw = |hit, panel: &mut crate::peers::Panel| {
+                    render(&ctx, hit, width, |ui| {
+                        peers::draw(ui, panel, &deck, &mut sidebar::Manager::default())
+                    })
+                };
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none() && !labels.contains_key(button));
+                let read = draw(Some(labels["Review setup…"]), &mut panel).1.unwrap();
+                assert!(read["review"] == true && read.get("confirmed").is_none());
+                let reply = preview(&read, verb, &previous);
+                assert!(panel.receive(&deck, &reply, Instant::now()).is_none());
+                let (labels, cmd) = draw(None, &mut panel);
+                assert!(cmd.is_none());
+                for key in [
+                    "executable",
+                    "executable_sha256",
+                    "adapter_path",
+                    "bridge_executable",
+                    "discovery_dir",
+                    "profile_id",
+                ] {
+                    let value = reply["result"]["review"][key].as_str().unwrap();
+                    assert!(labels.contains_key(value), "missing {key} at {width}");
+                }
+                assert_eq!(labels.contains_key(&"b".repeat(32)), verb == "switch");
+                assert!(labels.keys().all(|text| !text.contains(&"d".repeat(48))));
+                let choice = draw(
+                    Some(labels[if cancel { "Cancel" } else { button }]),
+                    &mut panel,
+                )
+                .1;
+                assert!(panel.setup_review().is_none());
+                if cancel {
+                    assert!(choice.is_none());
+                } else {
+                    assert_eq!(choice.unwrap()["confirmed"], true);
+                }
+                assert!(draw(None, &mut panel).1.is_none());
+            }
+        }
+    }
+}
+
+#[test]
 fn existing_server_controls_review_the_exact_destination_at_both_widths() {
     for width in [280., 530.] {
         for attached in [false, true] {

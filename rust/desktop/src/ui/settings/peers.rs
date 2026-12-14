@@ -1,5 +1,5 @@
 use super::*;
-use crate::peers::{Action, Connection, Data, Panel, Query};
+use crate::peers::{Action, Connection, Data, Panel, Query, Sessions, Setup};
 
 fn code(ui: &mut Ui, id: &str) {
     ui.add(Label::new(RichText::new(id).monospace().size(12.).color(MUTED)).wrap());
@@ -75,6 +75,25 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
     if page.rows.is_empty() {
         ui.weak("Refresh checks existing connections. It won’t install or launch a service.");
     }
+    if panel.setup_profile().is_some() || panel.sessions_profile().is_some() {
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            if panel.setup_profile().is_some() {
+                let review = ui.add(Button::new("Review setup…").corner_radius(3.));
+                manager.watch("Review Grok setup", &review);
+                if review.clicked() {
+                    action = Some(Action::ReviewSetup);
+                }
+            }
+            if panel.sessions_profile().is_some() {
+                let review = ui.add(Button::new("Saved sessions…").corner_radius(3.));
+                manager.watch("Review Grok sessions", &review);
+                if review.clicked() {
+                    action = Some(Action::ReviewSessions);
+                }
+            }
+        });
+    }
     for (index, row) in page.rows.iter().enumerate() {
         ui.separator();
         ui.push_id(index, |ui| {
@@ -102,6 +121,131 @@ fn bridge(ui: &mut Ui, panel: &Panel, manager: &mut sidebar::Manager) -> Option<
                 ui.label("Saved preference · Inbox");
             }
         });
+    }
+    action
+}
+
+fn setup(ui: &mut Ui, review: &Setup, now: Instant) -> Option<Action> {
+    ui.strong("Grok adapter setup");
+    ui.label("Grok will trust and enable the VARIANT-1 peer adapter on this computer. Future connections will use the profile below. Setup won’t start a chat or send a message.");
+    ui.separator();
+    if !review.previous.is_empty() && review.previous != review.profile {
+        ui.weak("Profile to replace");
+        code(ui, &review.previous);
+    }
+    fields(
+        ui,
+        [
+            ("Profile", &review.profile),
+            ("Grok executable", &review.executable),
+            ("Executable SHA-256", &review.digest),
+            ("Adapter directory", &review.adapter_path),
+            ("Bridge executable", &review.bridge),
+            ("Discovery directory", &review.discovery),
+        ],
+    );
+    confirmation(
+        ui,
+        review.until,
+        now,
+        review.confirm_label,
+        Action::ConfirmSetup,
+    )
+}
+
+fn fields<const N: usize>(ui: &mut Ui, fields: [(&str, &str); N]) {
+    for (label, value) in fields {
+        ui.weak(label);
+        ui.add(
+            Label::new(RichText::new(value).monospace().size(12.))
+                .wrap()
+                .selectable(true),
+        );
+    }
+}
+
+fn confirmation(
+    ui: &mut Ui,
+    until: Instant,
+    now: Instant,
+    label: &str,
+    confirm: Action,
+) -> Option<Action> {
+    ui.separator();
+    let seconds = until
+        .saturating_duration_since(now)
+        .as_millis()
+        .div_ceil(1000);
+    ui.weak(format!("Review expires in {seconds} s"));
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(Button::new("Cancel").corner_radius(3.)).clicked() {
+            return Some(Action::Cancel);
+        }
+        ui.add_enabled(seconds > 0, Button::new(label).corner_radius(3.))
+            .clicked()
+            .then_some(confirm)
+    })
+    .inner
+}
+
+fn sessions(ui: &mut Ui, state: &Sessions, now: Instant) -> Option<Action> {
+    ui.strong("Saved Grok sessions");
+    if let Some(review) = &state.review {
+        ui.label("Listing this page starts a temporary Grok helper. It may access the selected Grok account to read session IDs, titles, directories and update times. It won’t open conversations or send prompts.");
+        ui.separator();
+        fields(
+            ui,
+            [
+                ("Page", &(state.page + 1).to_string()),
+                ("Profile", &state.profile),
+                ("Grok executable", &review.executable),
+                ("Executable SHA-256", &review.digest),
+                ("Grok home", &review.home),
+                ("Working directory", &review.cwd),
+            ],
+        );
+        return confirmation(ui, review.until, now, "List sessions", Action::ListSessions);
+    }
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.weak(format!(
+            "Page {}   ·   {} listed",
+            state.page,
+            state.rows.len()
+        ));
+        if ui
+            .add(Button::new("Back to bridge").corner_radius(3.))
+            .clicked()
+        {
+            action = Some(Action::CloseSessions);
+        }
+        if state.more()
+            && ui
+                .add(Button::new("Review next page…").corner_radius(3.))
+                .clicked()
+        {
+            action = Some(Action::ReviewSessions);
+        }
+    });
+    if state.rows.is_empty() {
+        ui.label("No saved sessions on this page.");
+    }
+    for row in &state.rows {
+        ui.separator();
+        ui.add(
+            Label::new(RichText::new(&row.title).strong())
+                .wrap()
+                .selectable(true),
+        );
+        if row.id != row.title {
+            code(ui, &row.id);
+        }
+        if !row.cwd.is_empty() {
+            code(ui, &row.cwd);
+        }
+        if !row.updated_at.is_empty() {
+            ui.weak(format!("Updated   {}", row.updated_at));
+        }
     }
     action
 }
@@ -147,11 +291,7 @@ fn page(
         ui.label("Peer activity changed. Refresh for new messages.");
     }
     if panel.waiting() {
-        ui.weak(if panel.saving() {
-            "Saving delivery preference…"
-        } else {
-            "Loading…"
-        });
+        ui.weak(panel.waiting_label());
         return None;
     }
     if matches!(panel.page, Query::Directory { .. }) {
@@ -305,12 +445,22 @@ pub(super) fn draw(
     }
     if panel.waiting()
         || panel.reviewing().is_some()
+        || panel.setup_review().is_some()
+        || panel.sessions.as_ref().is_some_and(|s| s.review.is_some())
         || matches!(&panel.data, Some(Data::Bridge(b)) if b.rows.iter().any(Connection::editable))
     {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
     let action = if let Some((row, until)) = panel.reviewing() {
         review(ui, row, until, now)
+    } else if let Some(plan) = panel.setup_review() {
+        setup(ui, plan, now)
+    } else if let Some(state) = &panel.sessions {
+        if panel.waiting() {
+            ui.weak(panel.waiting_label());
+            return None;
+        }
+        sessions(ui, state, now)
     } else {
         let waiting = panel.waiting();
         ui.add_enabled_ui(!waiting, |ui| page(ui, panel, deck, manager))

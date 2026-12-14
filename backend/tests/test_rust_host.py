@@ -1689,6 +1689,8 @@ def test_native_explicit_credentials_are_scoped_and_rechecked(tmp_path, provider
             **original(profile, owner),
             "VARIANT1_RUST_MODEL_CREDENTIALS": str(key.resolve()),
             "VARIANT1_RUST_GOOGLE_OAUTH_CLIENT": str(key.resolve().with_name("absent-client.json")),
+            "VARIANT1_RUST_GROK_EXECUTABLE": str(key.resolve().with_name("absent-cli")),
+            "VARIANT1_RUST_GROK_HOME": str(key.resolve().with_name("absent-home")),
         }
 
     monkeypatch.setattr(sys.modules[__name__], "environment", selected)
@@ -1697,6 +1699,8 @@ def test_native_explicit_credentials_are_scoped_and_rechecked(tmp_path, provider
 import os
 assert "VARIANT1_RUST_MODEL_CREDENTIALS" not in os.environ
 assert "VARIANT1_RUST_GOOGLE_OAUTH_CLIENT" not in os.environ
+assert "VARIANT1_RUST_GROK_EXECUTABLE" not in os.environ
+assert "VARIANT1_RUST_GROK_HOME" not in os.environ
 print("private")
 """}
     with running(tmp_path, mode="native") as host:

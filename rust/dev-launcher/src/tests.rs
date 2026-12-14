@@ -296,6 +296,8 @@ fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
     );
     for isolated in [
         "VARIANT1_RUST_PEER_DISCOVERY",
+        "VARIANT1_RUST_GROK_HOME",
+        "VARIANT1_RUST_GROK_EXECUTABLE",
         "VARIANT1_RUST_MESSAGING",
         "VARIANT1_RUST_PROVISION_CREDENTIALS",
         "VARIANT1_RUST_MODEL_CREDENTIALS",

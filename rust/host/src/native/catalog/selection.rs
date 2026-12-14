@@ -269,6 +269,14 @@ impl Catalog {
         Self::pin_view(view, Some(id), route)
     }
 
+    pub(in crate::native) fn delegable(route: &Value) -> bool {
+        route.is_object()
+            && !subscription::chat_scoped(field(route, "provider"))
+            && route.get("_local_attachment_v1").is_none()
+            && route.get("expected_account_binding").is_none()
+            && route.get("account_binding").is_none()
+    }
+
     pub(in crate::native) fn pin(
         &self,
         session: Option<(&SessionStore, &str)>,
@@ -277,7 +285,7 @@ impl Catalog {
         let view = match session {
             Some((s, id)) => self.for_session(s, id, route)?,
             None => {
-                ensure!(!subscription::chat_scoped(field(route, "provider")), STALE);
+                ensure!(Self::delegable(route), STALE);
                 self.snapshot()
             }
         };

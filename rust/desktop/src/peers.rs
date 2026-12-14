@@ -1,7 +1,12 @@
 mod data;
+mod sessions;
+mod setup;
 use crate::deck::Deck;
+use crate::host::Runtime;
 pub use data::{Connection, Data};
 use serde_json::{Value, json};
+pub use sessions::Sessions;
+pub use setup::Setup;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -71,14 +76,28 @@ pub enum Action {
     Back,
     Next,
     Review(usize),
+    ReviewSetup,
+    ConfirmSetup,
+    ReviewSessions,
+    ListSessions,
+    CloseSessions,
     Cancel,
     Confirm,
+}
+
+enum Request {
+    Read,
+    Delivery(Connection),
+    ReviewSetup { profile: String, started: Instant },
+    ApplySetup(String),
+    ReviewSessions(Instant),
+    ListSessions,
 }
 
 struct Pending {
     id: String,
     until: Instant,
-    change: Option<Connection>,
+    request: Request,
 }
 
 impl Pending {
@@ -86,15 +105,18 @@ impl Pending {
         Self {
             id: Uuid::new_v4().to_string(),
             until: now + Duration::from_secs(15),
-            change: None,
+            request: Request::Read,
         }
     }
 
     fn error(&self) -> &'static str {
-        if self.change.is_some() {
-            UNKNOWN
-        } else {
-            INVALID
+        match self.request {
+            Request::Read => INVALID,
+            Request::Delivery(_) => UNKNOWN,
+            Request::ReviewSetup { .. } => setup::INVALID,
+            Request::ApplySetup(_) => setup::UNCERTAIN,
+            Request::ReviewSessions(_) => sessions::INVALID,
+            Request::ListSessions => sessions::UNCONFIRMED,
         }
     }
 }
@@ -105,6 +127,9 @@ pub struct Panel {
     pending: Option<Pending>,
     review: Option<(usize, Instant)>,
     bridge_until: Option<Instant>,
+    source_controls: bool,
+    setup: Option<Setup>,
+    pub sessions: Option<Box<Sessions>>,
     pub page: Query,
     pub data: Option<Data>,
     pub search: String,
@@ -117,7 +142,12 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn open(deck: &Deck, now: Instant) -> Option<(Box<Self>, Value)> {
+    pub fn open(
+        deck: &Deck,
+        now: Instant,
+        runtime: Runtime,
+        trial: bool,
+    ) -> Option<(Box<Self>, Value)> {
         if !deck.ready() || deck.active.is_empty() {
             return None;
         }
@@ -127,6 +157,9 @@ impl Panel {
             pending: None,
             review: None,
             bridge_until: None,
+            source_controls: !cfg!(feature = "bundled") && runtime == Runtime::Native && !trial,
+            setup: None,
+            sessions: None,
             page: Query::inbox(),
             data: None,
             search: String::new(),
@@ -145,17 +178,39 @@ impl Panel {
         self.epoch > 0 && deck.epoch == self.epoch && self.chat == deck.active && deck.ready()
     }
 
+    fn source_bridge(&self) -> Option<&data::Bridge> {
+        let Data::Bridge(bridge) = self.data.as_ref()? else {
+            return None;
+        };
+        (self.source_controls && self.page == Query::Bridge && bridge.published).then_some(bridge)
+    }
+
     pub fn waiting(&self) -> bool {
         self.pending.is_some()
     }
 
     pub fn saving(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.change.is_some())
+        self.pending
+            .as_ref()
+            .is_some_and(|p| matches!(p.request, Request::Delivery(_) | Request::ApplySetup(_)))
+    }
+
+    pub fn waiting_label(&self) -> &'static str {
+        match self.pending.as_ref().map(|p| &p.request) {
+            Some(Request::ApplySetup(_)) => "Applying Grok setup…",
+            Some(Request::ReviewSetup { .. }) => "Checking Grok setup…",
+            Some(Request::ReviewSessions(_)) => "Checking the Grok session source…",
+            Some(Request::ListSessions) => "Reading saved Grok sessions…",
+            _ if self.saving() => "Saving delivery preference…",
+            _ => "Loading…",
+        }
     }
 
     fn reset(&mut self, notice: &'static str) {
         self.pending = None;
         self.review = None;
+        self.setup = None;
+        self.sessions = None;
         self.bridge_until = None;
         self.data = None;
         self.next = None;
@@ -196,6 +251,15 @@ impl Panel {
             && now >= p.until
         {
             self.reset(p.error());
+        } else if self
+            .sessions
+            .as_ref()
+            .and_then(|s| s.review.as_ref())
+            .is_some_and(|r| now >= r.until)
+        {
+            self.reset("Session review expired. Refresh to check Grok again.");
+        } else if self.setup.as_ref().is_some_and(|r| now >= r.until) {
+            self.reset("Setup review expired. Refresh to check Grok again.");
         } else if self.bridge_until.is_some_and(|end| now >= end) {
             self.reset("The connection details expired. Refresh before reviewing delivery.");
         }
@@ -205,6 +269,20 @@ impl Panel {
         self.tick(deck, now);
         if !self.active(deck) || self.waiting() {
             return None;
+        }
+        if self.sessions.is_some() {
+            return self.session_action(action, now);
+        }
+        if self.setup.is_some() {
+            return match action {
+                Action::Cancel => {
+                    self.reset("Setup cancelled. Refresh to check Grok again.");
+                    None
+                }
+                Action::Refresh => Some(self.read(now)),
+                Action::ConfirmSetup => self.confirm_setup(now),
+                _ => None,
+            };
         }
         if let Some((index, until)) = self.review {
             match action {
@@ -220,7 +298,7 @@ impl Panel {
                     let row = bridge.rows.swap_remove(index);
                     let mut pending = Pending::new(now);
                     let command = row.apply(&self.chat, &pending.id)?;
-                    pending.change = Some(row);
+                    pending.request = Request::Delivery(row);
                     self.reset("");
                     self.pending = Some(pending);
                     return Some(command);
@@ -240,7 +318,10 @@ impl Panel {
                 }
                 return None;
             }
-            Action::Cancel | Action::Confirm => return None,
+            Action::ReviewSetup => return self.request_setup(now),
+            Action::ReviewSessions => return self.start_sessions(now),
+            Action::ListSessions | Action::CloseSessions => return None,
+            Action::Cancel | Action::Confirm | Action::ConfirmSetup => return None,
             Action::Show(page) => {
                 if let Query::History { peer, .. } = &page {
                     let listed = match self.data.as_ref()? {
@@ -302,10 +383,11 @@ impl Panel {
             return None;
         }
         let pending = self.pending.take()?;
-        let operation = if pending.change.is_some() {
-            "grok:delivery"
-        } else {
-            self.page.operation()
+        let operation = match pending.request {
+            Request::Read => self.page.operation(),
+            Request::Delivery(_) => "grok:delivery",
+            Request::ReviewSetup { .. } | Request::ApplySetup(_) => "grok:setup",
+            Request::ReviewSessions(_) | Request::ListSessions => "grok:sessions",
         };
         let valid = message["type"] == "peers:result"
             && message["operation"] == operation
@@ -315,14 +397,34 @@ impl Panel {
             let refused = valid
                 && message["ok"] == false
                 && message["error"]["commit_state"] == "not_committed";
-            self.reset(if refused && pending.change.is_some() {
-                "The preference wasn’t changed. Refresh the connection and review it again."
-            } else {
-                pending.error()
+            self.reset(match pending.request {
+                Request::Delivery(_) if refused => {
+                    "The preference wasn’t changed. Refresh the connection and review it again."
+                }
+                Request::ApplySetup(_) if refused => {
+                    "Grok setup wasn’t changed. Refresh before reviewing it again."
+                }
+                Request::ListSessions if refused => {
+                    "The Grok helper didn’t start. Refresh the bridge and review the source again."
+                }
+                _ => pending.error(),
             });
             return None;
         }
-        if let Some(row) = pending.change {
+        if matches!(
+            pending.request,
+            Request::ReviewSessions(_) | Request::ListSessions
+        ) {
+            self.session_response(pending.request, &message["result"]);
+            return None;
+        }
+        if matches!(
+            pending.request,
+            Request::ReviewSetup { .. } | Request::ApplySetup(_)
+        ) {
+            return self.setup_response(pending.request, &message["result"], now);
+        }
+        if let Request::Delivery(row) = pending.request {
             if !row.confirms(&self.chat, &message["result"]) {
                 self.reset(UNKNOWN);
                 return None;
