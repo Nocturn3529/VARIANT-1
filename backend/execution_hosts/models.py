@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 import base64
 from typing import Any, Mapping, Sequence
 
+from child_environment import filter_environment
 from core_invariants import StrictJSONError, canonical_json as _canonical_json, strict_json_value
 from work_fabric.scope import WorkScope, coerce_work_scope
 
@@ -212,7 +213,7 @@ class ProcessRecipe:
             if "\x00" in text:
                 raise ExecutionValidationError("environment value contains NUL")
             clean_env[name] = text
-        object.__setattr__(self, "environment", clean_env)
+        object.__setattr__(self, "environment", filter_environment(clean_env))
         canonical_json(self.health_check)
 
     @classmethod

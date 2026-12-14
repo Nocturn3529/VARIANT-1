@@ -91,8 +91,23 @@ pub(super) fn node(previous: &Value, change: &Value) -> Result<Value> {
             .into();
     }
     let key = field(&row, "api_key_env");
+    if previous.get("id").is_some()
+        && (!key.is_empty() || !field(previous, "api_key_env").is_empty())
+        && change.get("api_key_env").and_then(Value::as_str) != Some("")
+    {
+        let prior = base(field(previous, "base_url"))?;
+        let controller = match field(previous, "management_url") {
+            "" => prior.clone(),
+            address => base(address)?,
+        };
+        ensure!(
+            url == prior && field(&row, "management_url") == controller,
+            "clear the credential before changing the node address"
+        );
+    }
     ensure!(
-        key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && variant1_execution_hosts::child_variable(key),
         "invalid credential name"
     );
     ensure!(
@@ -151,6 +166,7 @@ fn options(row: &mut Value, change: &Value) -> Result<()> {
             ensure!(
                 !name.is_empty()
                     && name.len() <= 120
+                    && variant1_execution_hosts::child_variable(name)
                     && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
                 "invalid variable name"
             );

@@ -1,4 +1,5 @@
 use super::{field, inventory, now};
+use crate::native::Catalog;
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::fs;
@@ -164,7 +165,13 @@ pub(super) fn targets(local: &Value) -> Value {
         "reason":if local["supported"]==true{""}else{"A supported managed local runtime is required."}}])
 }
 
-pub(super) fn doctor(profile: &Path, runtime_id: &str, engine: &Value) -> Result<Value> {
+pub(super) fn doctor(
+    profile: &Path,
+    runtime_id: &str,
+    engine: &Value,
+    catalog: &Catalog,
+    findings_only: bool,
+) -> Result<Value> {
     let local = status(profile, engine)?;
     let mut findings = vec![
         json!({"level":"ok","check":"Platform",
@@ -173,7 +180,14 @@ pub(super) fn doctor(profile: &Path, runtime_id: &str, engine: &Value) -> Result
             "detail":"Hardware, executables and remote endpoints were not probed.","fix":""}),
     ];
     let mut summary = "info";
-    if runtime_id.is_empty() || runtime_id == "llamacpp" {
+    if let Some(row) =
+        catalog.inspect_runtime(|settings| Ok(Catalog::server_finding(settings, runtime_id)))?
+    {
+        summary = row.level;
+        findings.push(
+            json!({"level":row.level,"check":"Existing server","detail":row.detail,"fix":row.fix}),
+        );
+    } else {
         let (level, detail) = if local["engine_ready"] == true {
             ("ok", "The local engine is ready")
         } else if local["managed_installed"] == true {
@@ -188,13 +202,11 @@ pub(super) fn doctor(profile: &Path, runtime_id: &str, engine: &Value) -> Result
             ("info", "No managed build is recorded on disk")
         };
         findings.push(json!({"level":level,"check":"llamacpp target","detail":detail,"fix":""}));
-    } else {
-        summary = "warn";
-        findings.push(json!({"level":"warn","check":format!("{runtime_id} target"),
-            "detail":"Target discovery is unavailable for this runtime in the native host.","fix":""}));
     }
-    Ok(
-        json!({"type":"inference:doctor","runtime_id":runtime_id,"summary":summary,
-        "findings":findings,"targets":targets(&local),"checked_at":now()?}),
-    )
+    let mut report = json!({"type":"inference:doctor","runtime_id":runtime_id,
+        "summary":summary,"findings":findings,"checked_at":now()?});
+    if !findings_only {
+        report["targets"] = targets(&local);
+    }
+    Ok(report)
 }

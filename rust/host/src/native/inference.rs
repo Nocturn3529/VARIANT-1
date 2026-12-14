@@ -1,4 +1,4 @@
-use super::{field, send, usage::Telemetry, Native, Peer};
+use super::{field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -84,9 +84,9 @@ impl Inference {
         Ok(Value::Array(jobs))
     }
 
-    async fn inspect(&self, msg: &Value, engine: Value, telemetry: &Telemetry) -> Result<Value> {
+    async fn inspect(&self, msg: &Value, engine: Value, host: &Arc<Native>) -> Result<Value> {
         let kind = field(msg, "type");
-        let runtime_id = if kind == "inference:doctor" {
+        let (runtime_id, findings_only) = if kind == "inference:doctor" {
             ensure!(
                 msg["runtime_id"].is_null() || msg["runtime_id"].is_string(),
                 "invalid runtime"
@@ -95,13 +95,17 @@ impl Inference {
             ensure!(
                 matches!(
                     runtime.as_str(),
-                    "" | "llamacpp" | "vllm" | "sglang" | "mlx"
+                    "" | "llamacpp" | "vllm" | "sglang" | "mlx" | "openai_compatible"
                 ),
                 "invalid runtime"
             );
-            runtime
+            let brief = match msg.get("findings_only") {
+                None => false,
+                Some(value) => value.as_bool().context("invalid findings_only")?,
+            };
+            (runtime, brief)
         } else {
-            String::new()
+            (String::new(), false)
         };
         if kind == "inference:logs" {
             let limit = &msg["limit"];
@@ -127,7 +131,8 @@ impl Inference {
         };
         let profile = self.profile.clone();
         let kind = kind.to_owned();
-        let local = telemetry.local.clone();
+        let local = host.telemetry.local.clone();
+        let owner = host.clone();
         let benchmarks = self.benchmarks.results.clone();
         let (mut page, _permit) = tokio::task::spawn_blocking(move || -> Result<_> {
             let profile = profile.canonicalize()?;
@@ -136,7 +141,9 @@ impl Inference {
                 "inference:recipes" => inventory::recipes(&profile)?,
                 "inference:nodes" => inventory::nodes(&profile)?,
                 "inference:benchmarks" => benchmarks.snapshot(&profile)?,
-                "inference:doctor" => runtime::doctor(&profile, &runtime_id, &engine)?,
+                "inference:doctor" => {
+                    runtime::doctor(&profile, &runtime_id, &engine, &owner.catalog, findings_only)?
+                }
                 "inference:platform:get" => {
                     let local = runtime::status(&profile, &engine)?;
                     let configured = !field(&engine, "model").is_empty();
@@ -165,7 +172,7 @@ impl Inference {
         self.reports.project(&mut page);
         if page["type"] == "inference:operations" {
             self.hardware.project(&mut page);
-            if let Some((cloud, models)) = telemetry.operations().await {
+            if let Some((cloud, models)) = host.telemetry.operations().await {
                 page["cloud_usage"] = cloud;
                 page["model_usage"] = models;
             }
@@ -301,7 +308,7 @@ impl Native {
                         Value::Null
                     };
                     self.inference
-                        .inspect(msg, engine, &self.telemetry)
+                        .inspect(msg, engine, self)
                         .await
                         .unwrap_or_else(|_| {
                             json!({

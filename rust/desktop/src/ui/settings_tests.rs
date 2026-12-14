@@ -745,6 +745,40 @@ fn existing_server_controls_review_the_exact_destination_at_both_widths() {
 }
 
 #[test]
+fn existing_server_hints_only_offer_a_manual_settings_refresh() {
+    for width in [280., 530.] {
+        for (reason, text) in [
+            ("endpoint_invalid", "http://127.0.0.1:PORT"),
+            ("private.invalid", "No supported server"),
+        ] {
+            let now = Instant::now();
+            let (deck, mut panel) = crate::local_server::tests::offer(now, false);
+            let read = panel
+                .act(&deck, crate::local_server::Action::Refresh, now)
+                .unwrap();
+            let reply = json!({"type":"inference:attachment","operation":"get","request_id":read["request_id"],
+                "chat_id":"a","ok":true,"available":false,"attached":false,"route":null,"unavailable_reason":reason});
+            assert!(!panel.receive(&deck, &reply, now));
+            let ctx = Context::default();
+            let mut draw = |hit| {
+                render(&ctx, hit, width, |ui| {
+                    server::draw(ui, &mut panel, &deck, &mut sidebar::Manager::default())
+                })
+            };
+            let (labels, request) = draw(None);
+            assert!(request.is_none());
+            assert!(labels.keys().any(|label| label.contains(text)));
+            assert!(labels.keys().all(|label| !label.contains(reason)));
+            assert!(!labels.contains_key("Review connection…"));
+            let next = draw(Some(labels["Refresh server settings"])).1.unwrap();
+            assert_eq!(next["type"], "inference:attachment:get");
+            assert_ne!(next["request_id"], read["request_id"]);
+            assert!(draw(None).1.is_none());
+        }
+    }
+}
+
+#[test]
 fn owner_settings_are_unavailable_while_the_chat_is_detached() {
     let (deck, _) = crate::local_server::tests::offer(Instant::now(), false);
     let ctx = Context::default();

@@ -66,7 +66,7 @@ impl Smoke {
             7 if app.settings.local.is_none() && app.server.is_none() => "Review existing server",
             8 if app.settings.server
                 && app.server.as_ref().is_some_and(|panel| {
-                    matches!(panel.stage, crate::local_server::Stage::Unavailable)
+                    matches!(panel.stage, crate::local_server::Stage::Unavailable(_))
                 }) =>
             {
                 "Get started"
@@ -78,23 +78,35 @@ impl Smoke {
                 ""
             }
             12 if self.output.join("empty-picker.png").exists() => "Model setup",
-            13 if app.settings.open && !app.menu && ready("Open Accounts") => "Close settings",
+            13 if app.settings.open && !app.menu && ready("Open Accounts") => "Diagnostics",
+            14 if ready("Run checks") => {
+                assert!(!app.settings.diagnostics_complete());
+                "Run checks"
+            }
+            15 if app.settings.diagnostics_complete() => {
+                if !self.capture_ready() {
+                    return;
+                }
+                self.snapshot(ctx, "diagnostics");
+                ""
+            }
+            16 if self.output.join("diagnostics.png").exists() => "Close settings",
             31 if app.settings.open => "Get started",
             32 if ready("Open Accounts") && app.accounts.is_none() => "Close settings",
-            14 | 33 if trial && !app.menu && !app.settings.open => "Automations",
-            15 | 34 if app.tasks.open && app.tasks.loaded && ready("Run history") => {
+            17 | 33 if trial && !app.menu && !app.settings.open => "Automations",
+            18 | 34 if app.tasks.open && app.tasks.loaded && ready("Run history") => {
                 assert!(!ready("New automation"));
                 "Run history"
             }
-            16 | 35 if app.tasks.history && ready("Schedules") => {
+            19 | 35 if app.tasks.history && ready("Schedules") => {
                 assert!(!ready("New automation"));
                 "Schedules"
             }
-            17 | 36 if !app.tasks.history && ready("Run history") => {
+            20 | 36 if !app.tasks.history && ready("Run history") => {
                 assert!(!ready("New automation"));
                 "Close automations"
             }
-            14 | 33 | 18 | 37
+            17 | 33 | 21 | 37
                 if !app.menu
                     && !app.settings.open
                     && !app.tasks.open

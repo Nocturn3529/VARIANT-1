@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from copy import deepcopy
+import hashlib
+import json
 import os
 import re
 import shlex
@@ -14,6 +17,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from child_environment import filter_environment, is_host_setting
 from process_tree import (
     OwnedProcessTree,
     attach_process_and_reap,
@@ -23,8 +27,8 @@ from process_tree import (
 from model_runtime.platform_store import AtomicJsonStore
 from model_runtime.external_runtime import advertised_model_ids
 from model_runtime.remote_nodes import node_request_headers
-from model_runtime.runtime_catalog import runtime_config
-from work_fabric.jobs import JobExecutionContext, JobResult
+from model_runtime.runtime_catalog import check_credential_name, configure_runtime, runtime_config
+from work_fabric.jobs import JobExecutionContext, JobResult, UnknownJobEffect
 from work_fabric.models import JobRecord
 from work_fabric.scope import WorkScope
 
@@ -34,7 +38,14 @@ _RUNTIME_DEFAULT_PORT = {"vllm": 8000, "sglang": 30000, "mlx": 8080}
 _RUNTIME_IDS = frozenset({"llamacpp", "vllm", "sglang", "mlx", "openai_compatible"})
 RUNTIME_RECIPE_LAUNCH_JOB = "inference.runtime.recipe.launch.v1"
 _NATIVE_LAUNCH_JOB = "inference.runtime.recipe.launch.native.v1"
+_NODE_LAUNCH_SCHEMA = "variant1.python.recipe.node.v1"
+_AUTOSTART_SCHEMA = "variant1.python.recipe.autostart.v1"
 _PENDING = ("queued", "leased", "running", "waiting")
+
+
+def _node_binding(recipe: dict, node: dict) -> str:
+    raw = json.dumps([recipe, node], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 def _owned_launch(job: JobRecord) -> bool:
@@ -97,7 +108,17 @@ def _safe_args(value) -> list[str]:
     return out
 
 
+def _has_reserved_env(value) -> bool:
+    return isinstance(value, dict) and any(is_host_setting(str(key).strip()) for key in value)
+
+
+def _check_env(value) -> None:
+    if _has_reserved_env(value):
+        raise ValueError("recipe uses a reserved environment name")
+
+
 def _safe_env(value) -> dict[str, str]:
+    _check_env(value)
     if not isinstance(value, dict):
         return {}
     out = {}
@@ -186,6 +207,8 @@ class RuntimeRecipeManager:
             "items": [
                 {
                     **row,
+                    **({"environment": {}, "launch_options_redacted": True}
+                       if _has_reserved_env(row.get("environment")) else {}),
                     "status": (
                         "starting" if row.get("id") == launching
                         else "running" if row.get("id") == self.active_recipe_id and process.get("ready")
@@ -203,6 +226,17 @@ class RuntimeRecipeManager:
             raise ValueError("recipe must be an object")
         recipe_id = str(value.get("id") or "").strip()
         existing = self.get(recipe_id) if recipe_id else None
+        if "autostart" in value and not isinstance(value["autostart"], bool):
+            raise ValueError("autostart must be a boolean")
+        if existing and value.get("autostart") is False and set(value) <= {"id", "autostart"}:
+            row = {**existing, "autostart": False, "updated_at": time.time()}
+            row.pop("autostart_binding", None)
+            return self._save_recipe(row, existing)
+        if (existing and value.get("autostart") is True and "updated_at" in value
+                and value["updated_at"] != existing.get("updated_at")):
+            raise ValueError("Reload the recipe before enabling automatic launch.")
+        if existing and value.get("launch_options_redacted"):
+            _check_env(existing.get("environment"))
         runtime_id = str(value.get("runtime_id") or (existing or {}).get("runtime_id") or "llamacpp").strip().lower()
         if runtime_id not in _RUNTIME_IDS:
             raise ValueError("unsupported recipe runtime")
@@ -251,13 +285,24 @@ class RuntimeRecipeManager:
             "created_at": float((existing or {}).get("created_at") or now),
             "updated_at": now,
         }
+        if row["autostart"]:
+            binding = self._automatic_binding(row)
+            if existing and existing.get("autostart") and binding != existing.get("autostart_binding"):
+                raise ValueError("Disable automatic launch before changing its destination.")
+            if binding:
+                row["autostart_binding"] = binding
+        return self._save_recipe(row, existing)
+
+    def _save_recipe(self, row: dict, existing: dict | None) -> dict:
         if existing:
             candidate = [row if item.get("id") == row["id"] else item for item in self.recipes]
         else:
             candidate = [*self.recipes, row]
         self.store.save({"version": 1, "items": candidate})
         self.recipes = candidate
-        self._event("info", f"Launch recipe saved: {name}", {"recipe_id": row["id"]})
+        self._event("info", f"Launch recipe saved: {row.get('name', '')}", {"recipe_id": row["id"]})
+        if _has_reserved_env(row.get("environment")):
+            return {**row, "environment": {}, "launch_options_redacted": True}
         return row
 
     def remove(self, recipe_id: str) -> bool:
@@ -271,7 +316,40 @@ class RuntimeRecipeManager:
             self.recipes = candidate
         return changed
 
+    def _automatic_binding(self, recipe: dict) -> str | None:
+        node = self._check_launch_environment(recipe)
+        if node is None:
+            runtime = recipe["runtime_id"]
+            if runtime == "llamacpp":
+                return None
+            if self.host is None:
+                raise RuntimeError("Review automatic launch in the active application.")
+            configured = runtime_config(self.host.router.cfg, runtime)
+            endpoint = recipe["endpoint"].rstrip("/")
+            key = configured["api_key_env"] if configured["endpoint"].rstrip("/") == endpoint else ""
+            if (runtime in _RUNTIME_DEFAULT_PORT and not key
+                    and urlparse(endpoint).hostname in {"127.0.0.1", "::1", "localhost"}):
+                return None
+            node = {"endpoint": endpoint, "api_key_env": key}
+        choice = {key: value for key, value in recipe.items()
+                  if key not in {"name", "updated_at", "autostart_binding"}}
+        return _node_binding(choice, node)
+
+    def _check_autostart(self, recipe: dict) -> str | None:
+        binding = self._automatic_binding(recipe)
+        if recipe.get("autostart") is not True or binding != recipe.get("autostart_binding"):
+            raise ValueError("Review the saved destination and re-enable automatic launch.")
+        if binding is None and recipe["runtime_id"] != "llamacpp":
+            return _node_binding(recipe, {})
+        return binding
+
+    def launch_on_startup(self, recipe_id: str) -> dict:
+        return self._start_launch(recipe_id, source="autostart")
+
     def start_launch(self, recipe_id: str) -> dict:
+        return self._start_launch(recipe_id, source="user")
+
+    def _start_launch(self, recipe_id: str, *, source: str) -> dict:
         recipe = self.get(recipe_id)
         if not recipe:
             raise ValueError("recipe not found")
@@ -281,11 +359,27 @@ class RuntimeRecipeManager:
             raise RuntimeError("runtime launch requires Work Fabric")
         if self._pending(RUNTIME_RECIPE_LAUNCH_JOB) or self._pending(_NATIVE_LAUNCH_JOB):
             raise RuntimeError("another recipe launch is already in progress")
-        job = self._create_launch_job(recipe)
+        if source == "user":
+            job = self._create_launch_job(recipe)
+        else:
+            job = self._create_launch_job(recipe, source=source)
         self.launching_recipe_id = recipe_id
         self.last_error = ""
         self._launch_job_id = job.job_id
         return {**self.process_status(), "job_id": job.job_id}
+
+    def _check_launch_environment(self, recipe: dict) -> dict | None:
+        _check_env(recipe.get("environment"))
+        check_credential_name(recipe.get("api_key_env"))
+        if recipe.get("node_id"):
+            node = self.remote_nodes.get(str(recipe["node_id"]))
+            if not node:
+                raise ValueError("remote inference node not found")
+            if not node.get("enabled", True):
+                raise ValueError("remote inference node is disabled")
+            check_credential_name(node.get("api_key_env"))
+            return dict(node)
+        return None
 
     def _create_launch_job(
         self,
@@ -296,14 +390,23 @@ class RuntimeRecipeManager:
     ):
         if self._work is None:
             raise RuntimeError("runtime launch requires Work Fabric")
+        node = self._check_launch_environment(recipe)
+        manifest = {"recipe": dict(recipe), "source": str(source or "user")}
+        if source == "autostart":
+            binding = self._check_autostart(recipe)
+            if binding:
+                manifest.update(schema=_AUTOSTART_SCHEMA, binding=binding)
+        elif node:
+            manifest.update(schema=_NODE_LAUNCH_SCHEMA, binding=_node_binding(recipe, node))
+        bound = "binding" in manifest
         return self._work.jobs.create(
             RUNTIME_RECIPE_LAUNCH_JOB,
             owner_kind="inference_recipe",
             owner_id=str(recipe.get("id") or ""),
             scope=WorkScope(),
-            input_manifest={"recipe": dict(recipe), "source": str(source or "user")},
-            max_attempts=3,
-            retry_policy={
+            input_manifest=manifest,
+            max_attempts=1 if bound else 3,
+            retry_policy={"on_lease_expiry": "unknown_effect"} if bound else {
                 "on_lease_expiry": "retry",
                 "base_delay_s": 2.0,
                 "max_delay_s": 30.0,
@@ -328,22 +431,45 @@ class RuntimeRecipeManager:
             self._launch_job_id = ""
         return True
 
+    def _review_node_launch(self, execution: JobExecutionContext, recipe: dict):
+        job = execution.job
+        if job.attempt > 1:
+            raise UnknownJobEffect("An earlier remote launch could not be confirmed.")
+        manifest = job.input_manifest
+        automatic = manifest.get("source") == "autostart"
+        schema = _AUTOSTART_SCHEMA if automatic else _NODE_LAUNCH_SCHEMA
+        if (manifest.get("schema") != schema or manifest.get("source") not in {"user", "autostart"}
+                or job.max_attempts != 1 or not manifest.get("binding")):
+            raise RuntimeError("Unverified remote launch. Review the node and launch again.")
+
+        def check_node():
+            if execution.cancellation_requested():
+                raise asyncio.CancelledError()
+            binding = (self._check_autostart(recipe) if automatic else
+                       _node_binding(recipe, self._check_launch_environment(recipe)))
+            if self.get(job.owner_id) != recipe or binding != manifest["binding"]:
+                raise RuntimeError("The saved recipe or node changed. Review before launching again.")
+
+        return check_node
+
     async def _work_launch(self, execution: JobExecutionContext) -> JobResult:
         job = execution.job
         try:
             if job.kind != RUNTIME_RECIPE_LAUNCH_JOB or not _owned_launch(job):
                 raise RuntimeError("Invalid runtime launch ownership")
             recipe = dict(job.input_manifest["recipe"])
-            if ("schema" in job.input_manifest or not recipe.get("name")
-                    or recipe.get("runtime_id") not in _RUNTIME_IDS):
+            bound = bool(recipe.get("node_id")) or job.input_manifest.get("schema") == _AUTOSTART_SCHEMA
+            if (not recipe.get("name") or recipe.get("runtime_id") not in _RUNTIME_IDS
+                    or ("schema" in job.input_manifest and not bound)):
                 raise RuntimeError("Incompatible runtime launch manifest")
+            check = self._review_node_launch(execution, recipe) if bound else None
             self.launching_recipe_id = job.owner_id
             self._launch_job_id = job.job_id
             await asyncio.to_thread(execution.progress, {
                 "phase": "launching",
                 "recipe_id": job.owner_id,
             })
-            endpoint = await self._launch(recipe)
+            endpoint = await self._launch(recipe, check_node=check)
             return JobResult(progress={
                 "phase": "ready",
                 "recipe_id": job.owner_id,
@@ -354,11 +480,13 @@ class RuntimeRecipeManager:
                 self.launching_recipe_id = ""
                 self._launch_job_id = ""
 
-    async def _launch(self, recipe: dict) -> str:
+    async def _launch(self, recipe: dict, *, check_node=None) -> str:
         recipe_id = str(recipe["id"])
         try:
             self._event("info", f"Launching {recipe['name']}", {"recipe_id": recipe_id})
             await self._broadcast_state()
+            if check_node is not None:
+                return await self._launch_owned(recipe, check_node=check_node)
             return await self._launch_owned(recipe)
         finally:
             if self.launching_recipe_id == recipe_id:
@@ -366,27 +494,31 @@ class RuntimeRecipeManager:
                 self._launch_job_id = ""
             await self._broadcast_state()
 
-    async def _launch_owned(self, recipe: dict) -> str:
+    async def _launch_owned(self, recipe: dict, *, check_node=None) -> str:
         recipe_id = str(recipe["id"])
         async with self._lock:
+            node = self._check_launch_environment(recipe)
+            if check_node is not None:
+                check_node()
             prior = self.get(self.active_recipe_id) if self.active_recipe_id else None
             prior_started = self.started_at
             try:
                 await self._evict_unlocked(clear_adapter=False)
-                if recipe.get("node_id"):
-                    node = self.remote_nodes.get(str(recipe["node_id"]))
-                    if not node:
-                        raise RuntimeError("remote node disappeared during launch")
-                    node = dict(node)
+                guard = {"check_node": check_node} if check_node is not None else {}
+                if check_node is not None:
+                    check_node()
+                if node:
                     model = str(recipe.get("model") or recipe.get("source_repo") or "")
                     if not model:
                         raise ValueError("A remote recipe needs its served model ID")
-                    await self._begin_remote_launch(node, str(recipe.get("remote_recipe_id") or recipe_id))
+                    await self._begin_remote_launch(node, str(recipe.get("remote_recipe_id") or recipe_id), **guard)
+                    if check_node is not None:
+                        check_node()
                     recipe = {**recipe, "endpoint": node["base_url"], "api_key_env": node.get("api_key_env", "")}
                     if not await self._wait_ready(recipe["endpoint"], timeout=180.0,
-                                                  headers=node_request_headers(node), model=model):
+                                                  headers=node_request_headers(node), model=model, **guard):
                         raise RuntimeError(f"remote runtime did not become ready at {recipe['endpoint']}")
-                    await self._attach_recipe(recipe)
+                    await self._attach_recipe(recipe, **guard)
                     self.active_recipe_id = recipe_id
                     self.started_at = time.time()
                     self._event("ok", f"Remote runtime ready: {recipe['name']}", {"recipe_id": recipe_id})
@@ -398,7 +530,7 @@ class RuntimeRecipeManager:
                     self._event("ok", f"Runtime ready: {recipe['name']}", {"recipe_id": recipe_id})
                     return recipe["endpoint"]
                 elif recipe["runtime_id"] == "openai_compatible":
-                    await self._attach_recipe(recipe)
+                    await self._attach_recipe(recipe, **guard)
                     self.active_recipe_id = recipe_id
                     self.started_at = time.time()
                     self._event("ok", f"Runtime attached: {recipe['name']}", {"recipe_id": recipe_id})
@@ -427,10 +559,10 @@ class RuntimeRecipeManager:
                         self._watch_process(self.process, recipe_id),
                         name=f"inference-watch:{recipe_id}",
                     )
-                    if not await self._wait_ready(recipe["endpoint"], timeout=300.0):
+                    if not await self._wait_ready(recipe["endpoint"], timeout=300.0, **guard):
                         code = self.process.returncode if self.process else None
                         raise RuntimeError(f"runtime did not become ready at {recipe['endpoint']} (exit={code})")
-                    await self._attach_recipe(recipe)
+                    await self._attach_recipe(recipe, **guard)
                     self.active_recipe_id = recipe_id
                     self.started_at = time.time()
                     self._event("ok", f"Runtime ready: {recipe['name']}", {"recipe_id": recipe_id})
@@ -459,8 +591,16 @@ class RuntimeRecipeManager:
         return bool(router.inference_runtime_id == "llamacpp" and engine.ready and loaded
                     and os.path.normcase(os.path.realpath(loaded)) == os.path.normcase(os.path.realpath(recipe["model_path"])))
 
-    async def _begin_remote_launch(self, node: dict, remote_recipe_id: str) -> None:
-        task = asyncio.create_task(self.remote_nodes.launch_node(node, remote_recipe_id))
+    async def _begin_remote_launch(self, node: dict, remote_recipe_id: str, *, check_node=None) -> None:
+        async def submit():
+            if check_node is not None:
+                check_node()
+            try:
+                await self.remote_nodes.launch_node(node, remote_recipe_id)
+            except httpx.TransportError:
+                raise UnknownJobEffect("Remote launch outcome is unconfirmed. Check the controller.") from None
+
+        task = asyncio.create_task(submit())
         stopped = None
         while not task.done():
             try:
@@ -496,14 +636,23 @@ class RuntimeRecipeManager:
         if outcome != "switched":
             raise RuntimeError(f"GGUF model switch did not complete ({outcome})")
 
-    async def _attach_recipe(self, recipe: dict) -> None:
+    async def _attach_recipe(self, recipe: dict, *, check_node=None) -> None:
         if self.host is None:
             raise RuntimeError("recipe manager is not bound to the application host")
         runtime_id = str(recipe["runtime_id"])
         if recipe.get("node_id") and runtime_id == "llamacpp":
             runtime_id = "openai_compatible"
         router = self.host.router
-        prior = runtime_config(getattr(router, "cfg", {}), runtime_id)
+        profile, active = router.cfg, router.engine
+        prior = runtime_config(profile, runtime_id)
+
+        def selection():
+            inference = profile.get("inference", {})
+            return profile.get("mode"), inference.get("runtime"), inference.get("runtimes", {}).get(runtime_id)
+
+        origin = deepcopy(selection())
+        owner = self._owned_remote_node if recipe.get("node_id") else None
+        node = dict(owner) if owner else None
         updates = {
             "endpoint": recipe["endpoint"],
             "model": recipe.get("model") or recipe.get("source_repo"),
@@ -511,14 +660,35 @@ class RuntimeRecipeManager:
         }
         if "api_key_env" in recipe or prior["endpoint"].rstrip("/") != recipe["endpoint"].rstrip("/"):
             updates["api_key_env"] = recipe.get("api_key_env", "")
-        configured = router.configure_inference_runtime(runtime_id, updates)
+        staged = {}
+        if recipe.get("node_id"):
+            if (not node or not node.get("enabled", True) or node.get("id") != recipe["node_id"]
+                    or node.get("base_url") != updates["endpoint"]
+                    or node.get("api_key_env", "") != updates.get("api_key_env", "")):
+                raise ValueError("recipe does not match the acknowledged remote node")
+        else:
+            staged = {"inference": {"runtimes": {runtime_id: prior}}}
+        target = configure_runtime(staged, runtime_id, updates)
+        if not target["endpoint"] or not target["model"]:
+            raise ValueError("configure an endpoint and served model before selecting this runtime")
+        if node and (target["endpoint"] != node["base_url"]
+                     or target["api_key_env"] != node.get("api_key_env", "")):
+            raise ValueError("runtime configuration changed the acknowledged remote node")
+
+        def checked_recipe():
+            if check_node is not None:
+                check_node()
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError()
+            if (self.host.router is not router or router.cfg is not profile
+                    or router.engine is not active or selection() != origin):
+                raise RuntimeError("inference selection changed during launch")
+            if node and (self._owned_remote_node is not owner or owner != node):
+                raise RuntimeError("remote node changed during launch")
+            return target.copy()
+
         from model_runtime import engine_manager
-        try:
-            await engine_manager.switch_inference_runtime(router, runtime_id)
-        except BaseException:
-            if runtime_config(getattr(router, "cfg", {}), runtime_id) == configured:
-                router.configure_inference_runtime(runtime_id, prior)
-            raise
+        await engine_manager._switch_runtime(router, runtime_id, checked_recipe=checked_recipe)
 
     def _resolve_target(self, recipe: dict) -> dict:
         target_id = str(recipe.get("target_id") or "")
@@ -546,13 +716,14 @@ class RuntimeRecipeManager:
         else:
             raise RuntimeError(f"runtime {runtime_id} is attach-only")
         inner.extend(extras)
-        environment = {**os.environ, **_safe_env(recipe.get("environment"))}
+        overrides = _safe_env(recipe.get("environment"))
+        environment = {**filter_environment(os.environ), **overrides}
         gpu_ids = recipe.get("gpu_ids") or []
         if gpu_ids:
             environment["CUDA_VISIBLE_DEVICES"] = ",".join(str(item) for item in gpu_ids)
         if target["kind"] == "managed_wsl":
             exports = []
-            for key, value in _safe_env(recipe.get("environment")).items():
+            for key, value in overrides.items():
                 exports.append(f"export {key}={shlex.quote(value)}")
             if gpu_ids:
                 exports.append(f"export CUDA_VISIBLE_DEVICES={shlex.quote(','.join(str(item) for item in gpu_ids))}")
@@ -595,7 +766,8 @@ class RuntimeRecipeManager:
 
     def _schedule_restart(self, recipe_id: str) -> None:
         recipe = self.get(recipe_id)
-        if not recipe or not recipe.get("restart_on_crash", True) or self._blocked(recipe_id):
+        if (not recipe or recipe.get("node_id") or not recipe.get("restart_on_crash", True)
+                or _has_reserved_env(recipe.get("environment")) or self._blocked(recipe_id)):
             if self._blocked(recipe_id):
                 self._event("error", "Automatic restart stopped by the crash-loop gate", {"recipe_id": recipe_id})
             return
@@ -617,10 +789,12 @@ class RuntimeRecipeManager:
         )
 
     async def _wait_ready(self, endpoint: str, timeout: float, *, headers: dict | None = None,
-                          model: str = "") -> bool:
+                          model: str = "", check_node=None) -> bool:
         deadline = asyncio.get_event_loop().time() + timeout
         async with httpx.AsyncClient(timeout=3.0, trust_env=False, headers=headers) as client:
             while asyncio.get_event_loop().time() < deadline:
+                if check_node is not None:
+                    check_node()
                 if self.process is not None and self.process.returncode is not None:
                     return False
                 try:

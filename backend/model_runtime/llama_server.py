@@ -11,6 +11,7 @@ import sys
 
 import httpx
 
+from child_environment import filter_environment
 from model_runtime.borrowed import BorrowedUnavailable, local_client
 from process_tree import (
     OwnedProcessTree,
@@ -202,6 +203,7 @@ class LlamaServer:
         try:
             result = subprocess.run(
                 [self.binary, "--help"],
+                env=filter_environment(os.environ),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -526,6 +528,7 @@ class LlamaServer:
             try:
                 self.proc = await asyncio.create_subprocess_exec(
                     *args,
+                    env=filter_environment(os.environ),
                     creationflags=_NO_WINDOW,
                     start_new_session=os.name != "nt",
                 )

@@ -35,8 +35,8 @@ fn private(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 impl Source {
-    pub fn selected(packaged: bool) -> Option<Self> {
-        if packaged || !cfg!(unix) {
+    pub fn selected(profile_only: bool) -> Option<Self> {
+        if profile_only || !cfg!(unix) {
             return None;
         }
         let path = std::env::var_os("VARIANT1_RUST_GOOGLE_OAUTH_CLIENT")?;

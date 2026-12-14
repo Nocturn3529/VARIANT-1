@@ -31,10 +31,12 @@ fn input_path(raw: &str) -> PathBuf {
             (n > 0).then_some((&tail[..n], n + 1))
         };
         let (key, used) = variable.unwrap_or(("", 1));
-        match std::env::var(key) {
-            Ok(value) => path.push_str(&value),
-            Err(_) => path.push_str(&rest[..used]),
-        }
+        let value = if !key.is_empty() && variant1_execution_hosts::child_variable(key) {
+            std::env::var(key).ok()
+        } else {
+            None
+        };
+        path.push_str(value.as_deref().unwrap_or(&rest[..used]));
         rest = &rest[used..];
     }
     path.push_str(rest);

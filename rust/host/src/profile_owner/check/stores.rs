@@ -39,6 +39,33 @@ fn conversations(db: &Connection) -> Result<Value> {
         "turns":scalar(db,"SELECT count(*) FROM conversation_turn")?}))
 }
 
+fn active_goals(db: &Connection) -> Result<i64> {
+    if scalar(
+        db,
+        "SELECT count(*) FROM sqlite_schema WHERE name='chat_goal' COLLATE NOCASE",
+    )? == 0
+    {
+        return Ok(0);
+    }
+    require(db, &["chat_goal"])?;
+    let query = "SELECT count(*) FROM chat_goal WHERE status='active' AND cleared_at IS NULL";
+    if scalar(
+        db,
+        "SELECT count(*) FROM sqlite_schema WHERE name='chat_goal_tombstone' COLLATE NOCASE",
+    )? == 0
+    {
+        return scalar(db, query);
+    }
+    require(db, &["chat_goal_tombstone"])?;
+    scalar(
+        db,
+        &format!(
+            "{query} AND NOT EXISTS(
+              SELECT 1 FROM chat_goal_tombstone t WHERE t.chat_id=chat_goal.chat_id)"
+        ),
+    )
+}
+
 fn work(db: &Connection) -> Result<Value> {
     require(db, &["work_schema_migration", "work_job"])?;
     let version = scalar(db, "SELECT max(version) FROM work_schema_migration")?;
@@ -55,6 +82,10 @@ fn work(db: &Connection) -> Result<Value> {
         "unfinished":scalar(db,"SELECT count(*) FROM work_job WHERE status IN ('queued','running','leased','waiting','paused')")?,
         "unknown_effects":scalar(db,"SELECT count(*) FROM work_job WHERE status='unknown_effect'")?});
     super::deliveries::work(db, &mut report)?;
+    let goals = active_goals(db)?;
+    if goals > 0 {
+        report["active_goals"] = goals.into();
+    }
     if scalar(
         db,
         "SELECT count(*) FROM pragma_table_info('work_job') WHERE name='kind'",
@@ -335,6 +366,9 @@ impl Check {
             }
             if report.get("active_automations").is_some() {
                 self.warnings.push("startup_automation_jobs");
+            }
+            if report.get("active_goals").is_some() {
+                self.warnings.push("startup_goal_pauses");
             }
             if report.get("pending_notifications").is_some() {
                 self.warnings.push("pending_work_notifications");

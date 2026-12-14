@@ -277,6 +277,37 @@ def toggle(ws, enabled):
     return status
 
 
+def check_findings(report, heading):
+    order = ("critical", "warn", "info", "ok")
+    rows = report["findings"]
+    assert 1 <= len(rows) <= 256
+    assert report["summary"] == min((row["level"] for row in rows), key=order.index)
+    for row in rows:
+        assert set(row) == {"level", heading, "detail", "fix"}
+        for field, size in ((heading, 256), ("detail", 512), ("fix", 512)):
+            text = row[field]
+            assert len(text.encode()) <= size and text.isprintable()
+            assert field == "fix" or text.strip()
+
+
+def test_diagnostics_omit_installed_paths_and_reject_ambiguous_projection(tmp_path):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        request = dict(runtime_id="", findings_only=True)
+        first = ask(ws, "inference:doctor", **request)
+        assert first["read_only"] and first["runtime_id"] == ""
+        assert "targets" not in first and str(tmp_path) not in json.dumps(first)
+        check_findings(first, "check")
+        complete = ask(ws, "inference:doctor", findings_only=False)
+        assert complete["targets"] and first["findings"] == complete["findings"]
+        for ambiguous in (1, None, "true", []):
+            error = ask(ws, "inference:doctor", "error", findings_only=ambiguous)
+            assert error["error"] == "handler_failed:inference:doctor"
+        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+            frame(detached, "hello")
+            assert ask(detached, "inference:doctor", "error", **request)["error"] == "main_deck_required"
+
+
 def test_doctor_reports_static_risks_never_echoes_secrets_or_paths(tmp_path):
     path = tmp_path / "config/llm_config.json"
     path.parent.mkdir()
@@ -295,11 +326,14 @@ def test_doctor_reports_static_risks_never_echoes_secrets_or_paths(tmp_path):
             result = ask(ws, "doctor:run", "doctor:result")
             assert result["summary"] == "critical"
             assert result["findings"][0]["level"] == "critical"
-            assert all(set(row) == {"level", "title", "detail", "fix"} for row in result["findings"])
+            check_findings(result, "title")
             titles = [row["title"] for row in result["findings"]]
             assert "openai key is not encrypted" in titles
             assert "anthropic key stored as plaintext (dev)" in titles
-            assert "Cloud vision is active" in titles
+            assert "Cloud vision is active" not in titles
+            assert "Images in cloud chats" in titles
+            assert "Settings → Models → Accounts" in result["findings"][0]["fix"]
+            assert "Settings → API keys" not in str(result)
             assert str(tmp_path) not in json.dumps(result)
             assert path.read_bytes() == saved
             with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
@@ -324,6 +358,7 @@ def test_prewarm_false_and_disabled_doctor_inspection_are_passive(tmp_path, simu
             doctor = ask(ws, "doctor:run", "doctor:result")
             assert doctor["summary"] == "warn"
             assert doctor["findings"][0]["title"] == "Local engine isn't ready"
+            assert "Settings → Models → Local models" in doctor["findings"][0]["fix"]
             assert "first.gguf" not in json.dumps(doctor)
             assert not ask(ws, "inference:telemetry")["engine_ready"]
             assert path.read_bytes() == before

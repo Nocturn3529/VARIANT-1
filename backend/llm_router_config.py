@@ -97,6 +97,38 @@ def load_llm_config(path: str, *, preserve_invalid: bool = True) -> dict:
         return deepcopy(DEFAULT_LLM_CONFIG)
 
 
+def _check_runtime_edits(before: dict, after: dict, current: dict, explicit: dict | None) -> None:
+    original = before.get("inference", {})
+    proposed = after.get("inference", {})
+    reviewed = (explicit or {}).get("inference", {})
+    if original == proposed and not reviewed:
+        return
+    saved = current.get("inference", {})
+    for section in (original, proposed, reviewed, saved):
+        if not isinstance(section, dict) or not isinstance(section.get("runtimes", {}), dict):
+            raise RuntimeError("Invalid inference settings. Reload before editing.")
+    previous = original.get("runtimes", {})
+    updated = proposed.get("runtimes", {})
+    on_disk = saved.get("runtimes", {})
+    touched = set(reviewed.get("runtimes", {}))
+    touched.update(key for key in previous.keys() | updated.keys() if previous.get(key) != updated.get(key))
+    conflict = "Saved inference settings changed. Reload before editing."
+    if "runtime" in reviewed or original.get("runtime") != proposed.get("runtime"):
+        if saved.get("runtime", "llamacpp") != original.get("runtime", "llamacpp"):
+            raise RuntimeError(conflict)
+        touched.add(reviewed.get("runtime") or proposed.get("runtime") or "llamacpp")
+    if any(on_disk.get(key) != previous.get(key) for key in touched):
+        raise RuntimeError(conflict)
+
+
+def check_runtime_selection(config_path: str | None, baseline: dict | None, runtime_id: str) -> None:
+    if not config_path or baseline is None:
+        return
+    with locked_file(str(config_path) + ".lock"):
+        current = load_llm_config(config_path, preserve_invalid=False)
+        _check_runtime_edits(baseline, baseline, current, {"inference": {"runtime": runtime_id}})
+
+
 def _merge_config_changes(before: dict, after: dict, current: dict) -> None:
     for key in before.keys() - after.keys():
         current.pop(key, None)
@@ -136,9 +168,13 @@ def save_config(
             value = snapshot
             if baseline is not None and target.is_file():
                 value = load_llm_config(config_path, preserve_invalid=False)
+                _check_runtime_edits(baseline, snapshot, value, explicit)
                 _merge_config_changes(baseline, snapshot, value)
                 if explicit:
                     _merge_config_changes({}, explicit, value)
+            elif baseline is not None and snapshot.get("inference"):
+                defaults = load_llm_config(config_path, preserve_invalid=False)
+                _check_runtime_edits(baseline, snapshot, defaults, snapshot)
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile(

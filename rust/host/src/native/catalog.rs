@@ -67,9 +67,9 @@ impl Catalog {
         profile: &Path,
         app_root: &Path,
         key: Option<&Path>,
-        packaged: bool,
+        profile_only: bool,
     ) -> Result<Self> {
-        let google = key.and_then(|_| google::Source::selected(packaged));
+        let google = key.and_then(|_| google::Source::selected(profile_only));
         let dir = profile.canonicalize()?.join("config");
         let mut settings = document::load(&dir)?;
         let live = RwLock::new(Arc::new(Generation::load(&settings, key, google.as_ref())?));

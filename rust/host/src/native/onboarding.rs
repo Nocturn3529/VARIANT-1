@@ -242,7 +242,10 @@ fn initialize(
     Ok(selected)
 }
 
-pub(super) fn prepare(profile: &Path) -> Result<Credentials> {
+pub(super) fn prepare(profile: &Path, trial: bool) -> Result<Credentials> {
+    if trial {
+        return initialize(profile, None, None, false);
+    }
     let create = match env::var_os("VARIANT1_RUST_PROVISION_CREDENTIALS") {
         None => false,
         Some(flag) if flag == "0" => false,

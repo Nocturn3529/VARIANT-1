@@ -431,7 +431,9 @@ fn recipe(raw: &Value, historical: bool) -> Result<Value> {
             let key = text(key.trim(), "environment key", 32767, true)?;
             let value = v.as_str().context("environment value must be a string")?;
             ensure!(!value.contains('\0'), "environment value contains NUL");
-            environment[key] = value.into();
+            if variant1_execution_hosts::child_variable(key) {
+                environment[key] = value.into();
+            }
         }
     }
     let check = normalize_health_check(&raw["health_check"], historical)?;

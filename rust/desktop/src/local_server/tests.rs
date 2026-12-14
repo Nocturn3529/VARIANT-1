@@ -134,8 +134,47 @@ fn unconfigured_profiles_only_show_an_unavailable_state() {
     let body = json!({"type":"inference:attachment","operation":"get","chat_id":"a","request_id":read["request_id"],
       "ok":true,"available":false,"attached":false,"route":null});
     assert!(!p.receive(&deck, &body, now));
-    assert!(matches!(p.stage, Stage::Unavailable));
+    assert!(matches!(p.stage, Stage::Unavailable(UNAVAILABLE)));
     assert!(p.act(&deck, Action::Review, now).is_none() && !p.reviewing());
+}
+
+#[test]
+fn only_correlated_unavailable_reads_show_a_known_server_hint() {
+    let deck = deck();
+    let now = Instant::now();
+    for (code, fragment) in [
+        (json!("local_mode_required"), "local mode"),
+        (json!("runtime_not_selected"), "server runtime"),
+        (json!("model_required"), "exact model ID"),
+        (json!("context_size_invalid"), "2,048 to 1,048,576"),
+        (json!("endpoint_invalid"), "http://127.0.0.1:PORT"),
+        (json!("anonymous_only"), "without an API key"),
+        (json!("unsupported_settings"), "supports this model"),
+        (json!("private.invalid"), UNAVAILABLE),
+        (json!({"reason":"anonymous_only"}), UNAVAILABLE),
+        (Value::Null, UNAVAILABLE),
+    ] {
+        let (mut panel, read) = Panel::open(&deck, now).unwrap();
+        let mut msg = json!({"type":"inference:attachment","operation":"get","chat_id":"a","request_id":"other",
+            "ok":true,"available":false,"attached":false,"route":null,"unavailable_reason":code});
+        assert!(!panel.receive(&deck, &msg, now));
+        assert!(matches!(panel.stage, Stage::Reading));
+        msg["request_id"] = read["request_id"].clone();
+        assert!(!panel.receive(&deck, &msg, now));
+        assert!(matches!(panel.stage, Stage::Unavailable(hint) if hint.contains(fragment)));
+        assert!(!panel.watching() && !panel.reviewing());
+        assert!(panel.act(&deck, Action::Confirm, now).is_none());
+        let refresh = panel.act(&deck, Action::Refresh, now).unwrap();
+        assert_ne!(refresh["request_id"], msg["request_id"]);
+        assert!(matches!(panel.stage, Stage::Reading));
+        assert!(!panel.receive(&deck, &msg, now));
+        assert!(matches!(panel.stage, Stage::Reading));
+        msg["request_id"] = refresh["request_id"].clone();
+        msg["ok"] = false.into();
+        msg["retryable"] = false.into();
+        assert!(!panel.receive(&deck, &msg, now));
+        assert!(matches!(panel.stage, Stage::Notice(READ_ERROR)));
+    }
 }
 
 #[test]

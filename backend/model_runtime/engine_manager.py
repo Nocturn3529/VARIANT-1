@@ -182,23 +182,48 @@ async def switch_inference_runtime(router, runtime_id: str) -> str:
     shared local gate prevents a Settings switch from replacing the adapter in
     the middle of a streamed response.
     """
+    return await _switch_runtime(router, runtime_id)
+
+
+def _runtime_running(engine) -> bool:
+    return bool(getattr(engine, "ready", False) or getattr(engine, "proc", None) is not None)
+
+
+async def _switch_runtime(router, runtime_id: str, *, checked_recipe=None) -> str:
     async with _local_lifecycle_slot(router):
         async with _ENGINE_LOCK:
-            candidate = router.build_inference_runtime(runtime_id)
+            check_selection = getattr(router, "_check_runtime_selection", None)
+            if check_selection is not None:
+                check_selection(runtime_id)
+            if checked_recipe is None:
+                candidate = router.build_inference_runtime(runtime_id)
+            else:
+                from .external_runtime import ExternalOpenAIRuntime
+
+                staged = {"inference": {"runtimes": {runtime_id: checked_recipe()}}}
+                candidate = ExternalOpenAIRuntime(runtime_id, staged)
             old = router.engine
             same_instance_kind = (
                 getattr(old, "runtime_id", "llamacpp")
                 == getattr(candidate, "runtime_id", "llamacpp")
             )
-            if router.wants_local_engine():
-                await candidate.start()
-            if old is not candidate:
-                old_running = bool(
-                    getattr(old, "ready", False)
-                    or getattr(old, "proc", None) is not None)
-                if old_running:
+            try:
+                if router.wants_local_engine():
+                    await candidate.start()
+                if checked_recipe is not None:
+                    checked_recipe()
+                if check_selection is not None:
+                    check_selection(runtime_id)
+                if old is not candidate and _runtime_running(old):
                     await old.stop()
-            router.commit_inference_runtime(runtime_id, candidate)
+                if checked_recipe is None:
+                    router.commit_inference_runtime(runtime_id, candidate)
+                else:
+                    router._commit_runtime(runtime_id, candidate, checked_recipe())
+            except BaseException:
+                if old is not candidate and router.engine is not candidate and _runtime_running(candidate):
+                    await candidate.stop()
+                raise
             return "reconfigured" if same_instance_kind else "switched"
 
 

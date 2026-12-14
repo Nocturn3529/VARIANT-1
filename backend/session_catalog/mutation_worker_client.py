@@ -13,6 +13,7 @@ import tempfile
 import time
 from typing import Any, Awaitable, Callable
 
+from child_environment import filter_environment
 from kernel_runtime.job_object import KernelJobObject
 from kernel_runtime.worker_path import packaged_kernel_executable
 from process_tree import CREATE_SUSPENDED, resume_owned_process_and_reap
@@ -136,7 +137,7 @@ class MutationWorkerClient:
 
     @staticmethod
     def _environment(root: str, gate: str, token: str) -> dict[str, str]:
-        result = dict(os.environ)
+        result = filter_environment(os.environ)
         result.pop("PYTHONNOUSERSITE", None)
         result.update({
             "VARIANT1_KERNEL_GATE_FILE": gate,

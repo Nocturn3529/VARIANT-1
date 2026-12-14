@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 import httpx
@@ -53,6 +54,11 @@ class Host:
         if packaged_trial:
             self.cmd.extend(["--trial-profile", str(profile)])
         self.env = environment(profile, owner)
+        self.trial_home = None
+        if mode == "native-trial" or packaged_trial:
+            self.trial_home = tempfile.TemporaryDirectory(prefix="variant1-host-test-home-")
+            for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+                self.env[key] = self.trial_home.name
         if mode:
             self.env["VARIANT1_RUST_HOST_MODE"] = mode
         self.http = httpx.Client(trust_env=False, timeout=4)
@@ -99,6 +105,8 @@ class Host:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait(timeout=5)
+        if self.trial_home:
+            self.trial_home.cleanup()
 
 
 @contextmanager

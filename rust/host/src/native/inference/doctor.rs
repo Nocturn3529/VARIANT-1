@@ -1,11 +1,12 @@
 use super::{field, Native};
+use crate::native::Catalog;
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use variant1_host::models::ChatProfile;
 
-const FIX: &str = "Re-enter the credential in Settings → API keys to encrypt it for this platform.";
+const FIX: &str = "Open Settings → Models → Accounts. Check Credential access, then save the key again under Provider API keys.";
 
 fn finding(level: &str, title: &str, detail: &str, fix: &str) -> Value {
     json!({"level":level,"title":title,"detail":detail,"fix":fix})
@@ -90,17 +91,19 @@ fn check(host: &Native) -> Result<Value> {
                     "warn",
                     &format!("Cloud mode selected but no usable route for {provider}"),
                     "The selected model or credential is unavailable.",
-                    "Check the model and credential in Settings → API keys.",
+                    "Review the provider in Settings → Models → Accounts and check the selected model.",
                 ));
             }
             findings.push(finding(
                 "info",
-                "Cloud vision is active",
-                "Requested screenshots are sent to the selected model provider.",
-                "Select a local multimodal model when local image processing is required.",
+                "Images in cloud chats",
+                "When you send images or screenshots in a cloud chat, the selected provider can receive them.",
+                "Check the chat’s model before sending. For local processing, choose a local model that supports images.",
             ));
         } else if settings["mode"] == "local" || settings.get("mode").is_none() {
-            if !host.engine_ready() {
+            if let Some(row) = Catalog::server_finding(settings, "") {
+                findings.push(finding(row.level, "Existing server", row.detail, row.fix));
+            } else if !host.engine_ready() {
                 findings.push(finding(
                     "warn",
                     "Local engine isn't ready",
@@ -109,7 +112,7 @@ fn check(host: &Native) -> Result<Value> {
                     } else {
                         "The selected local model is not loaded."
                     },
-                    "Choose or download a model in Settings → Local models.",
+                    "Choose or download a model in Settings → Models → Local models.",
                 ));
             }
         } else {
@@ -128,14 +131,14 @@ fn check(host: &Native) -> Result<Value> {
             "warn",
             "An MCP server is in an error state",
             "Its tools won't be available.",
-            "Reconnect or correct the server configuration in Settings → Plugins.",
+            "Check the server configuration in Settings → Tools → MCP.",
         ));
     }
     if findings.is_empty() {
         findings.push(finding(
             "ok",
-            "Looks healthy",
-            "No risky or broken settings found.",
+            "Settings check passed",
+            "No issues found in the settings checked. This check does not test connections or credentials.",
             "",
         ));
     }

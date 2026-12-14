@@ -24,6 +24,7 @@ import sys
 import time
 from typing import Any, Awaitable, Callable
 
+from child_environment import filter_environment
 from process_tree import (
     OwnedProcessTree,
     attach_process_and_reap,
@@ -67,6 +68,7 @@ def _run_text(args: list[str], timeout: float = 4.0) -> tuple[int, str]:
     try:
         completed = subprocess.run(
             args,
+            env=filter_environment(os.environ),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -795,6 +797,7 @@ class RuntimeInstaller:
         try:
             process = await asyncio.create_subprocess_exec(
                 *args,
+                env=filter_environment(os.environ),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 creationflags=_NO_WINDOW,

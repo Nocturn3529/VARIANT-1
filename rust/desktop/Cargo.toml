@@ -26,11 +26,11 @@ tungstenite = "0.30"
 ureq = { version = "3", default-features = false }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+variant1-workbench-files = { path = "../workbench-files" }
 zeroize = "1"
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 rustix = { version = "1", features = ["fs"] }
-variant1-workbench-files = { path = "../workbench-files" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

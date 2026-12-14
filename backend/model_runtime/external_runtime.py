@@ -8,7 +8,7 @@ import time
 import httpx
 
 from model_runtime.llama_server import LocalEngineError
-from model_runtime.runtime_catalog import RUNTIME_MANIFESTS, runtime_config
+from model_runtime.runtime_catalog import RUNTIME_MANIFESTS, check_credential_name, runtime_config
 
 
 def advertised_model_ids(body) -> list[str]:
@@ -72,6 +72,7 @@ class ExternalOpenAIRuntime:
     def _headers(self) -> dict:
         if not self.api_key_env:
             return {}
+        check_credential_name(self.api_key_env)
         value = str(os.getenv(self.api_key_env) or "").strip()
         return {"Authorization": f"Bearer {value}"} if value else {}
 
@@ -119,6 +120,7 @@ class ExternalOpenAIRuntime:
         }
 
     async def start(self) -> None:
+        check_credential_name(self.api_key_env)
         if not self.model:
             raise LocalEngineError(
                 f"{self.display_name} needs a served model ID in Settings")

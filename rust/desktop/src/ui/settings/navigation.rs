@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Page {
     General,
     Guide,
+    Diagnostics,
     Accounts,
     Local,
     Server,
@@ -18,7 +19,10 @@ pub(super) enum Page {
 }
 
 const GROUPS: &[(&str, &[Page])] = &[
-    ("Workspace", &[Page::General, Page::Guide]),
+    (
+        "Workspace",
+        &[Page::General, Page::Guide, Page::Diagnostics],
+    ),
     (
         "Models",
         &[Page::Accounts, Page::Local, Page::Server, Page::Recipes],
@@ -42,6 +46,7 @@ impl Page {
         match self {
             Self::General => "General",
             Self::Guide => "Get started",
+            Self::Diagnostics => "Diagnostics",
             Self::Accounts => "Accounts",
             Self::Local => "Local models",
             Self::Server => "Existing server",
@@ -74,7 +79,9 @@ impl Page {
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
             Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
-            Self::Accounts | Self::Local | Self::Recipes | Self::Messaging => deck.epoch > 0,
+            Self::Accounts | Self::Local | Self::Recipes | Self::Messaging | Self::Diagnostics => {
+                deck.epoch > 0
+            }
             _ => true,
         }
     }
@@ -84,6 +91,9 @@ impl Settings {
     pub(super) fn page(&self) -> Page {
         if self.control.is_some() {
             return Page::Control;
+        }
+        if self.diagnostics.is_some() {
+            return Page::Diagnostics;
         }
         #[cfg(target_os = "macos")]
         if self.browser {
@@ -151,7 +161,13 @@ pub(super) fn sections(
                     .add_enabled(
                         page.enabled(deck)
                             && (owned
-                                || !matches!(page, Page::Peers | Page::Server | Page::Messaging)),
+                                || !matches!(
+                                    page,
+                                    Page::Peers
+                                        | Page::Server
+                                        | Page::Messaging
+                                        | Page::Diagnostics
+                                )),
                         button,
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);

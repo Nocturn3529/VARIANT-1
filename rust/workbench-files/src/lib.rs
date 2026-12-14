@@ -2,6 +2,8 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
 
+pub mod profile;
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod metadata;
 #[cfg(any(target_os = "macos", target_os = "linux"))]

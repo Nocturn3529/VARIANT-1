@@ -275,13 +275,13 @@ impl Native {
         send(&peer.out, page).await
     }
 
-    async fn platform(&self) -> Result<Value> {
+    async fn platform(self: &Arc<Self>) -> Result<Value> {
         let mut page = self
             .inference
             .inspect(
                 &json!({"type":"inference:platform:get"}),
                 self.runtime_status(),
-                &self.telemetry,
+                self,
             )
             .await?;
         self.project_launches(&mut page).await?;

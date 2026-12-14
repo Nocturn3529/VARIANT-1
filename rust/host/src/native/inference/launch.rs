@@ -289,11 +289,7 @@ impl Native {
         }
         let mut page = self
             .inference
-            .inspect(
-                &json!({"type":"inference:recipes"}),
-                Value::Null,
-                &self.telemetry,
-            )
+            .inspect(&json!({"type":"inference:recipes"}), Value::Null, self)
             .await?;
         self.project_launches(&mut page).await?;
         page["request_id"] = msg["request_id"].clone();

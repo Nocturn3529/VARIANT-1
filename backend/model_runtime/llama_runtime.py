@@ -25,6 +25,7 @@ import zipfile
 from typing import Callable
 
 
+from child_environment import filter_environment
 from model_runtime.llama_runtime_pins import LLAMA_ASSET_PINS, LLAMA_TAG
 
 DEFAULT_LLAMA_TAG = LLAMA_TAG
@@ -280,6 +281,7 @@ def verify_install(folder: Path, tag: str) -> str:
     executable = server_binary(folder)
     result = subprocess.run(
         [str(executable), "--version"],
+        env=filter_environment(os.environ),
         cwd=str(executable.parent),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

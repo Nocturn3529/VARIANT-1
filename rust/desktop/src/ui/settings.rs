@@ -1,3 +1,4 @@
+mod diagnostics;
 mod messaging;
 mod navigation;
 mod peers;
@@ -13,6 +14,7 @@ use uuid::Uuid;
 pub(crate) struct Settings {
     pub open: bool,
     control: Option<Control>,
+    diagnostics: Option<Box<diagnostics::Panel>>,
     guide: bool,
     browser: bool,
     pub(super) accounts: bool,
@@ -192,6 +194,7 @@ impl Settings {
 
     pub(super) fn disconnect(&mut self) {
         self.accounts = false;
+        self.diagnostics = None;
         self.voice = None;
         self.local = None;
         self.recipes = None;
@@ -205,6 +208,15 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if matches!(
+            value["type"].as_str(),
+            Some("doctor:result" | "inference:doctor")
+        ) {
+            if let Some(panel) = &mut self.diagnostics {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
         if matches!(
             value["type"].as_str(),
             Some("inference:platform" | "inference:install:job" | "inference:install:cancelled")
@@ -225,6 +237,7 @@ impl Settings {
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
         if self.voice.as_mut().is_some_and(|p| p.failed(value))
+            || self.diagnostics.as_mut().is_some_and(|p| p.failed(value))
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
@@ -403,6 +416,12 @@ impl Desktop {
         match page {
             Page::General => (),
             Page::Guide => self.settings.guide = true,
+            Page::Diagnostics => {
+                if !self.pinned && !self.windows.contains(&self.deck.active) {
+                    self.settings.diagnostics =
+                        Some(Box::new(diagnostics::Panel::new(self.deck.epoch)));
+                }
+            }
             Page::Accounts => self.settings.accounts = true,
             Page::Control => self.settings.control = Some(Control::default()),
             Page::Mcp => self.settings.mcp = mcp::Panel::open(&self.deck),
@@ -468,11 +487,13 @@ impl Desktop {
         if self.pinned || self.windows.contains(&self.deck.active) {
             self.settings.peers = None;
             self.settings.messaging = None;
+            self.settings.diagnostics = None;
         }
         let mut close = false;
         let mut next = None;
         let mut pick = false;
         let mut command = None;
+        let mut checks = None;
         let modal = Modal::new(Id::unique("preferences"))
             .frame(
                 Frame::new()
@@ -541,6 +562,8 @@ impl Desktop {
                                 Some(setup::Action::Choose) => pick = true,
                                 None => (),
                             }
+                        } else if let Some(panel) = self.settings.diagnostics.as_mut() {
+                            checks = panel.draw(ui, self.deck.epoch, &mut self.manager);
                         } else if let Some(c) = self.settings.control.as_mut() {
                             command = controls(ui, c, &mut self.manager, self.deck.epoch > 0);
                         } else if self.settings.server {
@@ -610,6 +633,10 @@ impl Desktop {
             self.models.open();
             self.menu = true;
             ctx.request_repaint();
+        } else if let Some(queries) = checks {
+            for query in queries {
+                self.post(Some(query));
+            }
         } else {
             self.post(command);
         }

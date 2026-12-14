@@ -11,6 +11,32 @@ const UNKNOWN: &str =
     "The server change wasn’t confirmed. Refresh to check this chat before trying again.";
 const STALE: &str =
     "The server review expired or the chat changed. Refresh to check the current settings.";
+const UNAVAILABLE: &str = "No supported server is configured for this profile.";
+
+fn server_hint(reason: &Value) -> &'static str {
+    match reason.as_str() {
+        Some("local_mode_required") => "Enable local models and select local mode in this profile.",
+        Some("runtime_not_selected") => {
+            "Select a server runtime and save its model and address in this profile."
+        }
+        Some("model_required") => {
+            "Use the exact model ID listed by the server, including the organization if shown."
+        }
+        Some("context_size_invalid") => {
+            "Set a context size the model supports, from 2,048 to 1,048,576 tokens."
+        }
+        Some("endpoint_invalid") => {
+            "Use http://127.0.0.1:PORT with the server’s port number. The only optional path is /v1."
+        }
+        Some("anonymous_only") => {
+            "Choose a local server that accepts connections without an API key."
+        }
+        Some("unsupported_settings") => {
+            "Check that the selected runtime supports this model and the saved server settings."
+        }
+        _ => UNAVAILABLE,
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -62,7 +88,7 @@ impl Review {
 
 pub enum Stage {
     Reading,
-    Unavailable,
+    Unavailable(&'static str),
     Offer {
         review: Review,
         attached: bool,
@@ -317,7 +343,8 @@ impl Panel {
             return None;
         }
         if !available {
-            return (!attached && msg.get("review").is_none()).then_some(Stage::Unavailable);
+            return (!attached && msg.get("review").is_none())
+                .then(|| Stage::Unavailable(server_hint(&msg["unavailable_reason"])));
         }
         let review = Review::deserialize(msg.get("review")?).ok()?;
         if !review.valid() || (attached && !same_model(route, &review.model)) {

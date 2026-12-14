@@ -88,6 +88,8 @@ The upgrade check also opens the transcript of every live branch on the temporar
 
 ### Review what can run after startup
 
+The warning `startup_goal_pauses` means the native host will pause active chat goals when it opens this profile, including in trial mode. The count in `stores.work.active_goals` excludes cleared goals and retired chats. Checking or copying the profile leaves those goals unchanged. Review the last turn and remaining budget before choosing Resume in each chat.
+
 The stopped-profile check and copy commands report `enabled_automations` when saved tasks are enabled. The count includes tasks waiting for a trigger. The host checks the task file with the scheduler’s validation rules before copying anything. A malformed task list blocks the operation with `automation_settings_unavailable`. The report omits task names, prompts and destinations.
 
 Check `startup_automation_jobs` separately. An earlier manual run or scheduled job can remain queued after its schedule is disabled. The count in `stores.work.active_automations` includes queued, leased and running jobs. Resolve outstanding work in the original app before starting a copy that could access the same projects.
@@ -198,6 +200,10 @@ For a [staged native application](#stage-a-private-native-application-with-cargo
 On Linux and Windows the executable is `variant1-desktop` or `variant1-desktop.exe` at the root of the staged application. Supply the same arguments. The bundled desktop rejects unrecognized options before opening a profile. Unset `VARIANT1_NATIVE_DATA_DIR` or make sure it matches the argument exactly.
 
 Both desktops require an existing trial directory outside the checkout or installation and separate from the usual app profiles. Use the directory itself. A link or a path containing `..` will be refused. The argument selects a directory for this launch. It cannot prove that the directory is a backup. Verify the copy before use.
+
+The Rust host repeats the profile checks before taking ownership, even when started directly. A trial path cannot be a regular app profile, its parent or a directory inside it. The trial host accepts only the copy’s own `backend.json` for its port record.
+
+The trial host ignores environment overrides for model and service keys, key creation, the Google OAuth client and the default project. It honors credential access saved in the copy. A chat without a selected project starts in the copy.
 
 Both desktops check that the host reports a paused scheduler before connecting. Look for **Trial profile · Background jobs paused**. The trial leaves queued work, expired job leases and the outbox for a later normal startup. It blocks new job submissions and changes to automations. It also skips pending deletion cleanup, Git worktree reconciliation, messaging links, peer discovery, local model prewarming and managed search autostart. The launcher clears inherited credential, project and database selectors. The profile can still contain its own saved credentials.
 
@@ -460,6 +466,14 @@ The native executable can run the following operations without opening the liste
 - `--cleanup-searxng <absolute-profile>` runs after the owning host exits. It checks ownership and local managed settings before attempting cleanup. A missing container record requires no action.
 
 ### Local inference
+
+Use **Settings → Workspace → Diagnostics → Run checks** to inspect the saved configuration from the main window. The settings check reads credential formats, the selected model route and recorded MCP status. The runtime check inspects local installation records and configuration. Neither check validates a key with a provider, starts a model or tests a network connection.
+
+The main window sends `doctor:run` and `inference:doctor` with separate request IDs. The replies are `doctor:result` and `inference:doctor`, each with a summary and findings. Use an empty `runtime_id` for the selected runtime and `findings_only: true` to omit the installation targets and their file paths from the runtime report.
+
+For an existing MLX, vLLM, SGLang or OpenAI-compatible server, open **Settings → Models → Existing server** in the main window. The host checks the saved local mode, runtime, model ID, context size and anonymous loopback address. `doctor:run`, `inference:doctor` and `inference:attachment:get` use the same eligibility checks without contacting the server. When no connection can be reviewed, a successful attachment read includes a fixed `unavailable_reason` code. Invalid values and credential names stay out of the diagnostic.
+
+Review the exact destination and model before choosing **Connect**. The host checks the advertised models on one HTTP connection and uses that connection for this chat. After it closes, review the server again before sending. The saved route stays inactive until you reconnect or select another model.
 
 For an already running llama.cpp server with `local.autostart` set to `false`, configure the absolute path of the selected GGUF. Both the Rust and Python hosts check the model path reported by `/props` on the HTTP connection that will receive the prompt. Use a trusted server that supports persistent HTTP/1.1 connections. A closed connection or a different model can leave a request unavailable. Verify the server and model before trying again. A matching path is a claim by the server and does not authenticate the process.
 

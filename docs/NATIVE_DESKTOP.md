@@ -17,6 +17,10 @@ In an empty chat without an available model, choose **Set up a model**. You can 
 
 Opening the guide uses the current chat’s model information. It does not sign in, download a model, change defaults or send your draft.
 
+## Check this profile
+
+Open **Settings → Workspace → Diagnostics** in the main window and choose **Run checks**. The profile and model runtime reports list findings and suggested fixes. The checks read local settings without contacting providers, starting services or changing the profile. After making a change, choose **Run checks** again to update the reports.
+
 ## Read a long chat
 
 Choose **Earlier messages** above the conversation to view the preceding page in the main or detached chat window. The range shows where you are in the conversation. **Back to latest** returns to the newest messages. Reading older messages leaves the draft and model context unchanged.

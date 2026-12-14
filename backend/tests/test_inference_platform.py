@@ -351,7 +351,8 @@ async def test_remote_launch_uses_node_auth_for_readiness_attachment_and_retryab
     wait_ready = manager._wait_ready
     begin_launch = manager._begin_remote_launch
     async def edit_settings_before_post(snapshot, recipe_id):
-        nodes.save({**node, "management_url": "http://replacement.test", "base_url": "http://new-inference.test"})
+        nodes.save({**node, "management_url": "http://replacement.test", "base_url": "http://new-inference.test",
+                    "api_key_env": ""})
         await begin_launch(snapshot, recipe_id)
     monkeypatch.setattr(manager, "_begin_remote_launch", edit_settings_before_post)
     async def short_probe(endpoint, timeout, **kw):
@@ -368,6 +369,7 @@ async def test_remote_launch_uses_node_auth_for_readiness_attachment_and_retryab
 
     # A confirmed controller launch that never becomes ready still owns cleanup.
     events.clear()
+    nodes.save({**node, "api_key_env": ""})
     nodes.save(node)
     monkeypatch.setattr(manager, "_begin_remote_launch", begin_launch)
     allow_evict = False
@@ -378,7 +380,7 @@ async def test_remote_launch_uses_node_auth_for_readiness_attachment_and_retryab
         await manager._launch(recipe)
     assert [e[2] for e in events] == ["/launch/remote-a", "/evict"]
     assert not manager.process_status()["ready"]
-    nodes.save({**node, "management_url": "http://other.test"})
+    nodes.save({**node, "management_url": "http://other.test", "api_key_env": ""})
     allow_evict = True
     await manager.evict()
     assert events[-1][1:3] == ("controller.test", "/evict")

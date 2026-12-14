@@ -27,6 +27,8 @@ def test_package_trial_refuses_conflicts_before_worker_validation(bundle, tmp_pa
     (tmp_path / "config/llm_config.json").write_text("{}")
     record = tmp_path / "backend.json"
     env = hosts.environment(tmp_path, os.getpid())
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+        env[key] = str(tmp_path.parent)
     env["VARIANT1_RUST_HOST_MODE"] = "native"
     selection = ["--trial-profile", tmp_path]
     before = snapshot(tmp_path)

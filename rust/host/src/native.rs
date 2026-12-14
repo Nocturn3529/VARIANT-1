@@ -208,7 +208,9 @@ impl Native {
             None => KernelConfig::source(root, data, instance)?,
         };
         let app_root = root.to_owned();
-        let home = std::env::var_os("VARIANT1_PROJECT_ROOT")
+        let home = (!trial)
+            .then(|| std::env::var_os("VARIANT1_PROJECT_ROOT"))
+            .flatten()
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir())
             .unwrap_or_else(|| data.to_owned())
@@ -240,10 +242,14 @@ impl Native {
             speech,
             telemetry,
         ) = tokio::task::spawn_blocking(move || {
-            let mut credentials = onboarding::prepare(&profile)?;
+            let mut credentials = onboarding::prepare(&profile, trial)?;
             let access = onboarding::Access::open(&profile, &mut credentials)?;
-            let mut catalog =
-                Catalog::open_native(&profile, &app_root, credentials.models.as_deref(), packaged)?;
+            let mut catalog = Catalog::open_native(
+                &profile,
+                &app_root,
+                credentials.models.as_deref(),
+                packaged || trial,
+            )?;
             let recovery = recovery::Recovery::open(&profile, catalog.settings_writer())?;
             let interpreter = kernel
                 .command

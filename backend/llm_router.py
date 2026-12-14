@@ -33,6 +33,7 @@ from llm_profiles import complete, complete_turn  # noqa: F401 — public facade
 from llm_router_config import (
     apply_local_model as _cfg_apply_local_model,
     apply_mode as _cfg_apply_mode,
+    check_runtime_selection as _cfg_check_runtime_selection,
     save_config as _cfg_save_config,
     provider_recovery_config as _cfg_provider_recovery,
 )
@@ -680,9 +681,23 @@ class LLMRouter:
     def inference_runtime_id(self) -> str:
         return str(getattr(self.engine, "runtime_id", "llamacpp") or "llamacpp")
 
+    def _commit_inference_settings(self, staged: dict, reviewed: dict) -> None:
+        if self.config_path and not self.save_config(
+            strict=True, staged=staged, explicit={"inference": reviewed},
+        ):
+            raise RuntimeError("Could not save inference settings.")
+        self.cfg["inference"] = staged["inference"]
+        if not self.config_path:
+            self.save_config()
+
+    def _check_runtime_selection(self, runtime_id: str) -> None:
+        _cfg_check_runtime_selection(self.config_path, self._config_baseline, runtime_id)
+
     def configure_inference_runtime(self, runtime_id: str, updates: dict) -> dict:
-        configured = _configure_inference_runtime(self.cfg, runtime_id, updates)
-        self.save_config()
+        runtime_id = str(runtime_id).strip().lower()
+        staged = deepcopy(self.cfg)
+        configured = _configure_inference_runtime(staged, runtime_id, updates)
+        self._commit_inference_settings(staged, {"runtimes": {runtime_id: configured}})
         return configured
 
     def build_inference_runtime(self, runtime_id: str, *, require_configured=True):
@@ -697,10 +712,17 @@ class LLMRouter:
         return ExternalOpenAIRuntime(runtime_id, self.cfg)
 
     def commit_inference_runtime(self, runtime_id: str, engine) -> None:
-        _set_selected_inference_runtime(self.cfg, runtime_id)
+        self._commit_runtime(runtime_id, engine, None)
+
+    def _commit_runtime(self, runtime_id: str, engine, prepared: dict | None) -> None:
+        staged = deepcopy(self.cfg)
+        _set_selected_inference_runtime(staged, runtime_id)
+        selected = staged["inference"]["runtime"]
+        if prepared is not None:
+            staged["inference"].setdefault("runtimes", {})[selected] = prepared
+        self._commit_inference_settings(staged, {"runtime": selected})
         self.engine = engine
         self.engine.reasoning_budget = _enabled_local_reasoning_budget(self.cfg)
-        self.save_config()
 
     def commit_default_model_route(self, mode: str, *, provider: str = "", model: str = "") -> None:
         with self.credential_pools.staged_configuration() as staged:

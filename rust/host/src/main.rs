@@ -187,20 +187,10 @@ fn run(config: Config) -> Result<ExitCode> {
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| config.root.clone());
-    let worker = if config.packaged {
-        ensure!(
-            owner.ui_pid.is_some(),
-            "packaged host requires a desktop owner"
-        );
-        Some(bundle::worker(
-            &config.root,
-            &data,
-            &config.port_file,
-            &version,
-        )?)
-    } else {
-        None
-    };
+    ensure!(
+        !config.packaged || owner.ui_pid.is_some(),
+        "packaged host requires a desktop owner"
+    );
     let mode = match env::var("VARIANT1_RUST_HOST_MODE")
         .unwrap_or_default()
         .as_str()
@@ -210,6 +200,25 @@ fn run(config: Config) -> Result<ExitCode> {
         "native" => Mode::Native,
         "native-trial" => Mode::Trial,
         _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
+    };
+    if mode == Mode::Trial {
+        ensure!(
+            config.port_file == data.join("backend.json"),
+            "trial record must belong to the selected copy"
+        );
+        let checkout = (!config.packaged).then_some(config.root.as_path());
+        variant1_workbench_files::profile::validate_trial(&data, checkout)
+            .map_err(anyhow::Error::msg)?;
+    }
+    let worker = if config.packaged {
+        Some(bundle::worker(
+            &config.root,
+            &data,
+            &config.port_file,
+            &version,
+        )?)
+    } else {
+        None
     };
     let native = mode != Mode::Adapter;
     if native {

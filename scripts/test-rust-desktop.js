@@ -1218,28 +1218,50 @@ function turnChecks(out, calls) {
 }
 
 async function checkTrialConflict(home, env) {
-  const selected = await fs.mkdtemp(path.join(home, 'Trial copy 東京 '));
-  const ambient = await fs.mkdtemp(path.join(home, 'Different profile '));
-  const snapshot = async () => Promise.all([selected, ambient].map(async (dir) => {
+  const appData = process.platform === 'darwin' ? path.join(home, 'Library/Application Support')
+    : process.platform === 'win32' ? env.APPDATA : env.XDG_CONFIG_HOME;
+  const native = process.platform === 'darwin' ? path.join(appData, 'VARIANT-1 Native')
+    : process.platform === 'win32' ? path.join(env.LOCALAPPDATA, 'VARIANT-1 Native')
+    : path.join(home, '.local/share/variant1-native');
+  const checkout = path.join(home, 'Trial workspace', 'checkout');
+  const profiles = [
+    native, path.join(native, 'nested'), appData, path.join(appData, 'VARIANT-1'), path.join(appData, 'variant1'),
+  ];
+  const roots = bundleBin ? [] : [path.dirname(checkout), checkout, path.join(checkout, 'nested')];
+  const dirs = [...profiles, ...roots];
+  for (const dir of dirs) await fs.mkdir(dir, {recursive: true});
+  const cases = dirs.map((dir) => [
+    bundleBin ? ['--trial-profile', dir] : [],
+    dir,
+    'Choose a trial copy separate from the ' + (roots.includes(dir) ? 'checkout' : 'regular app profiles'),
+  ]);
+  if (bundleBin) {
+    const selected = await fs.mkdtemp(path.join(home, 'Trial copy 東京 '));
+    const ambient = await fs.mkdtemp(path.join(home, 'Different profile '));
+    dirs.push(selected, ambient);
+    cases.push(
+      [['--trial-profile', selected], ambient, 'Trial profile conflicts with VARIANT1_NATIVE_DATA_DIR'],
+      [['--trail-profile', selected], selected, 'Use --trial-profile'],
+      [['--Trial-profile', selected], selected, 'Use --trial-profile']
+    );
+  }
+  const snapshot = async () => Promise.all(dirs.map(async (dir) => {
     const {ino, mtimeNs, ctimeNs} = await fs.stat(dir, {bigint: true});
     return {ino, mtimeNs, ctimeNs, files: await fs.readdir(dir)};
   }));
   const before = await snapshot();
-  for (const [flag, dataDir, message] of [
-    ['--trial-profile', ambient, 'Trial profile conflicts with VARIANT1_NATIVE_DATA_DIR'],
-    ['--trail-profile', selected, 'Use --trial-profile'],
-    ['--Trial-profile', selected, 'Use --trial-profile'],
-  ]) {
+  for (const [args, dataDir, message] of cases) {
     await assert.rejects(
-      promisify(execFile)(binary, [flag, selected], {
-        cwd: home,
+      promisify(execFile)(binary, args, {
+        cwd: bundleBin ? home : checkout,
         env: {...env, VARIANT1_NATIVE_DATA_DIR: dataDir},
         timeout: 10000,
         windowsHide: true,
       }),
-      (err) => err.code === 1 && err.stderr.includes(message)
+      (err) => err.code === 1 && err.stderr.includes(message),
+      `Expected ${message} for ${path.relative(home, dataDir)}`
     );
-    assert.deepEqual(await snapshot(), before, `Rejected ${flag} launch touched a profile`);
+    assert.deepEqual(await snapshot(), before, 'Rejected trial launch touched a profile or checkout');
   }
 }
 
@@ -1409,7 +1431,7 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
-    if (bundleBin && trialProfile) await checkTrialConflict(home, env);
+    if (trialProfile) await checkTrialConflict(home, env);
     if (existingServer) {
       probe.keepAliveTimeout = 30000;
       probe.listen(0, '127.0.0.1');
@@ -1825,7 +1847,7 @@ async function main() {
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
       if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+        for (const name of historyPages ? ['earlier.png', 'match.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png', 'diagnostics.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -2019,7 +2041,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
-        captures: historyPages ? 4 :
+        captures: setup ? 4 :
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',

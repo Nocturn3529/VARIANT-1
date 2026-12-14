@@ -89,7 +89,7 @@ impl Config {
         }
         if cfg!(feature = "bundled") {
             if packaged_trial {
-                trial::validate(&data)?;
+                trial::validate(&data, None)?;
             }
             let desktop = env::current_exe().map_err(|_| "Could not locate the native desktop")?;
             let (root, host) = bundle::resolve(
@@ -124,7 +124,7 @@ impl Config {
             if env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none() || !trial::existing_copy(&data) {
                 return Err("Choose an existing trial copy with VARIANT1_NATIVE_DATA_DIR.".into());
             }
-            trial::validate(&data)?;
+            trial::validate(&data, Some(&root))?;
         }
         if executable
             .as_ref()

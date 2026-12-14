@@ -51,8 +51,8 @@ pub(super) fn draw(
             ui.weak("Reading settings…");
             refresh = false;
         }
-        Stage::Unavailable => {
-            ui.label("No supported server is configured for this profile.");
+        Stage::Unavailable(hint) => {
+            ui.label(*hint);
             ui.weak("This view uses an existing MLX, vLLM, SGLang or OpenAI-compatible server on this computer. It won’t start a process or scan local ports.");
         }
         Stage::Notice(message) => {

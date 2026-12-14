@@ -7,6 +7,7 @@ import json
 from model_providers import ProviderRequestError
 from model_runtime.context import LocalModelMismatch, normalize_model_route, context_limit_tokens, validate_local_model_route
 from model_runtime.engine_manager import _local_lifecycle_slot
+from model_runtime.runtime_catalog import check_credential_name
 from model_runtime.provider_recovery import PROFILES, REQUEST_BUDGET, RequestBudget, classify_provider_error
 
 
@@ -24,7 +25,13 @@ def normalized_routes(router, rows):
     return [normalize_recovery_route(router, row) for row in rows]
 
 
+def _check_local_reference(router):
+    check_credential_name(getattr(getattr(router, "engine", None), "api_key_env", None))
+
+
 def initial_effective_route(router, primary, policy, allow_recovery=True):
+    if primary["mode"] == "local":
+        _check_local_reference(router)
     if not allow_recovery or not policy["enabled"]:
         return primary
     if not router._recovery_cooldowns.remaining(route_key(router, primary)):
@@ -90,6 +97,7 @@ async def stream_with_recovery(router, messages, options, *, recovery_profile=No
         try:
             selected_mode = requested_mode if requested_mode in {"local", "cloud"} else router.mode
             if selected_mode == "local":
+                _check_local_reference(router)
                 budget.consume("local")
             async with aclosing(router._stream_selected(messages, **options)) as stream:
                 async for part in stream:
@@ -172,6 +180,8 @@ async def _stream_bound_recovery(router, messages, options, *, recovery_profile,
                 admit = changed or bool(explicit_auxiliary)
                 gate = _local_lifecycle_slot(router) if candidate["mode"] == "local" else nullcontext()
                 async with gate:
+                    if scope.primary["mode"] == "local" or candidate["mode"] == "local":
+                        _check_local_reference(router)
                     if admit:
                         try:
                             _admit_context(router, candidate, call_messages, call_options)

@@ -119,7 +119,10 @@ async def start_optional_services(h: Any) -> None:
     except Exception as e:
         _record_worker_failure(h, "extensions", e, degrade=False)
     try:
-        if router is not None and router.wants_local_engine():
+        from model_runtime.external_runtime import ExternalOpenAIRuntime
+
+        if (router is not None and router.wants_local_engine()
+                and not isinstance(getattr(router, "engine", None), ExternalOpenAIRuntime)):
             await runtime.models.reconcile_local_engine()
             print("[variant1-backend] local engine ready", flush=True)
     except Exception as exc:
@@ -153,7 +156,7 @@ async def start_optional_services(h: Any) -> None:
             None,
         )
         if recipes is not None and autostart is not None:
-            recipes.start_launch(str(autostart["id"]))
+            recipes.launch_on_startup(str(autostart["id"]))
             print(f"[variant1-backend] inference recipe autostart queued: {autostart['name']}", flush=True)
     except Exception as e:
         _record_worker_failure(h, "recipe-autostart", e, degrade=False)

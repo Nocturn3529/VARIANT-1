@@ -1,3 +1,6 @@
+mod diagnostics;
+use diagnostics::Problem;
+
 use super::{document, local, Catalog, ChatProfile};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -28,45 +31,67 @@ pub(super) fn supported(runtime: &str) -> bool {
 
 impl Target {
     fn read(settings: &Value) -> Option<Self> {
-        let inference = &settings["inference"];
-        let runtime = inference["runtime"].as_str()?;
-        let row = inference["runtimes"].get(runtime)?;
-        let model = row["model"].as_str()?;
-        let context = row["context_size"].as_u64()?;
+        Self::check(settings).ok()
+    }
+
+    fn check(settings: &Value) -> Result<Self, Problem> {
+        use Problem::*;
         if settings["mode"] != "local"
             || settings["local"].get("enabled").is_some_and(|v| v != true)
-            || !supported(runtime)
-            || !LocalAttachment::valid_model(model)
-            || !(2048..=1_048_576).contains(&context)
-            || row.get("api_key_env").is_some_and(|key| key != "")
-            || !row.as_object()?.keys().all(|k| {
-                matches!(
-                    k.as_str(),
-                    "model" | "context_size" | "api_key_env" | "endpoint"
-                )
-            })
         {
-            return None;
+            return Err(LocalMode);
         }
-        let raw = row["endpoint"].as_str()?;
+        let inference = &settings["inference"];
+        let runtime = inference["runtime"]
+            .as_str()
+            .filter(|r| supported(r))
+            .ok_or(Runtime)?;
+        let row = inference["runtimes"]
+            .get(runtime)
+            .and_then(Value::as_object)
+            .ok_or(Runtime)?;
+        if row.get("api_key_env").is_some_and(|v| v != "") || row.contains_key("api_key") {
+            return Err(Anonymous);
+        }
+        if !row.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "model" | "context_size" | "api_key_env" | "endpoint"
+            )
+        }) {
+            return Err(Unsupported);
+        }
+        let model = row
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|m| LocalAttachment::valid_model(m))
+            .ok_or(Model)?;
+        let context = row
+            .get("context_size")
+            .and_then(Value::as_u64)
+            .filter(|size| (2048..=1_048_576).contains(size))
+            .ok_or(ContextSize)?;
+        let raw = row
+            .get("endpoint")
+            .and_then(Value::as_str)
+            .ok_or(Endpoint)?;
         let base = raw.strip_suffix('/').unwrap_or(raw);
         let base = base.strip_suffix("/v1").unwrap_or(base);
         let port = base
-            .strip_prefix("http://127.0.0.1:")?
-            .parse::<u16>()
-            .ok()?;
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|s| s.parse::<u16>().ok())
+            .ok_or(Endpoint)?;
         if port == 0 || base != format!("http://127.0.0.1:{port}") {
-            return None;
+            return Err(Endpoint);
         }
         let endpoint = format!("{base}/v1");
         let profile = ChatProfile::local(&endpoint, model, None)
-            .ok()?
-            .with_local_runtime(runtime)
-            .ok()?;
+            .and_then(|p| p.with_local_runtime(runtime))
+            .map_err(|_| Unsupported)?;
         if !LocalAttachment::qualified(&profile, settings) {
-            return None;
+            return Err(Unsupported);
         }
-        Some(Self {
+        Ok(Self {
             runtime: runtime.into(),
             endpoint,
             model: model.into(),
@@ -257,12 +282,12 @@ impl Catalog {
     ) -> Result<Value> {
         let chat = &switch.head().session_id;
         let target = self
-            .inspect_runtime(|settings| Ok(Target::read(settings)))
+            .inspect_runtime(|settings| Ok(Target::check(settings)))
             .inspect_err(|_| self.servers.detach_chat(chat))?;
         let route = switch.previous().cloned().unwrap_or(Value::Null);
         let mut book = self.servers.0.lock().unwrap();
         if book.active.get(chat).is_some_and(|s| {
-            !s.socket.live() || Some(&s.target) != target.as_ref() || s.target.route() != route
+            !s.socket.live() || Some(&s.target) != target.as_ref().ok() || s.target.route() != route
         }) {
             book.retire(chat);
         }
@@ -271,8 +296,12 @@ impl Catalog {
             book.active.get(chat).is_none_or(|s| s.owner == owner),
             STALE
         );
-        let Some(target) = target else {
-            return Ok(json!({"available":false,"attached":false,"route":route}));
+        let target = match target {
+            Ok(value) => value,
+            Err(problem) => {
+                return Ok(json!({"available":false,"attached":false,"route":route,
+                "unavailable_reason":problem.code()}))
+            }
         };
         let doc = target.preview(&id);
         book.pending.retain(|_, p| p.issued.elapsed() < TTL);
