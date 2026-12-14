@@ -2,6 +2,62 @@ use super::*;
 use crate::local_models::Action;
 
 impl Smoke {
+    pub(super) fn engine(&mut self, app: &Desktop, ctx: &Context) -> bool {
+        if !matches!(self.step, 13 | 32) {
+            return false;
+        }
+        if !app.deck.ready() || app.deck.active != self.first {
+            return true;
+        }
+        let root = self.fixture_root();
+        let library = app.settings.local.as_ref();
+        let engine = library.and_then(|l| l.engine.as_ref());
+        let data = engine.and_then(|p| p.data.as_ref());
+        assert!(engine.is_none_or(|e| e.notice.is_none()));
+        let hit = match (self.step, self.answer_step) {
+            (_, 0) => "Settings",
+            (_, 1) => "Local models",
+            (_, 2) if library.is_some_and(|l| !l.busy()) => "Engine settings",
+            (_, 3) if data.is_some() => {
+                let status = data.unwrap();
+                assert!(status.job.is_none() && !status.running && !status.installed);
+                assert_eq!(status.action(), Some(crate::engine::Action::Install));
+                if self.step == 32 {
+                    "Close settings"
+                } else {
+                    self.snapshot(ctx, "engine");
+                    ""
+                }
+            }
+            (13, 4) if root.join("engine.png").exists() => "Review engine install",
+            (13, 5) if engine.is_some_and(|p| p.review().is_some()) => {
+                self.snapshot(ctx, "engine-review");
+                ""
+            }
+            (13, 6) if root.join("engine-review.png").exists() => "Back from engine review",
+            (13, 7) if engine.is_some_and(|p| p.review().is_none()) => "Back to local models",
+            (13, 8) if engine.is_none() && library.is_some_and(|l| !l.busy()) => "Close settings",
+            (13, 9) | (32, 4) if !app.settings.open && library.is_none() => return false,
+            _ => return true,
+        };
+        if !hit.is_empty() {
+            let Some(&pos) = app.manager.targets.get(hit) else {
+                return true;
+            };
+            if self.target.replace(pos) != Some(pos) {
+                return true;
+            }
+            self.target = None;
+            self.click(pos);
+        }
+        self.answer_step += 1;
+        eprintln!(
+            "Native smoke step {} engine {}",
+            self.step, self.answer_step
+        );
+        true
+    }
+
     pub(super) fn local_models(&mut self, app: &Desktop, ctx: &Context) -> bool {
         if !matches!(self.step, 13 | 32) {
             return false;

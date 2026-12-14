@@ -22,6 +22,7 @@ pub(crate) struct Recipe {
     pub local: bool,
     pub available: bool,
     pub automatic: bool,
+    pub blocked: bool,
     version: Option<Number>,
 }
 
@@ -47,6 +48,7 @@ impl Recipe {
             local,
             available: local && files.contains(model),
             automatic: row["autostart"] != false,
+            blocked: row.get("crash_loop").is_some_and(|v| v["blocked"] != false),
             version: row["updated_at"]
                 .as_number()
                 .filter(|n| n.as_f64().is_some_and(|v| v.is_finite() && v > 0.))
@@ -175,6 +177,7 @@ impl Book {
                 };
                 state
                     && row.local
+                    && !row.blocked
                     && !row.automatic
                     && !inventory.read_only
                     && row.version.is_some()

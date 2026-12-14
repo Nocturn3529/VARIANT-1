@@ -7,6 +7,21 @@ pub(super) const CODEX: &str = "openai-codex";
 pub(super) const CODEX_MODELS: &str =
     "https://chatgpt.com/backend-api/codex/models?client_version=1.0.0";
 pub(super) const CODEX_RESPONSES: &str = "https://chatgpt.com/backend-api/codex/responses";
+pub(super) const XAI: &str = "xai";
+pub(super) const XAI_BASE: &str = "https://api.x.ai/v1";
+pub(super) const XAI_RESPONSES: &str = "https://api.x.ai/v1/responses";
+
+pub(super) fn xai_model(model: &str) -> bool {
+    super::catalog::valid_name(model)
+        && model.strip_prefix("grok-").is_some_and(|name| {
+            name.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
 
 pub(super) fn codex_model(model: &str) -> bool {
     model.strip_prefix("gpt-").is_some_and(|name| {
@@ -74,7 +89,7 @@ pub(super) const PROVIDERS: &[Builtin] = &[
         true,
     ),
     provider("openai", "https://api.openai.com/v1", "OpenAI", true, true),
-    provider("xai", "https://api.x.ai/v1", "xAI", true, true),
+    provider(XAI, XAI_BASE, "xAI", true, true),
     provider(
         "nvidia",
         "https://integrate.api.nvidia.com/v1",
@@ -394,7 +409,27 @@ impl ChatProfile {
         })
     }
 
+    pub fn xai_subscription(model: &str) -> Result<Self, ResponseError> {
+        if !xai_model(model) {
+            return Err(ResponseError::Configuration);
+        }
+        let mut profile = Self::new(Endpoint::Responses, XAI_BASE, model, None)?;
+        profile.builtin = Some(XAI);
+        Ok(profile)
+    }
+
+    pub fn is_xai_subscription(&self) -> bool {
+        self.builtin == Some(XAI)
+            && self.endpoint() == Endpoint::Responses
+            && self.base_url() == XAI_BASE
+            && self.url() == XAI_RESPONSES
+            && xai_model(self.model())
+    }
+
     pub(super) fn subscription(provider: &str, model: &str) -> Result<Self, ResponseError> {
+        if provider == XAI {
+            return Self::xai_subscription(model);
+        }
         let entry = SUBSCRIPTIONS
             .iter()
             .find(|entry| entry.id == provider)
@@ -506,7 +541,7 @@ impl ChatProfile {
         }
         let name = match self.builtin {
             Some(CODEX) => "session_id",
-            Some("xai") => "x-grok-conv-id",
+            Some(XAI) => "x-grok-conv-id",
             Some("opencode-go" | "opencode-zen") => "x-opencode-session",
             _ => return Ok(self),
         };

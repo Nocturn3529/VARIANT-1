@@ -32,7 +32,12 @@ impl WorkService {
         self.access(|db| pending(db))
     }
 
-    pub fn enqueue_recipe(&self, request_id: &str, manifest: &Value) -> Result<Value> {
+    pub fn enqueue_recipe(
+        &self,
+        request_id: &str,
+        manifest: &Value,
+        allow_new: bool,
+    ) -> Result<Value> {
         let request = store::clean(request_id, 200, true)?;
         let owner = store::clean(
             manifest["recipe"]["id"].as_str().unwrap_or_default(),
@@ -56,6 +61,8 @@ impl WorkService {
                     if manifest["restart"] == true {
                         manifest["expected_instance"] = previous["input_manifest"]["expected_instance"].clone();
                     }
+                }else{
+                    ensure!(allow_new,"recipe launch temporarily blocked");
                 }
             }
             jobs::enqueue(

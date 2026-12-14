@@ -1,3 +1,5 @@
+mod xai;
+
 use super::*;
 use crate::models::{ChatOptions, ModelCatalog};
 use serde_json::json;

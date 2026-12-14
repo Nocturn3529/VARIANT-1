@@ -450,3 +450,63 @@ async fn rechecking_a_custom_route_never_downgrades_to_anonymous_loopback() {
     assert_eq!(catalog.default_route(), route);
     assert_eq!(fixture.profile.get(), settings);
 }
+
+#[tokio::test]
+async fn xai_renewal_preserves_only_the_same_subscription_and_selected_transport() -> Result<()> {
+    let fixture = Protected::new();
+    let model = "grok-4.6";
+    let mut settings = fixture.settings("xai", model);
+    let token = |v: &str| fixture.store.seal(v).unwrap().encoded().to_owned();
+    settings["cloud"]["oauth"] = json!({"xai":{
+        "provider":"xai","auth_flow":"pkce","managed_external":false,
+        "client_id":"b1a00492-073a-47ea-816f-4c329264a828",
+        "token_type":"Bearer","access_token":token(SECOND),"refresh_token":token("refresher"),
+        "expires_at":4102444800_u64,"scope":"","account_id":"fixture","native_login":"1a".repeat(32)
+    }});
+    let catalog = fixture.open(&settings);
+    let route = catalog.default_route();
+    assert_eq!(route["model"], model);
+    let pin = catalog.pin(None, &route)?;
+    let profile = catalog.request_profile(&route, "one").await?;
+    assert!(profile.is_xai_subscription());
+    let request = prepare(&profile)?;
+    assert_eq!(
+        request.headers["authorization"],
+        format!("Bearer {SECOND}").as_str()
+    );
+    catalog.update_cloud(|saved| {
+        let row = &mut saved["cloud"]["oauth"]["xai"];
+        row["access_token"] = token("renewed").into();
+        row["refresh_token"] = token("rotated").into();
+        Ok(())
+    })?;
+    let after = catalog.pinned(&pin, &route, "one")?;
+    let profile = after.request_profile(&route, "one").await?;
+    assert_eq!(
+        prepare(&profile)?.headers["authorization"],
+        "Bearer renewed"
+    );
+    assert_eq!(after.projection_route(&route), Some(pin.projection_route()));
+    catalog.update_cloud(|saved| {
+        saved["cloud"]["oauth"]["xai"]["native_login"] = "b2".repeat(32).into();
+        Ok(())
+    })?;
+    assert!(catalog.pinned(&pin, &route, "one").is_err());
+    let changed = catalog.pin(None, &route)?;
+    catalog.update_cloud(|saved| {
+        saved["cloud"]["xai_credential_policy"] = "api_key_only".into();
+        Ok(())
+    })?;
+    assert!(catalog.pinned(&changed, &route, "one").is_err());
+    let key = catalog.request_profile(&route, "one").await?;
+    assert_eq!(
+        prepare(&key)?.headers["authorization"],
+        format!("Bearer {FIRST}").as_str()
+    );
+    assert_eq!(key.adapter(), "openai.chat_completions");
+    assert_ne!(
+        catalog.snapshot().projection_route(&route),
+        Some(changed.projection_route())
+    );
+    Ok(())
+}

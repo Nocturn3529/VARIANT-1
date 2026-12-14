@@ -1,7 +1,8 @@
 mod subscriptions;
 
+use super::builtin::{XAI, XAI_BASE};
 use super::{ChatClient, ChatProfile, Discovery, ModelCatalog, ResponseError};
-use crate::credentials::{CredentialError, CredentialPools, CredentialStore};
+use crate::credentials::{subscription, CredentialError, CredentialPools, CredentialStore};
 use reqwest::Url;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -64,23 +65,18 @@ fn snapshot(settings: &Value, provider: &str) -> Result<[u8; 32], CredentialErro
     Ok(hash.finalize().into())
 }
 
-fn supported_account(cloud: &Value, provider: &str) -> bool {
-    let oauth = &cloud["oauth"][provider];
-    let policy = &cloud["xai_credential_policy"];
-    if provider == "xai" && policy == "api_key_only" {
-        return true;
+enum Authority {
+    Key,
+    Subscription(Arc<str>),
+}
+
+impl Authority {
+    fn principal(self) -> Option<Arc<str>> {
+        match self {
+            Self::Key => None,
+            Self::Subscription(principal) => Some(principal),
+        }
     }
-    if provider == "xai"
-        && !policy.is_null()
-        && !matches!(
-            policy.as_str(),
-            Some("" | "subscription_first" | "try_both")
-        )
-    {
-        return false;
-    }
-    (cloud["oauth"].is_null() || cloud["oauth"].is_object())
-        && (oauth.is_null() || oauth.as_object().is_some_and(|row| row.is_empty()))
 }
 
 pub struct ModelAccess {
@@ -136,7 +132,7 @@ impl ModelAccess {
             && options
                 .get("synthetic_auth")
                 .is_none_or(|flag| flag == false)
-            && supported_account(cloud, provider)
+            && subscription::permits_key(cloud, provider)
     }
 
     pub fn open(settings: &Value, key: &Path) -> Result<Self, CredentialError> {
@@ -165,7 +161,7 @@ impl ModelAccess {
                 }
             }
         }
-        for provider in ChatProfile::subscription_providers() {
+        for provider in ChatProfile::subscription_providers().chain([XAI]) {
             if settings["cloud"]["oauth"].get(provider).is_some()
                 && subscriptions::enabled(&settings["cloud"], provider, now()?)
             {
@@ -205,7 +201,7 @@ impl ModelAccess {
             || options
                 .get("profile")
                 .is_some_and(|v| !v.as_object().is_some_and(|o| o.is_empty()))
-            || !supported_account(cloud, provider)
+            || !subscription::permits_key(cloud, provider)
         {
             return Err(INVALID);
         }
@@ -240,9 +236,12 @@ impl ModelAccess {
         }
         let access = Self::open(settings, selector.ok_or(INVALID)?)?;
         let at = now()?;
-        access
-            .validate(settings, provider, base, base == fixed, at)
-            .ok_or(INVALID)?;
+        if !matches!(
+            access.validate(settings, provider, base, base == fixed, at),
+            Some(Authority::Key)
+        ) {
+            return Err(INVALID);
+        }
         let key = access
             .pools
             .resolve_model(provider, base, at)?
@@ -351,18 +350,9 @@ impl ModelAccess {
         base: &str,
         fixed: bool,
     ) -> Option<Grant> {
-        self.validate(settings, provider, base, fixed, now().ok()?)?;
-        let principal = if ChatProfile::subscription_base(provider).is_some() {
-            Some(
-                crate::credentials::subscription::principal(
-                    provider,
-                    &settings["cloud"]["oauth"][provider],
-                )?
-                .into(),
-            )
-        } else {
-            None
-        };
+        let principal = self
+            .validate(settings, provider, base, fixed, now().ok()?)?
+            .principal();
         Some(Grant {
             retired: self.retired.clone(),
             identity: Arc::downgrade(&self.identity),
@@ -381,28 +371,38 @@ impl ModelAccess {
         base: &str,
         fixed: bool,
         at: u64,
-    ) -> Option<()> {
+    ) -> Option<Authority> {
         let expected = self.snapshots.get(provider)?;
         if self.retired.load(Ordering::Acquire) || snapshot(settings, provider).ok()? != *expected {
             return None;
         }
-        if let Some(destination) = ChatProfile::subscription_base(provider) {
-            return (fixed
-                && base == destination
-                && subscriptions::enabled(&settings["cloud"], provider, at)
-                && self
+        let cloud = &settings["cloud"];
+        if subscription::available(cloud, provider) {
+            let destination = if provider == XAI {
+                XAI_BASE
+            } else {
+                ChatProfile::subscription_base(provider)?
+            };
+            if !fixed
+                || base != destination
+                || !subscriptions::enabled(cloud, provider, at)
+                || !self
                     .selector
                     .symlink_metadata()
-                    .is_ok_and(|entry| entry.is_file()))
-            .then_some(());
+                    .is_ok_and(|entry| entry.is_file())
+            {
+                return None;
+            }
+            let principal = subscription::principal(provider, &cloud["oauth"][provider])?;
+            return Some(Authority::Subscription(principal.into()));
         }
-        if !supported_account(&settings["cloud"], provider)
+        if !subscription::permits_key(&settings["cloud"], provider)
             || Url::parse(base).ok()?.as_str().trim_end_matches('/') != base.trim_end_matches('/')
             || !self.pools.admits_model(provider, base, fixed, at).ok()?
         {
             return None;
         }
-        Some(())
+        Some(Authority::Key)
     }
 
     pub fn authenticate(
@@ -431,15 +431,19 @@ impl ModelAccess {
             || chat.chars().any(char::is_control)
             || self
                 .validate(settings, provider, profile.base_url(), grant.fixed, at)
-                .is_none()
+                .is_none_or(|selected| selected.principal() != grant.principal)
         {
             return Err(CredentialError::StaleLease);
         }
-        let mut profile = if let Some(base) = ChatProfile::subscription_base(provider) {
-            let valid = if provider == super::builtin::CODEX {
+        let mut profile = if grant.principal.is_some() {
+            let valid = if provider == XAI {
+                profile.is_xai_subscription()
+            } else if provider == super::builtin::CODEX {
                 profile.endpoint() == super::Endpoint::Responses
                     && profile.url() == super::builtin::CODEX_RESPONSES
             } else {
+                let base = ChatProfile::subscription_base(provider)
+                    .ok_or(CredentialError::InvalidDestination)?;
                 profile.endpoint() == super::Endpoint::Anthropic
                     && profile.url() == format!("{base}/v1/messages")
             };
@@ -452,6 +456,11 @@ impl ModelAccess {
             grant.subscription = Some(lease);
             authenticated
         } else {
+            if provider == XAI
+                && (profile.builtin != Some(XAI) || profile.endpoint() != super::Endpoint::Cloud)
+            {
+                return Err(CredentialError::InvalidDestination);
+            }
             let lease = self
                 .pools
                 .resolve_model(provider, profile.base_url(), at)?

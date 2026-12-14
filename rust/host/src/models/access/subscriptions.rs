@@ -1,6 +1,6 @@
 use super::{now, ChatProfile, CredentialError, CredentialStore, Discovery, ModelAccess, INVALID};
 use crate::credentials::subscription;
-use crate::models::builtin::{CODEX, CODEX_MODELS};
+use crate::models::builtin::{CODEX, CODEX_MODELS, XAI, XAI_BASE};
 use crate::models::Endpoint;
 use reqwest::header::HeaderValue;
 use serde_json::Value;
@@ -84,7 +84,14 @@ impl ModelAccess {
         settings: &Value,
         provider: &str,
     ) -> Result<Discovery, CredentialError> {
-        let base = ChatProfile::subscription_base(provider).ok_or(INVALID)?;
+        if !subscription::available(&settings["cloud"], provider) {
+            return Err(INVALID);
+        }
+        let base = if provider == XAI {
+            XAI_BASE
+        } else {
+            ChatProfile::subscription_base(provider).ok_or(INVALID)?
+        };
         if settings["cloud"]["provider_options"][provider]
             .get("discover_models")
             .is_some_and(|value| value != true)
@@ -92,15 +99,23 @@ impl ModelAccess {
             return Err(INVALID);
         }
         let mut grant = self.grant(settings, provider, base, true).ok_or(INVALID)?;
-        let model = ChatProfile::subscription_default(provider).ok_or(INVALID)?;
+        let model = if provider == XAI {
+            crate::models::catalog::configured_model(&settings["cloud"], provider)
+                .unwrap_or("grok-4.6")
+        } else {
+            ChatProfile::subscription_default(provider).ok_or(INVALID)?
+        };
         let profile = ChatProfile::subscription(provider, model).map_err(|_| INVALID)?;
-        let valid = if provider == CODEX {
+        let valid = if provider == XAI {
+            profile.is_xai_subscription()
+                && Discovery::target(&profile) == "https://api.x.ai/v1/models"
+        } else if provider == CODEX {
             profile.endpoint() == Endpoint::Responses && Discovery::target(&profile) == CODEX_MODELS
         } else {
             profile.endpoint() == Endpoint::Anthropic
                 && Discovery::target(&profile) == format!("{base}/v1/models")
         };
-        if !valid {
+        if !valid || grant.principal.is_none() {
             return Err(CredentialError::InvalidDestination);
         }
         let (profile, lease) = self.subscription_access(settings, provider, now()?, profile)?;

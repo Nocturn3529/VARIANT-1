@@ -111,6 +111,16 @@ impl LocalEviction {
 }
 
 impl LocalInstance {
+    pub fn unexpected_exit(&self) -> Option<std::time::Instant> {
+        let inner = self.engine.upgrade()?;
+        let state = inner.state.lock().ok()?;
+        state
+            .live
+            .as_ref()
+            .filter(|_| state.owner == Some(self.owner))?
+            .exited_at()
+    }
+
     pub fn status(&self) -> Option<Value> {
         let inner = self.engine.upgrade()?;
         let state = inner.state.lock().ok()?;

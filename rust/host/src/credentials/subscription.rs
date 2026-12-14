@@ -1,5 +1,6 @@
 mod codex;
 mod minimax;
+mod xai;
 
 use super::{CredentialError, CredentialStore, SealedToken};
 use anyhow::{ensure, Context, Result};
@@ -21,12 +22,32 @@ pub fn supported(provider: &str) -> bool {
     matches!(provider, "minimax-oauth" | "minimax-oauth-cn" | CODEX)
 }
 
+pub fn manages(provider: &str) -> bool {
+    supported(provider) || provider == "xai"
+}
+
+pub fn available(cloud: &Value, provider: &str) -> bool {
+    supported(provider)
+        || (provider == "xai" && xai::choice(cloud) == Some(xai::Choice::Subscription))
+}
+
+pub fn permits_key(cloud: &Value, provider: &str) -> bool {
+    if provider == "xai" {
+        return xai::choice(cloud) == Some(xai::Choice::Key);
+    }
+    let row = &cloud["oauth"][provider];
+    !supported(provider)
+        && (cloud["oauth"].is_null() || cloud["oauth"].is_object())
+        && (row.is_null() || row.as_object().is_some_and(|r| r.is_empty()))
+}
+
 pub fn permitted(cloud: &Value, provider: &str) -> bool {
-    if !supported(provider)
+    if !available(cloud, provider)
         || !(cloud["oauth"].is_object() || cloud["oauth"].is_null())
-        || ["keys", "credential_pools"]
-            .iter()
-            .any(|key| cloud[key].get(provider).is_some())
+        || (provider != "xai"
+            && ["keys", "credential_pools"]
+                .iter()
+                .any(|key| cloud[key].get(provider).is_some()))
         || ["keys", "credential_pools"]
             .iter()
             .any(|&k| !cloud[k].is_null() && !cloud[k].is_object())
@@ -40,6 +61,12 @@ pub fn permitted(cloud: &Value, provider: &str) -> bool {
         };
         if !map.iter().all(|(name, value)| match name.as_str() {
             "enabled" => value == true,
+            "base_url" if provider == "xai" => matches!(
+                value.as_str(),
+                Some("https://api.x.ai/v1" | "https://api.x.ai/v1/")
+            ),
+            "synthetic_auth" if provider == "xai" => value == false,
+            "profile" if provider == "xai" => value.as_object().is_some_and(|r| r.is_empty()),
             "discover_models" => value.is_boolean(),
             "models" => value.is_array(),
             "context_windows" => value.is_object(),
@@ -94,6 +121,7 @@ pub(crate) fn account_id<'a>(
 
 pub fn owned(provider: &str, record: &Value) -> bool {
     let accepted = match provider {
+        "xai" => xai::owned(record),
         CODEX => {
             record["client_id"] == codex::CLIENT_ID
                 && record["auth_flow"] == DEVICE
@@ -129,17 +157,20 @@ fn usable(record: &Value, at: u64) -> bool {
     sealed(&record["access_token"]) && record["expires_at"].as_u64().is_some_and(|v| v > at)
 }
 
+fn valid_login(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 fn login_id(provider: &str, record: &Value) -> Option<String> {
     if !owned(provider, record) {
         return None;
     }
     if let Some(value) = record.get("native_login") {
         let text = value.as_str()?;
-        return (text.len() == 64
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-        .then(|| text.to_owned());
+        return valid_login(text).then(|| text.to_owned());
     }
     let old = [&record["refresh_token"], &record["access_token"]]
         .into_iter()
@@ -154,15 +185,19 @@ fn login_id(provider: &str, record: &Value) -> Option<String> {
 
 pub fn principal(provider: &str, record: &Value) -> Option<String> {
     let login = login_id(provider, record)?;
-    if provider != CODEX {
-        return Some(login);
-    }
-    let id = account_id(provider, record).ok()?.unwrap_or_default();
+    let (domain, id) = match provider {
+        "xai" => ("variant1.xai.session.v1\0", record["account_id"].as_str()),
+        CODEX => (
+            "variant1.codex.session.v1\0",
+            account_id(provider, record).ok()?,
+        ),
+        _ => return Some(login),
+    };
     let mut digest = Sha256::new();
-    digest.update(b"variant1.codex.session.v1\0");
+    digest.update(domain.as_bytes());
     digest.update(login.as_bytes());
     digest.update([0]);
-    digest.update(id.as_bytes());
+    digest.update(id.unwrap_or_default().as_bytes());
     Some(format!("{:x}", digest.finalize()))
 }
 
@@ -173,7 +208,16 @@ pub fn active(provider: &str, record: &Value, at: u64) -> bool {
 
 pub fn status(provider: &str, record: &Value, at: u64) -> Value {
     let managed = owned(provider, record);
-    let codex = provider == CODEX;
+    let (flow, scope, transport, adapter) = match provider {
+        CODEX => (DEVICE, "", "responses", "openai_codex.responses"),
+        "xai" => ("pkce", "", "responses", "xai.responses"),
+        _ => (SOURCE, minimax::SCOPE, "anthropic", "anthropic.messages"),
+    };
+    let account = if provider == "xai" {
+        record["account_id"].as_str().is_some_and(|s| !s.is_empty())
+    } else {
+        account_id(provider, record).is_ok_and(|v| v.is_some())
+    };
     let available = managed && usable(record, at);
     let connected = active(provider, record, at);
     let expiry = if managed {
@@ -185,10 +229,10 @@ pub fn status(provider: &str, record: &Value, at: u64) -> Value {
         "provider": provider, "stored": managed && (sealed(&record["access_token"]) || sealed(&record["refresh_token"])),
         "connected":connected,"usable":available,"needs_refresh":connected && !available,
         "client_id_set":managed,"expires_at":expiry,"expires_in":expiry.saturating_sub(at),
-        "scope": if managed && !codex {minimax::SCOPE} else {""},
-        "token_type":"Bearer","auth_flow":if managed && codex {DEVICE} else if managed {SOURCE} else {""},
-        "managed_external":false,"account_id_present":managed && account_id(provider,record).is_ok_and(|v|v.is_some()),"project_id_present":false,
-        "account_tier":"","transport":if codex {"responses"}else{"anthropic"},"adapter":if codex{"openai_codex.responses"}else{"anthropic.messages"}
+        "scope": if managed {scope} else {""},
+        "token_type":"Bearer","auth_flow":if managed {flow} else {""},
+        "managed_external":false,"account_id_present":managed && account,"project_id_present":false,
+        "account_tier":"","transport":transport,"adapter":adapter
     })
 }
 
@@ -250,7 +294,7 @@ pub struct Change {
 impl Account {
     pub fn open(provider: &str, path: &Path) -> Result<Self> {
         ensure!(
-            supported(provider) && path.is_absolute() && path.symlink_metadata()?.is_file(),
+            manages(provider) && path.is_absolute() && path.symlink_metadata()?.is_file(),
             INVALID
         );
         let store = CredentialStore::open(path)?;
@@ -272,6 +316,7 @@ impl Account {
     }
 
     pub async fn start(self) -> Result<Pending> {
+        ensure!(supported(&self.provider), INVALID);
         self.verify()?;
         let grant = if self.provider == CODEX {
             Grant::Device(codex::request(&self.provider).await?)
@@ -285,7 +330,10 @@ impl Account {
     }
 
     fn change(self, tokens: minimax::Tokens, row: Value) -> Result<Change> {
-        ensure!(self.provider != CODEX, INVALID);
+        ensure!(
+            matches!(self.provider.as_str(), "minimax-oauth" | "minimax-oauth-cn"),
+            INVALID
+        );
         self.seal_tokens(
             &tokens.access_token,
             &tokens.refresh_token,
@@ -327,11 +375,15 @@ impl Account {
         ensure!(expiry > now()? && owned(&self.provider, &row), INVALID);
         let previous = login_id(&self.provider, &row);
         row["access_token"] = self.store.seal(access)?.encoded().into();
-        row["refresh_token"] = if refresh.is_empty() {
-            Value::from("")
-        } else {
-            self.store.seal(refresh)?.encoded().into()
-        };
+        if self.provider != "xai"
+            || !secret(&self.store, &row["refresh_token"], |value| value == refresh)?
+        {
+            row["refresh_token"] = if refresh.is_empty() {
+                Value::from("")
+            } else {
+                self.store.seal(refresh)?.encoded().into()
+            };
+        }
         row["expires_at"] = expiry.into();
         let login = previous
             .or_else(|| login_id(&self.provider, &row))
@@ -349,9 +401,10 @@ impl Account {
     }
 
     pub fn due(provider: &str, row: &Value, at: u64) -> bool {
+        let skew = if provider == "xai" { 3600 } else { 120 };
         principal(provider, row).is_some()
             && sealed(&row["refresh_token"])
-            && !usable(row, at.saturating_add(120))
+            && !usable(row, at.saturating_add(skew))
     }
 
     pub async fn refresh(self, row: Value) -> Result<Change> {
@@ -361,7 +414,9 @@ impl Account {
             .store
             .unseal(row["refresh_token"].as_str().context(INVALID)?)?;
         let previous = std::str::from_utf8(&token).ok().context(INVALID)?;
-        if self.provider == CODEX {
+        if self.provider == "xai" {
+            xai::refresh(self, row, previous).await
+        } else if self.provider == CODEX {
             let response = codex::refresh(&self.provider, previous).await?;
             self.device_change(response, row, true)
         } else {

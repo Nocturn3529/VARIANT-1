@@ -292,7 +292,17 @@ pub(super) fn draw(ui: &mut Ui, p: &mut Panel, manager: &mut sidebar::Manager) -
         if row.local && !row.automatic && !row.available {
             ui.weak("The saved file is unavailable. Choose an installed model to use this recipe.");
         }
+        let paused = row.local && !row.automatic && row.blocked;
+        if paused {
+            ui.label("Launch paused after repeated failures. Wait a few minutes, then refresh.");
+        }
         ui.horizontal_wrapped(|ui| {
+            if paused {
+                ui.add_enabled(
+                    false,
+                    Button::new(if active { "Restart…" } else { "Launch…" }),
+                );
+            }
             for (label, action) in [
                 ("Launch", Action::Launch(i)),
                 ("Restart", Action::Restart(i)),

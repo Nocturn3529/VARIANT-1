@@ -71,11 +71,17 @@ Open **Settings → Local models** to see installed GGUF files, available memory
 
 The app checks the model file and running engine against the reviewed details. If either changes, refresh and review the new selection. Older hosts and externally managed engines allow browsing only.
 
+Choose **Engine…** to inspect llama.cpp. On supported platforms, select a compute backend and review the proposed install, update or repair. Confirming lets VARIANT-1 download the selected build from GitHub if needed, verify it and activate it for this profile. Any running local model will restart, which can interrupt other chats. **Back** dismisses the review without starting a job.
+
+**Cancel installation** targets the job on screen. If you lose the connection, reopen **Engine…** and choose **Refresh** to check the outcome. The desktop never resubmits an installation or cancellation on reconnect.
+
 ## Run a saved recipe
 
 In **Settings → Recipes**, choose **New recipe…**, give it a name and select an installed GGUF model. Review the file before saving. Saving, editing and removing a recipe leave the model files on disk. Private launch options stay hidden and survive edits.
 
 **Launch…** uses the profile’s managed llama.cpp engine and its current settings. The engine ignores extra arguments and environment variables saved on the recipe. Stop a running recipe before launching another. If a model was loaded directly, eject it from **Local models** first. **Cancel launch…** targets the pending job. **Restart…** and **Stop…** target the running process you reviewed. Another chat using that process can be interrupted.
+
+After repeated failures the host can pause launches for that recipe. Wait a few minutes, then choose **Refresh**. When the pause ends, choose **Launch…** or **Restart…** to try again. You can still stop a running recipe or edit or remove an inactive one.
 
 Refresh after a lost connection or an unexpected change. The app checks status without repeating the action. Remote recipes, recipes with automatic startup enabled and recipes on older hosts are read-only.
 
@@ -143,6 +149,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--terminal` | On macOS or Linux, open two chats in one disposable project. Exercise a PTY, a pipe fallback, Unicode input, process logs, cancellation and closing. Confirm the remaining test process exits with the host and only its output returns on relaunch. |
 | `--summaries` | Stream two synthetic provider summaries over loopback. Wait for each live update in its own chat, open the completed summary, then verify one copy after relaunch. |
 | `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
+| `--engine` | On supported platforms, inspect the pinned build, open and dismiss the review and check the configuration again after relaunch. The smoke driver blocks installation and cancellation requests. |
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
 | `--accounts` | Read the MiniMax and Codex status rows from a disposable native host. Test both MiniMax regions, the exact Codex verification address, cancellation, disconnect and relaunch with synthetic account replies. The smoke fixture intercepts account changes before socket dispatch and never visits a verification address. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |

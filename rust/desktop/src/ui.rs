@@ -7,6 +7,7 @@ mod changes;
 mod computer;
 mod console;
 mod continuity;
+mod engine;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod local_models;
@@ -37,6 +38,17 @@ fn token_count(n: u64) -> String {
         text.insert(i, ',');
     }
     text
+}
+
+fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
+    let mut job = text::LayoutJob::simple(
+        text.into(),
+        FontId::proportional(12.),
+        PAPER,
+        (width - 90.).max(1.),
+    );
+    job.wrap.max_rows = 4;
+    p.layout_job(job)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -182,6 +194,13 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
+        #[cfg(feature = "smoke")]
+        if matches!(
+            value["type"].as_str(),
+            Some("inference:install" | "inference:install:cancel")
+        ) {
+            assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
+        }
         #[cfg(feature = "smoke")]
         let value = if value["type"] == "terminal:open"
             && std::env::var("VARIANT1_NATIVE_TERMINAL").as_deref() == Ok("1")
@@ -1092,12 +1111,21 @@ impl Desktop {
             })
             .or_else(|| (self.deck.epoch == 0).then_some("Connecting to the local host…"));
         if let Some(text) = notice {
-            let line = Rect::from_min_size(pos2(box_rect.left(), top - 28.), vec2(w, 31.));
+            let copy = notice_text(ui.painter(), text, w);
+            let height = (copy.size().y + 14.).max(31.);
+            let line =
+                Rect::from_min_size(pos2(box_rect.left(), top + 3. - height), vec2(w, height));
             ui.painter().rect_filled(line, 5., Color32::from_gray(26));
             let message = Rect::from_min_max(line.min + vec2(10., 0.), line.max - vec2(80., 0.));
-            fit(ui.painter(), message, text, 12., PAPER);
-            ui.interact(message, Id::unique("composer notice"), Sense::hover())
-                .on_hover_text(text);
+            if copy.elided {
+                ui.interact(message, Id::unique("composer notice"), Sense::hover())
+                    .on_hover_text(text);
+            }
+            ui.painter().galley(
+                message.left_center() - vec2(0., copy.size().y * 0.5),
+                copy,
+                PAPER,
+            );
             top = line.top() - 6.;
             let retry = self.failure.is_some();
             if self.deck.epoch != 0 || retry {
@@ -1653,6 +1681,21 @@ impl eframe::App for Desktop {
 #[cfg(test)]
 mod tests {
     use super::Columns;
+
+    #[test]
+    fn notices_wrap_without_covering_the_dismiss_button() {
+        let ctx = super::Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            for width in [300., 480., 760.] {
+                let action = super::notice_text(ui.painter(), "This conversation could not be safely shortened for the selected model. Keep the current model or choose one with a larger context window.", width);
+                assert!(!action.elided);
+                assert!(action.size().x <= width - 90. + 1.);
+                let long = super::notice_text(ui.painter(), &"A long message. ".repeat(160), width);
+                assert!(long.elided && long.rows.len() <= 4);
+            }
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn token_counts_are_grouped_from_the_right() {

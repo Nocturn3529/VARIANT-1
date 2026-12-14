@@ -86,6 +86,21 @@ fn all_builtins_reuse_the_existing_wire_rules_without_echoing_or_consulting_user
             cfg["cloud"]["provider_options"]["anthropic"].clone();
         cfg["cloud"]["keys"][id] = json!(SENTINEL);
     }
+    let with_xai_key = ModelCatalog::from_settings(&cfg).unwrap();
+    assert!(with_xai_key.profile_for(&route("xai", "demo")).is_none());
+    assert_eq!(
+        with_xai_key.len() + 1,
+        ChatProfile::builtin_providers().count()
+    );
+    cfg["cloud"]["keys"].as_object_mut().unwrap().remove("xai");
+    for key in ["credential_pools", "oauth"] {
+        let mut with_account = cfg.clone();
+        with_account["cloud"][key]["xai"] = json!({"id":SENTINEL});
+        assert!(ModelCatalog::from_settings(&with_account)
+            .unwrap()
+            .profile_for(&route("xai", "demo"))
+            .is_none());
+    }
     let catalog = ModelCatalog::from_settings(&cfg).unwrap();
     assert_eq!(catalog.len(), ChatProfile::builtin_providers().count());
     for id in ChatProfile::builtin_providers() {

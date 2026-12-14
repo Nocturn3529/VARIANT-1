@@ -13,6 +13,17 @@ fn frame(
     hit: Option<Pos2>,
     width: f32,
 ) -> (HashMap<String, Pos2>, Option<Value>) {
+    render(ctx, hit, width, |ui| {
+        controls(ui, c, &mut sidebar::Manager::default(), true)
+    })
+}
+
+fn render(
+    ctx: &Context,
+    hit: Option<Pos2>,
+    width: f32,
+    mut draw: impl FnMut(&mut Ui) -> Option<Value>,
+) -> (HashMap<String, Pos2>, Option<Value>) {
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 620.))),
         ..RawInput::default()
@@ -30,7 +41,7 @@ fn frame(
     }
     let mut cmd = None;
     let mut out = ctx.run_ui(input, |ui| {
-        if let Some(value) = controls(ui, c, &mut sidebar::Manager::default(), true) {
+        if let Some(value) = draw(ui) {
             assert!(cmd.replace(value).is_none());
         }
     });
@@ -45,6 +56,51 @@ fn frame(
         }
     }
     (labels, cmd)
+}
+
+#[test]
+fn engine_consent_and_cancellation_require_distinct_clicks_and_requests() {
+    for width in [280., 580.] {
+        let ctx = Context::default();
+        let now = Instant::now();
+        let mut data = crate::engine::tests::page();
+        data["local_runtime"]["engine_ready"] = true.into();
+        let mut p = crate::engine::tests::load(data, now);
+        let draw = |p: &mut crate::engine::Panel, hit| {
+            render(&ctx, hit, width, |ui| {
+                engine::draw(ui, p, &mut sidebar::Manager::default(), now).1
+            })
+        };
+        for back in [true, false] {
+            let (labels, cmd) = draw(&mut p, None);
+            assert!(cmd.is_none());
+            assert!(draw(&mut p, Some(labels["Install engine…"])).1.is_none());
+            let (labels, cmd) = draw(&mut p, None);
+            assert!(cmd.is_none());
+            assert!(labels.keys().any(|s| s.contains("from GitHub")));
+            assert!(labels.keys().any(|s| s.contains("will restart")));
+            let cmd = draw(
+                &mut p,
+                Some(labels[if back { "Back" } else { "Install and activate" }]),
+            )
+            .1;
+            if back {
+                assert!(cmd.is_none() && p.review().is_none());
+                continue;
+            }
+            let cmd = cmd.unwrap();
+            assert_eq!(cmd["type"], "inference:install");
+            assert_eq!(cmd["backend"], "metal");
+            p.receive(&json!({"type":"inference:install:job","runtime_id":"llamacpp","target_id":"managed-binary:llamacpp",
+                "request_id":cmd["request_id"],"tag":"b10679","backend":"metal","operation":"install","status":"running","id":"local-test"}),now);
+            let (labels, none) = draw(&mut p, None);
+            assert!(none.is_none());
+            let cancel = draw(&mut p, Some(labels["Cancel installation"])).1.unwrap();
+            assert_eq!(cancel["id"], "local-test");
+            assert_ne!(cancel["request_id"], cmd["request_id"]);
+            assert!(draw(&mut p, None).1.is_none());
+        }
+    }
 }
 
 #[test]

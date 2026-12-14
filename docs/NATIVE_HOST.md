@@ -143,6 +143,8 @@ At admission the host binds each turn to the selected provider, model, account a
 
 The main window also supports device sign-in for `openai-codex`. The operator opens the displayed address and enters the one-time code. The host uses its selected credential store and never imports CLI credentials. An encrypted continuation returned with a tool call stays in memory for that generation. The host leaves it out of the transcript and public summaries.
 
+With a personal xAI subscription already saved in the selected VARIANT-1 credential store, a qualified subscription route uses the xAI Responses transport. The host checks the account and its billing policy before refreshing a due credential. The separate paid API-key route requires an enabled key and a policy that permits it. Opening the provider picker does not refresh credentials. The host does not read a CLI account.
+
 Before sending a cloud request, the host checks the outgoing payload, including earlier messages and Python results. It replaces known credentials in text with placeholders. A suspected secret in a user message blocks the request while that message remains in context. Start a new chat without it or select a local model. For a completed Python call, the host can withhold the affected historical fields without running the cell again. These checks leave local chat history intact. Keep credentials out of chat and notebook output.
 
 ### Short-lived helpers
@@ -180,6 +182,8 @@ The main window can save or remove inference recipes and nodes, and import a rec
 For a saved `llamacpp` recipe, send `inference:recipe:launch` with its `id` and a fresh `request_id`. The host uses the managed llama-server and an installed GGUF model. Launch settings come from the local engine configuration. A saved recipe’s extra arguments and environment stay private and are ignored by this launcher. Launches for remote nodes and other runtime types are unavailable here.
 
 The initial `inference:runtime:process` reply identifies the job. Read `inference:recipes` for its current state. Repeating an identical launch request returns its original job. Use `inference:recipe:cancel` with that `job_id` to cancel pending work. A queued launch belongs to the host that created it. A pending launch on either host prevents a second launch.
+
+Each recipe exposes `crash_loop` with `failures`, `blocked` and `window_s`. Three failed launches or unexpected exits within five minutes temporarily block a new launch or restart of that recipe. A repeated request with its original ID can still retrieve its existing job. Deliberate stops and cancellations do not contribute to this count. The counters live in the host process. Refresh the list to check whether an older failure has expired. A managed llama.cpp recipe requires an explicit launch after a crash.
 
 Use `inference:runtime:restart` or `inference:runtime:evict` with the active recipe `id` and its `process.instance_id` as `expected_instance` to replace or stop its server. Each restart targets the process selected at admission. A direct model switch revokes the previous recipe’s control over the process. If a switch fails or is cancelled, the engine attempts to restore the prior model and its recipe controls after checking file identities.
 

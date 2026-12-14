@@ -692,6 +692,9 @@ impl Smoke {
         if env::var("VARIANT1_NATIVE_RECIPES").as_deref() == Ok("1") && self.recipes(app, ctx) {
             return;
         }
+        if env::var("VARIANT1_NATIVE_ENGINE").as_deref() == Ok("1") && self.engine(app, ctx) {
+            return;
+        }
         if env::var("VARIANT1_NATIVE_LOCAL_MODELS").as_deref() == Ok("1")
             && self.local_models(app, ctx)
         {

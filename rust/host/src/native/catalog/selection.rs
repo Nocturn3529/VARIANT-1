@@ -54,7 +54,9 @@ pub(super) fn stamps(settings: &Value) -> Result<BTreeMap<String, String>> {
             h.update([0]);
         }
         let account = &cloud["oauth"][id];
-        if let Some(principal) = subscription::principal(id, account) {
+        if let Some(principal) =
+            subscription::principal(id, account).filter(|_| subscription::available(cloud, id))
+        {
             serde_json::to_writer(&mut h, &principal)?;
         } else {
             serde_json::to_writer(&mut h, account)?;

@@ -23,6 +23,7 @@ impl ChatProfile {
             Endpoint::Responses if self.builtin == Some(super::builtin::CODEX) => {
                 "openai_codex.responses"
             }
+            Endpoint::Responses if self.is_xai_subscription() => "xai.responses",
             Endpoint::Responses => "openai.responses",
             Endpoint::Anthropic => "anthropic.messages",
             Endpoint::Gemini => "gemini.generate_content",
@@ -45,6 +46,7 @@ impl ChatProfile {
             .unwrap_or(account_id);
         let adapter = match (provider, self.endpoint()) {
             (super::builtin::CODEX, Endpoint::Responses)
+            | (super::builtin::XAI, Endpoint::Responses)
             | ("anthropic", Endpoint::Anthropic)
             | ("gemini", Endpoint::Gemini)
             | ("hermes", Endpoint::Cloud)

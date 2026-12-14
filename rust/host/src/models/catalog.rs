@@ -326,9 +326,16 @@ impl Group {
             return group;
         }
         let fixed = base == provider.base;
-        let subscription = ChatProfile::subscription_base(id).is_some();
+        let subscription = crate::credentials::subscription::available(cloud, id);
         let grant = if options["synthetic_auth"] == true {
-            if fixed || subscription {
+            if fixed
+                || subscription
+                || id == super::builtin::XAI
+                    && (!crate::credentials::subscription::permits_key(cloud, id)
+                        || ["keys", "credential_pools", "oauth"]
+                            .iter()
+                            .any(|name| cloud[name].get(id).is_some()))
+            {
                 return group;
             }
             None
@@ -336,6 +343,9 @@ impl Group {
             let Some(grant) = access.and_then(|a| a.grant(settings, id, base, fixed)) else {
                 return group;
             };
+            if grant.principal.is_some() != subscription {
+                return group;
+            }
             Some(grant)
         };
         let selected = configured_model(cloud, id);

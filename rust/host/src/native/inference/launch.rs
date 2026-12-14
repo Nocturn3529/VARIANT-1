@@ -1,3 +1,4 @@
+mod failures;
 mod run;
 
 use super::{field, inventory, management, now, send, Native, Peer};
@@ -21,6 +22,7 @@ pub(super) struct Launches {
 #[derive(Default)]
 struct State {
     active: Option<Active>,
+    failures: failures::Recent,
     last_error: String,
     entries: VecDeque<Value>,
 }
@@ -87,9 +89,12 @@ impl Launches {
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, State>> {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .map_err(|_| anyhow::anyhow!("recipe state unavailable"))
+            .map_err(|_| anyhow::anyhow!("recipe state unavailable"))?;
+        state.observe();
+        Ok(state)
     }
 
     pub(super) fn logs(&self, limit: usize) -> Result<Value> {
@@ -113,7 +118,8 @@ impl Native {
 
     pub(super) async fn project_launches(&self, page: &mut Value) -> Result<()> {
         let pending = self.pending_recipe().await?;
-        let process = self.inference.launches.lock()?.process(&pending)?;
+        let state = self.inference.launches.lock()?;
+        let process = state.process(&pending)?;
         let page = match field(page, "type") {
             "inference:operations" => {
                 page["runtime"] = process;
@@ -127,10 +133,14 @@ impl Native {
         page["launching_recipe_id"] = process["launching_recipe_id"].clone();
         page["launch_job_id"] = field(&pending, "job_id").into();
         for item in page["items"].as_array_mut().context("no recipes")? {
+            let failed = state.failures.snapshot(field(item, "id"));
+            item["crash_loop"] = failed;
             if item["id"] == process["launching_recipe_id"] {
                 item["status"] = "starting".into();
             } else if item["id"] == process["recipe_id"] && process["ready"] == true {
                 item["status"] = "running".into();
+            } else if item["crash_loop"]["blocked"] == true {
+                item["status"] = "error".into();
             }
         }
         page["process"] = process;
@@ -187,7 +197,8 @@ impl Native {
                 "file_identity":local.file_identity(field(&row,"model_path"))?,
                 "digest": hash, "restart": restart, "expected_instance": instance
             });
-            host.work.enqueue_recipe(&request, &manifest)
+            let blocked = host.inference.launches.lock()?.failures.blocked(&id);
+            host.work.enqueue_recipe(&request, &manifest, !blocked)
         })
         .await??;
         let pending = self.pending_recipe().await?;

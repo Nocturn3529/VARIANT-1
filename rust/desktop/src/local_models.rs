@@ -181,6 +181,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Library {
+    pub engine: Option<crate::engine::Panel>,
     pub data: Option<Inventory>,
     pub notice: Option<&'static str>,
     pub query: String,
@@ -270,6 +271,9 @@ impl Library {
     }
 
     pub fn failed(&mut self, frame: &Value) -> bool {
+        if let Some(engine) = &mut self.engine {
+            return engine.failed(frame);
+        }
         if self
             .pending
             .as_ref()

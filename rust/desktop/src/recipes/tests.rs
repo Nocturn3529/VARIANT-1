@@ -80,6 +80,37 @@ fn only_reviewed_local_fields_and_exact_version_are_saved() {
 }
 
 #[test]
+fn repeated_failures_pause_only_launch_and_restart_until_a_fresh_read() {
+    let now = Instant::now();
+    for active in [false, true] {
+        let (models, mut page) = fixtures(active);
+        page["items"][0]["crash_loop"] = json!({"blocked":true,"failures":3,"window_s":300});
+        page["items"][0]["status"] = "error".into();
+        let start = if active {
+            Action::Restart(0)
+        } else {
+            Action::Launch(0)
+        };
+        let mut p = open((models.clone(), page.clone()), now);
+        p.choose(start, now);
+        assert!(p.review().is_none() && p.confirm(now).is_none());
+        assert!(p.tick(now + Duration::from_secs(301)).is_none());
+        assert!(p.command(start).is_none());
+        assert_eq!(p.command(Action::Stop(0)).is_some(), active);
+        assert_eq!(p.command(Action::Remove(0)).is_some(), !active);
+        p.edit(Some(0));
+        assert_eq!(p.draft.is_some(), !active);
+        page["items"][0]["crash_loop"]["blocked"] = false.into();
+        let mut p = open((models, page), now);
+        assert!(p.tick(now).is_none());
+        p.choose(start, now);
+        assert_eq!(p.review(), Some(start));
+        p.book.as_mut().unwrap().rows[0].blocked = true;
+        assert!(p.confirm(now).is_none());
+    }
+}
+
+#[test]
 fn launch_and_remove_are_versioned_while_running_controls_require_current_instance() {
     let now = Instant::now();
     for (running, action) in [

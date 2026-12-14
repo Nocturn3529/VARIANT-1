@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, OnceLock,
 };
 use std::time::{Duration, Instant};
 use tokio::{
@@ -109,6 +109,7 @@ async fn flags(options: &Options, guard: OwnedMutexGuard<()>) -> Result<HashSet<
 
 struct Owner {
     child: Arc<Process>,
+    exited: Arc<OnceLock<Instant>>,
     drain: JoinHandle<()>,
     alias: String,
 }
@@ -117,13 +118,19 @@ impl Owner {
     fn spawn(options: &Options, args: Vec<String>, alias: String) -> Result<Self> {
         let child = Arc::new(Process::spawn(spec(options, args)?)?);
         child.close_input()?;
+        let exited = Arc::new(OnceLock::new());
+        let observed = exited.clone();
         let owner = Arc::downgrade(&child);
         let drain = tokio::spawn(async move {
             let mut buf = vec![0; 32 * 1024];
             loop {
                 let active = {
                     let Some(child) = owner.upgrade() else { return };
-                    if !matches!(child.try_wait(), Ok(None)) {
+                    let state = child.try_wait();
+                    if !matches!(state, Ok(None)) {
+                        if matches!(state, Ok(Some(_))) {
+                            observed.get_or_init(Instant::now);
+                        }
                         let _ = spawn_blocking(move || child.terminate(true)).await;
                         return;
                     }
@@ -149,6 +156,7 @@ impl Owner {
         });
         Ok(Self {
             child,
+            exited,
             drain,
             alias,
         })
@@ -231,6 +239,15 @@ impl Server {
             "{:x}",
             Sha256::digest(self.owner.as_ref()?.alias.as_bytes())
         ))
+    }
+
+    pub(super) fn exited_at(&self) -> Option<Instant> {
+        let owner = self.owner.as_ref()?;
+        if let Some(at) = owner.exited.get() {
+            return Some(*at);
+        }
+        owner.child.try_wait().ok()??;
+        Some(*owner.exited.get_or_init(Instant::now))
     }
 
     pub fn alive(&self) -> bool {

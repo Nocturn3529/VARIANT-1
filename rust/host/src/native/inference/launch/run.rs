@@ -81,15 +81,18 @@ impl Native {
         let ctx = Arc::new(ctx);
         let cancel = Stop(Cancellation::default());
         let id = field(&ctx.job()["owner"], "id");
-        let start = self.switch_recipe(ctx.clone(), cancel.0.clone());
-        tokio::pin!(start);
-        let result = tokio::select! {
-            biased;
-            _=ctx.cancelled()=>{
-                cancel.0.cancel();
-                start.await
+        let mut attempted = false;
+        let result = {
+            let start = self.switch_recipe(ctx.clone(), cancel.0.clone(), &mut attempted);
+            tokio::pin!(start);
+            tokio::select! {
+                biased;
+                _=ctx.cancelled()=>{
+                    cancel.0.cancel();
+                    start.await
+                }
+                result=&mut start=>result,
             }
-            result=&mut start=>result,
         };
         match result {
             Ok(receipt) => JobOutcome::Confirmed(receipt),
@@ -102,6 +105,9 @@ impl Native {
             Err(_) => {
                 let error = "Unable to launch the saved local recipe.";
                 if let Ok(mut state) = self.inference.launches.lock() {
+                    if attempted {
+                        state.failures.add(id, std::time::Instant::now());
+                    }
                     state.last_error = error.into();
                     state.record(id, error);
                 }
@@ -114,6 +120,7 @@ impl Native {
         self: &Arc<Self>,
         ctx: Arc<JobContext>,
         cancel: Cancellation,
+        attempted: &mut bool,
     ) -> Result<Value> {
         let job = ctx.current().await?;
         let host = self.clone();
@@ -128,6 +135,7 @@ impl Native {
             .await?;
         {
             let mut state = self.inference.launches.lock()?;
+            ensure!(!state.failures.blocked(&id), "recipe temporarily blocked");
             state.last_error.clear();
             state.record(&id, "Launching local model");
         }
@@ -136,6 +144,7 @@ impl Native {
         let gate = cancel.clone();
         let executor = tokio::runtime::Handle::current();
         let files = field(&ctx.job()["input_manifest"], "file_identity").to_owned();
+        *attempted = true;
         let instance = self
             .catalog
             .local

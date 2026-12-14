@@ -75,7 +75,7 @@ fn listing_owner(settings: &Value, provider: &str) -> Option<String> {
 
 impl Native {
     fn prepare_account_check(&self, settings: &Value, provider: &str) -> Result<Discovery> {
-        if ChatProfile::subscription_base(provider).is_some() {
+        if subscription::available(&settings["cloud"], provider) {
             return self.catalog.subscription_check(settings, provider);
         }
         let selector = self.catalog.credential_path();
@@ -130,23 +130,24 @@ impl Native {
         provider: String,
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
-        let owner = if ChatProfile::subscription_base(&provider).is_some() {
-            let Some(owner) = self
-                .catalog
-                .inspect_cloud(|settings| Ok(listing_owner(settings, &provider)))?
-            else {
-                return Ok(unchecked());
-            };
-            self.refresh_account(&provider).await?;
-            Some(owner)
-        } else {
-            None
+        let selected = self.catalog.inspect_cloud(|settings| {
+            Ok(subscription::available(&settings["cloud"], &provider)
+                .then(|| listing_owner(settings, &provider)))
+        })?;
+        let owner = match selected {
+            Some(None) => return Ok(unchecked()),
+            Some(Some(owner)) => {
+                self.refresh_account(&provider).await?;
+                Some(owner)
+            }
+            None => None,
         };
         let host = self.clone();
         let (request, check) = tokio::task::spawn_blocking(move || {
             host.catalog.inspect_cloud(|settings| {
                 ensure!(
-                    owner.is_none() || listing_owner(settings, &provider) == owner,
+                    subscription::available(&settings["cloud"], &provider) == owner.is_some()
+                        && (owner.is_none() || listing_owner(settings, &provider) == owner),
                     FAILED
                 );
                 let request = host.prepare_account_check(settings, &provider)?;

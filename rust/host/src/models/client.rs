@@ -12,6 +12,8 @@ use tokio::sync::mpsc::Sender;
 
 #[cfg(test)]
 pub(super) mod codex_tests;
+#[cfg(test)]
+mod xai_tests;
 
 pub struct PreparedChatRequest {
     pub endpoint: Endpoint,
@@ -446,6 +448,7 @@ impl ChatProfile {
             .transpose()?
             .flatten();
         let bound = self.builtin == Some(super::builtin::CODEX)
+            || self.is_xai_subscription()
             || continuation.is_some()
             || self.egress.is_some();
         Ok(PreparedChatRequest {

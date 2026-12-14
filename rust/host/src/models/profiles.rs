@@ -149,6 +149,20 @@ pub(super) fn prepare(
             } else {
                 payload["max_output_tokens"] = json!(options.max_tokens);
             }
+            if profile.builtin == Some(super::builtin::XAI) {
+                if !profile.is_xai_subscription()
+                    || !profile.headers.contains_key("x-grok-conv-id")
+                    || profile.grant.as_ref().is_some_and(|grant| {
+                        grant
+                            .principal
+                            .as_deref()
+                            .is_none_or(|id| id.trim().is_empty())
+                    })
+                {
+                    return Err(ResponseError::Configuration);
+                }
+                payload["top_p"] = json!(options.top_p);
+            }
             payload["input"] = Value::Array(history);
             if codex || has_images {
                 payload["store"] = json!(false);

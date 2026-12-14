@@ -8,6 +8,7 @@ mod console;
 mod context;
 mod continuity;
 mod deck;
+mod engine;
 mod goals;
 mod host;
 mod library;

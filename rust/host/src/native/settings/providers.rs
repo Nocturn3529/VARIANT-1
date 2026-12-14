@@ -85,6 +85,32 @@ fn append(
         "supports_reasoning":reasoning,"supports_vision":vision,
         "connection":{"state":if configured {"saved"} else {"unchecked"},"detail":detail,"checked_at":0}
     });
+    if id == "xai" {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(u64::MAX, |t| t.as_secs());
+        let status = subscription::status(id, &cloud["oauth"][id], now);
+        if subscription::available(cloud, id) {
+            let ready = subscription::permitted(cloud, id)
+                && status["connected"] == true
+                && group.is_some()
+                && catalog.credential_path().is_some();
+            provider["auth_style"] = "oauth".into();
+            provider["api_style"] = status["adapter"].clone();
+            provider["auth_methods"] = json!([]);
+            provider["configured"] = ready.into();
+            provider["base_url"] = ChatProfile::builtin_base(id).into();
+            let detail = if ready {
+                "Using the saved xAI subscription."
+            } else {
+                "The saved xAI subscription is unavailable."
+            };
+            provider["description"] = detail.into();
+            provider["connection"] =
+                json!({"state":if ready {"saved"}else{"unchecked"},"detail":detail,"checked_at":0});
+        }
+        result["oauth_by_provider"][id] = status;
+    }
     if let Some(connection) = state.connection(id) {
         provider["connection"] = connection.clone();
     }

@@ -2,7 +2,7 @@ use super::*;
 use crate::local_models::{Action, Inventory, Library};
 use std::time::Instant;
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     match bytes {
         0..=1023 => format!("{bytes} B"),
         1024..=1048575 => format!("{:.1} KiB", bytes as f64 / 1024.),
@@ -71,6 +71,14 @@ pub(super) fn draw(
     manager: &mut sidebar::Manager,
 ) -> Option<Value> {
     let now = Instant::now();
+    if let Some(panel) = library.engine.as_mut() {
+        let (back, request) = engine::draw(ui, panel, manager, now);
+        if back {
+            library.engine = None;
+            return library.refresh(now);
+        }
+        return request;
+    }
     library.tick(now);
     if let Some(action) = library.review()
         && let Some(data) = &library.data
@@ -95,14 +103,22 @@ pub(super) fn draw(
         return None;
     }
     let mut refresh = false;
+    let mut engine = false;
     ui.horizontal(|ui| {
         ui.strong("Installed models");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let b = ui.button("Refresh");
             manager.watch("Refresh local models", &b);
             refresh = b.clicked();
+            let button = ui.button("Engine…");
+            manager.watch("Engine settings", &button);
+            engine = button.clicked();
         });
     });
+    if engine {
+        let panel = library.engine.insert(Default::default());
+        return panel.refresh(now);
+    }
     if refresh {
         return library.refresh(now);
     }

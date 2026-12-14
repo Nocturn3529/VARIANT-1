@@ -51,7 +51,8 @@ impl Original {
     pub(super) fn for_refresh(catalog: &Catalog, id: &str) -> Result<Option<Self>> {
         catalog.inspect_cloud(|settings| {
             let cloud = &settings["cloud"];
-            if !Account::due(id, &cloud["oauth"][id], now()) {
+            if !subscription::permitted(cloud, id) || !Account::due(id, &cloud["oauth"][id], now())
+            {
                 return Ok(None);
             }
             Self::read(catalog, cloud, id).map(Some)

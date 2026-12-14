@@ -146,7 +146,10 @@ impl ModelCall<'_> {
         let snapshot = catalog.pinned(self.pin, route, self.sid)?;
         let admitted = snapshot.preflight(kind, route, history, None)?;
         let snapshot = if self.chat.is_some()
-            && variant1_host::credentials::subscription::supported(field(route, "provider"))
+            && (variant1_host::credentials::subscription::supported(field(route, "provider"))
+                || snapshot
+                    .resolve(route)
+                    .is_some_and(|model| model.profile.is_xai_subscription()))
         {
             let mut cancel = self.cancel.subscribe();
             tokio::select! {

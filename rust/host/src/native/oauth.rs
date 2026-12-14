@@ -19,6 +19,7 @@ pub(super) struct OAuth {
     global: Mutex<()>,
     china: Mutex<()>,
     codex: Mutex<()>,
+    xai: Mutex<()>,
 }
 
 impl OAuth {
@@ -248,6 +249,7 @@ impl Native {
             "minimax-oauth" => &self.oauth.global,
             "minimax-oauth-cn" => &self.oauth.china,
             "openai-codex" => &self.oauth.codex,
+            "xai" => &self.oauth.xai,
             _ => return Ok(()),
         };
         let epoch = self.catalog.model_generation();

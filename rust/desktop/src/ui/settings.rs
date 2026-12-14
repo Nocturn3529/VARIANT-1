@@ -186,6 +186,15 @@ impl Settings {
     }
 
     pub(super) fn receive(&mut self, value: &Value) -> bool {
+        if matches!(
+            value["type"].as_str(),
+            Some("inference:platform" | "inference:install:job" | "inference:install:cancelled")
+        ) {
+            if let Some(panel) = self.local.as_mut().and_then(|p| p.engine.as_mut()) {
+                panel.receive(value, Instant::now());
+            }
+            return true;
+        }
         if value["type"] == "desktop:status" {
             if let Some(c) = &mut self.control {
                 c.receive(value, Instant::now());
@@ -474,7 +483,12 @@ impl Desktop {
                         self.settings.browser,
                         self.settings.mcp.is_some(),
                         self.settings.accounts,
-                        self.settings.local.as_ref().map(|l| l.review().is_some()),
+                        self.settings.local.as_ref().map(|l| {
+                            (
+                                l.review().is_some(),
+                                l.engine.as_ref().map(|p| p.review().is_some()),
+                            )
+                        }),
                         self.settings
                             .recipes
                             .as_ref()
