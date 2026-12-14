@@ -1,5 +1,6 @@
 mod access;
 mod foundry;
+mod keys;
 use super::*;
 use crate::accounts::{Accounts, Action, Connection, Helper, Provider, Stage, Status};
 use std::time::Instant;
@@ -89,17 +90,23 @@ fn rows(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
-    let (access, refresh) = ui
+    let (access, keys, refresh) = ui
         .horizontal_wrapped(|ui| {
             ui.weak("Shared by chats in this profile.");
             (
                 button(ui, manager, "Credential access…", true),
+                button(ui, manager, "Provider API keys…", !panel.keys.is_empty()),
                 button(ui, manager, "Refresh accounts", true),
             )
         })
         .inner;
     if access {
         return panel.open_access(now);
+    }
+    if keys {
+        panel.notice = None;
+        panel.stage = Stage::Keys(String::new());
+        return None;
     }
     if refresh {
         return panel.reload(now);
@@ -234,6 +241,9 @@ fn actions(
         | Stage::SavingAccess { .. }
         | Stage::AccessUnavailable => {
             return access::actions(ui, panel, manager, now);
+        }
+        Stage::Keys(_) | Stage::ManageKeys(_) | Stage::ReviewKey(_) | Stage::SavingKey { .. } => {
+            return keys::actions(ui, panel, manager, now);
         }
         Stage::EditFoundry(_) | Stage::ReviewFoundry(_) | Stage::SavingFoundry { .. } => {
             return foundry::actions(ui, panel, manager, now);
@@ -390,7 +400,10 @@ impl Desktop {
                 self.post(panel.cancel(now));
             }
         } else if let Some(panel) = &self.accounts {
-            if !matches!(panel.stage, Stage::Ready | Stage::Uncertain) {
+            if !matches!(
+                panel.stage,
+                Stage::Ready | Stage::Uncertain | Stage::Keys(_) | Stage::ManageKeys(_)
+            ) {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         } else {

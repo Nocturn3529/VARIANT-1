@@ -6,6 +6,7 @@ use std::{
 };
 use uuid::Uuid;
 
+pub mod recovery;
 mod summaries;
 use summaries::PublicSummary;
 
@@ -268,25 +269,26 @@ impl Chat {
         }
     }
 
-    fn unconfirmed(&mut self, msg: &Value) {
+    fn unconfirmed(&mut self, msg: &Value) -> bool {
         let run = string(&msg["run_id"]);
         if self.ended.contains(&run) {
-            return;
+            return false;
         }
         if let Some(turn) = &self.pending {
             if turn.run != run || msg["admission_id"] != turn.admission || !turn.accepts(msg) {
-                return;
+                return false;
             }
             self.pending = None;
             self.controls.bind(None);
             self.mutation.after_turn(Instant::now());
         } else if !self.completed.matches(msg) {
-            return;
+            return false;
         }
         self.ended.push_front(run);
         self.ended.truncate(128);
         self.completed = FinishedTurn::default();
         self.notice = "This turn ended. Its saved status could not be confirmed. Check chat history before sending it again.".into();
+        true
     }
 
     fn recover(&mut self, reason: &str) {
@@ -393,6 +395,7 @@ impl Chat {
 
 #[derive(Default)]
 pub struct Deck {
+    pub recovery: recovery::Recovery,
     pub library: crate::library::Library,
     pub questions: crate::questions::Questions,
     pub sessions: Vec<Summary>,
@@ -459,6 +462,7 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.recovery.reset();
         self.epoch = epoch;
         if self.client.is_empty() {
             self.client = nonce()
@@ -473,6 +477,7 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        self.recovery.reset();
         self.library.offline();
         self.questions.offline();
         self.epoch = 0;
@@ -519,6 +524,7 @@ impl Deck {
             return None;
         }
         let key = nonce();
+        self.recovery.reset();
         self.switching = Some((key.clone(), Instant::now()));
         Some(match id {
             Some(id) => json!({"type":"chat:session:switch","id":id,"request_id":key}),
@@ -526,7 +532,8 @@ impl Deck {
         })
     }
     pub fn submit(&mut self) -> Option<Value> {
-        if !self.ready() || self.questions.pending(&self.active) {
+        if self.recovery.status().is_some() || !self.ready() || self.questions.pending(&self.active)
+        {
             return None;
         }
         let ticket = self.ticket();
@@ -594,6 +601,9 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
+        if self.recovery.failed(cmd) {
+            return;
+        }
         if let Some(c) = cmd["session_id"]
             .as_str()
             .and_then(|id| self.chats.get_mut(id))
@@ -646,6 +656,9 @@ impl Deck {
     }
     pub fn expire(&mut self, native: bool) -> Option<Value> {
         let now = Instant::now();
+        if let Some(read) = self.recovery.expire(&self.active, now) {
+            return Some(read);
+        }
         for (owner, c) in &mut self.chats {
             if let Some(cmd) = c
                 .controls
@@ -695,6 +708,11 @@ impl Deck {
     pub fn ingest(&mut self, msg: Value) -> Vec<Value> {
         let kind = msg["type"].as_str().unwrap_or("");
         let id = string(&msg["session_id"]);
+        if matches!(kind, "orphaned_task" | "chat:recovery" | "chat:recovered")
+            || (kind == "chat:rejected" && msg.get("checkpoint_id").is_some())
+        {
+            return self.reply_event(&msg, Instant::now());
+        }
         if let Some(commands) = self.ingest_controls(&id, kind, &msg) {
             return commands;
         }
@@ -791,6 +809,7 @@ impl Deck {
                             self.setting = None;
                             self.clear_catalog();
                         }
+                        self.recovery.reset();
                         self.active = target;
                         return vec![json!({"type":"chat:session:get","id":self.active})];
                     }
@@ -810,6 +829,7 @@ impl Deck {
                         return vec![];
                     }
                     self.switching = None;
+                    self.recovery.reset();
                     self.active = session_id.clone();
                     self.clear_catalog();
                     self.notice.clear();
@@ -817,6 +837,9 @@ impl Deck {
                 if self.active == session_id || self.chats.contains_key(&session_id) {
                     self.chats.entry(session_id.clone()).or_default().hydrate(s);
                     if self.active == session_id {
+                        if self.recovery.status() != Some(recovery::Status::Saving) {
+                            self.recovery.reset();
+                        }
                         let mut requests = self.refresh();
                         requests.extend(self.refresh_control_state());
                         return requests;
@@ -914,6 +937,7 @@ impl Deck {
                 self.notice = string(&msg["error"]);
             }
             "chat:session:error" if id == self.active => {
+                self.recovery.reset();
                 self.notice = string(&msg["error"]);
                 if let Some(chat) = self.chats.get_mut(&id) {
                     chat.loaded = false;
@@ -931,8 +955,12 @@ impl Deck {
                     return vec![];
                 }
                 if settlement_unknown(&msg) {
-                    if self.epoch != 0 {
-                        chat.unconfirmed(&msg);
+                    if self.epoch != 0
+                        && chat.unconfirmed(&msg)
+                        && id == self.active
+                        && self.switching.is_none()
+                    {
+                        self.recovery.unknown();
                     }
                     return vec![];
                 }
@@ -1043,8 +1071,12 @@ impl Deck {
                         }
                         chat.pending = None;
                         chat.controls.bind(None);
-                        if msg["durable"] == false {
-                            chat.unconfirmed(&msg);
+                        if msg["durable"] == false
+                            && chat.unconfirmed(&msg)
+                            && id == self.active
+                            && self.switching.is_none()
+                        {
+                            self.recovery.unknown();
                         }
                     }
                     "cancelling" if msg["accepted"] == false => {
@@ -1055,6 +1087,13 @@ impl Deck {
                         if (!turn.ticket.is_empty() && msg["ticket_id"] == turn.ticket)
                             || (!turn.run.is_empty() && msg["run_id"] == turn.run) =>
                     {
+                        if kind == "chat:rejected"
+                            && msg["error"] == "transcript_commit_required"
+                            && id == self.active
+                            && self.switching.is_none()
+                        {
+                            self.recovery.unknown();
+                        }
                         chat.recover(
                             msg["text"]
                                 .as_str()

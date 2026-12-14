@@ -827,7 +827,16 @@ impl Grant {
                 };
                 let unclear =
                     code == "unknown_effect" || dangerous && code == "receipt_persistence_failed";
-                (failure(code, error, unclear), json!({}))
+                let mut reply = failure(code, error, unclear);
+                if connector && code == "stale_mcp_handle" {
+                    if let Some(message) = metadata
+                        .get()
+                        .and_then(|meta| crate::connectors::replacement_message(&meta.value))
+                    {
+                        reply["error"]["message"] = message.into();
+                    }
+                }
+                (reply, json!({}))
             }
         };
         let host = self.host.clone();

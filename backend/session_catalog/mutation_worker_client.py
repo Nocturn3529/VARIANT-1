@@ -215,6 +215,7 @@ class MutationWorkerClient:
         named_pids = list(named_pids or ())
         async def cleanup():
             errors = []
+            group_denied = None
             try:
                 try:
                     if process.stdin is not None:
@@ -223,6 +224,11 @@ class MutationWorkerClient:
                     errors.append(exc)
                 try:
                     job.terminate()
+                except PermissionError as exc:
+                    if sys.platform == "darwin":
+                        group_denied = exc
+                    else:
+                        errors.append(exc)
                 except Exception as exc:
                     errors.append(exc)
                 try:
@@ -243,6 +249,9 @@ class MutationWorkerClient:
                     await asyncio.wait_for(process.wait(), timeout=5.0)
                 except Exception as exc:
                     errors.append(exc)
+                else:
+                    if group_denied is not None and not job.confirm_group_exit(process.pid):
+                        errors.append(group_denied)
                 if named_pids:
                     try:
                         alive = await _wait_for_pids_to_exit(

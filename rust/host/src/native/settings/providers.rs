@@ -30,6 +30,7 @@ fn append(
     id: &str,
     endpoint: Option<&Value>,
     personal: bool,
+    storage: bool,
 ) {
     let cloud = &settings["cloud"];
     let (base, view) = match credentials::account(settings, id) {
@@ -129,6 +130,14 @@ fn append(
             }
         }
         result["oauth_by_provider"][id] = status;
+    }
+    if storage && can_edit && !custom {
+        if let Some(review) = catalog
+            .credential_path()
+            .and_then(|key| credentials::review::offer(settings, id, key, &view).ok())
+        {
+            provider["api_key_review"] = review;
+        }
     }
     if let Some(connection) = state.connection(id) {
         provider["connection"] = connection.clone();
@@ -316,6 +325,7 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
                     id,
                     None,
                     personal && storage,
+                    storage,
                 );
             }
             foundry_row(&mut output, catalog, settings, storage);
@@ -332,6 +342,7 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
                     settings,
                     field(row, "id"),
                     Some(row),
+                    false,
                     false,
                 );
             }

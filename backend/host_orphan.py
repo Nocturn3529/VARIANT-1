@@ -45,6 +45,21 @@ def snapshot_resume_state(h, chat_id: str = ""):
     except Exception:
         graph_revision = ""
     if scoped_chat_id:
+        import sqlite3
+        from chat_turn_plan import NATIVE_REPLY_PENDING
+
+        repository = getattr(getattr(runtime, "session_runtimes", None), "repository", None)
+        owner = getattr(repository, "native_reply_owner", None)
+        if callable(owner):
+            try:
+                pending = owner(scoped_chat_id)
+                if isinstance(pending, dict):
+                    head = sessions.context_head(scoped_chat_id)
+                    if head and all(head[key] == pending["head"][key]
+                                    for key in ("conversation_id", "branch_id", "head_node_id")):
+                        return None, NATIVE_REPLY_PENDING
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error):
+                return None, NATIVE_REPLY_PENDING
         try:
             thread_ids = tuple(
                 runtime.session_runtimes.repository.thread_refs(scoped_chat_id)

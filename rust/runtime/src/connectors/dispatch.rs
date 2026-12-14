@@ -96,17 +96,9 @@ impl Connectors {
         if matches!(kind, "resource" | "resource_template") {
             crate::mcp_registry::validate_resource(name)?;
         }
-        let latest = tokio::select! {
-            biased;
-            _=current.revoked.cancelled()=>return Err(stale()),
-            result=timeout(DEADLINE, self.server_rows(endpoint.chat, cancel))=>
-                result.context("MCP inventory timed out")??.remove(server_id),
-        };
-        if latest.as_ref() != Some(config)
-            || self
-                .verify_session(endpoint, config, current, cancel)
-                .await
-                .is_err()
+        if !self
+            .current_session(endpoint, config, current, cancel)
+            .await?
         {
             if let Some(session) = guard.take() {
                 session.close().await;

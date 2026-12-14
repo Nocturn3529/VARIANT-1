@@ -98,6 +98,28 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
     error.downcast_ref::<Error>().map_or("tool_error", |e| e.0)
 }
 
+const MAX_REPLACEMENT_BYTES: usize = 64 * 1024;
+
+pub(crate) fn replacement_message(metadata: &Value) -> Option<String> {
+    let replacement = &metadata["replacement"];
+    let handle = &replacement["handle"]["$variant1_handle"];
+    if metadata["projection"] != "mcp-stale-handle-v1"
+        || metadata["code"] != "stale_mcp_handle"
+        || handle["service"] != "connectors"
+        || handle["kind"] != "mcp"
+        || !replacement["schema"].is_object()
+    {
+        return None;
+    }
+    let message = json!({
+        "code": metadata["code"],
+        "message": metadata["message"],
+        "replacement": replacement,
+    })
+    .to_string();
+    (message.len() <= MAX_REPLACEMENT_BYTES).then_some(message)
+}
+
 fn stale() -> anyhow::Error {
     err(
         "stale_mcp_handle",
@@ -576,21 +598,45 @@ impl Connectors {
             .remove(server_id)
             .ok_or_else(stale)?;
         let mut guard = self.session(call, &config, cancel).await?;
-        let mut row = guard
-            .as_ref()
-            .and_then(|s| s.find(kind, name))
-            .ok_or_else(stale)?;
-        if method == "schema" {
-            if row["lease"] != lease {
-                let replacement = self.handle(call, &row, true)?;
-                row = compact(&row);
-                row["refreshed"] = json!(true);
-                row["replacement_handle"] = replacement;
+        let session = guard.as_ref().ok_or_else(stale)?;
+        let row = session.find(kind, name).ok_or_else(stale)?;
+        let current = &row["lease"];
+        if method == "schema" || *current != lease {
+            if ["server_id", "generation", "kind", "name"]
+                .iter()
+                .any(|&field| current[field] != lease[field])
+            {
+                return Err(stale());
             }
-            return Ok(row);
-        }
-        if row["lease"] != lease {
-            return Err(stale());
+            if !self
+                .current_session(&Endpoint::tool(call), &config, session, cancel)
+                .await?
+            {
+                if let Some(session) = guard.take() {
+                    session.close().await;
+                }
+                return Err(stale());
+            }
+            if self.detached() || cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            if !session.live() {
+                return Err(stale());
+            }
+            if *current == lease {
+                return Ok(row);
+            }
+            if !current["capability_revision"]
+                .as_u64()
+                .zip(lease["capability_revision"].as_u64())
+                .is_some_and(|(new, old)| new > old)
+            {
+                return Err(stale());
+            }
+            if matches!(kind, "resource" | "resource_template") {
+                crate::mcp_registry::validate_resource(name)?;
+            }
+            return self.replacement(call, &row);
         }
         let mut owner = call.owner.clone();
         if let Some(scope) = owner["scope"].as_object_mut() {

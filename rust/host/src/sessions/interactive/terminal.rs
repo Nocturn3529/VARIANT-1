@@ -148,6 +148,18 @@ impl Ledger {
         receipt: &Value,
         reply: &str,
     ) -> Result<Value> {
+        self.settle_inner(sid, run, admission, receipt, reply, None)
+    }
+
+    pub(super) fn settle_inner(
+        &self,
+        sid: &str,
+        run: &str,
+        admission: &str,
+        receipt: &Value,
+        reply: &str,
+        recovery: Option<&str>,
+    ) -> Result<Value> {
         validate(run, 512)?;
         validate(admission, 512)?;
         check(sid, run, admission, receipt)?;
@@ -186,7 +198,11 @@ impl Ledger {
             if let Some(prior) = confirmed(db)? {
                 return Ok(prior);
             }
-            self.owner(db, sid, run, admission, true)?;
+            if let Some(expected) = recovery {
+                super::recovery::recheck(db, sid, expected)?;
+            } else {
+                self.owner(db, sid, run, admission, true)?;
+            }
             ensure!(
                 !db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM astb_input_ticket WHERE chat_id=?1 AND run_id=?2
@@ -215,8 +231,12 @@ impl Ledger {
                  AND json_extract(proof_json,'$.native_ledger')=?5 AND state='running' AND transcript_committed_at IS NOT NULL",
                 params![stamp, sid, run, admission, self.instance],
             )?;
-            let reason = if receipt["status"] == "ok" { "turn_ok_before_input_delivery" } else { "turn_stopped_before_input_delivery" };
-            self.park_pending(db, sid, reason)?;
+            if recovery.is_none() {
+                let reason = if receipt["status"] == "ok" { "turn_ok_before_input_delivery" } else { "turn_stopped_before_input_delivery" };
+                self.park_pending(db, sid, reason)?;
+            }
+            db.execute("DELETE FROM native_reply_checkpoint WHERE chat_id=? AND run_id=? AND admission_id=?",
+                [sid,run,admission])?;
             settlement(db, sid, run, admission)?.context("missing settlement")
         }).or_else(|error| self.transaction(false, confirmed)?.ok_or(error))
     }

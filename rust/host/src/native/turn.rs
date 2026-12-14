@@ -1,5 +1,6 @@
 mod commands;
 pub(super) mod goals;
+mod recovery;
 mod settlement;
 use commands::Command;
 pub(super) mod input;
@@ -138,11 +139,12 @@ impl Admission {
         {
             let chat = sid.clone();
             let key = ticket.clone();
+            let native = self.native.clone();
             self.native
                 .db(move |s| {
                     s.head(&chat)?;
                     ensure!(!s.has_ticket(&chat, &key)?, "duplicate ticket");
-                    Ok(())
+                    recovery::guard(&native, &s, &chat, false)
                 })
                 .await?;
             let mut cancel = run.cancel.subscribe();
@@ -158,6 +160,7 @@ impl Admission {
             .db(move |s| {
                 let head = s.head(&sid)?;
                 ensure!(!s.has_ticket(&sid, &ticket)?, "duplicate ticket");
+                recovery::guard(&native, &s, &sid, direct.is_some())?;
                 if let Some((command, display)) = direct {
                     ensure!(!*run.cancel.borrow(), "request cancelled");
                     let user = json!({"role":"user","text":display,"ticket_id":ticket,
@@ -262,6 +265,8 @@ impl Admission {
                 let mut rejected = self.event("chat:rejected");
                 let code = err.to_string();
                 let message = match code.as_str() {
+                    "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
+                    "legacy_transcript_commit_required" => Some("Finish saving the interrupted reply using the previous Python host before sending another message."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
@@ -398,9 +403,24 @@ impl Admission {
             }
             _ => None,
         };
+        let recovery = (status == "ok"
+            && !direct
+            && self.goal_launch.is_null()
+            && self.attributed_goal().is_empty())
+        .then(|| (self.native.ledger.clone(), self.run.admission.clone()));
         let committed = self
             .native
-            .db(move |s| s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt))
+            .db(move |s| {
+                if let Some((ledger, admission)) = recovery {
+                    if ledger
+                        .stage_reply(&head, &ticket, &admission, &assistant)
+                        .is_err()
+                    {
+                        eprintln!("[op] level=warn source=run event=reply_recovery_unavailable");
+                    }
+                }
+                s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt)
+            })
             .await
             .ok();
         let transcript_saved = committed.is_some();
@@ -541,7 +561,7 @@ impl Native {
             .get("resume")
             .is_some_and(|v| !v.is_null() && v != false)
         {
-            return send(&peer.out, rejection("resume_unavailable")).await;
+            return self.recover_answer(peer, msg).await;
         }
         if sid.is_empty()
             || (!msg["text"].is_null() && !msg["text"].is_string())

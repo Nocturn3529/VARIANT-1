@@ -170,20 +170,27 @@ impl Connectors {
         Ok((wire, identity))
     }
 
-    pub(super) async fn verify_session(
+    pub(super) async fn current_session(
         &self,
         target: &Endpoint<'_>,
         row: &Value,
         session: &Session,
         cancel: &Cancellation,
-    ) -> Result<()> {
-        let (_, current) = self
-            .checked_materialize(target, row, cancel, &session.revoked)
-            .await?;
-        if current != session.authority {
-            return Err(stale());
+    ) -> Result<bool> {
+        let server = required(row, "id")?;
+        let latest = tokio::select! {
+            biased;
+            _=session.revoked.cancelled()=>return Err(stale()),
+            result=timeout(DEADLINE, self.server_rows(target.chat, cancel))=>
+                result.context("MCP inventory timed out")??.remove(server),
+        };
+        if latest.as_ref() != Some(row) {
+            return Ok(false);
         }
-        Ok(())
+        Ok(self
+            .checked_materialize(target, row, cancel, &session.revoked)
+            .await
+            .is_ok_and(|(_, authority)| authority == session.authority))
     }
 
     async fn checked_materialize(
@@ -373,10 +380,10 @@ impl Connectors {
         row: &Value,
         cancel: &Cancellation,
     ) -> Result<OwnedMutexGuard<Option<Session>>> {
-        let intent = if call.args["method"] == "invoke" {
-            Intent::Invoke
-        } else {
+        let intent = if call.alias == "connectors" {
             Intent::Discover
+        } else {
+            Intent::Invoke
         };
         let target = Endpoint::tool(call);
         self.acquire(&target, row, cancel, intent).await

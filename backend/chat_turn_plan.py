@@ -9,6 +9,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 
+NATIVE_REPLY_PENDING = "Finish saving the interrupted reply in the native Rust host before continuing."
+
+
 class TranscriptCommitRequired(RuntimeError):
     pass
 
@@ -19,8 +22,8 @@ def transcript_guard(chat):
 
         snapshot = getattr(chat, "snapshot_resume_state", None)
         if callable(snapshot):
-            state, _ = snapshot(chat_id)
-            if is_terminal_commit_only_state(state):
+            state, error = snapshot(chat_id)
+            if error == NATIVE_REPLY_PENDING or is_terminal_commit_only_state(state):
                 raise TranscriptCommitRequired("transcript_commit_required")
 
     return check

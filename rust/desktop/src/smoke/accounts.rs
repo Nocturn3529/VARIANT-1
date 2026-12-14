@@ -51,6 +51,14 @@ impl Fixture {
             return None;
         }
         let kind = cmd["type"].as_str().unwrap();
+        if super::keys::enabled() {
+            Smoke::load()
+                .expect("Isolated API key fixture")
+                .fixture_root();
+            let step = self.step;
+            self.step += 1;
+            return super::keys::reply(cmd, step);
+        }
         if super::foundry::enabled()
             || kind.starts_with("cloud:foundry:")
             || kind.starts_with("cloud:credential:")

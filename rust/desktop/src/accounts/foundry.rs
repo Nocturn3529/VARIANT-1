@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const ID: &str = "azure-foundry";
-pub const KEY_LIMIT: usize = 16 * 1024;
+pub use super::keys::KEY_LIMIT;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Target {
@@ -148,9 +148,7 @@ pub(crate) struct Review {
 
 impl Review {
     pub fn ready(&self) -> bool {
-        self.operation != Operation::SetKey
-            || ((1..=KEY_LIMIT).contains(&self.key.len())
-                && self.key.bytes().all(|b| b.is_ascii_graphic() && b != b','))
+        self.operation != Operation::SetKey || super::keys::valid_key(&self.key)
     }
 }
 

@@ -6,6 +6,7 @@ use variant1_host::sessions::interactive::{Ledger, Pause};
 
 pub(in crate::native) struct Origin {
     ledger: Ledger,
+    pub(super) review: super::recovery::Review,
     pub(in crate::native) id: String,
 }
 
@@ -13,6 +14,7 @@ impl Origin {
     pub(in crate::native) fn open(ledger: &Ledger) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             id: ledger.open_origin()?,
+            review: Default::default(),
             ledger: ledger.clone(),
         }))
     }

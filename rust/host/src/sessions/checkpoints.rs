@@ -1,4 +1,5 @@
 mod commit;
+mod legacy;
 mod mutation;
 mod persist;
 

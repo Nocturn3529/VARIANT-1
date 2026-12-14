@@ -149,6 +149,31 @@ impl Connectors {
         }}))
     }
 
+    pub(super) fn replacement(&self, call: &ToolCall, row: &Value) -> Result<Value> {
+        let handle = self.handle(call, row, true)?;
+        let mut schema = compact(row);
+        if call.args["method"] == "schema" {
+            schema["refreshed"] = true.into();
+            schema["replacement_handle"] = handle;
+            return Ok(schema);
+        }
+        let mut metadata = json!({
+            "projection":"mcp-stale-handle-v1",
+            "code":"stale_mcp_handle",
+            "message":"Use the replacement handle and schema.",
+            "replacement":{"handle":handle,"schema":schema}
+        });
+        pack(&mut metadata);
+        if serde_json::to_vec(&metadata)?.len() > super::MAX_REPLACEMENT_BYTES {
+            return Err(super::stale());
+        }
+        call.set_receipt_metadata(metadata)?;
+        Err(super::err(
+            "stale_mcp_handle",
+            "MCP lease changed. Use the replacement handle and schema in the error receipt's result_metadata, or call schema().",
+        ))
+    }
+
     pub(super) fn plugin_handle(&self, call: &ToolCall, row: &Value) -> Result<Value> {
         let package = required(row, "package_id")?;
         let digest = required(row, "package_digest")?;

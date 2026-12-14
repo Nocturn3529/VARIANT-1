@@ -16,6 +16,7 @@ mod local_models;
 mod mcp;
 mod picker;
 mod recipes;
+mod recovery;
 mod review;
 mod settings;
 mod sidebar;
@@ -181,6 +182,7 @@ impl Desktop {
                     | "kernel:continuity:set"
                     | "terminal:write"
                     | "cloud:credential:set"
+                    | "cloud:credential:apply"
             )
         ) {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
@@ -273,6 +275,7 @@ impl Desktop {
             match event {
                 Wire::Online(epoch, origin) => {
                     self.deck.bind_origin(&origin);
+                    self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
                     self.post(Some(cmd));
                     if self.config.runtime == Runtime::Native {
@@ -553,6 +556,7 @@ impl Desktop {
         }
         if self.deck.switching.is_some()
             || self.deck.setting.is_some()
+            || self.deck.recovery.waiting()
             || self.deck.questions.waiting()
             || self
                 .deck
@@ -608,6 +612,11 @@ impl Desktop {
             }
             if self.menu {
                 self.menu = self.models.back()
+            } else if matches!(
+                self.deck.recovery.status(),
+                Some(crate::deck::recovery::Status::Review(_))
+            ) {
+                self.deck.recovery.cancel();
             } else if self.console.confirming() {
                 self.console.cancel();
             } else if self.continuity.reviewing().is_some() {
@@ -993,6 +1002,7 @@ impl Desktop {
         {
             top = self.browser_choice(ui, box_rect, top);
         }
+        top = self.recovery_strip(ui, box_rect, top, rect.top());
         let notice = self
             .failure
             .as_deref()
@@ -1143,6 +1153,7 @@ impl Desktop {
         let ready = self.deck.ready();
         let waiting = self.deck.current().is_some_and(|c| c.pending.is_some());
         let send_enabled = ready
+            && self.deck.recovery.status().is_none()
             && !self.deck.questions.pending(&active)
             && self
                 .deck

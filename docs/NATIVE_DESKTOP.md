@@ -14,6 +14,12 @@ Use **Goal** beside the send button or in Conversation details to set an objecti
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 
+## Finish saving an interrupted reply
+
+If the host kept a completed reply after an interruption, open that chat and choose **Review reply**. The review explains whether the reply needs to be added to the conversation or is already visible. **Finish saving** completes the original save without resending your message or running tools. **Later** leaves it pending. You can keep editing a draft during review.
+
+If the save is unconfirmed, choose **Check status**. After switching chats, reconnecting or letting a review expire, check the current offer again before confirming.
+
 ## Arrange the workspace
 
 Open **Project files**, **Review changes**, **Browser**, **Terminal** or **Conversation details** from the top bar where available. Each panel opens once and follows the selected chat. The panel heading shows its chat. Use the × in a heading to hide that panel.
@@ -100,6 +106,14 @@ Refresh after a lost connection or an unexpected change. The app checks status w
 Open **Settings → Accounts → Credential access** in the native main window. Compare the access in effect now with the saved choices. Select **Model providers**, **Connected services**, or both. Clear both to disable access. Select **Review changes** and check the proposed access before you save.
 
 The host can create a key for a clean profile or use its existing key. It never imports or replaces a key through this control. Disabling access keeps the key and saved credentials. Current access lasts until you quit. Reopen VARIANT-1 to apply saved changes. Launch overrides make the controls read-only. If the host can’t verify credential storage, check that the original key and profile permissions are intact.
+
+## Manage provider API keys
+
+Open **Settings → Accounts → Provider API keys** and search for a built-in provider. If the control is disabled, check **Credential access** for model providers and reopen the app after saving. Only providers with a verified built-in address and editable key storage appear.
+
+Select **Add API key…** and check the full destination. Chats using that provider can send requests and the saved key there, which may incur charges. Saving keeps your current model selection and makes no test request.
+
+With one saved key, **Replace key…** changes that key and **Add another key…** keeps both. With multiple keys, use the displayed key ID to choose which one to remove. Removal applies to this profile. To revoke a key at the provider, use the provider’s own controls. If the confirmation is missing, refresh Accounts and check the current IDs before making any further change.
 
 ## Connect a subscription
 
@@ -205,8 +219,10 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
 | `--hermes` | Exercise the same desktop provider controls with synthetic Hermes replies. The test leaves the installed helper and accounts untouched. |
 | `--lmstudio` | Intercept both keyless and approved checks. Verify cancellation, the saved key review and a passive relaunch with synthetic metadata. |
+| `--provider-keys` | Review, cancel, save, replace, add and remove synthetic keys. Source builds read the local host’s disposable inventory. Packaged tests use a simulated inventory. The harness intercepts every key change and verifies the provider settings file is unchanged. |
 | `--foundry` | Review an example endpoint and model, cancel a key entry, then exercise saving and removing a synthetic key. The harness intercepts all changes and verifies the profile on relaunch. |
 | `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
+| `--reply-recovery` | Interrupt the transcript write in one chat and final settlement in another. Relaunch, defer both offers and confirm each fresh review. Verify one copy of each answer and one usage record per original turn with no extra provider request. |
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |

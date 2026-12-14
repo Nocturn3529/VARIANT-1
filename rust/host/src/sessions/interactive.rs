@@ -3,6 +3,7 @@ mod calls;
 mod observation;
 mod pause;
 mod queue;
+mod recovery;
 mod schema;
 mod terminal;
 mod tombstone;

@@ -42,8 +42,10 @@ const {values} = parseArgs({
     hermes: {type: 'boolean'},
     lmstudio: {type: 'boolean'},
     foundry: {type: 'boolean'},
+    'provider-keys': {type: 'boolean'},
     'credential-access': {type: 'boolean'},
     'direct-commands': {type: 'boolean'},
+    'reply-recovery': {type: 'boolean'},
     changes: {type: 'boolean'},
     docking: {type: 'boolean'},
     terminal: {type: 'boolean'},
@@ -737,6 +739,44 @@ db.close()
   return [check, cancel, check];
 }
 
+function replyFixture(out, env, phase) {
+  execFileSync(interpreter, ['-I', '-B', '-c', `
+import json,sqlite3,sys
+from contextlib import closing
+from pathlib import Path
+out=Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
+assert (out/"fixture").read_text()=="local"
+phase=sys.argv[2]
+assert (out.parent/"backend.json").exists()==(phase=="settlement")
+def store(file):
+    path=(out.parent/"data"/file).resolve(strict=True)
+    assert path.is_relative_to(out.parent)
+    return closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True))
+with store("astb/astb.sqlite3") as ledger, store("conversations/conversations.sqlite3") as transcript:
+    if phase=="settlement":
+        ledger.execute("CREATE TRIGGER fixture_loss BEFORE INSERT ON astb_run_settlement BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    elif phase=="prepare":
+        transcript.execute("CREATE TRIGGER fixture_loss BEFORE INSERT ON conversation_node WHEN NEW.role='assistant' AND NEW.content_text LIKE '%indigo%' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+    else:
+        owners=json.loads((out/"owners.json").read_text())
+        assert len(set(owners))==2
+        receipt=out/"recovery-runs.json"
+        if phase=="restart":
+            transcript.execute("DROP TRIGGER fixture_loss")
+            ledger.execute("DROP TRIGGER fixture_loss")
+            rows=dict(ledger.execute("SELECT chat_id,run_id FROM native_reply_checkpoint"))
+            assert set(rows)==set(owners) and len(set(rows.values()))==2
+            receipt.write_text(json.dumps(rows))
+        else:
+            assert phase=="verified"
+            assert ledger.execute("SELECT count(*) FROM native_reply_checkpoint").fetchone()==(0,)
+            for run in json.loads(receipt.read_text()).values():
+                for table in ("astb_run_settlement","astb_budget_charge"):
+                    assert ledger.execute("SELECT count(*) FROM "+table+" WHERE run_id=?",(run,)).fetchone()==(1,)
+`, out, phase], {env, cwd: root, timeout: 8000, windowsHide: true});
+}
+
 async function unsignedPolicyFixture(out, env) {
   await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
 import json,secrets,sys,time
@@ -916,11 +956,11 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'credential-access', 'direct-commands', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['credential-access'] && !values['direct-commands'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1039,8 +1079,9 @@ async function main() {
     if (values.foundry) env.VARIANT1_NATIVE_FOUNDRY = '1';
     if (values['credential-access']) env.VARIANT1_NATIVE_ACCESS = '1';
     if (values['direct-commands']) env.VARIANT1_NATIVE_COMMANDS = '1';
-    if (values.accounts) {
-      env.VARIANT1_NATIVE_ACCOUNTS = '1';
+    if (values['provider-keys']) env.VARIANT1_NATIVE_KEYS = '1';
+    if (values.accounts) env.VARIANT1_NATIVE_ACCOUNTS = '1';
+    if (values.accounts || values['provider-keys']) {
       if (!bundleBin) {
         env.VARIANT1_RUST_MODEL_CREDENTIALS = path.join(profile.dataDir, 'private', 'secretstore.key');
         env.VARIANT1_RUST_PROVISION_CREDENTIALS = '1';
@@ -1118,6 +1159,13 @@ async function main() {
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
         patches?.private(body);
+        if (values['reply-recovery']) {
+          const index = calls.length;
+          calls.push(body.model);
+          assert.equal(body.model, scenarios[index]?.model, 'Unexpected request during reply recovery');
+          if (index === 0) replyFixture(out, env, 'settlement');
+          return;
+        }
         if (values['direct-commands']) {
           calls.push(body.model);
           assert.ok(!JSON.stringify(body).includes('discard-me'), 'A local command reached the chat provider fixture');
@@ -1145,7 +1193,7 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
-    const helperSettings = helper || values.foundry || values['credential-access'] ? await fs.readFile(settingsFile) : null;
+    const helperSettings = helper || values.foundry || values['provider-keys'] || values['credential-access'] ? await fs.readFile(settingsFile) : null;
     const checkInference = values['local-models'] || values.recipes
       ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
     if (values.runtime) {
@@ -1167,8 +1215,8 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
       env.VARIANT1_NATIVE_CATALOG = '1';
     }
-    async function run(restore) {
-      const abrupt = values.abrupt && !restore;
+    async function run(restore, preparing = false) {
+      const abrupt = values.abrupt && !restore && !preparing;
       if (restore) {
         await fs.rm(path.join(out, 'ready'));
         await fs.rm(path.join(out, 'close'), {force: true});
@@ -1253,7 +1301,8 @@ async function main() {
       if (values.summaries) {
         for (const name of ['amber', 'indigo']) assert.ok(await exists(path.join(out, 'summary-' + name)), 'Missing live summary for ' + name);
       }
-      if (turns) turns.verify();
+      if (preparing) assert.deepEqual(calls, []);
+      else if (turns) turns.verify();
       else if (!tools)
         assert.deepEqual(
           calls,
@@ -1283,8 +1332,8 @@ async function main() {
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
       }
-      if (!restore || toolCatalog || values.continuity)
-        for (const name of restore ? [toolCatalog ? 'tool-catalog.png' : 'recovery.png'] : [
+      if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
+        for (const name of restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1301,6 +1350,7 @@ async function main() {
           ...(values.accounts && !bundleBin ? ['personal-review.png', 'personal-disconnect.png'] : []),
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
+          ...(values['provider-keys'] ? ['key-review.png', 'provider-keys.png'] : []),
           ...(values.foundry ? ['foundry-destination.png', 'foundry-key.png'] : []),
           ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
           ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
@@ -1349,10 +1399,20 @@ async function main() {
       if (connector) await connector.verify(profile.dataDir);
       return {health, adapters, workers};
     }
+    if (values['reply-recovery']) {
+      env.VARIANT1_NATIVE_REPLY_RECOVERY = 'prepare';
+      await run(false, true);
+      await fs.rm(path.join(out, 'ready'));
+      await fs.rm(path.join(out, 'close'));
+      replyFixture(out, env, 'prepare');
+      env.VARIANT1_NATIVE_REPLY_RECOVERY = '1';
+    }
     const {health, adapters, workers} = await run(false);
+    if (values['reply-recovery']) replyFixture(out, env, 'restart');
     if (values.continuity) await unsignedPolicyFixture(out, env);
     const before = toolCatalog && await catalogFixture(out, env, null);
     if (values.relaunch) await run(true);
+    if (values['reply-recovery']) replyFixture(out, env, 'verified');
     const liveReset = toolCatalog && await catalogFixture(out, env, before);
     console.log(
       JSON.stringify({
@@ -1394,8 +1454,10 @@ async function main() {
         hermes: !!values.hermes,
         lmstudio: !!values.lmstudio,
         foundry: !!values.foundry,
+        providerKeys: !!values['provider-keys'],
         credentialAccess: !!values['credential-access'],
         directCommands: !!values['direct-commands'],
+        replyRecovery: !!values['reply-recovery'],
         changes: !!values.changes,
         docking: !!values.docking,
         terminal: !!values.terminal,
@@ -1404,7 +1466,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

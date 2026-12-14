@@ -44,12 +44,21 @@ for line in sys.stdin:
     elif method=="tools/list":
         echo={"name":"echo","description":"Straße "+token,"inputSchema":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}}
         if (root/"changed").exists(): echo["description"]="changed"
+        if (root/"large-schema").exists(): echo["inputSchema"]["description"]="x"*65536
         if "cursor" in args:
             assert args["cursor"]=="more"
-            result={"tools":[{"name":"follow","inputSchema":{"type":"object"}}]}
+            follow={"name":"follow","inputSchema":{"type":"object"}}
+            result={"tools":[echo if (root/"duplicate").exists() else follow]}
         else: result={"tools":[echo],"nextCursor":"more"}
     elif method=="resources/list":
-        result={"resources":[{"uri":"fixture://test","name":"example"}]}
+        resource={"uri":"fixture://test","name":"example"}
+        if (root/"changed").exists(): resource["description"]="updated"
+        if (root/"pause").exists():
+            import time
+            (root/"refreshing").touch()
+            deadline=time.monotonic()+10
+            while (root/"pause").exists() and time.monotonic()<deadline: time.sleep(.01)
+        result={"resources":[resource]}
     elif method=="resources/templates/list":
         result={"resourceTemplates":[{"uriTemplate":"fixture://{name}","name":"template"}]}
     elif method=="prompts/list":
@@ -68,7 +77,9 @@ for line in sys.stdin:
             (root/"reading").touch()
             continue
         result={"messages":[{"role":"user","content":{"text":args["arguments"]["who"]}}]}
-    elif method=="resources/read":result={"contents":[{"uri":args["uri"],"text":"content"}]}
+    elif method=="resources/read":
+        with (root/"reads").open("a") as out:out.write(args["uri"]+"\n")
+        result={"contents":[{"uri":args["uri"],"text":"content"}]}
     elif method in ("resources/subscribe","resources/unsubscribe"):result={}
     elif method=="notifications/cancelled":continue
     else:raise AssertionError(req)
@@ -563,3 +574,6 @@ mod preflight;
 
 #[path = "connectors/conclusion.rs"]
 mod conclusion;
+
+#[path = "connectors/stale.rs"]
+mod stale;

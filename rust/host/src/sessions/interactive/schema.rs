@@ -5,7 +5,7 @@ use std::{io::ErrorKind, path::Path, time::Duration};
 use variant1_runtime::artifacts::files::Directory;
 
 const SCHEMA: &str = include_str!("schema.sql");
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
     "schema_migration",
     "astb_chat_runtime",
     "astb_budget_event",
@@ -14,6 +14,7 @@ const TABLES: [&str; 8] = [
     "astb_input_queue_revision",
     "astb_outer_tool_call",
     "astb_run_settlement",
+    "native_reply_checkpoint",
 ];
 
 fn regular(path: &Path) -> Result<bool> {
@@ -43,7 +44,7 @@ fn layout(db: &Connection, name: &str) -> Result<Vec<String>> {
 fn triggers(db: &Connection) -> Result<Vec<String>> {
     let mut stmt = db.prepare(
         "SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name IN
-         ('astb_chat_runtime','astb_budget_event','astb_budget_charge','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','schema_migration')
+         ('astb_chat_runtime','astb_budget_event','astb_budget_charge','astb_input_ticket','astb_input_queue_revision','astb_outer_tool_call','astb_run_settlement','native_reply_checkpoint','schema_migration')
          ORDER BY name",
     )?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;

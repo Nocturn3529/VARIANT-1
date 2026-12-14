@@ -1,5 +1,6 @@
 mod pool;
 mod provider;
+pub(super) mod review;
 
 use super::{field, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
@@ -62,6 +63,7 @@ impl Request {
             provider: provider::canonical(&provider).unwrap_or_default(),
             request: public_text(field(msg, "request_id"), msg, 128),
             operation: match field(msg, "type") {
+                "cloud:credential:apply" => review::operation(msg),
                 "cloud:credential:list" => "list",
                 "cloud:credential:set" => "set",
                 "cloud:credential:add" => "add",
@@ -212,6 +214,7 @@ impl Native {
         &self,
         request: &Request,
         change: &Change,
+        review: Option<&review::Review>,
     ) -> Result<(Value, Option<Value>)> {
         let catalog = &self.catalog;
         let key = catalog.credential_path();
@@ -228,6 +231,9 @@ impl Native {
         let key = key.context(FAILED)?;
         let (mut accepted, items) = catalog.update_cloud(|settings| {
             let store = CredentialStore::open(key)?;
+            if let Some(review) = review {
+                review.verify(settings, key, request, change)?;
+            }
             pool::edit(settings, request, change, &store)
         })?;
         if self.speech.refresh_credentials().is_err() {
@@ -245,13 +251,18 @@ impl Native {
             )
             .await;
         }
+        let Ok(review) = review::Review::read(msg, &request) else {
+            return send(&peer.out, request.reject(INVALID)).await;
+        };
         let Ok(change) = request.change(msg) else {
             return send(&peer.out, request.reject(INVALID)).await;
         };
         let failed = request.reject(FAILED);
         let host = self.clone();
-        let result =
-            tokio::task::spawn_blocking(move || host.edit_credentials(&request, &change)).await;
+        let result = tokio::task::spawn_blocking(move || {
+            host.edit_credentials(&request, &change, review.as_ref())
+        })
+        .await;
         let Ok(Ok((reply, items))) = result else {
             return send(&peer.out, failed).await;
         };

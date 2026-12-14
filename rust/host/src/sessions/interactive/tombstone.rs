@@ -23,6 +23,10 @@ fn retire(db: &Connection, owner: &str) -> Result<()> {
     } else {
         schema::ensure_runtime(db, owner)?;
     }
+    db.execute(
+        "DELETE FROM native_reply_checkpoint WHERE chat_id=?",
+        [owner],
+    )?;
     let mut calls = db.prepare_cached(
         "SELECT DISTINCT run_id FROM astb_outer_tool_call WHERE chat_id=? AND state='dispatched'",
     )?;

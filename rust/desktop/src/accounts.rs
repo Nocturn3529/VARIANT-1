@@ -7,6 +7,10 @@ mod foundry_tests;
 mod helper;
 #[cfg(test)]
 mod helper_tests;
+mod key_catalog;
+#[cfg(test)]
+mod key_tests;
+pub(crate) mod keys;
 pub(crate) use helper::{Connection, Helper};
 #[cfg(not(feature = "bundled"))]
 mod personal;
@@ -139,6 +143,16 @@ pub(crate) enum Stage {
         next: access::Scopes,
     },
     AccessUnavailable,
+    Keys(String),
+    ManageKeys(&'static str),
+    ReviewKey(Box<keys::Review>),
+    SavingKey {
+        id: String,
+        provider: &'static str,
+        operation: keys::Operation,
+        revision: u64,
+        deadline: Instant,
+    },
     EditFoundry(foundry::Target),
     ReviewFoundry(Box<foundry::Review>),
     SavingFoundry {
@@ -168,6 +182,8 @@ pub(crate) enum Stage {
 
 pub(crate) struct Accounts {
     pub stage: Stage,
+    pub keys: Vec<keys::Profile>,
+    key_return: Option<&'static str>,
     pub foundry: Option<foundry::Foundry>,
     helpers: [Option<helper::Service>; Helper::ALL.len()],
     refresh_models: bool,
@@ -181,6 +197,8 @@ impl Accounts {
         let get = json!({"type":"config:get","request_id":id});
         (
             Self {
+                keys: Vec::new(),
+                key_return: None,
                 foundry: None,
                 helpers: [None; Helper::ALL.len()],
                 refresh_models: false,
@@ -268,7 +286,10 @@ impl Accounts {
 
     pub fn cancel(&mut self, now: Instant) -> Option<Value> {
         match &self.stage {
-            Stage::Review(_)
+            Stage::ReviewKey(review) => self.stage = Stage::ManageKeys(review.original.id),
+            Stage::ManageKeys(_) => self.stage = Stage::Keys(String::new()),
+            Stage::Keys(_)
+            | Stage::Review(_)
             | Stage::ReviewLmStudio { .. }
             | Stage::EditFoundry(_)
             | Stage::ReviewFoundry(_) => self.stage = Stage::Ready,
@@ -298,6 +319,8 @@ impl Accounts {
                 Some("Credential access is unconfirmed. Refresh to check the saved settings.");
             return;
         }
+        self.keys.clear();
+        self.key_return = None;
         self.foundry = None;
         self.helpers = [None; Helper::ALL.len()];
         self.refresh_models = false;
@@ -324,6 +347,7 @@ impl Accounts {
             Stage::Checking { id, .. }
             | Stage::ReadingAccess { id, .. }
             | Stage::SavingAccess { id, .. }
+            | Stage::SavingKey { id, .. }
             | Stage::SavingFoundry { id, .. }
             | Stage::CheckingHelper { id, .. }
             | Stage::Waiting { id, .. }
@@ -339,6 +363,12 @@ impl Accounts {
                     now,
                     None,
                     Some("Review expired. Check your choices again."),
+                ));
+            }
+            Stage::ReviewKey(review) if now >= review.expires => {
+                return Some(self.refresh(
+                    now,
+                    Some("Key review expired. Review the current keys again."),
                 ));
             }
             Stage::ReviewFoundry(review) if now >= review.expires => {
@@ -358,6 +388,7 @@ impl Accounts {
             Stage::Waiting { deadline, .. }
             | Stage::ReadingAccess { deadline, .. }
             | Stage::SavingAccess { deadline, .. }
+            | Stage::SavingKey { deadline, .. }
             | Stage::SavingFoundry { deadline, .. }
             | Stage::Checking { deadline, .. }
             | Stage::CheckingHelper { deadline, .. }
@@ -389,7 +420,12 @@ impl Accounts {
                     self.foundry = snapshot.foundry;
                     self.helpers = snapshot.helpers;
                     self.rows = snapshot.rows;
-                    self.stage = Stage::Ready;
+                    self.keys = snapshot.keys;
+                    self.stage = self
+                        .key_return
+                        .take()
+                        .filter(|id| self.keys.iter().any(|p| p.id == *id))
+                        .map_or(Stage::Ready, Stage::ManageKeys);
                 } else {
                     self.uncertain();
                 }
@@ -423,6 +459,12 @@ impl Accounts {
                             "Couldn’t save credential access. Check the profile and review again.",
                         ),
                     ));
+                }
+                None
+            }
+            Stage::SavingKey { .. } => {
+                if let Body::Key(receipt) = reply.body {
+                    return self.key_reply(receipt, now);
                 }
                 None
             }

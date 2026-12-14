@@ -13,9 +13,11 @@ mod dock;
 mod files;
 mod foundry;
 mod helper;
+mod keys;
 mod local_models;
 mod mcp;
 mod recipes;
+mod recovery;
 mod review;
 #[cfg(target_os = "macos")]
 mod speech;
@@ -713,7 +715,24 @@ impl Smoke {
         if env::var("VARIANT1_NATIVE_COMMANDS").as_deref() == Ok("1") && self.commands(app, ctx) {
             return;
         }
+        if env::var("VARIANT1_NATIVE_REPLY_RECOVERY").as_deref() == Ok("prepare") && self.step == 0
+        {
+            if app.deck.ready() {
+                self.fixture_root();
+                fs::write(self.output.join("ready"), b"prepared").unwrap();
+                self.step = 22;
+            }
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_REPLY_RECOVERY").as_deref() == Ok("1")
+            && self.reply_recovery(app, ctx)
+        {
+            return;
+        }
         if access::enabled() && self.access(app, ctx) {
+            return;
+        }
+        if keys::enabled() && self.provider_keys(app, ctx) {
             return;
         }
         if foundry::enabled() && self.foundry(app, ctx) {

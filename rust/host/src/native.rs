@@ -651,17 +651,23 @@ impl Native {
             self.browser.navigate(&peer.id, sid);
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
+        let notice = self.reply_notice(peer, sid).await;
         let mut frame = json!({"type":"chat:session","session":current});
         if let Some(nav) = navigation {
             frame["navigation"] = nav.outcome(sid)
         }
         let slot = timeout(Duration::from_secs(5), peer.out.reserve()).await??;
-        let mut listeners = self.listeners.lock().unwrap();
-        if let Some(listener) = listeners.get_mut(&peer.id) {
-            listener.viewed = sid.to_owned();
+        {
+            let mut listeners = self.listeners.lock().unwrap();
+            if let Some(listener) = listeners.get_mut(&peer.id) {
+                listener.viewed = sid.to_owned();
+            }
+            peer.viewed = sid.to_owned();
+            slot.send(frame);
         }
-        peer.viewed = sid.to_owned();
-        slot.send(frame);
+        if let Some(event) = notice {
+            send(&peer.out, event).await?;
+        }
         Ok(())
     }
 
@@ -672,6 +678,9 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if kind == "chat:recovery:get" {
+            return self.recovery_status(peer, msg).await;
+        }
         if matches!(kind, "credentials:access:get" | "credentials:access:set") {
             return self.credential_access(peer, msg).await;
         }

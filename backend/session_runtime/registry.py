@@ -545,6 +545,13 @@ class SessionRuntimeRegistry:
             for ticket in tickets:
                 if ticket.delivery == "initial":
                     continue
+                if ticket.proof.get("native_ledger") and ticket.run_id:
+                    staged = self.repository.native_reply_owner(record.chat_id)
+                    if (staged and staged["run"] == ticket.run_id
+                            and staged["admission"] == ticket.proof.get("admission_id")
+                            and staged["instance"] == ticket.proof["native_ledger"]
+                            and ticket.ticket_id in (staged["root"], staged["ticket"])):
+                        continue
                 has_proof = False
                 checker = getattr(sessions, "has_message_ticket", None)
                 if callable(checker):

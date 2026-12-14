@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import sqlite3
@@ -807,6 +808,33 @@ class SessionRuntimeRepository(RunSettlementHistory):
         if ticket is not None:
             raise SubmissionAlreadyRecorded(chat_id, ticket_id, conflict=(
                 ticket.chat_id != chat_id or ticket.submission_fingerprint != fingerprint))
+
+    def native_reply_owner(self, chat_id: str) -> dict[str, Any] | None:
+        with self._transaction() as conn:
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_reply_checkpoint'"
+            ).fetchone():
+                return None
+            row = conn.execute(
+                "SELECT c.run_id,c.admission_id,c.payload_sha256,"
+                "CASE WHEN length(c.payload)<=12582912 THEN c.payload END "
+                "FROM native_reply_checkpoint c JOIN astb_chat_runtime r ON r.chat_id=c.chat_id "
+                "WHERE c.chat_id=? AND r.lifecycle_state='active' AND r.tombstoned_at IS NULL "
+                "AND NOT EXISTS(SELECT 1 FROM astb_run_settlement s WHERE s.chat_id=c.chat_id "
+                "AND s.run_id=c.run_id AND s.admission_id=c.admission_id)",
+                (chat_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        run, admission, digest, blob = row
+        if not isinstance(blob, bytes) or hashlib.sha256(blob).hexdigest() != digest:
+            raise ValueError("Invalid pending native reply")
+        saved = json.loads(blob)
+        if (not isinstance(saved, dict) or saved.get("run") != run or saved.get("admission") != admission
+                or not isinstance(saved.get("head"), dict) or saved["head"].get("session_id") != chat_id
+                or not all(isinstance(saved.get(k), str) and saved[k] for k in ("ticket", "root", "instance"))):
+            raise ValueError("Invalid pending native reply owner")
+        return {key: saved[key] for key in ("head", "run", "admission", "ticket", "root", "instance")}
 
     def admit_initial_ticket(self, chat_id: str, ticket_id: str, fingerprint: str, admission_id: str) -> None:
         now = time.time()

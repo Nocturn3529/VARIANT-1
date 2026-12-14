@@ -25,8 +25,10 @@ struct Outbound(Value);
 impl Drop for Outbound {
     fn drop(&mut self) {
         use zeroize::Zeroize;
-        if self.0["type"] == "cloud:credential:set"
-            && let Some(Value::String(key)) = self.0.get_mut("key")
+        if matches!(
+            self.0["type"].as_str(),
+            Some("cloud:credential:set" | "cloud:credential:apply")
+        ) && let Some(Value::String(key)) = self.0.get_mut("key")
         {
             key.zeroize();
         }
@@ -71,6 +73,9 @@ fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "orphaned_task" | "chat:recovery" | "chat:recovered" if runtime != Runtime::Native => {
+            return None;
+        }
         "thinking" => {
             if runtime != Runtime::Native || frame["summary_source"] != "provider_summary" {
                 return None;

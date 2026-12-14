@@ -32,6 +32,14 @@ CREATE TABLE IF NOT EXISTS astb_chat_runtime (
     updated_at REAL NOT NULL,
     tombstoned_at REAL
 );
+CREATE TABLE IF NOT EXISTS native_reply_checkpoint (
+    chat_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    admission_id TEXT NOT NULL,
+    payload BLOB NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    FOREIGN KEY(chat_id) REFERENCES astb_chat_runtime(chat_id)
+);
 CREATE TABLE IF NOT EXISTS astb_budget_event (
     event_id TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,

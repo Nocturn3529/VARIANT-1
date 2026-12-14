@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path, time::Duration};
 
-fn open(path: &Path) -> Result<Option<Connection>> {
+pub(super) fn open(path: &Path) -> Result<Option<Connection>> {
     let metadata = match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         metadata => metadata?,
@@ -62,7 +62,7 @@ fn incomplete(graph: &Value) -> bool {
         )
 }
 
-fn pending(graph: &Value) -> Result<bool> {
+pub(super) fn pending(graph: &Value) -> Result<bool> {
     ensure!(
         graph["messages"].is_null() || graph["messages"].is_array(),
         "invalid checkpoint messages"
@@ -136,7 +136,12 @@ fn boundary(source: &str, graph: &Value, from: &str, to: &str) -> bool {
     }
 }
 
-fn validate(row: &Row<'_>, owner: &SessionHead, thread: &str, limit: usize) -> Result<Value> {
+pub(super) fn validate(
+    row: &Row<'_>,
+    owner: &SessionHead,
+    thread: &str,
+    limit: usize,
+) -> Result<Value> {
     let from: String = row.get("completed_node")?;
     let to: String = row.get("next_node")?;
     let raw = decode(row.get_ref("state_blob")?.as_blob()?, limit)?;

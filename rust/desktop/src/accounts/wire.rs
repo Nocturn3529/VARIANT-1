@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub(super) struct Snapshot {
+    pub keys: Vec<super::keys::Profile>,
     pub foundry: Option<super::foundry::Foundry>,
     pub rows: [Option<Status>; Provider::ALL.len()],
     pub helpers: [Option<super::helper::Service>; Helper::ALL.len()],
@@ -13,6 +14,7 @@ pub(super) enum Body {
     Config(Box<Snapshot>),
     Access(super::access::Access),
     AccessSaved(bool),
+    Key(super::keys::Receipt),
     Foundry(super::foundry::Receipt),
     HelperChecked(Helper, Connection),
     Challenge(Verification),
@@ -193,10 +195,16 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
             Body::AccessSaved(ok)
         }
         "config" => Body::Config(Box::new(Snapshot {
+            keys: super::keys::profiles(&frame),
             foundry: super::foundry::Foundry::parse(&frame),
             rows: Provider::ALL.map(|r| status(&frame, r)),
             helpers: Helper::ALL.map(|helper| helper.config(&frame)),
         })),
+        "cloud:credential:accepted" | "cloud:credential:rejected"
+            if frame["provider"] != super::foundry::ID =>
+        {
+            Body::Key(super::keys::Receipt::parse(&frame)?)
+        }
         "cloud:foundry:saved" | "cloud:credential:accepted" | "cloud:credential:rejected" => {
             Body::Foundry(super::foundry::Receipt::parse(&frame)?)
         }
