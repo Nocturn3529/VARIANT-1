@@ -7,6 +7,7 @@ mod media;
 mod route;
 mod store;
 
+pub use config::review::PairingReview;
 pub use credentials::{MessagingCredentials, OperatorCredentials};
 pub use delivery::{Delivery, Receipt};
 pub use ingress::{Admission, MessageId, RouteKey};

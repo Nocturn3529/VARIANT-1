@@ -121,6 +121,11 @@ impl Messaging {
 
 impl Native {
     fn publish_messaging(&self, snapshot: &Value, except: Option<&str>) {
+        let mut snapshot = snapshot.clone();
+        if let Some(row) = snapshot.as_object_mut() {
+            row.remove("client_request_id");
+            row.remove("pairing_guard");
+        }
         let subscribers = self.listeners.lock().unwrap();
         for (id, listener) in subscribers.iter() {
             if listener.messaging_updates

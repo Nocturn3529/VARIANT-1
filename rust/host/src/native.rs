@@ -144,6 +144,7 @@ struct Listener {
 
 struct Peer {
     child_updates: child_inspection::Updates,
+    pairing_review: Option<variant1_host::gateway::PairingReview>,
     restore_review: Option<continuity::RestoreReview>,
     installs: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     speech: speech::SpeechPeer,
@@ -585,6 +586,7 @@ impl Native {
         let mut peer = Peer {
             child_updates: Default::default(),
             restore_review: None,
+            pairing_review: None,
             installs: Default::default(),
             speech: self.speech.session(out.clone()),
             origin,
@@ -951,7 +953,12 @@ impl Native {
         {
             return Ok(());
         }
-        if let Some(replies) = self.messaging.gateway.handle(msg, pinned.is_some()).await {
+        if let Some(replies) = self
+            .messaging
+            .gateway
+            .handle_operator(msg, pinned.is_some(), &mut peer.pairing_review)
+            .await
+        {
             self.messaging_changed(peer, msg, &replies);
             for reply in replies {
                 send(out, reply).await?;

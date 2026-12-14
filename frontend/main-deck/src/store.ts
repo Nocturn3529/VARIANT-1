@@ -22,6 +22,7 @@ export function onDefaultModelResult(listener: (message: Record<string,unknown>)
   return () => { defaultModelListeners.delete(listener); };
 }
 let gatewayRequested = false;
+let pairingRead = "";
 const messagingWriteListeners = new Set<(message: Record<string,unknown>) => void>();
 export function onMessagingWriteResult(listener: (message: Record<string,unknown>) => void) {
   messagingWriteListeners.add(listener);
@@ -84,6 +85,7 @@ export function setPlatformConnection(status: string) {
     }
   } else {
     gatewayRequested = false;
+    pairingRead = "";
     for (const check of providerChecks.values()) clearTimeout(check.timer);
     providerChecks.clear();
     for (const provider of credentialRequests.keys()) forgetCredentialRequest(provider);
@@ -101,9 +103,15 @@ export function setPlatformConnection(status: string) {
 
 export function send(payload: WsCommand) {
   if (payload.type.startsWith("cloud:credential:") && payload.type !== "cloud:credential:list") forgetCredentialRequest(String(payload.provider || ""));
-  const sent = store.send(payload);
-  if (payload.type === "messaging:get") gatewayRequested = sent && store.getState().connected && !detachedChatId();
-  if (sent && payload.type.startsWith("messaging:pairing:")) store.setState({pairingReady: false});
+  const read = payload.type === "messaging:get" ? crypto.randomUUID() : "";
+  const sent = store.send(read ? {...payload, client_request_id: read} : payload);
+  if (read) gatewayRequested = sent && store.getState().connected && !detachedChatId();
+  if (payload.type.startsWith("messaging:")) {
+    pairingRead = sent ? read : "";
+    if (payload.type.startsWith("messaging:pairing:") || store.getState().gateway?.pairing_guard_required) {
+      store.setState({pairingReady: false});
+    }
+  }
   return sent;
 }
 
@@ -216,7 +224,11 @@ export function ingest(message: Record<string, unknown>) {
     for (const listener of messagingWriteListeners) listener(message);
   } else if (type === "messaging:gateway") {
     const gateway = message as unknown as GatewayState;
-    store.setState({gateway, pairingReady: gatewayRequested && state.connected && !detachedChatId() && !gateway.config_error});
+    const reviewed = gateway.pairing_guard_required === undefined ||
+      (gateway.pairing_guard_required === true && !!pairingRead && gateway.client_request_id === pairingRead &&
+        typeof gateway.pairing_guard === "string" && /^[0-9a-f]{64}$/.test(gateway.pairing_guard));
+    pairingRead = "";
+    store.setState({gateway, pairingReady: reviewed && gatewayRequested && state.connected && !detachedChatId() && !gateway.config_error});
     if (gateway.credential_error) notifyToast(gateway.credential_error);
     if (gateway.lifecycle_error) notifyToast(gateway.lifecycle_error);
   } else if (type === "messaging:error") {

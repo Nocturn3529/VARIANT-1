@@ -190,6 +190,20 @@ impl Desktop {
         if self.pinned && !windows::allowed(&self.deck.active, &value) {
             return;
         }
+        if value["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("messaging:"))
+        {
+            #[cfg(feature = "smoke")]
+            if value["type"] != "messaging:get" {
+                assert_ne!(std::env::var("VARIANT1_NATIVE_SMOKE").as_deref(), Ok("1"));
+            }
+            let receipt = serde_json::json!({"client_request_id":value["client_request_id"]});
+            if !Link::send(self.link.as_ref(), self.deck.epoch, value) {
+                self.settings.failed(&receipt);
+            }
+            return;
+        }
         #[cfg(all(feature = "smoke", target_os = "macos"))]
         if matches!(
             value["type"].as_str(),
@@ -433,6 +447,21 @@ impl Desktop {
                     if value["type"] == "error"
                         && self.server.as_mut().is_some_and(|p| p.failed(&value))
                     {
+                        continue;
+                    }
+                    if matches!(
+                        value["type"].as_str(),
+                        Some("messaging:gateway" | "messaging:error")
+                    ) {
+                        if !self.pinned
+                            && !self.windows.contains(&self.deck.active)
+                            && let Some(panel) = self.settings.messaging.as_mut()
+                        {
+                            panel.receive(self.deck.epoch, &value, std::time::Instant::now());
+                        }
+                        if let Some(Value::String(proof)) = value.get_mut("pairing_guard") {
+                            zeroize::Zeroize::zeroize(proof);
+                        }
                         continue;
                     }
                     if matches!(

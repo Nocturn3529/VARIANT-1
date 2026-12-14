@@ -32,6 +32,8 @@ impl Sample {
             manifest_id: field(frame, "manifest_id").into(),
             measurement: if input.is_some() {
                 "provider_reported"
+            } else if admitted.exact {
+                "llama_input_tokens"
             } else {
                 "estimated"
             },

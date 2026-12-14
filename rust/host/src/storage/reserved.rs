@@ -88,10 +88,15 @@ pub(super) fn check(
     if key(record)? != key(&root.join("backend.json"))? {
         files.insert(root.join("backend.json"))?;
     }
+    files.database(root.join("config/messaging.sqlite3"), false)?;
     for name in [
+        "desktop.lock",
         "config/llm_config.json",
+        "config/llm_config.json.lock",
         "config/tools.json",
+        "config/tools.json.lock",
         "config/messaging.json",
+        "config/.native-messaging.lock",
         "config/automations.json",
         "private/secretstore.key",
         "private/secretstore.issued",

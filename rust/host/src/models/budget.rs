@@ -30,6 +30,19 @@ pub struct RequestPolicy {
     reasoning_tokens: i64,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum PromptCount {
+    Exact(u64),
+    Estimated(u64),
+}
+
+pub struct RequestPlan {
+    pub options: ChatOptions,
+    pub fallback_context: bool,
+    context_limit: u64,
+    input_size: InputSize,
+}
+
 #[derive(Debug, Clone)]
 pub struct AdmittedRequest {
     pub options: ChatOptions,
@@ -194,6 +207,17 @@ impl RequestPolicy {
         history: &[Value],
         exact: Option<u64>,
     ) -> Result<AdmittedRequest, BudgetExceeded> {
+        self.plan(kind, local, limit, history)
+            .admit(exact.map(PromptCount::Exact))
+    }
+
+    pub fn plan(
+        &self,
+        kind: RequestKind,
+        local: bool,
+        limit: Option<u64>,
+        history: &[Value],
+    ) -> RequestPlan {
         let limit = limit.filter(|&v| v > 0);
         let context_limit = limit.unwrap_or(if local { UNKNOWN_LOCAL } else { UNKNOWN_CLOUD });
         let requested = match kind {
@@ -204,24 +228,9 @@ impl RequestPolicy {
             RequestKind::Compaction => 1_900,
         };
         let output_reserve = u64::from(requested).min(context_limit / 2).max(1) as u32;
-        let prompt_limit = context_limit.saturating_sub(FRAME_RESERVE + u64::from(output_reserve));
         let ipython = !matches!(kind, RequestKind::Gateway | RequestKind::Compaction);
-        let input_size = estimate(history, ipython);
-        let prompt_tokens = exact.unwrap_or_else(|| input_size.total());
-        let exact = exact.is_some();
-        let fallback_context = limit.is_none();
-        if prompt_tokens > prompt_limit {
-            return Err(BudgetExceeded {
-                prompt_tokens,
-                exact,
-                context_limit,
-                prompt_limit,
-                output_reserve,
-                fallback_context,
-            });
-        }
-        Ok(AdmittedRequest {
-            input_size,
+        RequestPlan {
+            input_size: estimate(history, ipython),
             options: ChatOptions {
                 max_tokens: output_reserve,
                 temperature: if kind == RequestKind::Compaction {
@@ -234,6 +243,40 @@ impl RequestPolicy {
                 ipython,
                 json_mode: false,
             },
+            context_limit,
+            fallback_context: limit.is_none(),
+        }
+    }
+}
+
+impl RequestPlan {
+    pub fn admit(self, count: Option<PromptCount>) -> Result<AdmittedRequest, BudgetExceeded> {
+        let Self {
+            input_size,
+            options,
+            context_limit,
+            fallback_context,
+        } = self;
+        let output_reserve = options.max_tokens;
+        let prompt_limit = context_limit.saturating_sub(FRAME_RESERVE + u64::from(output_reserve));
+        let (prompt_tokens, exact) = match count {
+            Some(PromptCount::Exact(n)) => (n, true),
+            Some(PromptCount::Estimated(n)) => (input_size.total().max(n), false),
+            None => (input_size.total(), false),
+        };
+        if prompt_tokens > prompt_limit {
+            return Err(BudgetExceeded {
+                prompt_tokens,
+                exact,
+                context_limit,
+                prompt_limit,
+                output_reserve,
+                fallback_context,
+            });
+        }
+        Ok(AdmittedRequest {
+            input_size,
+            options,
             prompt_tokens,
             exact,
             context_limit,

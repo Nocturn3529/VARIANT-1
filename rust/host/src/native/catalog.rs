@@ -18,7 +18,7 @@ use variant1_host::credentials::subscription::{self, google};
 use variant1_host::gateway::CredentialResolver;
 use variant1_host::models::{
     foundry, AdmittedRequest, CatalogModel, ChatClient, ChatProfile, DesktopProvider, LocalEngine,
-    ModelAccess, ModelCatalog, RequestKind, RequestPolicy,
+    ModelAccess, ModelCatalog, PromptCount, RequestKind, RequestPlan, RequestPolicy,
 };
 
 pub(super) type Rejection = (&'static str, &'static str);
@@ -473,6 +473,17 @@ impl Snapshot<'_> {
         history: &[Value],
         exact: Option<u64>,
     ) -> Result<AdmittedRequest> {
+        Ok(self
+            .request_plan(kind, route, history)?
+            .admit(exact.map(PromptCount::Exact))?)
+    }
+
+    pub(super) fn request_plan(
+        &self,
+        kind: RequestKind,
+        route: &Value,
+        history: &[Value],
+    ) -> Result<RequestPlan> {
         let local = route["mode"] == "local";
         let (limit, conservative) = if local {
             let status = self
@@ -489,20 +500,9 @@ impl Snapshot<'_> {
                 false,
             )
         };
-        match self
-            .state
-            .policy
-            .preflight(kind, local, limit, history, exact)
-        {
-            Ok(mut request) => {
-                request.fallback_context |= conservative;
-                Ok(request)
-            }
-            Err(mut error) => {
-                error.fallback_context |= conservative;
-                Err(error.into())
-            }
-        }
+        let mut plan = self.state.policy.plan(kind, local, limit, history);
+        plan.fallback_context |= conservative;
+        Ok(plan)
     }
 
     pub(super) fn provider_profile(&self, id: &str) -> Option<&Value> {

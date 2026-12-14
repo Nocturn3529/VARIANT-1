@@ -1,3 +1,4 @@
+mod count;
 mod hub;
 mod installation;
 mod library;
@@ -43,7 +44,8 @@ pub struct LocalEngine(Arc<Inner>);
 pub struct LocalLease {
     pub profile: ChatProfile,
     _permit: OwnedSemaphorePermit,
-    _engine: LocalEngine,
+    engine: LocalEngine,
+    server: Arc<Server>,
 }
 
 #[derive(Clone)]
@@ -552,7 +554,8 @@ impl LocalEngine {
         Ok(LocalLease {
             profile,
             _permit: permit,
-            _engine: self.clone(),
+            engine: self.clone(),
+            server: running,
         })
     }
 

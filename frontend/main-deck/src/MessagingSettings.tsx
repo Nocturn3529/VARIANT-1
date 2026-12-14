@@ -42,9 +42,12 @@ function decidePairing(user: MessagingPairingUser, action: "approve" | "deny" | 
   if (!users.includes(user) || ![platform, user_id, ...(pending ? [request_id] : [])]
     .every(value => typeof value === "string" && value.trim() === value && value.length > 0)) return;
   if (action === "deny" && (gateway.pairing_deny_supported !== true || gateway.config_error !== "")) return;
+  const reviewed = gateway.pairing_guard_required === true
+    ? {expected_pairing_guard: gateway.pairing_guard, confirmed: true, client_request_id: crypto.randomUUID()}
+    : {};
   send(action === "revoke"
-    ? {type: "messaging:pairing:revoke", platform, user_id}
-    : {type: action === "approve" ? "messaging:pairing:approve" : "messaging:pairing:deny", platform, user_id, request_id});
+    ? {type: "messaging:pairing:revoke", platform, user_id, ...reviewed}
+    : {type: action === "approve" ? "messaging:pairing:approve" : "messaging:pairing:deny", platform, user_id, request_id, ...reviewed});
 }
 
 function pairingLabel(user: MessagingPairingUser): string {
@@ -78,8 +81,10 @@ function PairingRows({title, rows, pending}: {
   const deny = pending && available && gateway?.pairing_deny_supported === true && gateway.config_error === "";
   return <section className="messaging-pairing">
     <h4>{title}</h4>
+    {gateway?.pairing_guard_required && !available && <p>Refresh Messaging to review the current list.</p>}
     {rows.map(user => <div className="messaging-pairing-row" key={JSON.stringify([user.platform,user.user_id,user.request_id])}>
-      <span><strong>{pairingLabel(user)}</strong><small>{user.user_id}</small></span>
+      <span><strong>{pairingLabel(user)}</strong><small>{user.user_id}</small>
+        {user.conversation_id && <small>Conversation {user.conversation_id}</small>}</span>
       {deny && <Button tone="quiet" disabled={!user.request_id || !user.user_id}
         onClick={() => decidePairing(user, "deny")}>Deny</Button>}
       <Button tone="quiet" disabled={!available || !user.user_id || (pending && !user.request_id)}

@@ -10,7 +10,7 @@ fn scalar(db: &Connection, sql: &str) -> Result<i64> {
     Ok(db.query_row(sql, [], |r| r.get(0))?)
 }
 
-fn require(db: &Connection, tables: &[&str]) -> Result<()> {
+pub(super) fn require(db: &Connection, tables: &[&str]) -> Result<()> {
     let mut probe = db.prepare(
         "SELECT type FROM pragma_table_list WHERE schema='main' AND name=? COLLATE NOCASE",
     )?;
@@ -50,10 +50,25 @@ fn work(db: &Connection) -> Result<Value> {
             )? == 1,
         "work schema"
     );
-    Ok(json!({"version":version,
+    let mut report = json!({"version":version,
         "jobs":scalar(db,"SELECT count(*) FROM work_job")?,
         "unfinished":scalar(db,"SELECT count(*) FROM work_job WHERE status IN ('queued','running','leased','waiting','paused')")?,
-        "unknown_effects":scalar(db,"SELECT count(*) FROM work_job WHERE status='unknown_effect'")?}))
+        "unknown_effects":scalar(db,"SELECT count(*) FROM work_job WHERE status='unknown_effect'")?});
+    if scalar(
+        db,
+        "SELECT count(*) FROM pragma_table_info('work_job') WHERE name='kind'",
+    )? > 0
+    {
+        let active = scalar(
+            db,
+            "SELECT count(*) FROM work_job WHERE kind='automation.execute.v1'
+            AND status IN ('queued','leased','running')",
+        )?;
+        if active != 0 {
+            report["active_automations"] = active.into();
+        }
+    }
+    Ok(report)
 }
 
 fn sessions(db: &Connection) -> Result<Value> {
@@ -209,6 +224,46 @@ fn coding(db: &Connection) -> Result<Value> {
 }
 
 impl Check {
+    pub(super) fn open_inventory(
+        &mut self,
+        dir: &Directory,
+        filename: &str,
+    ) -> Result<Option<Connection>> {
+        let file = Entry::read(dir, filename)?;
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let sidecar = Entry::read(dir, &format!("{filename}{suffix}"))?;
+            if let Some(size) = sidecar.size() {
+                ensure!(file.size().is_some(), "orphaned sqlite state");
+                if suffix != "-shm" && size > 0 {
+                    self.step = "pending_sqlite_journal";
+                    anyhow::bail!("checkpoint required");
+                }
+            }
+            self.entries.push(sidecar);
+        }
+        let Some(size) = file.size() else {
+            self.entries.push(file);
+            return Ok(None);
+        };
+        ensure!(size > 0, "empty store");
+        let mut url =
+            reqwest::Url::from_file_path(&file.path).map_err(|_| anyhow::anyhow!("store path"))?;
+        url.set_query(Some("immutable=1"));
+        let db = Connection::open_with_flags(
+            url.as_str(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
+        )?;
+        let valid: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        ensure!(valid == "ok", "invalid sqlite");
+        self.entries.push(file);
+        Ok(Some(db))
+    }
+
     pub(super) fn stores(&mut self, data: &Directory) -> Result<()> {
         for (scope, key, filename, error, probe) in [
             (
@@ -266,37 +321,9 @@ impl Check {
             let Some(dir) = child(data, scope)? else {
                 continue;
             };
-            let file = Entry::read(&dir, filename)?;
-            for suffix in ["-journal", "-wal", "-shm"] {
-                let sidecar = Entry::read(&dir, &format!("{filename}{suffix}"))?;
-                if let Some(size) = sidecar.size() {
-                    ensure!(file.size().is_some(), "orphaned sqlite state");
-                    if suffix != "-shm" && size > 0 {
-                        self.step = "pending_sqlite_journal";
-                        anyhow::bail!("checkpoint required");
-                    }
-                }
-                self.entries.push(sidecar);
-            }
-            let Some(size) = file.size() else {
-                self.entries.push(file);
+            let Some(db) = self.open_inventory(&dir, filename)? else {
                 continue;
             };
-            ensure!(size > 0, "empty store");
-            let mut url = reqwest::Url::from_file_path(&file.path)
-                .map_err(|_| anyhow::anyhow!("store path"))?;
-            url.set_query(Some("immutable=1"));
-            let db = Connection::open_with_flags(
-                url.as_str(),
-                OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | OpenFlags::SQLITE_OPEN_URI
-                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-            )?;
-            db.execute_batch(
-                "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
-            )?;
-            let valid: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-            ensure!(valid == "ok", "invalid sqlite");
             let report = probe(&db)?;
             if report["bound_worktrees"].as_i64().is_some_and(|n| n > 0) {
                 self.warnings.push("managed_worktree_paths");
@@ -305,9 +332,21 @@ impl Check {
                     CodingConfig::new(&data.path).check_bindings(&db)?;
                 }
             }
+            if report.get("active_automations").is_some() {
+                self.warnings.push("startup_automation_jobs");
+            }
             if self.verify_upgrade {
                 self.step = super::rehearsal::failure(key);
-                super::rehearsal::verify(&db, key)?;
+                if let Some(preview) = super::rehearsal::verify(&db, key)? {
+                    if ["unknown_effect_jobs", "recovered_operations"]
+                        .iter()
+                        .any(|key| preview[key].as_u64().is_some_and(|n| n != 0))
+                        && !self.warnings.contains(&"uncertain_effects")
+                    {
+                        self.warnings.push("uncertain_effects");
+                    }
+                    self.work_recovery = Some(preview);
+                }
             }
             if report["unfinished"].as_i64().is_some_and(|n| n > 0)
                 && !self.warnings.contains(&"unfinished_work")
@@ -341,7 +380,6 @@ impl Check {
                 self.warnings.push("pending_reply");
             }
             self.stores.insert(key.to_owned(), report);
-            self.entries.push(file);
         }
         Ok(())
     }

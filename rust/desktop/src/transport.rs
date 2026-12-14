@@ -60,7 +60,12 @@ impl Drop for Outbound {
         if let Some(Value::String(token)) = self.0.pointer_mut("/review/review_id") {
             token.zeroize();
         }
-        for key in ["recovery_proof", "review_id", "expected_review_id"] {
+        for key in [
+            "recovery_proof",
+            "review_id",
+            "expected_review_id",
+            "expected_pairing_guard",
+        ] {
             if let Some(Value::String(token)) = self.0.get_mut(key) {
                 token.zeroize();
             }
@@ -99,6 +104,64 @@ fn incoming(runtime: Runtime, frame: Value) -> Option<Event> {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "messaging:gateway" | "messaging:error" => {
+            if runtime != Runtime::Native {
+                return None;
+            }
+            frame.as_object_mut()?.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "type"
+                        | "client_request_id"
+                        | "config_error"
+                        | "enabled"
+                        | "adapters"
+                        | "pairing"
+                        | "pairing_guard"
+                        | "pairing_guard_required"
+                        | "pairing_deny_supported"
+                )
+            });
+            if frame["config_error"] != "" {
+                frame["config_error"] = true.into();
+            }
+            if let Some(rows) = frame["adapters"].as_array_mut() {
+                for row in rows {
+                    if let Some(fields) = row.as_object_mut() {
+                        fields
+                            .retain(|key, _| matches!(key.as_str(), "id" | "connected" | "config"));
+                    }
+                    if let Some(config) = row.get_mut("config").and_then(Value::as_object_mut) {
+                        config.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "enabled"
+                                    | "allow_all"
+                                    | "mention_only"
+                                    | "allowed_users"
+                                    | "allowed_conversations"
+                            )
+                        });
+                    }
+                }
+            }
+            if let Some(pairs) = frame.get_mut("pairing").and_then(Value::as_object_mut) {
+                pairs.retain(|key, _| matches!(key.as_str(), "pending" | "approved"));
+                for row in pairs
+                    .values_mut()
+                    .filter_map(Value::as_array_mut)
+                    .flatten()
+                    .filter_map(Value::as_object_mut)
+                {
+                    row.retain(|key, _| {
+                        matches!(
+                            key.as_str(),
+                            "platform" | "user_id" | "user_name" | "conversation_id" | "request_id"
+                        )
+                    });
+                }
+            }
+        }
         "orphaned_task" | "chat:recovery" | "chat:recovered" if runtime != Runtime::Native => {
             return None;
         }
@@ -355,6 +418,20 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn messaging_drops_adapter_values_and_unrelated_profile_fields_before_the_ui_queue() {
+        let event = json!({"type":"messaging:gateway","client_request_id":"session","config_error":"","pairing_guard":"a".repeat(64),
+           "adapters":[{"id":"team","connected":false,"config":{"enabled":false,"prefix":"private"},"values":{"token":"private"},"last_error":"private"}],
+           "pairing":{"pending":[{"platform":"team","user_id":"7","text":"private"}],"approved":[],"unrelated":"private"},"other":"private"});
+        assert!(desktop_frame(Runtime::Adapter, event.clone()).is_none());
+        let frame = desktop_frame(Runtime::Native, event).unwrap();
+        assert!(!frame.to_string().contains("private"));
+        assert_eq!(frame["adapters"][0]["config"]["enabled"], false);
+        assert_eq!(frame["pairing"]["pending"][0]["user_id"], "7");
+        assert_eq!(frame["pairing_guard"], "a".repeat(64));
+        assert_eq!(frame["client_request_id"], "session");
+    }
+
     #[test]
     fn only_requested_native_accounts_reach_the_account_panel() {
         let (_, cmd) = crate::accounts::Accounts::open(Instant::now());

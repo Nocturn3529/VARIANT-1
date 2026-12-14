@@ -436,7 +436,12 @@ async fn external_process_requires_exact_loaded_path_and_is_never_terminated() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let props = json!({"model_path":path,"slots":[{"ctx_size":8192}]});
+    let (seen, mut observed) = mpsc::channel(1);
     let app = Router::new()
+        .fallback(move || async move {
+            let _ = seen.try_send(());
+            Json(json!({"input_tokens":1}))
+        })
         .route("/health", get(|| async { Json(json!({"status":"ok"})) }))
         .route("/props", get(move || async move { Json(props) }));
     let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -447,7 +452,20 @@ async fn external_process_requires_exact_loaded_path_and_is_never_terminated() {
     assert!(open(&cfg).acquire(&other).await.is_err());
     cfg["local"]["model"] = json!(path);
     let engine = open(&cfg);
-    drop(engine.acquire(&path).await.unwrap());
+    let lease = engine.acquire(&path).await.unwrap();
+    let request = lease
+        .profile
+        .prepare(
+            &[json!({"role":"user","content":"no counting on a borrowed server"})],
+            &ChatOptions::default(),
+        )
+        .unwrap();
+    assert!(lease.count_prompt(&request).await.unwrap().is_none());
+    assert!(matches!(
+        observed.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    drop(lease);
     assert_eq!(engine.status()["pid"], Value::Null);
     assert_eq!(engine.status()["managed"], false);
     assert_eq!(engine.status()["effective_context"], 8192);

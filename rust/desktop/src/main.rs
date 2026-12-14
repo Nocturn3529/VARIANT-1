@@ -14,6 +14,7 @@ mod host;
 mod library;
 mod local_models;
 mod local_server;
+mod messaging;
 mod models;
 mod mutation;
 mod peers;

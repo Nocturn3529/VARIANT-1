@@ -1,0 +1,66 @@
+"""A stopped profile can have active work with no enabled automation schedule."""
+
+from contextlib import closing
+import sqlite3
+
+import pytest
+
+from tests.test_rust_host import BINARY
+from tests.test_rust_host_profile_check import check
+from tests.test_rust_host_profile_copy import transfer
+from work_fabric.service import WorkService
+
+
+pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
+
+
+def _leased(root):
+    db = root / "data/work/work.sqlite3"
+    db.parent.mkdir(parents=True)
+    service = WorkService.open(str(db), worker_id="fixture")
+    for index, kind in enumerate(("automation.execute.v1", "fixture.running")):
+        item = service.jobs.create(
+            kind, owner_kind="automation", owner_id="private-sentinel",
+            max_attempts=2, available_at=1,
+        )
+        lease = service.repository.lease_next_job("previous", kinds=(kind,), lease_ttl_s=2, now=10)
+        assert lease.job_id == item.job_id
+        if index:
+            service.repository.start_job(
+                lease.job_id, lease_owner=lease.lease_owner, lease_epoch=lease.lease_epoch, now=10,
+            )
+    return db
+
+
+def test_rehearsal_previews_requeued_jobs_and_unknown_outcomes(tmp_path):
+    profile = tmp_path.resolve() / "profile"
+    db = _leased(profile)
+    plain = check(profile)
+    assert "enabled_automations" not in plain
+    assert "startup_automation_jobs" in plain["warnings"]
+    assert plain["stores"]["work"]["active_automations"] == 1
+    report = check(profile, upgrade=True)
+    assert report["work_recovery"] == {
+        "recovered_jobs": 2, "unknown_effect_jobs": 1, "recovered_outbox_items": 0,
+        "recovered_operations": 0, "queued_jobs": 1, "queued_automations": 1,
+    }
+    assert "uncertain_effects" in report["warnings"]
+    copy = profile.parent / "copy"
+    assert "startup_automation_jobs" in transfer(profile, copy)["warnings"]
+    assert check(profile, copy=copy, upgrade=True)["work_recovery"] == report["work_recovery"]
+    with closing(sqlite3.connect(db)) as original:
+        assert original.execute("SELECT status FROM work_job ORDER BY status").fetchall() == [
+            ("leased",), ("running",),
+        ]
+
+
+def test_failed_work_recovery_blocks_upgrade_before_dispatch(tmp_path):
+    profile = tmp_path.resolve() / "profile"
+    db = _leased(profile)
+    with closing(sqlite3.connect(db)) as original, original:
+        original.execute("""CREATE TRIGGER stop_recovery BEFORE UPDATE OF status ON work_job
+            WHEN OLD.status='running' BEGIN SELECT RAISE(IGNORE); END""")
+    report = check(profile)
+    assert report["stores"]["work"]["unfinished"] == 2
+    assert check(profile, upgrade=True, blocked=True)["reason"] == "work_upgrade_failed"
+    assert check(profile) == report

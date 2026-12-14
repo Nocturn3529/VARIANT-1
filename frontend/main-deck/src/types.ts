@@ -106,6 +106,9 @@ export type MessagingPairingUser = {
 };
 
 export type GatewayState = {
+  pairing_guard_required?: boolean;
+  pairing_guard?: string;
+  client_request_id?: string;
   pairing_deny_supported?: boolean;
   config_error?: string;
   enabled: boolean;

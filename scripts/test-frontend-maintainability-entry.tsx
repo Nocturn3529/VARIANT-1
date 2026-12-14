@@ -374,6 +374,19 @@ async function testInterruptedForms() {
   await act(async()=>ingest({...pending,pairing:{pending:[],approved:[sender]}}));
   await click(host,"Revoke");
   assert.deepEqual(sent.at(-1),{type:"messaging:pairing:revoke",platform:"example",user_id:"fixture-user"});
+  const review = {...pending,pairing_guard_required:true,pairing_guard:"e".repeat(64)};
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...review,client_request_id:"old"});});
+  assert.equal(deny(),undefined);
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...review,client_request_id:sent.at(-1)!.client_request_id});});
+  const reviewedAt = sent.at(-1)!.client_request_id;
+  await click(host,"Deny");
+  const decision = sent.at(-1)!;
+  assert.notEqual(decision.client_request_id,reviewedAt);
+  assert.match(String(decision.client_request_id),/^[0-9a-f-]{36}$/);
+  assert.deepEqual(decision,{type:"messaging:pairing:deny",platform:"example",user_id:"fixture-user",request_id:"pair-1",
+    client_request_id:decision.client_request_id,confirmed:true,expected_pairing_guard:review.pairing_guard});
+  await act(async()=>ingest({...review,pairing_guard:undefined}));
+  assert.equal(deny(),undefined);
   await act(async()=>ingest({...pending,pairing:{pending:[],approved:[]}}));
   assert.doesNotMatch(host.textContent!,/fixture-user/);
   await change(field(host,"one"),"fixture-one");await change(field(host,"two"),"fixture-two");

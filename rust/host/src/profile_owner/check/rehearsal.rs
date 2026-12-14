@@ -41,7 +41,7 @@ fn unchanged(source: &Connection, upgraded: &Connection, query: &str) -> Result<
     Ok(())
 }
 
-pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
+pub(super) fn verify(source: &Connection, key: &str) -> Result<Option<serde_json::Value>> {
     let mut copy = Connection::open_with_flags(
         "",
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -54,6 +54,7 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
         matches!(Backup::new(source, &mut copy)?.step(-1)?, StepResult::Done),
         "could not snapshot the stopped store"
     );
+    let mut recovery = None;
     let queries: &[(&str, &str)] = match key {
         "conversations" => {
             SessionStore::migrate_schema(&mut copy)?;
@@ -100,6 +101,7 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
         }
         "work" => {
             WorkService::migrate_schema(&mut copy)?;
+            recovery = WorkService::rehearse_recovery(&mut copy)?;
             &[
                 ("work_job", "job_id,owner_kind,owner_id,kind,status,scope_json,input_manifest_json FROM work_job ORDER BY job_id"),
                 ("work_operation", "operation_id,kind,status,scope_json,request_json FROM work_operation ORDER BY operation_id"),
@@ -244,5 +246,5 @@ pub(super) fn verify(source: &Connection, key: &str) -> Result<()> {
         !copy.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "broken references"
     );
-    Ok(())
+    Ok(recovery)
 }

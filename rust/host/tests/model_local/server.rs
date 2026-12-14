@@ -89,6 +89,61 @@ fn gateway(mut socket: TcpStream, case: &str) {
     }
 }
 
+fn counter(mut socket: TcpStream, case: &str, url: &str, body: Vec<u8>) {
+    let step = match url {
+        "/v1/chat/completions/input_tokens" => "native",
+        "/apply-template" => "template",
+        "/tokenize" => "tokens",
+        _ => unreachable!(),
+    };
+    let mut log = fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open("counter.calls")
+        .unwrap();
+    writeln!(log, "{step}").unwrap();
+    fs::write(format!("{step}.request"), body).unwrap();
+    let json = "application/json";
+    match (step, case) {
+        ("native", "hold") => {
+            for _ in 0..1000 {
+                if Path::new("counter.release").exists() {
+                    break;
+                }
+                sleep(Duration::from_millis(5));
+            }
+            send(socket, r#"{"input_tokens":422}"#, json)
+        }
+        ("native", "oversize") => send(socket, r#"{"input_tokens":4353}"#, json),
+        ("native", "legacy" | "legacy-oversize" | "flat") | ("template", "flat") => {
+            let _ = write!(
+                socket,
+                "HTTP/1.1 404 Missing\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            );
+        }
+        ("native", "invalid") => send(socket, r#"{"input_tokens":true}"#, json),
+        ("native", "duplicate") => send(socket, r#"{"input_tokens":10500,"input_tokens":1}"#, json),
+        ("native", "redirect") => {
+            let _ = write!(socket, "HTTP/1.1 307 Temporary Redirect\r\nLocation: /exit\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        }
+        ("native", _) => send(socket, r#"{"input_tokens":4352}"#, json),
+        ("template", _) => send(socket, r#"{"prompt":"rendered locally Ω"}"#, json),
+        ("tokens", _) => {
+            let n = if case == "legacy-oversize" {
+                4353
+            } else {
+                4300
+            };
+            send(
+                socket,
+                &format!("{{\"tokens\":[{}1]}}", "1,".repeat(n - 1)),
+                json,
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|arg| arg == "--version") {
@@ -192,6 +247,12 @@ fn main() {
                 json,
             ),
             "/v1/models" => send(socket, &format!(r#"{{"data":[{{"id":"{alias}"}}]}}"#), json),
+            "/v1/chat/completions/input_tokens" | "/apply-template" | "/tokenize"
+                if Path::new("counter.case").is_file() =>
+            {
+                let case = fs::read_to_string("counter.case").unwrap();
+                counter(socket, &case, url, body);
+            }
             "/tokenize" => {
                 fs::write("tokens.request", body).unwrap();
                 send(socket, r#"{"tokens":[12,14,44]}"#, json);

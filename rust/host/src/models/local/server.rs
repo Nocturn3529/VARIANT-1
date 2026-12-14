@@ -227,7 +227,7 @@ pub(super) struct Server {
     owner: Option<Owner>,
     pub base: String,
     pub status: Value,
-    client: Client,
+    pub(super) client: Client,
     pub(super) stamps: Vec<Stamp>,
     pub(super) started_at: f64,
 }

@@ -160,7 +160,28 @@ impl ModelCall<'_> {
         let catalog = &self.native.catalog;
         let epoch = catalog.model_generation();
         let snapshot = catalog.pinned(self.pin, route, self.sid)?;
-        let admitted = snapshot.preflight(kind, route, history, None)?;
+        let plan = snapshot.request_plan(kind, route, history)?;
+        let (prepared, count) = if let Some(local) =
+            lease.as_ref().filter(|_| self.switch.is_none())
+        {
+            self.native
+                .recovery
+                .admit(self.policy, route, &local.profile, catalog)?;
+            let request = local
+                .profile
+                .prepare_with_replay(history, &plan.options, self.replay)?;
+            let mut cancel = self.cancel.subscribe();
+            let count = tokio::select! {
+                biased;
+                _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
+                result = local.count_prompt(&request) => result?,
+            };
+            catalog.pinned(self.pin, route, self.sid)?;
+            (Some(request), count)
+        } else {
+            (None, None)
+        };
+        let admitted = plan.admit(count)?;
         let snapshot = if self.chat.is_some()
             && (variant1_host::credentials::subscription::supported(field(route, "provider"))
                 || snapshot
@@ -191,7 +212,10 @@ impl ModelCall<'_> {
             self.native
                 .recovery
                 .admit(self.policy, route, profile, &self.native.catalog)?;
-        let request = profile.prepare_with_replay(history, &admitted.options, self.replay)?;
+        let request = match prepared {
+            Some(request) => request,
+            None => profile.prepare_with_replay(history, &admitted.options, self.replay)?,
+        };
         let receipt = request.response_receipt();
         let goal = match self.chat {
             Some(chat) => chat.chargeable_goal().await?,

@@ -233,6 +233,14 @@ In the main window, open **Settings → Tools → Peers** to read incoming messa
 
 **Grok bridge** shows existing connections for this profile. The native bridge delivers messages to the inbox without waking an agent. If a connected peer still has an older agent prompt preference, choose **Review inbox only…** to check the peer, connection and revision. **Save inbox only** updates this peer across chats in the profile. Conflicting or unverified connections are read-only. Refresh after a timeout or an unconfirmed change. Nothing is installed, launched or retried automatically.
 
+## Review messaging access
+
+In the main window, open **Settings → Tools → Messaging** to read the profile’s gateway status. **Pending** lists requests, **Paired** lists approved users, and **Policy** summarizes each platform’s allow rules and conversation limits. Opening this page starts no adapters and sends no messages.
+
+Choose **Approve…** or **Deny…** for a pending request, or **Revoke…** for a pairing. Check the exact platform, user ID and conversation before confirming. The change applies to future messages across the profile. Denying a request does not block the user. Revoking a pairing leaves other allow rules in effect. Previously rejected messages are never replayed.
+
+Choose **Refresh messaging** before another decision, after a connection change, or if a change is unconfirmed. Each review expires two minutes after the read. A refresh or a change from another window ends the review. Hosts without these checks are read-only.
+
 ## Connect an MCP server
 
 In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
@@ -301,6 +309,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
+| `--messaging` | Check a disabled gateway with sample users, review each pairing action without saving, and verify unchanged settings after relaunch. |
 | `--peers` | Read the current inbox, open another fixture chat’s history from Directory, return to the list, check an inactive bridge and reopen the inbox after relaunch. No preference writes or outgoing messages. |
 | `--checkpoint-restore` | Save a Python checkpoint in a disposable chat, update its tool catalog and verify that the next command is blocked. Cancel one review, restore once from a fresh review, verify the new worker and reopen the chat. The loopback provider and a local marker detect repeated calls. |
 | `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
@@ -398,6 +407,7 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --continuity --relaunch
 node scripts/test-rust-desktop.js --peers --relaunch
+node scripts/test-rust-desktop.js --messaging --relaunch
 node scripts/test-rust-desktop.js --existing-server --relaunch
 node scripts/test-rust-desktop.js --checkpoint-restore --relaunch
 

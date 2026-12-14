@@ -1,7 +1,37 @@
 use super::{events, records, store};
 use anyhow::{ensure, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
+
+impl super::WorkService {
+    pub fn rehearse_recovery(copy: &mut Connection) -> Result<Option<Value>> {
+        ensure!(
+            copy.path().is_none_or(str::is_empty),
+            "expected a temporary work database"
+        );
+        let tx = copy.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut report = reconcile(&tx, crate::sessions::now()?)?;
+        let (queued, automations) = tx.query_row(
+            "SELECT count(*), count(*) FILTER (WHERE kind=?) FROM work_job
+             WHERE status='queued' AND cancel_requested=0",
+            [super::automations::KIND],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        ensure!(
+            !tx.prepare("PRAGMA foreign_key_check")?.exists([])?,
+            "invalid recovery references"
+        );
+        tx.rollback()?;
+        let fields = report.as_object_mut().context("missing recovery report")?;
+        fields.remove("ran_at");
+        fields.insert("queued_jobs".into(), queued.into());
+        fields.insert("queued_automations".into(), automations.into());
+        Ok(fields
+            .values()
+            .any(|n| n.as_u64().is_some_and(|v| v > 0))
+            .then_some(report))
+    }
+}
 
 fn recover_job(db: &Connection, id: &str, sync: bool, at: f64) -> Result<bool> {
     let job = store::job(db, id)?;

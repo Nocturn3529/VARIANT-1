@@ -13,6 +13,7 @@ pub(super) enum Page {
     Browser,
     Mcp,
     Peers,
+    Messaging,
     Control,
 }
 
@@ -30,6 +31,7 @@ const GROUPS: &[(&str, &[Page])] = &[
             Page::Browser,
             Page::Mcp,
             Page::Peers,
+            Page::Messaging,
             Page::Control,
         ],
     ),
@@ -49,6 +51,7 @@ impl Page {
             Self::Browser => "Browser",
             Self::Mcp => "MCP",
             Self::Peers => "Peers",
+            Self::Messaging => "Messaging",
             Self::Control => "Desktop control",
         }
     }
@@ -71,7 +74,7 @@ impl Page {
     pub(super) fn enabled(self, deck: &Deck) -> bool {
         match self {
             Self::Voice | Self::Mcp | Self::Peers | Self::Server => deck.ready(),
-            Self::Accounts | Self::Local | Self::Recipes => deck.epoch > 0,
+            Self::Accounts | Self::Local | Self::Recipes | Self::Messaging => deck.epoch > 0,
             _ => true,
         }
     }
@@ -88,6 +91,8 @@ impl Settings {
         }
         if self.server {
             Page::Server
+        } else if self.messaging.is_some() {
+            Page::Messaging
         } else if self.peers.is_some() {
             Page::Peers
         } else if self.mcp.is_some() {
@@ -145,7 +150,8 @@ pub(super) fn sections(
                 let response = ui
                     .add_enabled(
                         page.enabled(deck)
-                            && (owned || !matches!(page, Page::Peers | Page::Server)),
+                            && (owned
+                                || !matches!(page, Page::Peers | Page::Server | Page::Messaging)),
                         button,
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);

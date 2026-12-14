@@ -1,3 +1,4 @@
+mod browser;
 pub(super) mod copy;
 mod rehearsal;
 mod stores;
@@ -71,6 +72,7 @@ struct Check {
     locks: Vec<FileLock>,
     warnings: Vec<&'static str>,
     stores: serde_json::Map<String, Value>,
+    work_recovery: Option<Value>,
     step: &'static str,
 }
 
@@ -154,13 +156,18 @@ impl Check {
                 break;
             }
         }
+        self.step = "profile_busy_or_unsafe";
+        self.retain(&root, "desktop.lock")?;
         let data = child(&root, "data")?;
         let mut guarded = false;
         if let Some(data) = &data {
-            self.step = "profile_busy_or_unsafe";
+            let prior = self.locks.len();
             self.retain(data, ".host-lifecycle.lock")?;
             self.retain(data, ".host-writer.lock")?;
-            guarded = self.locks.len() == 2;
+            guarded = self.locks.len() == prior + 2;
+            if let Some(work) = child(data, "work")? {
+                self.retain(&work, ".native-work.lock")?;
+            }
             if let Some(astb) = child(data, "astb")? {
                 self.retain(&astb, "kernel-cells.sqlite3.owner.lock")?;
                 self.retain(&astb, "kernels.owner.lock")?;
@@ -190,6 +197,15 @@ impl Check {
         let mut proof = None;
         let mut enabled_automations = 0;
         if let Some(dir) = child(&root, "config")? {
+            self.step = "profile_busy_or_unsafe";
+            for name in [
+                "llm_config.json.lock",
+                "tools.json.lock",
+                ".native-messaging.lock",
+            ] {
+                self.retain(&dir, name)?;
+            }
+            self.step = "configuration_unavailable";
             if let Some(settings) = self.config(&dir, "llm_config.json")? {
                 configured = true;
                 if settings["local"]["prewarm"] == true {
@@ -249,8 +265,10 @@ impl Check {
             self.step = "model_settings_missing";
             anyhow::bail!("missing settings");
         }
+        let mut browser = None;
         if let Some(dir) = &data {
             self.stores(dir)?;
+            browser = self.browser_inventory(dir)?;
         }
         self.step = "unrecognized_profile";
         ensure!(
@@ -264,6 +282,12 @@ impl Check {
             "saved_model_accounts":accounts,"host_locks_verified":guarded});
         if self.verify_upgrade {
             report["verified_upgrades"] = self.stores.keys().cloned().collect::<Vec<_>>().into();
+            if let Some(recovery) = &self.work_recovery {
+                report["work_recovery"] = recovery.clone();
+            }
+        }
+        if let Some(browser) = browser {
+            report["browser_journal"] = browser;
         }
         if enabled_automations > 0 {
             report["enabled_automations"] = enabled_automations.into();

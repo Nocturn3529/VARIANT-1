@@ -28,7 +28,10 @@ mod tools;
 pub use access::ModelAccess;
 pub use attachment::LocalAttachment;
 pub use attachments::without_attachments;
-pub use budget::{AdmittedRequest, BudgetExceeded, InputSize, RequestKind, RequestPolicy};
+pub use budget::{
+    AdmittedRequest, BudgetExceeded, InputSize, PromptCount, RequestKind, RequestPlan,
+    RequestPolicy,
+};
 pub use catalog::{CatalogModel, ModelCatalog};
 pub use client::{ChatClient, ChatOptions, ChatProfile, PreparedChatRequest};
 pub use desktop::DesktopProvider;

@@ -284,6 +284,7 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
         !labels.contains_key("Accounts")
             && !labels.contains_key("Get started")
             && !labels.contains_key("Peers")
+            && !labels.contains_key("Messaging")
     );
     let (labels, _) = draw(None, true, &deck);
     assert!(draw(Some(labels["Accounts"]), true, &deck).1.is_none());
@@ -293,6 +294,7 @@ fn grouped_sections_are_unique_and_respect_host_and_chat_scope() {
         ("Accounts", Page::Accounts),
         ("Local models", Page::Local),
         ("Recipes", Page::Recipes),
+        ("Messaging", Page::Messaging),
         ("Desktop control", Page::Control),
     ] {
         assert_eq!(draw(Some(labels[title]), true, &deck).1, Some(page));
@@ -402,7 +404,7 @@ fn existing_server_controls_review_the_exact_destination_at_both_widths() {
 }
 
 #[test]
-fn existing_server_and_peers_are_unavailable_while_the_chat_is_detached() {
+fn owner_settings_are_unavailable_while_the_chat_is_detached() {
     let (deck, _) = crate::local_server::tests::offer(Instant::now(), false);
     let ctx = Context::default();
     for owned in [false, true] {
@@ -423,8 +425,66 @@ fn existing_server_and_peers_are_unavailable_while_the_chat_is_detached() {
             (labels, clicked)
         };
         let (labels, _) = draw(None);
-        for (name, page) in [("Existing server", Page::Server), ("Peers", Page::Peers)] {
+        for (name, page) in [
+            ("Existing server", Page::Server),
+            ("Peers", Page::Peers),
+            ("Messaging", Page::Messaging),
+        ] {
             assert_eq!(draw(Some(labels[name])).1, owned.then_some(page));
+        }
+    }
+}
+
+#[test]
+fn messaging_review_shows_the_exact_pair_and_hides_private_settings() {
+    for width in [280., 550.] {
+        for (tab, open, confirm, id, kind) in [
+            (
+                "Pending (1)",
+                "Approve…",
+                "Approve pairing",
+                "0042",
+                "approve",
+            ),
+            ("Pending (1)", "Deny…", "Deny request", "0042", "deny"),
+            ("Paired (1)", "Revoke…", "Revoke pairing", "7", "revoke"),
+        ] {
+            let ctx = Context::default();
+            let mut panel = crate::messaging::tests::fixture(Instant::now());
+            let mut draw = |hit| {
+                render(&ctx, hit, width, |ui| {
+                    messaging::draw(ui, &mut panel, 1, &mut sidebar::Manager::default())
+                })
+            };
+            let (labels, cmd) = draw(None);
+            assert!(cmd.is_none() && !labels.contains_key(confirm));
+            assert!(draw(Some(labels[tab])).1.is_none());
+            for cancel in [true, false] {
+                let labels = draw(None).0;
+                assert!(draw(Some(labels[open])).1.is_none());
+                let (review, cmd) = draw(None);
+                assert!(
+                    cmd.is_none()
+                        && review.contains_key(id)
+                        && review.contains_key("telegram")
+                        && review.contains_key("room")
+                );
+                assert_eq!(review.contains_key("fixture-1"), kind != "revoke");
+                assert!(
+                    review
+                        .keys()
+                        .all(|s| !s.contains("private") && !s.contains(&"a".repeat(64)))
+                );
+                let result = draw(Some(review[if cancel { "Cancel" } else { confirm }])).1;
+                if cancel {
+                    assert!(result.is_none());
+                } else {
+                    let cmd = result.unwrap();
+                    assert_eq!(cmd["type"], format!("messaging:pairing:{kind}"));
+                    assert_eq!(cmd["user_id"], id);
+                    assert!(draw(None).1.is_none());
+                }
+            }
         }
     }
 }

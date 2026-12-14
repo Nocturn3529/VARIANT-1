@@ -61,6 +61,7 @@ const {values} = parseArgs({
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     peers: {type: 'boolean'},
+    messaging: {type: 'boolean'},
     'checkpoint-restore': {type: 'boolean'},
     automations: {type: 'boolean'},
     'worker-review': {type: 'boolean'},
@@ -1192,12 +1193,12 @@ async function main() {
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
   const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!setup && !existingServer && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!setup && !existingServer && !values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1387,6 +1388,7 @@ async function main() {
       await fs.mkdir(path.join(out, 'Console 東京'));
     }
     if (values.peers) env.VARIANT1_NATIVE_PEERS = '1';
+    if (values.messaging) env.VARIANT1_NATIVE_MESSAGING = '1';
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (checkpointRestore) env.VARIANT1_NATIVE_CHECKPOINT_RESTORE = '1';
     if (values.files) {
@@ -1518,6 +1520,16 @@ async function main() {
         tts: {kokoro: {base_url: 'http://127.0.0.1:' + probe.address().port + '/v1'}}};
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
+    const messagingFile = path.join(profile.dataDir, 'config', 'messaging.json');
+    const messagingFixture = values.messaging && JSON.stringify({
+      enabled: false,
+      adapters: {telegram: {enabled: false, allow_all: false, allowed_users: ['7'], allowed_conversations: ['room']}},
+      pairing: {
+        pending: [{platform: 'telegram', user_id: '0042', user_name: 'Fixture 東京', conversation_id: 'room', request_id: 'fixture-1'}],
+        approved: [{platform: 'telegram', user_id: '7', user_name: 'Approved', conversation_id: 'room'}],
+      },
+    });
+    if (messagingFixture) await fs.writeFile(messagingFile, messagingFixture, {flag: 'wx', mode: 0o600});
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
     if (existingServer) {
       const model = 'team/model-id';
@@ -1626,6 +1638,10 @@ async function main() {
       await patches?.check();
       await checkChanges?.();
       if (checkInference) await checkInference();
+      if (messagingFixture) {
+        assert.equal(await fs.readFile(messagingFile, 'utf8'), messagingFixture);
+        assert.ok(!(await exists(path.join(profile.dataDir, 'messaging.sqlite3'))));
+      }
       if (helperSettings) assert.ok(helperSettings.equals(await fs.readFile(settingsFile)), 'Desktop helper check changed the saved provider settings');
       if (values['credential-access'] || setup || existingServer) {
         for (const name of ['secretstore.key', 'secretstore.issued', 'credential-access'])
@@ -1733,6 +1749,7 @@ async function main() {
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
+          ...(values.messaging ? ['messaging.png', 'pairing-review.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
@@ -1865,12 +1882,13 @@ async function main() {
         terminal: !!values.terminal,
         continuity: !!values.continuity,
         peers: !!values.peers,
+        messaging: !!values.messaging,
         checkpointRestore,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values['worker-review']) + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

@@ -1,3 +1,5 @@
+pub(super) mod review;
+
 use super::{identifier, store, text, valid_adapter, State};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -402,13 +404,17 @@ fn pairing(cfg: &mut Value, msg: &Value, operation: &str) -> Result<()> {
 }
 
 pub(super) fn public(state: &State) -> Value {
-    let loaded = load(&state.config);
-    let error = if loaded.is_ok() {
-        ""
-    } else {
-        "Messaging settings are unreadable. Reload before saving."
+    projection(state, load(&state.config))
+}
+
+fn projection(state: &State, loaded: Result<Value>) -> Value {
+    let (cfg, error) = match loaded {
+        Ok(cfg) => (cfg, ""),
+        Err(_) => (
+            empty(),
+            "Messaging settings are unreadable. Reload before saving.",
+        ),
     };
-    let cfg = loaded.unwrap_or_else(|_| empty());
     let credentials = state
         .credentials
         .as_ref()
@@ -547,7 +553,7 @@ pub(super) fn public(state: &State) -> Value {
     }
     let mut result = json!({"type":"messaging:gateway","enabled":cfg["enabled"],"config_error":error,
         "adapters":rows,"stats":state.stats,"session_count":cfg["sessions"].as_object().unwrap().len(),
-        "plugin_errors":[],"pairing":pairs,"pairing_deny_supported":true});
+        "plugin_errors":[],"pairing":pairs,"pairing_deny_supported":true,"pairing_guard_required":true});
     if credential_error {
         result["credential_error"] = super::credentials::UNAVAILABLE.into();
     }

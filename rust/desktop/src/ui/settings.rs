@@ -1,3 +1,4 @@
+mod messaging;
 mod navigation;
 mod peers;
 mod server;
@@ -20,6 +21,7 @@ pub(crate) struct Settings {
     pub(crate) voice: Option<Box<crate::voice::Panel>>,
     pub(super) mcp: Option<mcp::Panel>,
     pub(crate) server: bool,
+    pub(crate) messaging: Option<Box<crate::messaging::Panel>>,
     pub(crate) peers: Option<Box<crate::peers::Panel>>,
 }
 
@@ -191,6 +193,7 @@ impl Settings {
         self.recipes = None;
         self.mcp = None;
         self.peers = None;
+        self.messaging = None;
         self.server = false;
         if let Some(c) = &mut self.control {
             *c = Control::default();
@@ -221,6 +224,7 @@ impl Settings {
             || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
+            || self.messaging.as_mut().is_some_and(|p| p.failed(value))
             || self.peers.as_mut().is_some_and(|p| p.failed(value))
         {
             return true;
@@ -414,6 +418,14 @@ impl Desktop {
                 self.server = Some(panel);
                 return Some(read);
             }
+            Page::Messaging => {
+                if self.pinned || self.windows.contains(&self.deck.active) {
+                    return None;
+                }
+                let (panel, command) = crate::messaging::Panel::open(self.deck.epoch, now)?;
+                self.settings.messaging = Some(panel);
+                return Some(command);
+            }
             Page::Peers => {
                 if self.pinned || self.windows.contains(&self.deck.active) {
                     return None;
@@ -444,10 +456,9 @@ impl Desktop {
         if !self.settings.open {
             return;
         }
-        if self.settings.peers.is_some()
-            && (self.pinned || self.windows.contains(&self.deck.active))
-        {
+        if self.pinned || self.windows.contains(&self.deck.active) {
             self.settings.peers = None;
+            self.settings.messaging = None;
         }
         let mut close = false;
         let mut next = None;
@@ -495,6 +506,7 @@ impl Desktop {
                         self.settings.voice.as_ref().map(|p| p.review().is_some()),
                         current,
                         self.settings.mcp.is_some(),
+                        self.settings.messaging.as_ref().map(|p| p.serial),
                         self.settings.peers.as_ref().map(|panel| panel.serial),
                         self.server.as_ref().map(|panel| panel.reviewing()),
                         self.accounts
@@ -526,6 +538,9 @@ impl Desktop {
                             if let Some(panel) = &mut self.server {
                                 command = server::draw(ui, panel, &self.deck, &mut self.manager);
                             }
+                        } else if let Some(panel) = &mut self.settings.messaging {
+                            command =
+                                messaging::draw(ui, panel, self.deck.epoch, &mut self.manager);
                         } else if let Some(panel) = &mut self.settings.peers {
                             command = peers::draw(ui, panel, &self.deck, &mut self.manager);
                         } else if let Some(mcp) = &mut self.settings.mcp {

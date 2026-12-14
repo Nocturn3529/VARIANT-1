@@ -1,6 +1,7 @@
 """Local operator approvals use synthetic rows without starting an adapter."""
 
 import json
+import uuid
 
 import pytest
 
@@ -27,6 +28,13 @@ def _state(ws):
     return event["pairing"]
 
 
+def _review(ws, decision):
+    ws.send('{"type":"messaging:get"}')
+    guard = frame(ws, "messaging:gateway")["pairing_guard"]
+    ws.send(json.dumps({**decision, "expected_pairing_guard": guard,
+                        "client_request_id": str(uuid.uuid4()), "confirmed": True}))
+
+
 def test_approval_updates_are_live_only_for_subscribed_main_views(tmp_path):
     config = tmp_path / "config"
     config.mkdir()
@@ -49,20 +57,20 @@ def test_approval_updates_are_live_only_for_subscribed_main_views(tmp_path):
             detached.send(json.dumps(decision))
             frame(detached, "messaging:error")
             for user in (None, "8", [], True):
-                owner.send(json.dumps({**decision, "user_id": user}))
+                _review(owner, {**decision, "user_id": user})
                 frame(owner, "messaging:error")
             _quiet_until_list(other)
             assert _state(owner)["pending"] == requests
-            owner.send(json.dumps(decision))
+            _review(owner, decision)
             denied = frame(owner, "messaging:gateway")["pairing"]
             assert denied == {"approved": [], "pending": requests[1:]}
             assert frame(other, "messaging:gateway")["pairing"] == denied
             assert json.loads(path.read_text())["pairing"] == denied
             decision["type"] = "messaging:pairing:approve"
-            other.send(json.dumps(decision))
+            _review(other, decision)
             frame(other, "messaging:error")
             _quiet_until_list(owner)
-            other.send(json.dumps({**decision, "request_id": "pending-8", "user_id": "8"}))
+            _review(other, {**decision, "request_id": "pending-8", "user_id": "8"})
             approved = frame(other, "messaging:gateway")["pairing"]
             assert not approved["pending"] and len(approved["approved"]) == 1
             assert approved["approved"][0]["user_id"] == "8"
@@ -71,8 +79,8 @@ def test_approval_updates_are_live_only_for_subscribed_main_views(tmp_path):
                 frame(late, "hello", service_runtime="native")
                 _quiet_until_list(late)
                 assert _state(late) == approved
-                owner.send(json.dumps({"type": "messaging:pairing:revoke",
-                                       "platform": "telegram", "user_id": "8"}))
+                _review(owner, {"type": "messaging:pairing:revoke",
+                                "platform": "telegram", "user_id": "8"})
                 for ws in (late, owner, other):
                     assert frame(ws, "messaging:gateway")["pairing"] == {"pending": [], "approved": []}
                     _quiet_until_list(ws)
