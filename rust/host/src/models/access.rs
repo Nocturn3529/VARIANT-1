@@ -1,3 +1,4 @@
+mod desktop;
 mod subscriptions;
 
 use super::builtin::{XAI, XAI_BASE};
@@ -96,6 +97,7 @@ pub(super) struct Grant {
     fixed: bool,
     consumed: Option<Arc<AtomicBool>>,
     subscription: Option<subscriptions::SubscriptionLease>,
+    desktop: Option<Arc<desktop::DesktopLease>>,
 }
 
 impl Grant {
@@ -104,14 +106,31 @@ impl Grant {
     }
 
     pub(super) fn consume_discovery(&self) -> bool {
-        self.subscription.is_some() && self.consume(Some(&self.identity))
+        (self.subscription.is_some() || self.desktop.is_some())
+            && self.consume(Some(&self.identity))
+    }
+
+    pub(super) fn current_desktop(&self) -> bool {
+        self.provider.as_ref() == super::lmstudio::PROVIDER
+            && self.fixed
+            && !self.retired.load(Ordering::Acquire)
+            && self.identity.upgrade().is_some()
+            && self
+                .desktop
+                .as_deref()
+                .is_some_and(desktop::DesktopLease::valid)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        !self.retired.load(Ordering::Acquire)
+            && self.identity.upgrade().is_some()
+            && self.subscription.as_ref().is_none_or(|lease| lease.valid())
     }
 
     pub(super) fn consume(&self, client: Option<&Weak<()>>) -> bool {
-        !self.retired.load(Ordering::Acquire)
-            && client.is_some_and(|value| value.ptr_eq(&self.identity))
-            && self.identity.upgrade().is_some()
-            && self.subscription.as_ref().is_none_or(|lease| lease.valid())
+        client.is_some_and(|value| value.ptr_eq(&self.identity))
+            && self.current()
+            && (self.desktop.is_none() || self.current_desktop())
             && self
                 .consumed
                 .as_ref()
@@ -123,7 +142,9 @@ impl ModelAccess {
     pub fn permits_shared_key(cloud: &Value, provider: &str) -> bool {
         let options = &cloud["provider_options"][provider];
         !provider.starts_with("service-")
+            && !super::foundry::named(provider)
             && !provider.is_empty()
+            && !super::DesktopProvider::all().any(|p| p.id().eq_ignore_ascii_case(provider.trim()))
             && !ChatProfile::subscription_providers()
                 .any(|id| id.eq_ignore_ascii_case(&provider.trim().replace('_', "-")))
             && (cloud["provider_options"].is_null() || cloud["provider_options"].is_object())
@@ -153,6 +174,8 @@ impl ModelAccess {
             {
                 if !snapshots.contains_key(id)
                     && (id.starts_with("custom-")
+                        || id == super::lmstudio::PROVIDER
+                        || id == super::foundry::ID
                         || ChatProfile::builtin_providers().any(|p| p == id))
                 {
                     if let Ok(hash) = snapshot(settings, id) {
@@ -361,6 +384,7 @@ impl ModelAccess {
             fixed,
             consumed: None,
             subscription: None,
+            desktop: None,
         })
     }
 
@@ -377,6 +401,43 @@ impl ModelAccess {
             return None;
         }
         let cloud = &settings["cloud"];
+        if provider == super::foundry::ID
+            && (fixed
+                || super::foundry::configured(cloud).is_none_or(|(target, _)| target != base)
+                || !super::foundry::bound(cloud, base))
+        {
+            return None;
+        }
+        if provider == super::lmstudio::PROVIDER {
+            let helper = super::DesktopProvider::LmStudio;
+            let pool = self.pools.summary(provider, at).ok()?;
+            let rows = &cloud["credential_pools"][provider];
+            if !fixed
+                || cloud["credential_revisions"]
+                    .get(provider)
+                    .is_some_and(|r| !r.is_u64())
+                || rows.as_array().into_iter().flatten().any(|row| {
+                    row.get("enabled").is_none_or(|v| v == true)
+                        && (row
+                            .get("status")
+                            .is_some_and(|v| v != "ready" && v != "active" && v != "")
+                            || !row
+                                .get("secret")
+                                .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty())))
+                })
+                || base != helper.base()
+                || !helper.enabled(cloud)
+                || !helper.uses_key(cloud)
+                || pool.enabled != 1
+                || pool.eligible != 1
+                || !self
+                    .selector
+                    .symlink_metadata()
+                    .is_ok_and(|entry| entry.is_file())
+            {
+                return None;
+            }
+        }
         if subscription::available(cloud, provider) {
             let destination = if provider == XAI {
                 XAI_BASE
@@ -455,7 +516,30 @@ impl ModelAccess {
                 self.subscription_access(settings, provider, at, profile)?;
             grant.subscription = Some(lease);
             authenticated
+        } else if provider == super::lmstudio::PROVIDER {
+            if profile.builtin != Some(provider)
+                || profile.endpoint() != super::Endpoint::Cloud
+                || profile.url() != format!("{}/chat/completions", super::lmstudio::BASE)
+                || profile.headers.len() != 1
+            {
+                return Err(CredentialError::InvalidDestination);
+            }
+            let header = self.desktop_authorization(settings, &mut grant, profile.url())?;
+            profile
+                .headers
+                .insert(reqwest::header::AUTHORIZATION, header);
+            profile
         } else {
+            if provider == super::foundry::ID
+                && (profile.builtin != Some(provider)
+                    || profile.endpoint() != super::Endpoint::Cloud
+                    || profile.headers.len() != 1
+                    || super::foundry::profile(&settings["cloud"]).is_none_or(|expected| {
+                        expected.url() != profile.url() || expected.model() != profile.model()
+                    }))
+            {
+                return Err(CredentialError::InvalidDestination);
+            }
             if provider == XAI
                 && (profile.builtin != Some(XAI) || profile.endpoint() != super::Endpoint::Cloud)
             {

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use variant1_host::gateway::CredentialResolver;
 use variant1_host::models::{
-    AdmittedRequest, CatalogModel, ChatClient, ChatProfile, LocalEngine, ModelAccess, ModelCatalog,
-    RequestKind, RequestPolicy,
+    foundry, AdmittedRequest, CatalogModel, ChatClient, ChatProfile, DesktopProvider, LocalEngine,
+    ModelAccess, ModelCatalog, RequestKind, RequestPolicy,
 };
 
 pub(super) type Rejection = (&'static str, &'static str);
@@ -103,6 +103,28 @@ impl Catalog {
             return self.local.profile_for(local::requested(route)?);
         }
         self.snapshot().state.models.profile_for(route)
+    }
+
+    pub(super) fn desktop_key_ready(&self, settings: &Value) -> bool {
+        self.snapshot()
+            .state
+            .access
+            .as_ref()
+            .is_some_and(|access| access.desktop_key_ready(settings))
+    }
+
+    pub(super) fn desktop_check(
+        &self,
+        settings: &Value,
+        revision: u64,
+    ) -> Result<variant1_host::models::Discovery> {
+        Ok(self
+            .snapshot()
+            .state
+            .access
+            .as_ref()
+            .context("account unavailable")?
+            .desktop_discovery(settings, revision)?)
     }
 
     pub(super) fn subscription_check(
@@ -210,6 +232,8 @@ impl Catalog {
         }
         let builtin = ChatProfile::builtin_providers()
             .chain(ChatProfile::subscription_providers())
+            .chain(DesktopProvider::all().map(DesktopProvider::id))
+            .chain([foundry::ID])
             .find(|p| p.eq_ignore_ascii_case(raw));
         let provider = builtin.unwrap_or(raw);
         if self.snapshot().provider_profile(provider).is_none() {
@@ -282,6 +306,7 @@ impl Catalog {
         if previous != provider
             && ChatProfile::builtin_providers()
                 .chain(ChatProfile::subscription_providers())
+                .chain(DesktopProvider::all().map(DesktopProvider::id))
                 .any(|id| id == previous)
             && cloud["provider_options"][&previous].get("models").is_none()
             && field(cloud, &format!("{previous}_model")).is_empty()
@@ -354,6 +379,12 @@ impl Snapshot<'_> {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("settings busy"))?;
             document::inspect(&dir, |settings| {
+                if let Some(helper) = DesktopProvider::named(field(&route, "provider")) {
+                    ensure!(
+                        helper.enabled(&settings["cloud"]) && profile.base_url() == helper.base(),
+                        "desktop helper changed"
+                    );
+                }
                 let profile = if profile.needs_credential() {
                     access
                         .context("missing credentials")?

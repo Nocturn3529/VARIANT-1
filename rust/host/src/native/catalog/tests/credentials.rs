@@ -14,6 +14,10 @@ use tokio::time::timeout;
 use variant1_host::credentials::CredentialStore;
 use variant1_host::models::{ChatOptions, PreparedChatRequest, ResponseError};
 
+#[path = "foundry.rs"]
+mod azure;
+#[path = "lmstudio.rs"]
+mod lmstudio;
 #[path = "refresh.rs"]
 mod refresh;
 

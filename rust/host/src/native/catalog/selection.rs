@@ -8,7 +8,7 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
-use variant1_host::{credentials::subscription, sessions::SessionStore};
+use variant1_host::{credentials::subscription, models::DesktopProvider, sessions::SessionStore};
 
 const STALE: &str = "The selected model changed. Refresh the model list and try again.";
 
@@ -32,6 +32,8 @@ pub(super) fn stamps(settings: &Value) -> Result<BTreeMap<String, String>> {
         .take(64);
     for (id, endpoint) in ChatProfile::builtin_providers()
         .chain(ChatProfile::subscription_providers())
+        .chain(DesktopProvider::all().map(DesktopProvider::id))
+        .chain([super::foundry::ID])
         .map(|id| (id, &Value::Null))
         .chain(
             custom
@@ -40,7 +42,9 @@ pub(super) fn stamps(settings: &Value) -> Result<BTreeMap<String, String>> {
         )
     {
         let mut h = base.clone();
-        let fixed = ChatProfile::builtin_base(id).or_else(|| ChatProfile::subscription_base(id));
+        let fixed = ChatProfile::builtin_base(id)
+            .or_else(|| ChatProfile::subscription_base(id))
+            .or_else(|| DesktopProvider::named(id).map(DesktopProvider::base));
         serde_json::to_writer(&mut h, &(id, fixed, endpoint))?;
         for group in [
             "credential_pools",
@@ -60,6 +64,9 @@ pub(super) fn stamps(settings: &Value) -> Result<BTreeMap<String, String>> {
             serde_json::to_writer(&mut h, &principal)?;
         } else {
             serde_json::to_writer(&mut h, account)?;
+        }
+        if id == super::foundry::ID {
+            serde_json::to_writer(&mut h, &cloud[super::foundry::MODEL])?;
         }
         if id == "xai" {
             serde_json::to_writer(&mut h, &cloud["xai_credential_policy"])?;
@@ -143,12 +150,14 @@ impl Snapshot<'_> {
         ensure!(
             route["mode"] == "cloud"
                 && !provider.starts_with("custom-")
-                && options.get("models").is_none()
+                && (options.get("models").is_none() || DesktopProvider::named(provider).is_some())
                 && self
                     .state
                     .stamps
                     .get(provider)
                     .is_some_and(|s| receipt["provider_stamp"] == *s)
+                && (provider != DesktopProvider::LmStudio.id()
+                    || !DesktopProvider::LmStudio.uses_key(&settings["cloud"]))
                 && !self.state.connections.contains_key(provider)
                 && !self.state.reported.contains_key(provider)
                 && detail["id"] == route["model"]
@@ -238,7 +247,9 @@ impl Catalog {
         }
         ensure!(
             view.projection_route(route).as_ref() == Some(&pin.projection)
-                && view.checked_controls(route)? == pin.controls,
+                && view.checked_controls(route)? == pin.controls
+                && (DesktopProvider::named(provider).is_none()
+                    || view.evidence(route) == pin.receipt),
             STALE
         );
         Ok(view)
@@ -274,9 +285,10 @@ impl Catalog {
             }
             let provider = field(&route, "provider");
             let evidence = view.evidence(&route).filter(|_| {
-                settings["cloud"]["provider_options"][provider]
-                    .get("models")
-                    .is_none()
+                DesktopProvider::named(provider).is_some()
+                    || settings["cloud"]["provider_options"][provider]
+                        .get("models")
+                        .is_none()
             });
             Ok((route, evidence))
         })?;

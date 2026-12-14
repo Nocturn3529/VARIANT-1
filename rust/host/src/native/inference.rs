@@ -125,13 +125,14 @@ impl Inference {
         };
         let profile = self.profile.clone();
         let kind = kind.to_owned();
+        let benchmarks = self.benchmarks.results.clone();
         let (mut page, _permit) = tokio::task::spawn_blocking(move || -> Result<_> {
             let profile = profile.canonicalize()?;
             let mut page = match kind.as_str() {
                 "inference:install:jobs" => json!({"type":kind,"items":jobs}),
                 "inference:recipes" => inventory::recipes(&profile)?,
                 "inference:nodes" => inventory::nodes(&profile)?,
-                "inference:benchmarks" => inventory::benchmarks(&profile)?,
+                "inference:benchmarks" => benchmarks.snapshot(&profile)?,
                 "inference:doctor" => runtime::doctor(&profile, &runtime_id, &engine)?,
                 "inference:platform:get" => {
                     let local = runtime::status(&profile, &engine)?;
@@ -139,7 +140,7 @@ impl Inference {
                     json!({"type":"inference:platform","targets":runtime::targets(&local),
                         "install_jobs":jobs,"local_runtime":local,
                         "recipes":inventory::recipes(&profile)?,"nodes":inventory::nodes(&profile)?,
-                        "benchmarks":inventory::benchmarks(&profile)?,
+                        "benchmarks":benchmarks.snapshot(&profile)?,
                         "gateway":{"enabled":configured,"base_path":"/v1","models_path":"/v1/models",
                         "chat_path":"/v1/chat/completions","follows_active_runtime":configured}})
                 }
@@ -147,9 +148,9 @@ impl Inference {
                     let mut page = operations::snapshot(&profile, &engine)?;
                     page["runtime"] = inventory::process();
                     page["install_jobs"] = jobs;
-                    page["benchmark_job"] = Value::Null;
-                    page["benchmark_recommendations"] =
-                        inventory::benchmarks(&profile)?["recommendations"].take();
+                    let mut results = benchmarks.snapshot(&profile)?;
+                    page["benchmark_job"] = results["job"].take();
+                    page["benchmark_recommendations"] = results["recommendations"].take();
                     page
                 }
                 _ => anyhow::bail!("unsupported inspection"),
@@ -166,7 +167,6 @@ impl Inference {
                 page["model_usage"] = models;
             }
         }
-        self.benchmarks.project(&mut page)?;
         Ok(page)
     }
 }

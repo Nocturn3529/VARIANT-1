@@ -1,7 +1,7 @@
 use super::access::Grant;
 use super::builtin::{codex_model, CODEX, CODEX_MODELS};
 use super::catalog::{valid_name, MAX_MODELS};
-use super::{ChatProfile, Endpoint, ResponseError};
+use super::{ChatProfile, DesktopProvider, Endpoint, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -82,6 +82,9 @@ fn reasoning(row: &Value) -> Option<Value> {
 }
 
 pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
+    if provider == super::hermes::PROVIDER {
+        return super::desktop::detail(provider, name, row);
+    }
     let mut detail = json!({"id":name});
     if provider == CODEX {
         return detail;
@@ -98,6 +101,31 @@ pub(super) fn detail(provider: &str, name: &str, row: &Value) -> Value {
 }
 
 impl Discovery {
+    pub fn desktop(settings: &Value, provider: DesktopProvider) -> Result<Self, ResponseError> {
+        if !provider.enabled(&settings["cloud"]) || provider.uses_key(&settings["cloud"]) {
+            return Err(ResponseError::Configuration);
+        }
+        Ok(Self {
+            target: provider.base().to_owned(),
+            headers: HeaderMap::new(),
+            endpoint: Endpoint::Cloud,
+            builtin: Some(provider.id()),
+            grant: None,
+        })
+    }
+
+    pub(super) fn keyed_desktop(grant: Grant, header: HeaderValue) -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::AUTHORIZATION, header);
+        Self {
+            target: super::lmstudio::BASE.to_owned(),
+            headers,
+            endpoint: Endpoint::Cloud,
+            builtin: Some(super::lmstudio::PROVIDER),
+            grant: Some(grant),
+        }
+    }
+
     pub(super) fn target(profile: &ChatProfile) -> String {
         let base = profile.base_url();
         if profile.builtin == Some(CODEX) {
@@ -271,6 +299,17 @@ impl Discovery {
         {
             return result;
         }
+        if let Some(helper) = self.builtin.and_then(DesktopProvider::named) {
+            let bearer = self.headers.get(reqwest::header::AUTHORIZATION);
+            if self.endpoint != Endpoint::Cloud
+                || self.headers.len() != usize::from(bearer.is_some())
+                || self.grant.is_some() != bearer.is_some()
+                || (bearer.is_some() && helper != DesktopProvider::LmStudio)
+            {
+                return result;
+            }
+            return helper.discover(&client, &self.target, bearer).await;
+        }
         let Ok(mut response) = client
             .get(&self.target)
             .headers(self.headers.clone())
@@ -311,3 +350,6 @@ impl Discovery {
         }
     }
 }
+
+#[cfg(test)]
+mod lmstudio;

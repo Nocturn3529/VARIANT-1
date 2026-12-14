@@ -55,6 +55,7 @@ impl State {
     fn process(&self, pending: &Value) -> Result<Value> {
         let mut result = inventory::process();
         result["launching_recipe_id"] = field(&pending["owner"], "id").into();
+        result["launch_job_id"] = field(pending, "job_id").into();
         result["last_error"] = self.last_error.clone().into();
         if let Some((active, live)) = self
             .active

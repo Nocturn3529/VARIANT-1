@@ -7,6 +7,7 @@ pub(crate) struct Fixture {
     enabled: bool,
     step: u8,
     pending: Option<String>,
+    checks: u8,
 }
 
 impl Fixture {
@@ -24,16 +25,52 @@ impl Fixture {
     }
 
     pub(crate) fn reply(&mut self, cmd: &Value) -> Option<Value> {
+        if cmd["type"] == "cloud:provider:check"
+            || cmd.get("check_desktop").is_some()
+            || cmd.get("use_saved_key").is_some()
+        {
+            let helper = super::helper::selected()
+                .expect("No desktop probes outside a synthetic helper fixture");
+            Smoke::load()
+                .expect("Isolated provider fixture")
+                .fixture_root();
+            assert_ne!(env::var("VARIANT1_NATIVE_RESTORE").as_deref(), Ok("1"));
+            let result = super::helper::reply(helper, cmd, self.checks);
+            self.checks += 1;
+            return Some(result);
+        }
         if !crate::accounts::intercept(cmd) {
             return None;
         }
         let kind = cmd["type"].as_str().unwrap();
+        if super::foundry::enabled()
+            || kind.starts_with("cloud:foundry:")
+            || kind.starts_with("cloud:credential:")
+        {
+            assert!(
+                super::foundry::enabled(),
+                "No account writes outside a Foundry fixture"
+            );
+            Smoke::load()
+                .expect("Isolated Foundry fixture")
+                .fixture_root();
+            let step = self.step;
+            self.step += 1;
+            return super::foundry::reply(cmd, step);
+        }
         if !self.enabled {
             if env::var("VARIANT1_NATIVE_SMOKE").as_deref() == Ok("1") {
                 assert_eq!(
                     kind, "config:get",
                     "No account writes in desktop smoke tests"
                 );
+                if self.checks == 2
+                    && super::helper::selected() == Some(crate::accounts::Helper::LmStudio)
+                {
+                    assert_eq!(self.step, 0);
+                    self.step += 1;
+                    return Some(super::helper::saved_config(cmd));
+                }
             }
             return None;
         }

@@ -99,6 +99,34 @@ Review how this profile uses the subscription and any saved API key. Choose **Ge
 
 Disconnecting removes the subscription sign-in. When the current policy allows a saved API key to take over, **Disconnect and allow API key** confirms that future xAI requests may incur charges.
 
+## Set up Azure AI Foundry
+
+Open **Settings → Accounts → Azure AI Foundry → Set up Foundry…** and enter your HTTPS endpoint and deployment or model ID. Use a lowercase hostname. If the endpoint includes a path, keep its exact capitalization and omit the trailing slash. Choose **Review settings**, check both values, then select **Save settings**. This stores the destination in the current profile and leaves the default model unchanged.
+
+If credential storage is available, select **Add API key…** and verify the full destination again before entering your key. **Save key** stores it for this profile. Chats using Foundry send their requests and the key to the saved address and may incur charges. Setup itself makes no Azure request.
+
+**Replace API key…** and **Remove keys…** affect all saved Foundry keys in this profile. Both require a separate review. To change an existing endpoint, first switch any chats and defaults using Foundry and remove the saved Foundry keys. If a change can’t be confirmed, use **Refresh accounts** to check what was saved.
+
+## Check Ollama Desktop Cloud
+
+Open Ollama and sign in there. In **Settings → Accounts**, select **Check models** next to **Ollama Desktop Cloud** to request the available cloud models from Ollama on this computer. VARIANT-1 leaves that app and its credentials under your control. Opening Settings and refreshing account status are passive.
+
+The model picker lists supported models after the check. A successful listing confirms that the app answered. Account access is checked when you use a model.
+
+## Check Hermes Agent
+
+Use **Settings → Accounts → Hermes Agent (Nous OAuth) → Check models** with a trusted Hermes proxy that is already running on this computer and signed in to Nous. VARIANT-1 checks the local proxy on port 8645. Your sign-in stays with Hermes.
+
+The picker keeps the exact model ID, including any `:free` or `:paid` suffix. A Hermes selection stays on that provider. If the model is unavailable, check the proxy again or choose another model.
+
+## Check LM Studio
+
+In **Settings → Accounts → LM Studio**, verify that your LM Studio server owns `http://127.0.0.1:1234/v1`. The address alone cannot identify which app is listening. Opening Accounts leaves the server untouched.
+
+Without a saved key, choose **Check models**. With a saved LM Studio key, choose **Review key use…**. Selecting **Use saved key** sends the key to that server to list models. Chats using these models also send the key and their requests to the same server. Cancel to leave the key unused. Each new check requires another review.
+
+The picker shows exact model IDs, including quantization and instance suffixes. If a check fails or the saved settings change, refresh Accounts before checking again.
+
 ## Connect an MCP server
 
 In the native host, open **Settings → MCP** from the chat that will use the server. Select **Refresh servers** to see the profile’s configured servers and their status for that chat.
@@ -159,6 +187,10 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--local-models` | Use `rustc` on PATH or set `RUSTC` to compile the loopback simulator. Cancel a load, reject a file changed during review, load the reviewed replacement and eject it. Verify process cleanup and a passive relaunch. |
 | `--engine` | On supported platforms, inspect the pinned build, open and dismiss the review and check the configuration again after relaunch. The smoke driver blocks installation and cancellation requests. |
 | `--recipes` | With the same loopback simulator, edit a recipe, cancel a review, launch, restart, reject an old stop request, stop, create a second recipe, cancel its pending launch and remove it. Check private options, cleanup and relaunch. |
+| `--hermes` | Exercise the same desktop provider controls with synthetic Hermes replies. The test leaves the installed helper and accounts untouched. |
+| `--lmstudio` | Intercept both keyless and approved checks. Verify cancellation, the saved key review and a passive relaunch with synthetic metadata. |
+| `--foundry` | Review an example endpoint and model, cancel a key entry, then exercise saving and removing a synthetic key. The harness intercepts all changes and verifies the profile on relaunch. |
+| `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |

@@ -299,12 +299,14 @@ class OwnedProcessTree:
                 return self._windows_process_ids() if self._handle else []
             import psutil
 
+            if not self._pgids:
+                return []
             members = []
-            for process in psutil.process_iter(['pid']):
+            for pid in psutil.pids():
                 try:
-                    if os.getpgid(process.pid) in self._pgids:
-                        members.append(process.pid)
-                except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
+                    if pid > 0 and os.getpgid(pid) in self._pgids:
+                        members.append(pid)
+                except (ProcessLookupError, PermissionError):
                     continue
             return members
 
@@ -317,13 +319,14 @@ class OwnedProcessTree:
                 import psutil
 
                 count = 0
-                for process in psutil.process_iter(['pid', 'status']):
+                for pid in self.member_pids():
                     try:
-                        if (process.info['status'] != psutil.STATUS_ZOMBIE
-                                and os.getpgid(process.pid) in self._pgids):
+                        if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
                             count += 1
-                    except (ProcessLookupError, PermissionError, psutil.NoSuchProcess):
+                    except (ProcessLookupError, psutil.NoSuchProcess):
                         continue
+                    except (PermissionError, psutil.AccessDenied):
+                        count += 1
                 return count
             if not self._handle:
                 return 0

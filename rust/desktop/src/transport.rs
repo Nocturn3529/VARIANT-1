@@ -25,6 +25,11 @@ struct Outbound(Value);
 impl Drop for Outbound {
     fn drop(&mut self) {
         use zeroize::Zeroize;
+        if self.0["type"] == "cloud:credential:set"
+            && let Some(Value::String(key)) = self.0.get_mut("key")
+        {
+            key.zeroize();
+        }
         if self.0["type"] == "terminal:write"
             && let Some(Value::String(input)) = self.0.get_mut("data")
         {
@@ -254,8 +259,9 @@ impl Link {
         }
     }
 
-    pub fn send(&self, epoch: u64, value: Value) -> bool {
-        epoch > 0 && self.out.try_send((epoch, Outbound(value))).is_ok()
+    pub fn send(link: Option<&Self>, epoch: u64, value: Value) -> bool {
+        let outbound = Outbound(value);
+        epoch > 0 && link.is_some_and(|link| link.out.try_send((epoch, outbound)).is_ok())
     }
 }
 
@@ -305,6 +311,10 @@ mod tests {
             "cloud:oauth:error",
             "cloud:oauth:complete",
             "cloud:oauth:unknown",
+            "cloud:foundry:saved",
+            "cloud:credential:accepted",
+            "cloud:credential:items",
+            "cloud:credential:rejected",
         ] {
             assert!(incoming(Runtime::Native,json!({"type":kind,"provider":"minimax-oauth","request_id":"other-client","token":"private"})).is_none());
         }

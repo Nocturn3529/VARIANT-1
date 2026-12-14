@@ -104,6 +104,9 @@ fn qualification(rules: &[Rule], provider: &str, model: &str, adapter: &str) -> 
 }
 
 pub(super) fn configured_model<'a>(cloud: &'a Value, id: &str) -> Option<&'a str> {
+    if id == super::foundry::ID {
+        return super::foundry::configured(cloud).map(|(_, model)| model);
+    }
     cloud[format!("{id}_model")]
         .as_str()
         .filter(|s| !s.is_empty())
@@ -399,6 +402,64 @@ impl Group {
         group
     }
 
+    fn foundry(settings: &Value, access: Option<&ModelAccess>, rules: &[Rule]) -> Option<Self> {
+        let cloud = &settings["cloud"];
+        let id = super::foundry::ID;
+        let mut profile = super::foundry::profile(cloud)?;
+        profile.grant = Some(access?.grant(settings, id, profile.base_url(), false)?);
+        let mut group = Self::default();
+        group.add(cloud, rules, id, profile, &Value::Null, None);
+        (!group.entries.is_empty()).then_some(group)
+    }
+
+    fn desktop(
+        settings: &Value,
+        access: Option<&ModelAccess>,
+        rules: &[Rule],
+        provider: super::DesktopProvider,
+        discovered: &BTreeMap<String, Vec<Value>>,
+    ) -> Self {
+        let mut group = Self::default();
+        let cloud = &settings["cloud"];
+        if !provider.enabled(cloud) {
+            return group;
+        }
+        let id = provider.id();
+        let grant = if provider.uses_key(cloud) {
+            let Some(grant) =
+                access.and_then(|auth| auth.grant(settings, id, provider.base(), true))
+            else {
+                return group;
+            };
+            Some(grant)
+        } else {
+            None
+        };
+        let allowed = cloud["provider_options"][id]["models"].as_array();
+        let checked = Checked::new(cloud, id, None, discovered);
+        for name in checked.names {
+            let source = if let Some(models) = allowed {
+                let Some(item) = models
+                    .iter()
+                    .find(|m| m.as_str().or_else(|| m["id"].as_str()) == Some(name))
+                else {
+                    continue;
+                };
+                item
+            } else {
+                &Value::Null
+            };
+            let Some(observed) = checked.rows.get(name) else {
+                continue;
+            };
+            if let Ok(mut profile) = provider.profile(name, observed) {
+                profile.grant = grant.clone();
+                group.add(cloud, rules, id, profile, source, Some(observed));
+            }
+        }
+        group
+    }
+
     fn custom(
         settings: &Value,
         rules: &[Rule],
@@ -540,6 +601,25 @@ impl ModelCatalog {
                     "discovery":if group.live {"live"} else {"seed"},"warning":""
                 }));
                 entries.insert(provider.id.to_owned(), group.entries);
+            }
+        }
+        if let Some(group) = Group::foundry(settings, access, &rules) {
+            providers.push(json!({
+                "id":super::foundry::ID,"name":super::foundry::NAME,"mode":"cloud",
+                "configured":true,"models":group.rows,"supports_reasoning":false,
+                "supports_vision":false,"discovery":"seed","warning":""
+            }));
+            entries.insert(super::foundry::ID.to_owned(), group.entries);
+        }
+        for helper in super::DesktopProvider::all() {
+            let group = Group::desktop(settings, access, &rules, helper, discovered);
+            if !group.entries.is_empty() {
+                providers.push(
+                    json!({"id":helper.id(),"name":helper.name(),"mode":"cloud","configured":true,
+                    "models":group.rows,"supports_reasoning":helper!=super::DesktopProvider::LmStudio,"supports_vision":helper!=super::DesktopProvider::LmStudio,
+                    "discovery":"live","warning":""}),
+                );
+                entries.insert(helper.id().to_owned(), group.entries);
             }
         }
         providers.sort_by_cached_key(|row| field(row, "name").to_lowercase());

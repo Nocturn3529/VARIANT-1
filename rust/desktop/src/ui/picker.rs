@@ -4,6 +4,61 @@ use std::path::Path;
 
 const ROW: f32 = 44.;
 
+fn model_variant<'a>(provider: Option<&str>, label: &'a str) -> Option<(&'a str, &'a str)> {
+    match provider? {
+        "hermes" => [":free", ":paid"].into_iter().find_map(|tag| {
+            let (name, rest) = label.split_once(tag)?;
+            (rest.is_empty() || rest.starts_with(" · ")).then_some((name, tag))
+        }),
+        "lmstudio" => {
+            let index = label.find(['@', ':'])?;
+            let (name, variant) = label.split_at(index);
+            let tag = variant.split(" · ").next()?;
+            Some((name, tag))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn fit_model(
+    p: &Painter,
+    rect: Rect,
+    label: &str,
+    provider: Option<&str>,
+    size: f32,
+    tint: Color32,
+) {
+    if let Some((name, tag)) = model_variant(provider, label) {
+        let width = |text: &str| {
+            p.layout_no_wrap(text.to_owned(), FontId::proportional(size), tint)
+                .size()
+                .x
+        };
+        if width(label) > rect.width() {
+            let tag = if width(tag) + size + 2. > rect.width()
+                && let Some(index) = tag.rfind(':')
+            {
+                &tag[index..]
+            } else {
+                tag
+            };
+            let mut leading = rect;
+            leading.max.x -= width(tag) + 2.;
+            if leading.width() > size {
+                fit(p, leading, name, size, tint);
+            }
+            let mut suffix = rect;
+            suffix.min.x = leading
+                .right()
+                .min(rect.left() + width(name))
+                .max(rect.left());
+            fit(p, suffix, tag, size, tint);
+            return;
+        }
+    }
+    fit(p, rect, label, size, tint);
+}
+
 enum RowAction {
     Select,
     Favorite,
@@ -190,8 +245,13 @@ impl Picker {
             .id_salt(("reasoning", key))
             .max_height(height)
             .show(ui, |ui| {
-                ui.add(Label::new(RichText::new(&c.label).strong()).truncate())
-                    .on_hover_text(&key.model);
+                let title = Label::new(RichText::new(&c.label).strong());
+                ui.add(if matches!(key.provider.as_str(), "hermes" | "lmstudio") {
+                    title.wrap()
+                } else {
+                    title.truncate()
+                })
+                .on_hover_text(&key.model);
                 ui.weak(&c.provider_name);
                 ui.separator();
                 if c.toggle {
@@ -412,10 +472,11 @@ impl Picker {
             );
         }
         let name = rect.shrink2(vec2(10., 0.)).translate(vec2(0., -8.));
-        fit(
+        fit_model(
             p,
             name,
             &c.label,
+            Some(&c.key.provider),
             13.5,
             if unavailable.is_none() { PAPER } else { MUTED },
         );
@@ -583,10 +644,11 @@ impl Picker {
         );
         ui.interact(text, Id::unique("model-default"), Sense::hover())
             .on_hover_text(&label);
-        fit(
+        fit_model(
             p,
             text,
             &label,
+            deck.default_model["provider"].as_str(),
             12.,
             if self.future { GREEN } else { MUTED },
         );

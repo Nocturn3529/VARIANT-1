@@ -78,7 +78,9 @@ def test_bodyless_launch_can_be_cancelled_by_exact_job_only(tmp_path, simulator)
             time.sleep(.03)
         page = request(host, "/recipes").json()
         assert page["launching_recipe_id"] == key and page["launch_job_id"] == job
-        assert request(host, "/status").json()["recipes"]["launching_recipe_id"] == key
+        for route in ("/status", "/v1/status"):
+            pending = request(host, route).json()["recipes"]
+            assert pending["launching_recipe_id"] == key and pending["launch_job_id"] == job
         assert request(host, path, {"request_id": receipt["request_id"]}).json()["job_id"] == job
         assert request(host, path, {}).status_code == 409
         assert host.call("POST", "/evict", headers=host.auth).status_code == 409

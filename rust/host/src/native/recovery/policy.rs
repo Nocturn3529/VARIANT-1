@@ -3,7 +3,7 @@ use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fmt::{self, Write};
-use variant1_host::models::ChatProfile;
+use variant1_host::models::{ChatProfile, DesktopProvider};
 
 pub(super) const PROFILES: [&str; 3] = ["internal_json", "internal_prose", "vision"];
 const FIELDS: [&str; 5] = [
@@ -179,6 +179,25 @@ fn validate(catalog: &Catalog, settings: &Value, route: &Value) -> Result<()> {
     let provider = field(route, "provider");
     let model = field(route, "model");
     let local = route["mode"] == "local";
+    if DesktopProvider::named(provider).is_some() || provider == variant1_host::models::foundry::ID
+    {
+        let checked = json!({"mode":"cloud","provider":provider,"model":model});
+        ensure!(
+            !local
+                && catalog.verify_cloud(settings).is_ok()
+                && catalog.snapshot().resolve(&checked).is_some(),
+            Invalid(PROVIDER)
+        );
+        ensure!(
+            catalog.normalized_route(route).is_some(),
+            Invalid(if route.get("reasoning_enabled").is_some() {
+                TOGGLE
+            } else {
+                EFFORT
+            })
+        );
+        return Ok(());
+    }
     let builtin = ChatProfile::builtin_name(provider).is_some();
     ensure!(
         local
@@ -228,6 +247,19 @@ pub(in crate::native) struct Policy {
 }
 
 impl Policy {
+    pub(in crate::native) fn reserves_foundry(settings: &Value) -> Result<bool> {
+        let policy = Self::stored(settings)?;
+        let aux = policy.config["auxiliary_routes"].as_object().unwrap();
+        let mut chains = std::iter::once(&policy.config["fallback_routes"]).chain(aux.values());
+        Ok(chains.any(|chain| {
+            chain
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|route| variant1_host::models::foundry::named(field(route, "provider")))
+        }))
+    }
+
     pub(super) fn stored(settings: &Value) -> Result<Self> {
         match &settings["provider_recovery"] {
             Value::Null => Self::normalize(&json!({})),
@@ -285,5 +317,64 @@ impl Policy {
             revision: revision(&config)?,
             config,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn desktop_recovery_requires_a_current_verified_model_and_explicit_options() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let dir = profile.path().join("config");
+        std::fs::create_dir(&dir)?;
+        let mut settings = json!({"mode":"cloud","cloud":{"provider":"hermes"},"action_surface":{"support_matrix":[
+            {"profile":"trusted-local.v1","provider":"hermes","status":"developer"}]}});
+        std::fs::write(dir.join("llm_config.json"), serde_json::to_vec(&settings)?)?;
+        let catalog = Catalog::open_from(profile.path(), profile.path(), None)?;
+        let id = "tencent/hy4-flash:free";
+        let route =
+            json!({"mode":"cloud","provider":"hermes","model":id,"reasoning_enabled":false});
+        let command = |settings: &Value, route: &Value| -> Result<Value> {
+            Ok(
+                json!({"config":{"fallback_routes":[route]},"expected_revision":Policy::stored(settings)?.revision}),
+            )
+        };
+        let save = |settings: &mut Value, route: &Value| {
+            Policy::save(&catalog, &command(settings, route)?, settings)
+        };
+        assert!(save(&mut settings, &route).is_err());
+        catalog.finish_probe(
+            catalog.begin_probe("hermes")?,
+            vec![json!({"id":id,"supported_parameters":["reasoning"],
+            "reasoning":{"mandatory":false,"default_enabled":true}})],
+            &json!({"state":"service_ready"}),
+            || true,
+            None,
+        )?;
+        let saved = save(&mut settings, &route)?;
+        assert_eq!(saved.config["fallback_routes"][0], route);
+        assert_eq!(saved.config["enabled"], false);
+        for wrong in [
+            json!({"mode":"cloud","provider":"hermes","model":"tencent/hy4-flash"}),
+            json!({"mode":"cloud","provider":"hermes","model":id,"reasoning_effort":"high"}),
+            json!({"mode":"cloud","provider":"hermes","model":id,"reasoning_enabled":"false"}),
+        ] {
+            assert!(save(&mut settings, &wrong).is_err());
+            assert_eq!(settings["provider_recovery"], saved.config);
+        }
+        let mut changed = settings.clone();
+        changed["cloud"]["provider_options"]["hermes"]["enabled"] = false.into();
+        assert!(save(&mut changed, &route).is_err());
+        catalog.finish_probe(
+            catalog.begin_probe("hermes")?,
+            vec![],
+            &json!({"state":"unavailable"}),
+            || true,
+            None,
+        )?;
+        assert!(save(&mut settings, &route).is_err());
+        assert_eq!(settings["provider_recovery"], saved.config);
+        Ok(())
     }
 }

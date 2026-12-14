@@ -2,6 +2,7 @@ mod adapter;
 mod bundle;
 mod helpers;
 mod native;
+mod profile_owner;
 mod routes;
 
 use adapter::Adapter;
@@ -28,6 +29,7 @@ struct Config {
     packaged: bool,
     port_file: PathBuf,
     port: u16,
+    previous_record: Option<String>,
 }
 
 impl Config {
@@ -35,6 +37,7 @@ impl Config {
         let mut port_file = None;
         let mut root = None;
         let mut port = None;
+        let mut previous_record = None;
         for pair in args.chunks(2) {
             let [flag, value] = pair else {
                 bail!("expected a value for each host argument")
@@ -47,6 +50,11 @@ impl Config {
                     port_file = Some(path);
                 }
                 "--port" if port.is_none() => port = Some(value.parse::<u16>()?),
+                "--recover-record"
+                    if previous_record.is_none() && identity::record_digest(value) =>
+                {
+                    previous_record = Some(value.clone());
+                }
                 "--app-root" if root.is_none() => {
                     let path = PathBuf::from(value);
                     ensure!(path.is_absolute(), "--app-root must be absolute");
@@ -77,6 +85,7 @@ impl Config {
             packaged,
             port_file: port_file.context("missing --port-file")?,
             port: port.unwrap_or(0),
+            previous_record,
         })
     }
 }
@@ -146,18 +155,8 @@ async fn wait_for_desktop(owner: Owner) {
     }
 }
 
-async fn run(config: Config) -> Result<()> {
+fn run(config: Config) -> Result<()> {
     let owner = Owner::current()?;
-    let token = secret()?;
-    let instance = env::var("VARIANT1_BACKEND_INSTANCE_ID")
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
-    let instance = if instance.is_empty() {
-        secret()?
-    } else {
-        instance
-    };
     let version = serde_json::from_str::<Value>(include_str!("../../../package.json"))?["version"]
         .as_str()
         .context("missing app version")?
@@ -180,34 +179,80 @@ async fn run(config: Config) -> Result<()> {
     } else {
         None
     };
+    let native = match env::var("VARIANT1_RUST_HOST_MODE")
+        .unwrap_or_default()
+        .as_str()
+    {
+        "" | "adapter" => false,
+        "native" => {
+            ensure!(
+                data.is_absolute() && data.canonicalize()? != config.root,
+                "native mode requires its own absolute VARIANT1_DATA_DIR"
+            );
+            true
+        }
+        _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
+    };
+    if config.previous_record.is_some() {
+        ensure!(
+            owner.ui_pid.is_some()
+                && data.is_absolute()
+                && config.port_file == data.join("backend.json"),
+            "record recovery requires a desktop-owned profile"
+        );
+    }
+    let _ownership = profile_owner::acquire(&data, native)?;
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()?
+        .block_on(serve(config, owner, version, data, worker, native))
+}
+
+async fn serve(
+    config: Config,
+    owner: Owner,
+    version: String,
+    data: PathBuf,
+    worker: Option<PathBuf>,
+    native: bool,
+) -> Result<()> {
+    let token = secret()?;
+    let instance = env::var("VARIANT1_BACKEND_INSTANCE_ID")
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let instance = if instance.is_empty() {
+        secret()?
+    } else {
+        instance
+    };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, config.port)).await?;
     let port = listener.local_addr()?.port();
-    let record = owner.publish(&config.port_file, port, &token, &version, &instance)?;
+    let record = owner.publish_checked(
+        &config.port_file,
+        port,
+        &token,
+        &version,
+        &instance,
+        config.previous_record.as_deref(),
+    )?;
     let signal = termination(owner);
     tokio::pin!(signal);
     let startup = async {
-        let mode = env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default();
-        match mode.as_str() {
-            "" | "adapter" => {
-                let (service, child) =
-                    Adapter::start(&config.root, port, &token, &instance, &version).await?;
-                Ok::<_, anyhow::Error>((
-                    Runtime::Attached {
-                        service,
-                        sessions: Box::new(SessionReader::from_profile(&data)),
-                    },
-                    Some(child),
-                ))
-            }
-            "native" => {
-                ensure!(
-                    data.is_absolute() && data.canonicalize()? != config.root,
-                    "native mode requires its own absolute VARIANT1_DATA_DIR"
-                );
-                let native = Native::open(&config.root, &data, &instance, &version, worker).await?;
-                Ok((Runtime::Native(native), None))
-            }
-            _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
+        if native {
+            let host = Native::open(&config.root, &data, &instance, &version, worker).await?;
+            Ok::<_, anyhow::Error>((Runtime::Native(host), None))
+        } else {
+            let (service, child) =
+                Adapter::start(&config.root, port, &token, &instance, &version).await?;
+            Ok((
+                Runtime::Attached {
+                    service,
+                    sessions: Box::new(SessionReader::from_profile(&data)),
+                },
+                Some(child),
+            ))
         }
     };
     let (runtime, mut child) = tokio::select! {
@@ -301,10 +346,5 @@ fn main() -> Result<()> {
     if let Some(code) = identity::helper(&args) {
         std::process::exit(code);
     }
-    let config = Config::parse(&args)?;
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .worker_threads(2)
-        .build()?
-        .block_on(run(config))
+    run(Config::parse(&args)?)
 }

@@ -4,7 +4,7 @@ use super::{
 };
 use std::time::{SystemTime, UNIX_EPOCH};
 use variant1_host::credentials::subscription;
-use variant1_host::models::{ChatProfile, Discovery, ModelAccess, ModelCatalog};
+use variant1_host::models::{ChatProfile, DesktopProvider, Discovery, ModelAccess, ModelCatalog};
 
 fn connection(state: &str, detail: &str) -> Value {
     let checked = if state == "unchecked" {
@@ -52,7 +52,8 @@ fn provider_id(msg: &Value) -> String {
     }
     ChatProfile::builtin_providers()
         .chain(ChatProfile::subscription_providers())
-        .chain(["hermes", "ollama", "lmstudio", "google-antigravity"])
+        .chain(DesktopProvider::all().map(DesktopProvider::id))
+        .chain(["google-antigravity"])
         .find(|name| name.eq_ignore_ascii_case(value))
         .unwrap_or("")
         .to_owned()
@@ -74,7 +75,24 @@ fn listing_owner(settings: &Value, provider: &str) -> Option<String> {
 }
 
 impl Native {
-    fn prepare_account_check(&self, settings: &Value, provider: &str) -> Result<Discovery> {
+    fn prepare_account_check(
+        &self,
+        settings: &Value,
+        provider: &str,
+        revision: Option<u64>,
+    ) -> Result<Discovery> {
+        if let Some(helper) = DesktopProvider::named(provider) {
+            if helper == DesktopProvider::LmStudio {
+                ensure!(
+                    helper.uses_key(&settings["cloud"]) == revision.is_some(),
+                    FAILED
+                );
+                if let Some(revision) = revision {
+                    return self.catalog.desktop_check(settings, revision);
+                }
+            }
+            return Ok(Discovery::desktop(settings, helper)?);
+        }
         if subscription::available(&settings["cloud"], provider) {
             return self.catalog.subscription_check(settings, provider);
         }
@@ -128,8 +146,10 @@ impl Native {
     async fn account_check(
         self: &Arc<Self>,
         provider: String,
+        revision: Option<u64>,
         out: tokio::sync::mpsc::Sender<Value>,
     ) -> Result<Value> {
+        let helper = DesktopProvider::named(&provider);
         let selected = self.catalog.inspect_cloud(|settings| {
             Ok(subscription::available(&settings["cloud"], &provider)
                 .then(|| listing_owner(settings, &provider)))
@@ -150,7 +170,7 @@ impl Native {
                         && (owner.is_none() || listing_owner(settings, &provider) == owner),
                     FAILED
                 );
-                let request = host.prepare_account_check(settings, &provider)?;
+                let request = host.prepare_account_check(settings, &provider, revision)?;
                 Ok((request, host.catalog.begin_probe(&provider)?))
             })
         })
@@ -161,7 +181,11 @@ impl Native {
         let response = request.fetch().await;
         let definitive = response.models.is_some() || matches!(response.status, 401 | 403 | 404);
         let status = if response.models.is_some_and(|names| !names.is_empty()) {
-            connection("ready","Service and model listing checked. Individual model inference has not been tested.")
+            if helper.is_some() {
+                connection("service_ready","Desktop helper and model listing checked. Individual model inference has not been tested.")
+            } else {
+                connection("ready","Service and model listing checked. Individual model inference has not been tested.")
+            }
         } else {
             unavailable()
         };
@@ -191,14 +215,29 @@ impl Native {
         let id = if id.len() <= 128 { id } else { "" };
         let provider = provider_id(msg);
         let mut reply = json!({"type":"cloud:provider:checked","provider":provider,"request_id":id,"connection":unchecked()});
+        let helper = DesktopProvider::named(&provider);
+        let revision = msg.get("expected_revision").and_then(Value::as_u64);
         if peer.pinned.is_some()
             || id.is_empty()
             || provider.is_empty()
-            || !msg.as_object().is_some_and(|value| value.len() == 3)
+            || !msg.as_object().is_some_and(|value| {
+                if helper.is_some() {
+                    msg["provider"] == provider
+                        && msg["check_desktop"] == true
+                        && (value.len() == 4
+                            || (helper == Some(DesktopProvider::LmStudio)
+                                && value.len() == 6
+                                && msg["use_saved_key"] == true
+                                && revision.is_some()))
+                } else {
+                    value.len() == 3
+                }
+            })
         {
             return send(&peer.out, reply).await;
         }
-        if !provider.starts_with("custom-")
+        if helper.is_none()
+            && !provider.starts_with("custom-")
             && ChatProfile::builtin_base(&provider).is_none()
             && ChatProfile::subscription_base(&provider).is_none()
         {
@@ -217,7 +256,7 @@ impl Native {
                 biased;
                 _=stop.wait_for(|v|*v)=>return,
                 _=out.closed()=>return,
-                result=host.account_check(provider,out.clone())=>result,
+                result=host.account_check(provider,revision,out.clone())=>result,
             };
             reply["connection"] = result.unwrap_or_else(|_| unavailable());
             let _ = send(&out, reply).await;

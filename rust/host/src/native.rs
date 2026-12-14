@@ -14,6 +14,7 @@ mod desktop;
 mod driver;
 mod execution;
 mod extensions;
+mod foundry;
 mod inference;
 mod input_meter;
 mod integrations;
@@ -645,6 +646,9 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if kind.starts_with("cloud:foundry:") {
+            return self.foundry(peer, msg).await;
+        }
         if matches!(
             kind,
             "cloud:oauth:start" | "cloud:oauth:cancel" | "cloud:oauth:disconnect"

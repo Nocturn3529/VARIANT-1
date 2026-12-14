@@ -1,4 +1,5 @@
 mod credentials;
+mod desktop;
 mod local;
 
 use super::*;

@@ -2,13 +2,17 @@ use super::{field, INVALID};
 use anyhow::{ensure, Context, Result};
 use reqwest::Url;
 use serde_json::Value;
-use variant1_host::models::ChatProfile;
+use variant1_host::models::{foundry, ChatProfile, DesktopProvider};
 
 pub(super) fn canonical(raw: &str) -> Option<String> {
+    if raw == foundry::ID {
+        return Some(foundry::ID.into());
+    }
     if raw.starts_with("custom-") {
         return (raw.len() > 7 && raw.len() <= 80 && id(raw)).then(|| raw.to_owned());
     }
     ChatProfile::builtin_providers()
+        .chain([DesktopProvider::LmStudio.id()])
         .find(|p| p.eq_ignore_ascii_case(raw))
         .map(str::to_owned)
 }
@@ -22,13 +26,20 @@ pub(super) fn id(raw: &str) -> bool {
 
 pub(super) fn label(name: &str) -> String {
     ChatProfile::builtin_name(name)
+        .or_else(|| (name == foundry::ID).then_some(foundry::NAME))
+        .or_else(|| {
+            (name == DesktopProvider::LmStudio.id()).then(|| DesktopProvider::LmStudio.name())
+        })
         .map(|s| format!("{s} API key"))
         .unwrap_or_else(|| "API key".to_owned())
 }
 
 pub(super) fn known<'a>(settings: &'a Value, provider: &str) -> Result<Option<&'a Value>> {
     let cloud = &settings["cloud"];
-    if ChatProfile::builtin_base(provider).is_some() {
+    if ChatProfile::builtin_base(provider).is_some()
+        || provider == DesktopProvider::LmStudio.id()
+        || provider == foundry::ID
+    {
         return Ok(None);
     }
     ensure!(provider.starts_with("custom-"), INVALID);
@@ -74,6 +85,9 @@ fn canonical_base(input: &str) -> Result<String> {
 pub(super) fn target(settings: &Value, provider: &str) -> Result<String> {
     let custom = known(settings, provider)?;
     let cloud = &settings["cloud"];
+    if provider == foundry::ID {
+        return Ok(foundry::configured(cloud).context(INVALID)?.0.into());
+    }
     let options = &cloud["provider_options"][provider];
     for row in custom.into_iter().chain(std::iter::once(options)) {
         ensure!(
@@ -104,6 +118,10 @@ pub(super) fn target(settings: &Value, provider: &str) -> Result<String> {
             INVALID
         );
         return Ok(base);
+    }
+    if provider == DesktopProvider::LmStudio.id() {
+        ensure!(DesktopProvider::LmStudio.enabled(cloud), INVALID);
+        return Ok(DesktopProvider::LmStudio.base().to_owned());
     }
     let fixed = ChatProfile::builtin_base(provider).context(INVALID)?;
     let Some(base) = configured else {

@@ -118,13 +118,10 @@ def test_posix_owned_group_liveness_ignores_zombies_and_other_groups(monkeypatch
     job._closed = False
     job._handle_lock = threading.RLock()
     job._pgids = {42}
-    processes = [
-        SimpleNamespace(pid=11, info={'pid':11, 'status':psutil.STATUS_RUNNING}),
-        SimpleNamespace(pid=12, info={'pid':12, 'status':psutil.STATUS_ZOMBIE}),
-        SimpleNamespace(pid=13, info={'pid':13, 'status':psutil.STATUS_RUNNING}),
-        SimpleNamespace(pid=14, info={'pid':14, 'status':psutil.STATUS_RUNNING}),
-    ]
-    monkeypatch.setattr(psutil, 'process_iter', lambda _attrs: iter(processes))
+    statuses = {11: psutil.STATUS_RUNNING, 12: psutil.STATUS_ZOMBIE,
+                13: psutil.STATUS_RUNNING, 14: psutil.STATUS_RUNNING}
+    monkeypatch.setattr(psutil, 'pids', lambda: list(statuses))
+    monkeypatch.setattr(psutil, 'Process', lambda pid: SimpleNamespace(status=lambda: statuses[pid]))
     def group(pid):
         if pid == 14:
             raise ProcessLookupError(pid)

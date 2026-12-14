@@ -441,6 +441,17 @@ impl SessionStore {
     }
 
     pub fn reserved_custom_providers(&self) -> Result<Vec<String>> {
+        self.reserved_providers(false)
+    }
+
+    pub fn foundry_in_use(&self) -> Result<bool> {
+        Ok(self
+            .reserved_providers(true)?
+            .iter()
+            .any(|id| id == crate::models::foundry::ID))
+    }
+
+    fn reserved_providers(&self, include_foundry: bool) -> Result<Vec<String>> {
         self.read(|snapshot| {
             let mut query = snapshot.db.prepare(
                 "SELECT b.branch_id IS NOT NULL AND json_valid(s.state_json) AND json_type(s.state_json)='object'
@@ -470,7 +481,9 @@ impl SessionStore {
                         canonical_route(&route)?;
                     }
                     let provider = trimmed(route["provider"].as_str().unwrap_or_default()).to_lowercase();
-                    if provider.starts_with("custom-") {
+                    if include_foundry && crate::models::foundry::named(&provider) {
+                        reserved.insert(crate::models::foundry::ID.to_owned());
+                    } else if provider.starts_with("custom-") {
                         ensure!(
                             provider.chars().count() <= 80 && !provider.chars().any(char::is_control),
                             "invalid persisted custom provider"

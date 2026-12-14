@@ -1,5 +1,5 @@
 use super::access::Grant;
-use super::{response, AssistantTurn, Endpoint, ModelEvent, ResponseError};
+use super::{response, AssistantTurn, DesktopProvider, Endpoint, ModelEvent, ResponseError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::Value;
@@ -26,6 +26,8 @@ pub struct PreparedChatRequest {
 }
 
 struct Destination {
+    contract: Option<Arc<super::desktop::Contract>>,
+    helper: Option<DesktopProvider>,
     endpoint: Endpoint,
     url: String,
     headers: HeaderMap,
@@ -36,6 +38,7 @@ struct Destination {
 
 #[derive(Clone)]
 pub struct ChatProfile {
+    pub(super) contract: Option<Arc<super::desktop::Contract>>,
     endpoint: Endpoint,
     pub(super) base_url: String,
     pub(super) builtin: Option<&'static str>,
@@ -263,7 +266,7 @@ impl ChatProfile {
         self.endpoint
     }
 
-    pub fn reasoning_efforts(&self) -> &'static [&'static str] {
+    pub fn reasoning_efforts(&self) -> &[&'static str] {
         self.effort_policy().levels
     }
 
@@ -355,6 +358,7 @@ impl ChatProfile {
             effort: None,
             grant: None,
             egress: None,
+            contract: None,
         })
     }
 
@@ -381,7 +385,8 @@ impl ChatProfile {
     }
 
     pub fn with_bearer(mut self, credential: &str) -> Result<Self, ResponseError> {
-        if self.grant.is_some()
+        if self.builtin.and_then(DesktopProvider::named).is_some()
+            || self.grant.is_some()
             || (self.builtin.is_some()
                 && !matches!(self.builtin, Some("opencode-go" | "opencode-zen"))
                 && matches!(self.endpoint, Endpoint::Gemini | Endpoint::Anthropic))
@@ -422,6 +427,7 @@ impl ChatProfile {
         replay: Option<&super::ResponsesReplay>,
     ) -> Result<PreparedChatRequest, ResponseError> {
         if self.needs_credential()
+            || self.grant.as_ref().is_some_and(|grant| !grant.current())
             || options.max_tokens == 0
             || !options.temperature.is_finite()
             || !options.top_p.is_finite()
@@ -447,7 +453,26 @@ impl ChatProfile {
             .map(|state| state.prepare(self, messages, &payload))
             .transpose()?
             .flatten();
-        let bound = self.builtin == Some(super::builtin::CODEX)
+        let helper = self.builtin.and_then(DesktopProvider::named);
+        if let Some(desktop) = helper {
+            let keyed = self.headers.contains_key(AUTHORIZATION);
+            if self.endpoint != Endpoint::Cloud
+                || !self.headers.contains_key(CONTENT_TYPE)
+                || self.headers.len() != 1 + usize::from(keyed)
+                || keyed != self.grant.is_some()
+                || keyed
+                    && (desktop != DesktopProvider::LmStudio
+                        || self
+                            .grant
+                            .as_ref()
+                            .is_none_or(|grant| !grant.current_desktop()))
+            {
+                return Err(ResponseError::Configuration);
+            }
+        }
+        let bound = helper.is_some()
+            || self.builtin == Some(super::foundry::ID)
+            || self.builtin == Some(super::builtin::CODEX)
             || self.is_xai_subscription()
             || continuation.is_some()
             || self.egress.is_some();
@@ -457,6 +482,8 @@ impl ChatProfile {
             url: self.url.clone(),
             headers: self.headers.clone(),
             destination: Destination {
+                helper,
+                contract: self.contract.clone(),
                 url: self.url.clone(),
                 headers: self.headers.clone(),
                 endpoint: self.endpoint,
@@ -506,9 +533,20 @@ impl ChatClient {
 
     pub async fn stream(
         &self,
+        request: PreparedChatRequest,
+        events: Sender<ModelEvent>,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<AssistantTurn, ResponseError> {
+        self.stream_checked(request, events, cancelled, || Ok(()))
+            .await
+    }
+
+    pub async fn stream_checked(
+        &self,
         mut request: PreparedChatRequest,
         events: Sender<ModelEvent>,
         cancelled: impl Future<Output = ()>,
+        current: impl FnOnce() -> Result<(), ResponseError>,
     ) -> Result<AssistantTurn, ResponseError> {
         let url = request.validated_url(self.identity.as_ref())?;
         let tools = request.requests_ipython()?;
@@ -528,8 +566,35 @@ impl ChatClient {
                 data["wire_body_bytes"] = bytes.len().into();
             });
         }
-        let send = self.client.execute(outbound);
         tokio::pin!(cancelled);
+        if let Some(helper) = request.destination.helper {
+            let base = request
+                .url
+                .strip_suffix("/chat/completions")
+                .ok_or(ResponseError::Configuration)?;
+            let model = request
+                .destination
+                .model
+                .as_ref()
+                .and_then(Value::as_str)
+                .ok_or(ResponseError::Configuration)?;
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => return Err(ResponseError::Cancelled),
+                _ = events.closed() => return Err(ResponseError::Cancelled),
+                result=helper.require(&self.client,base,model,request.destination.contract.as_deref(),request.destination.headers.get(AUTHORIZATION))=>result?,
+            }
+            if request
+                .destination
+                .grant
+                .as_ref()
+                .is_some_and(|grant| !grant.current_desktop())
+            {
+                return Err(ResponseError::Configuration);
+            }
+            current()?;
+        }
+        let send = self.client.execute(outbound);
         let response = tokio::select! {
             biased;
             _ = &mut cancelled => return Err(ResponseError::Cancelled),

@@ -1,3 +1,10 @@
+pub(crate) mod foundry;
+#[cfg(test)]
+mod foundry_tests;
+mod helper;
+#[cfg(test)]
+mod helper_tests;
+pub(crate) use helper::{Connection, Helper};
 #[cfg(not(feature = "bundled"))]
 mod personal;
 #[cfg(all(not(feature = "bundled"), any(test, feature = "smoke")))]
@@ -107,7 +114,24 @@ pub(crate) enum Stage {
         id: String,
         deadline: Instant,
     },
+    CheckingHelper {
+        helper: Helper,
+        id: String,
+        deadline: Instant,
+    },
     Ready,
+    EditFoundry(foundry::Target),
+    ReviewFoundry(Box<foundry::Review>),
+    SavingFoundry {
+        id: String,
+        operation: foundry::Operation,
+        target: foundry::Target,
+        deadline: Instant,
+    },
+    ReviewLmStudio {
+        revision: u64,
+        expires: Instant,
+    },
     Review(Review),
     Waiting {
         id: String,
@@ -125,6 +149,9 @@ pub(crate) enum Stage {
 
 pub(crate) struct Accounts {
     pub stage: Stage,
+    pub foundry: Option<foundry::Foundry>,
+    helpers: [Option<helper::Service>; Helper::ALL.len()],
+    refresh_models: bool,
     rows: [Option<Status>; Provider::ALL.len()],
     pub notice: Option<&'static str>,
 }
@@ -135,6 +162,9 @@ impl Accounts {
         let get = json!({"type":"config:get","request_id":id});
         (
             Self {
+                foundry: None,
+                helpers: [None; Helper::ALL.len()],
+                refresh_models: false,
                 stage: Stage::Checking {
                     id,
                     deadline: now + CHECK,
@@ -219,7 +249,10 @@ impl Accounts {
 
     pub fn cancel(&mut self, now: Instant) -> Option<Value> {
         match &self.stage {
-            Stage::Review(_) => self.stage = Stage::Ready,
+            Stage::Review(_)
+            | Stage::ReviewLmStudio { .. }
+            | Stage::EditFoundry(_)
+            | Stage::ReviewFoundry(_) => self.stage = Stage::Ready,
             Stage::Waiting { id, review, .. } if review.action == Action::Connect => {
                 let provider = review.provider;
                 let command =
@@ -237,6 +270,9 @@ impl Accounts {
     }
 
     fn uncertain(&mut self) {
+        self.foundry = None;
+        self.helpers = [None; Helper::ALL.len()];
+        self.refresh_models = false;
         self.rows = [None; Provider::ALL.len()];
         self.stage = Stage::Uncertain;
         self.notice = Some("Account status is unconfirmed. Refresh before making another change.");
@@ -258,6 +294,8 @@ impl Accounts {
     fn request_id(&self) -> Option<&str> {
         match &self.stage {
             Stage::Checking { id, .. }
+            | Stage::SavingFoundry { id, .. }
+            | Stage::CheckingHelper { id, .. }
             | Stage::Waiting { id, .. }
             | Stage::Canceling { id, .. } => Some(id),
             _ => None,
@@ -266,7 +304,12 @@ impl Accounts {
 
     pub fn tick(&mut self, now: Instant) -> Option<Value> {
         match &self.stage {
-            Stage::Review(review) if now >= review.expires => {
+            Stage::ReviewFoundry(review) if now >= review.expires => {
+                return Some(self.refresh(now, Some("Foundry review expired.")));
+            }
+            Stage::Review(Review { expires, .. }) | Stage::ReviewLmStudio { expires, .. }
+                if now >= *expires =>
+            {
                 return Some(self.refresh(now, Some("Review expired.")));
             }
             Stage::Waiting {
@@ -276,7 +319,9 @@ impl Accounts {
                 return self.cancel(now);
             }
             Stage::Waiting { deadline, .. }
+            | Stage::SavingFoundry { deadline, .. }
             | Stage::Checking { deadline, .. }
+            | Stage::CheckingHelper { deadline, .. }
             | Stage::Canceling { deadline, .. }
                 if now >= *deadline =>
             {
@@ -301,11 +346,33 @@ impl Accounts {
         }
         match &mut self.stage {
             Stage::Checking { .. } => {
-                if let Body::Config(rows) = reply.body {
-                    self.rows = rows;
+                if let Body::Config(snapshot) = reply.body {
+                    self.foundry = snapshot.foundry;
+                    self.helpers = snapshot.helpers;
+                    self.rows = snapshot.rows;
                     self.stage = Stage::Ready;
                 } else {
                     self.uncertain();
+                }
+                None
+            }
+            Stage::SavingFoundry { .. } => {
+                if let Body::Foundry(receipt) = reply.body {
+                    return self.foundry_reply(receipt, now);
+                }
+                None
+            }
+            Stage::CheckingHelper { helper, .. } => {
+                if let Body::HelperChecked(provider, status) = reply.body
+                    && *helper == provider
+                {
+                    self.helpers[provider as usize].as_mut()?.connection = status;
+                    self.refresh_models = true;
+                    self.stage = Stage::Ready;
+                    if status == Connection::Unchecked {
+                        self.notice =
+                            Some("The host couldn’t complete the desktop provider check.");
+                    }
                 }
                 None
             }

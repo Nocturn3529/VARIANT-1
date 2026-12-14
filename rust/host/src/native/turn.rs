@@ -166,8 +166,24 @@ impl Admission {
                 if !prepared.attachments.is_empty() {
                     user["attachments"] = Value::Array(prepared.attachments);
                 }
-                let mut system =
-                    native.chat_instructions(&s, &sid, &input.text, &mut prepared.content)?;
+                let mut system = native
+                    .chat_instructions(&s, &sid, &input.text, &mut prepared.content)
+                    .map_err(|error| {
+                        if let Ok(view) = native.tools.catalog_status(&sid) {
+                            if view["rebase_required"] == true && view["exists"] == true {
+                                match view["rebase_hint"]["reason"].as_str() {
+                                    Some("stale_catalog_release") => {
+                                        return anyhow::anyhow!("catalog_update_required")
+                                    }
+                                    Some("legacy_catalog_changed" | "stale_mutation_overlay") => {
+                                        return anyhow::anyhow!("catalog_repair_required")
+                                    }
+                                    _ => (),
+                                }
+                            }
+                        }
+                        error
+                    })?;
                 run.bind(&native.work, &sid, &launch, &mut user, &mut system)?;
                 history.insert(0, system);
                 let mut prompt = json!({"role":"user"});
@@ -210,11 +226,16 @@ impl Admission {
                     })
                     .await;
                 let mut rejected = self.event("chat:rejected");
-                if err.to_string() == "attachment_preparation_failed" {
-                    rejected["error"] = "attachment_preparation_failed".into();
-                    rejected["text"] =
-                        "Could not prepare this message. Check the attachments and tab references."
-                            .into();
+                let code = err.to_string();
+                let message = match code.as_str() {
+                    "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
+                    "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
+                    "catalog_repair_required" => Some("This chat’s saved tools need review. Open Context → Tools and review Repair catalog before sending again."),
+                    _ => None,
+                };
+                if let Some(text) = message {
+                    rejected["error"] = code.into();
+                    rejected["text"] = text.into();
                 } else {
                     rejected["error"] =
                         "Chat, model or ticket unavailable. Refresh the chat before retrying."

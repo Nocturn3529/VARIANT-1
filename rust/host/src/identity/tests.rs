@@ -145,7 +145,14 @@ fn only_the_matching_port_and_supported_launch_arguments_are_accepted() {
         dir.path().into(),
     ]);
     assert!(same_port_file(&extended, &path));
+    let proof = [OsString::from("--recover-record"), "e2".repeat(32).into()];
+    extended.extend(proof.clone());
+    assert!(same_port_file(&extended, &path));
+    extended.extend(proof);
+    assert!(!same_port_file(&extended, &path));
     for suffix in [
+        vec!["--recover-record".into(), "A".repeat(64).into()],
+        vec!["--recover-record".into(), "0".repeat(63).into()],
         vec!["--port-file".into(), path_arg],
         vec!["--port".into(), "65536".into()],
         vec!["--other".into(), "junk".into()],
@@ -156,6 +163,38 @@ fn only_the_matching_port_and_supported_launch_arguments_are_accepted() {
         invalid.extend(suffix);
         assert!(!same_port_file(&invalid, &path));
     }
+}
+
+#[test]
+fn checked_recovery_revalidates_a_private_record_before_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("backend.json");
+    let current = owner();
+    let record = json!({
+        "pid": process::id(), "ui_pid": process::id(), "process_started_at": current.started_at - 1.,
+        "token": "test-token-123456789", "version": "prior", "instance_id": "prior-instance", "port": 40551
+    });
+    let bytes = record.to_string();
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let launch = || current.publish_checked(&path, 52222, "token", "new", "new-id", Some(&digest));
+    assert!(launch().is_err());
+    assert!(!path.exists());
+    let file = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    fs::write(file.path(), &bytes).unwrap();
+    drop(file.persist(&path).unwrap());
+    let (guard, original) = read_record(&path).unwrap().unwrap();
+    assert!(unchanged(&guard, &original).unwrap());
+    #[cfg(unix)]
+    {
+        fs::write(&path, format!("{bytes} ")).unwrap();
+        assert!(!unchanged(&guard, &original).unwrap());
+        fs::write(&path, &bytes).unwrap();
+    }
+    drop(guard);
+    let registration = launch().unwrap();
+    assert_ne!(fs::read_to_string(&path).unwrap(), bytes);
+    drop(registration);
+    assert!(!path.exists());
 }
 
 #[test]

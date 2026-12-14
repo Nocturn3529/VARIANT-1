@@ -214,13 +214,16 @@ impl Desktop {
         };
         if matches!(
             value["type"].as_str(),
-            Some("mcp-v2:server" | "kernel:continuity:set" | "terminal:write")
+            Some(
+                "mcp-v2:server"
+                    | "kernel:continuity:set"
+                    | "terminal:write"
+                    | "cloud:credential:set"
+            )
         ) {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
-            if !self
-                .link
-                .as_ref()
-                .is_some_and(|link| link.send(self.deck.epoch, value))
+            if !Link::send(self.link.as_ref(), self.deck.epoch, value)
+                && !self.accounts.as_mut().is_some_and(|a| a.failed(&receipt))
                 && !self.continuity.failed(&receipt)
                 && !self.console.failed(&receipt)
             {
@@ -228,11 +231,7 @@ impl Desktop {
             }
             return;
         }
-        if self
-            .link
-            .as_ref()
-            .is_some_and(|link| link.send(self.deck.epoch, value.clone()))
-        {
+        if Link::send(self.link.as_ref(), self.deck.epoch, value.clone()) {
             #[cfg(target_os = "macos")]
             self.speech.posted(&self.deck, &value);
             return;
@@ -339,6 +338,10 @@ impl Desktop {
                 Wire::Account(reply) => {
                     if let Some(a) = &mut self.accounts {
                         let command = a.receive(reply, std::time::Instant::now());
+                        if a.take_model_refresh() && self.deck.ready() {
+                            let options = self.deck.refresh_models();
+                            self.post(Some(options));
+                        }
                         self.post(command);
                     }
                 }
@@ -1310,13 +1313,16 @@ impl Desktop {
             Icon::Chevron,
             MUTED,
         );
-        fit(
+        picker::fit_model(
             &p,
             Rect::from_min_max(
                 self.model.min + vec2(32., 0.),
                 self.model.max - vec2(23., 0.),
             ),
             &label_text,
+            self.deck
+                .current()
+                .and_then(|c| c.route["provider"].as_str()),
             12.5,
             PAPER,
         );

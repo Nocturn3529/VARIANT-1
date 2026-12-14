@@ -1,10 +1,18 @@
-use super::{PREFIX, Provider, Status, Verification};
+use super::{Connection, Helper, PREFIX, Provider, Status, Verification};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-pub(crate) enum Body {
-    Config([Option<Status>; Provider::ALL.len()]),
+pub(super) struct Snapshot {
+    pub foundry: Option<super::foundry::Foundry>,
+    pub rows: [Option<Status>; Provider::ALL.len()],
+    pub helpers: [Option<super::helper::Service>; Helper::ALL.len()],
+}
+
+pub(super) enum Body {
+    Config(Box<Snapshot>),
+    Foundry(super::foundry::Receipt),
+    HelperChecked(Helper, Connection),
     Challenge(Verification),
     Complete,
     Disconnected,
@@ -21,12 +29,14 @@ pub(crate) struct Reply {
 }
 
 pub(crate) fn intercept(frame: &Value) -> bool {
-    frame["type"]
+    frame["type"].as_str().is_some_and(|kind| {
+        kind.starts_with("cloud:oauth:")
+            || kind == "cloud:provider:checked"
+            || kind.starts_with("cloud:foundry:")
+            || kind.starts_with("cloud:credential:")
+    }) || frame["request_id"]
         .as_str()
-        .is_some_and(|kind| kind.starts_with("cloud:oauth:"))
-        || frame["request_id"]
-            .as_str()
-            .is_some_and(|s| s.starts_with(PREFIX))
+        .is_some_and(|s| s.starts_with(PREFIX))
 }
 
 fn status(frame: &Value, provider: Provider) -> Option<Status> {
@@ -164,7 +174,20 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         .into_iter()
         .find(|r| frame["provider"] == r.id());
     let body = match kind {
-        "config" => Body::Config(Provider::ALL.map(|r| status(&frame, r))),
+        "config" => Body::Config(Box::new(Snapshot {
+            foundry: super::foundry::Foundry::parse(&frame),
+            rows: Provider::ALL.map(|r| status(&frame, r)),
+            helpers: Helper::ALL.map(|helper| helper.config(&frame)),
+        })),
+        "cloud:foundry:saved" | "cloud:credential:accepted" | "cloud:credential:rejected" => {
+            Body::Foundry(super::foundry::Receipt::parse(&frame)?)
+        }
+        "cloud:provider:checked" => {
+            let helper = Helper::ALL
+                .into_iter()
+                .find(|h| frame["provider"] == h.id())?;
+            Body::HelperChecked(helper, Connection::parse(&frame["connection"])?)
+        }
         "error" => {
             return Some(Reply {
                 id,

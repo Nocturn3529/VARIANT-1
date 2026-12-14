@@ -91,3 +91,56 @@ fn displayed_entries_are_invalidated_when_the_catalog_disappears() {
     assert!(after.contains_key("No configured models"));
     assert!(pick.is_none());
 }
+
+#[test]
+fn compact_hermes_rows_show_the_model_variant_and_select_the_exact_id() {
+    let mut deck = Deck::default();
+    let prefix = "NousResearch/Hermes-4-405B-LongContext-Instruction-Variant";
+    let free = format!("{prefix}:free");
+    let paid = format!("{prefix}:paid");
+    deck.catalog = crate::models::catalog(&json!({"providers":[{
+        "id":"hermes","name":"Hermes Agent (Nous OAuth)","mode":"cloud","models":[
+            {"id":free,"label":"Hermes","reasoning_toggle":true},
+            {"id":paid,"label":"Hermes","reasoning_toggle":true}
+        ]
+    }]}));
+    for width in [274., 440.] {
+        for (tag, id) in [(":free", &free), (":paid", &paid)] {
+            let ctx = Context::default();
+            let mut picker = Picker::default();
+            let (labels, _) = frame(&ctx, &mut picker, &deck, None, width);
+            let position = labels
+                .get(tag)
+                .expect("Keep the Hermes variant visible at narrow widths");
+            let (_, picked) = frame(&ctx, &mut picker, &deck, Some(*position), width);
+            let (index, pick) = picked.unwrap();
+            let (_, request) = deck.catalog[index].request("chat", pick, "").unwrap();
+            assert_eq!(request["provider"], "hermes");
+            assert_eq!(request["model"], *id);
+        }
+    }
+}
+
+#[test]
+fn lm_studio_rows_keep_exact_quantization_and_instance_ids() {
+    let mut deck = Deck::default();
+    let prefix = "Org/Some-Long-Text-Model-Reasoning-Finetune-Extended-GGUF";
+    let tags = ["@Q4_K_M:1", "@Q4_K_M:2", ":3"];
+    let rows = tags.map(|tag| json!({"id":format!("{prefix}{tag}"),"label":"Local"}));
+    deck.catalog = crate::models::catalog(&json!({"providers":[{
+        "id":"lmstudio","name":"LM Studio","mode":"cloud","models":rows
+    }]}));
+    for width in [274., 440.] {
+        for tag in tags {
+            let ctx = Context::default();
+            let mut picker = Picker::default();
+            let (labels, _) = frame(&ctx, &mut picker, &deck, None, width);
+            let (_, picked) = frame(&ctx, &mut picker, &deck, Some(labels[tag]), width);
+            let (index, pick) = picked.unwrap();
+            let (_, request) = deck.catalog[index].request("chat", pick, "").unwrap();
+            assert_eq!(request["provider"], "lmstudio");
+            assert_eq!(request["model"], format!("{prefix}{tag}"));
+            assert!(request.get("use_saved_key").is_none());
+        }
+    }
+}

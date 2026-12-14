@@ -90,6 +90,11 @@ START_TIME = time.time()
 DATA_DIR = os.path.abspath(os.environ.get("VARIANT1_DATA_DIR") or APP_ROOT)
 CONFIG_DIR = os.path.join(DATA_DIR, "config")
 
+if __name__ == "__main__":
+    from host_profile_owner import acquire
+
+    acquire(DATA_DIR, adapter=_adapter_startup is not None)
+
 AUTH_TOKEN = _adapter_startup[1]["token"] if _adapter_startup else secrets.token_hex(24)
 INSTANCE_ID = (
     os.environ.get("VARIANT1_BACKEND_INSTANCE_ID", "").strip()

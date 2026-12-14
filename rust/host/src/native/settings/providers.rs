@@ -2,9 +2,12 @@ use super::{config, field};
 use crate::native::{catalog::Catalog, credentials, model_endpoints};
 use serde_json::{json, Value};
 use variant1_host::credentials::{subscription, CredentialStore};
-use variant1_host::models::{ChatProfile, ModelAccess};
+use variant1_host::models::{foundry, ChatProfile, DesktopProvider, ModelAccess};
 
 fn selected_name<'a>(cloud: &'a Value, id: &str) -> &'a str {
+    if id == foundry::ID {
+        return foundry::configured(cloud).map_or("", |(_, model)| model);
+    }
     let mut name = field(cloud, &format!("{id}_model"));
     if name.is_empty() && field(cloud, "provider") == id {
         name = field(cloud, "model");
@@ -139,6 +142,54 @@ fn append(
     result["credential_revision_by_provider"][id] = view["revision"].clone();
 }
 
+fn foundry_row(output: &mut Value, catalog: &Catalog, settings: &Value, storage: bool) {
+    let id = foundry::ID;
+    let cloud = &settings["cloud"];
+    let Ok((base, view)) = credentials::account(settings, id) else {
+        return;
+    };
+    let rows = view["items"].as_array().unwrap();
+    let can_edit = storage && !base.is_empty();
+    let key = can_edit
+        && foundry::bound(cloud, &base)
+        && rows.iter().any(|item| {
+            item["enabled"] == true && item["status"] == "ready" && item["base_url"] == base
+        });
+    let configured = key && catalog.snapshot().provider_profile(id).is_some();
+    let methods = if can_edit {
+        json!(["api_key"])
+    } else {
+        json!([])
+    };
+    let detail = if base.is_empty() {
+        "Review the HTTPS destination and deployment model."
+    } else if !storage {
+        "Model credential storage is unavailable."
+    } else if !key {
+        "Save an API key for this destination."
+    } else if !configured {
+        "This deployment is unavailable for the current profile."
+    } else {
+        "Saved for this deployment."
+    };
+    let row = json!({
+        "name":id,"display_name":foundry::NAME,"custom":false,"origin":"builtin",
+        "auth_methods":methods,"api_style":"openai.chat_completions","auth_style":"api_key",
+        "description":detail,"configured":configured,"api_key_configured":key,
+        "credential_count":rows.len(),"credential_strategy":view["strategy"],
+        "foundry_setup":foundry::compatible(cloud),"base_url":base,"base_url_editable":true,
+        "model":selected_name(cloud,id),"default_model":"","supports_reasoning":false,"supports_vision":false,
+        "connection":{"state":if configured {"saved"} else {"unchecked"},"detail":detail,"checked_at":0}
+    });
+    if output["provider"] == id {
+        output["has_key"] = key.into();
+    }
+    output["providers"].as_array_mut().unwrap().push(row);
+    output["credentials_by_provider"][id] = view["items"].clone();
+    output["credential_strategy_by_provider"][id] = view["strategy"].clone();
+    output["credential_revision_by_provider"][id] = view["revision"].clone();
+}
+
 fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &str, storage: bool) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -176,6 +227,58 @@ fn subscription_row(output: &mut Value, catalog: &Catalog, cloud: &Value, id: &s
     output["credential_revision_by_provider"][id] = subscription::revision(cloud, id).into();
 }
 
+fn desktop_row(
+    output: &mut Value,
+    catalog: &Catalog,
+    settings: &Value,
+    helper: DesktopProvider,
+    storage: bool,
+) {
+    let cloud = &settings["cloud"];
+    let id = helper.id();
+    let state = catalog.snapshot();
+    let local = helper == DesktopProvider::LmStudio;
+    let mut enabled = helper.enabled(cloud);
+    let mut methods = json!([]);
+    let mut count = 0;
+    let mut key = false;
+    if local {
+        if let Ok((base, view)) = credentials::account(settings, id) {
+            count = view["items"].as_array().map_or(0, Vec::len);
+            if storage && base == helper.base() {
+                methods = json!(["api_key"]);
+                key = helper.uses_key(cloud) && count > 0 && catalog.desktop_key_ready(settings);
+            }
+            enabled &= key || !helper.uses_key(cloud) && count == 0;
+            output["credentials_by_provider"][id] = view["items"].clone();
+            output["credential_strategy_by_provider"][id] = view["strategy"].clone();
+            output["credential_revision_by_provider"][id] = view["revision"].clone();
+        } else {
+            enabled = false;
+        }
+    }
+    let detail = if enabled && local {
+        "Verify that the local server is yours before checking its model list."
+    } else if enabled {
+        "Check the signed-in desktop helper to list available cloud models."
+    } else {
+        "Review the saved provider configuration before checking the desktop helper."
+    };
+    let connection = state
+        .connection(id)
+        .cloned()
+        .unwrap_or_else(|| json!({"state":"unchecked","checked_at":0,"detail":detail}));
+    let configured = enabled && state.provider_profile(id).is_some();
+    let model = selected_name(cloud, id);
+    let row = json!({"name":id,"display_name":helper.name(),"custom":false,"origin":"builtin",
+        "desktop_check":enabled,"auth_methods":methods,"auth_style":"desktop","api_style":"openai.chat_completions",
+        "base_url":helper.base(),"base_url_editable":false,"api_key_configured":key,"credential_count":count,
+        "description":detail,"model":if model.is_empty(){helper.default_model()}else{model},
+        "default_model":helper.default_model(),"configured":configured,
+        "supports_reasoning":!local,"supports_vision":!local,"connection":connection});
+    output["providers"].as_array_mut().unwrap().push(row);
+}
+
 pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
     let current = || config(&catalog.default_route(), catalog.local.prewarm());
     if !main {
@@ -189,7 +292,9 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
             if output["model_ready"] != true && settings["mode"] == "cloud" {
                 output["mode"] = "cloud".into();
                 let provider = field(cloud, "provider");
-                if ChatProfile::builtin_base(provider).is_some()
+                if provider == foundry::ID
+                    || DesktopProvider::named(provider).is_some()
+                    || ChatProfile::builtin_base(provider).is_some()
                     || ChatProfile::subscription_base(provider).is_some()
                     || custom
                         .as_array()
@@ -212,6 +317,10 @@ pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
                     None,
                     personal && storage,
                 );
+            }
+            foundry_row(&mut output, catalog, settings, storage);
+            for helper in DesktopProvider::all() {
+                desktop_row(&mut output, catalog, settings, helper, storage);
             }
             for id in ChatProfile::subscription_providers() {
                 subscription_row(&mut output, catalog, cloud, id, storage);

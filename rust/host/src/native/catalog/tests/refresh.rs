@@ -94,7 +94,8 @@ async fn atomic_refresh_retires_unused_authorizations_and_keeps_the_chat_pinned(
         ResponseError::Configuration
     );
     let current = catalog.request_profile(&route, "chat-a").await?;
-    assert_eq!(prepare(&current)?.headers["x-api-key"], SECOND);
+    let pending = prepare(&current)?;
+    assert_eq!(pending.headers["x-api-key"], SECOND);
     let snapshot = catalog.snapshot();
     let next_sender = catalog.client()?;
     catalog.update_cloud(|doc| {
@@ -104,8 +105,9 @@ async fn atomic_refresh_retires_unused_authorizations_and_keeps_the_chat_pinned(
     assert!(catalog.new_chat_route().is_null());
     assert!(catalog.request_profile(&route, "chat-b").await.is_err());
     assert!(snapshot.request_profile(&route, "chat-a").await.is_err());
+    assert!(prepare(&current).is_err());
     assert_eq!(
-        call(&next_sender, prepare(&current)?).await.unwrap_err(),
+        call(&next_sender, pending).await.unwrap_err(),
         ResponseError::Configuration
     );
     assert!(timeout(Duration::from_millis(50), listener.accept())

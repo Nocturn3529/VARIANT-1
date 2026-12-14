@@ -49,8 +49,11 @@ impl Controls {
             default: profile.default_reasoning_effort(),
             toggle: profile.reasoning_toggle(),
             default_enabled: profile.default_reasoning_enabled(),
-            mandatory: None,
-            supported: advertised.then_some(true),
+            mandatory: profile
+                .contract
+                .as_ref()
+                .and_then(|contract| contract.mandatory),
+            supported: (profile.contract.is_some() || advertised).then_some(advertised),
             restore_only: policy == "openrouter",
         }
     }

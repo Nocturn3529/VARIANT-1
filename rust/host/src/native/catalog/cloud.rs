@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use variant1_host::models::DesktopProvider;
 
 fn binding(settings: &Value) -> Result<[u8; 32]> {
     let cloud = &settings["cloud"];
@@ -154,11 +155,12 @@ impl Generation {
         if route["mode"] == "cloud" {
             let id = field(&route, "provider");
             if self.reported.contains_key(id)
-                && (ChatProfile::builtin_base(id).is_some()
-                    || ChatProfile::subscription_base(id).is_some())
-                && settings["cloud"]["provider_options"][id]
-                    .get("models")
-                    .is_none()
+                && (DesktopProvider::named(id).is_some()
+                    || (ChatProfile::builtin_base(id).is_some()
+                        || ChatProfile::subscription_base(id).is_some())
+                        && settings["cloud"]["provider_options"][id]
+                            .get("models")
+                            .is_none())
                 && self.authority.resolve(&route).is_none()
             {
                 ensure!(binding(settings)? == self.binding, "model settings changed");
@@ -203,7 +205,7 @@ impl Catalog {
         self.key.as_deref()
     }
 
-    pub(super) fn verify_cloud(&self, settings: &Value) -> Result<()> {
+    pub(in crate::native) fn verify_cloud(&self, settings: &Value) -> Result<()> {
         let state = self.snapshot().state;
         ensure!(
             binding(settings)? == state.binding && selection(settings)? == state.selection,
@@ -252,6 +254,11 @@ impl Catalog {
             if !next.reported.is_empty() {
                 next.models = Arc::new(next.effective(settings)?);
                 next.fallback = fallback(settings, &next.models);
+                if settings["mode"] == "cloud"
+                    && DesktopProvider::named(field(&settings["cloud"], "provider")).is_some()
+                {
+                    next.configured = next.models.default.clone();
+                }
             }
             check(&value, &next.models)?;
             Ok((value, Arc::new(next)))
@@ -315,12 +322,24 @@ impl Catalog {
             let mut next = self.snapshot().state.as_ref().clone();
             Arc::make_mut(&mut next.connections).insert(probe.provider.clone(), status.clone());
             let records = Arc::make_mut(&mut next.reported);
-            if !details.is_empty() && status["state"] == "ready" {
+            let helper = DesktopProvider::named(&probe.provider);
+            let ready = if helper.is_some() {
+                status["state"] == "service_ready"
+            } else {
+                status["state"] == "ready"
+            };
+            if !details.is_empty() && ready {
                 records.insert(probe.provider.clone(), details);
             } else {
                 records.remove(&probe.provider);
             }
             next.models = Arc::new(next.effective(settings)?);
+            if helper.is_some()
+                && settings["mode"] == "cloud"
+                && settings["cloud"]["provider"] == probe.provider
+            {
+                next.configured = next.models.default.clone();
+            }
             next.fallback = fallback(settings, &next.models);
             Ok(next)
         })?;

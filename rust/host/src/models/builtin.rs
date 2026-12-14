@@ -568,7 +568,10 @@ impl ChatProfile {
         })
     }
 
-    pub(super) fn effort_policy(&self) -> super::efforts::Efforts {
+    pub(super) fn effort_policy(&self) -> super::efforts::Efforts<'_> {
+        if let Some(contract) = &self.contract {
+            return contract.policy();
+        }
         super::efforts::lookup(self.policy(), self.model())
     }
 
@@ -670,8 +673,12 @@ pub(super) fn project(payload: &mut Value, profile: &ChatProfile, options: &Chat
         sampling(payload, profile, options);
     }
     let provider = profile.policy();
-    let rule = profile.effort_policy();
     let minimum = options.reasoning_budget == Some(0);
+    if let Some(contract) = &profile.contract {
+        contract.project(payload, profile, minimum);
+        return;
+    }
+    let rule = profile.effort_policy();
     let effort = if minimum {
         let level = rule.levels.first().copied();
         match provider {

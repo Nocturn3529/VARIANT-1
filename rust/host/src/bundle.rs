@@ -83,5 +83,10 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
         "unexpected installed host"
     );
     manifest::verify(&bin, &worker, version)?;
+    ensure!(
+        profile.symlink_metadata()?.is_dir(),
+        "invalid profile directory"
+    );
+    crate::native::Native::check_installed_worker(&data)?;
     Ok(worker)
 }

@@ -7,6 +7,7 @@ use std::process;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use variant1_runtime::identity::birth;
 
@@ -70,6 +71,13 @@ fn executable(process: &Process) -> Option<PathBuf> {
     process.exe().map(Path::to_owned)
 }
 
+pub fn record_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn same_port_file(args: &[OsString], expected: &Path) -> bool {
     if !expected.is_absolute() {
         return false;
@@ -77,6 +85,7 @@ fn same_port_file(args: &[OsString], expected: &Path) -> bool {
     let mut port_file = None;
     let mut port = false;
     let mut root = false;
+    let mut recovery = false;
     let (pairs, extra) = args.as_chunks::<2>();
     for [key, value] in pairs {
         match key.to_str() {
@@ -87,6 +96,9 @@ fn same_port_file(args: &[OsString], expected: &Path) -> bool {
                 port = true;
             }
             Some("--app-root") if !root && Path::new(value).is_absolute() => root = true,
+            Some("--recover-record") if !recovery && value.to_str().is_some_and(record_digest) => {
+                recovery = true
+            }
             _ => return false,
         }
     }
@@ -219,6 +231,18 @@ impl Owner {
         version: &str,
         instance_id: &str,
     ) -> Result<PortFile> {
+        self.publish_checked(path, port, token, version, instance_id, None)
+    }
+
+    pub fn publish_checked(
+        self,
+        path: &Path,
+        port: u16,
+        token: &str,
+        version: &str,
+        instance_id: &str,
+        previous: Option<&str>,
+    ) -> Result<PortFile> {
         ensure!(
             port > 0 && !token.is_empty() && !version.is_empty() && !instance_id.is_empty(),
             "incomplete backend identity"
@@ -246,6 +270,9 @@ impl Owner {
             "Desktop process exited before backend startup"
         );
         let published = if let Some((guard, existing)) = read_record(&path)? {
+            if let Some(expected) = previous {
+                check_previous(&guard, &existing, expected, self.ui_pid)?;
+            }
             if let Ok(record) = serde_json::from_slice::<Value>(&existing) {
                 if let Some(pid) = record["pid"]
                     .as_u64()
@@ -262,11 +289,13 @@ impl Owner {
                 }
             }
             ensure!(
-                same_record(&guard, &path)?,
+                same_record(&guard, &path)?
+                    && (previous.is_none() || unchanged(&guard, &existing)?),
                 "backend record changed during launch"
             );
             file.persist(&path)?
         } else {
+            ensure!(previous.is_none(), "previous desktop record disappeared");
             file.persist_noclobber(&path)?
         };
         Ok(PortFile {
@@ -275,6 +304,72 @@ impl Owner {
             published,
         })
     }
+}
+
+fn unchanged(mut file: &fs::File, original: &[u8]) -> io::Result<bool> {
+    use std::io::Seek;
+    file.rewind()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_RECORD + 1).read_to_end(&mut bytes)?;
+    Ok(bytes == original)
+}
+
+fn check_previous(file: &fs::File, bytes: &[u8], digest: &str, ui: Option<u32>) -> Result<()> {
+    const INVALID: &str = "previous desktop record could not be verified";
+    ensure!(
+        ui.is_some() && format!("{:x}", Sha256::digest(bytes)) == digest,
+        INVALID
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        ensure!(meta.nlink() == 1 && meta.mode() & 0o077 == 0, INVALID);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(file.metadata()?.file_attributes() & 0x400 == 0, INVALID);
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Previous {
+        pid: u32,
+        ui_pid: u32,
+        port: u16,
+        process_started_at: f64,
+        version: String,
+        instance_id: String,
+        token: String,
+        host_runtime: Option<String>,
+    }
+    let record: Previous = serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!(INVALID))?;
+    let started = record.process_started_at;
+    ensure!(
+        (2..=i32::MAX as u32).contains(&record.pid)
+            && (2..=i32::MAX as u32).contains(&record.ui_pid)
+            && started.is_finite()
+            && started > 0.0
+            && record.port > 0
+            && !record.version.is_empty()
+            && !record.instance_id.is_empty()
+            && record
+                .host_runtime
+                .as_deref()
+                .is_none_or(|name| name == "rust")
+            && (16..=512).contains(&record.token.len())
+            && record
+                .token
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c)),
+        INVALID
+    );
+    ensure!(
+        alive(record.pid, started + 0.001) == Some(false)
+            && (ui == Some(record.ui_pid) || alive(record.ui_pid, started + 0.001) == Some(false)),
+        "existing backend or desktop may be running"
+    );
+    Ok(())
 }
 
 fn same_record(file: &fs::File, path: &Path) -> io::Result<bool> {

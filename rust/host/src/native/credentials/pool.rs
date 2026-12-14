@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 use variant1_host::{
     credentials::{CredentialPools, CredentialStore},
-    models::ChatProfile,
+    models::{foundry, ChatProfile, DesktopProvider},
 };
 
 const LEGACY: &str = "legacy-primary";
@@ -149,6 +149,12 @@ pub(super) fn edit(
     }
     let before = revision(cloud, name)?;
     ensure!(request.expected.is_none_or(|r| r == before), INVALID);
+    if name == DesktopProvider::LmStudio.id() || name == foundry::ID {
+        ensure!(
+            request.expected == Some(before) && !request.request.trim().is_empty(),
+            INVALID
+        );
+    }
     let mut changed = true;
     match change {
         Change::Save {
@@ -160,6 +166,17 @@ pub(super) fn edit(
         } => {
             let destination = target.as_deref().context(INVALID)?;
             ensure!(base.as_deref().is_none_or(|s| s == destination), INVALID);
+            if name == foundry::ID && !replace {
+                ensure!(foundry::bound(cloud, destination), INVALID);
+            }
+            if name == DesktopProvider::LmStudio.id() || name == foundry::ID {
+                ensure!(
+                    base.as_deref() == Some(destination)
+                        && secret.len() <= 16 * 1024
+                        && secret.bytes().all(|b| b.is_ascii_graphic() && b != b','),
+                    INVALID
+                );
+            }
             if let Some(fixed) = ChatProfile::builtin_base(name) {
                 ensure!(fixed == destination || base.is_some(), INVALID);
             }
@@ -222,6 +239,12 @@ pub(super) fn edit(
             ack["credential_id"] = id.clone().into();
         }
         Change::Enable(id, enabled) => {
+            if *enabled && name == foundry::ID {
+                ensure!(
+                    foundry::bound(cloud, target.as_deref().context(INVALID)?),
+                    INVALID
+                );
+            }
             let row = record(cloud, name, id)?;
             if *enabled {
                 let trusted = target.as_deref().context(INVALID)?;

@@ -33,6 +33,29 @@ where
     }
 }
 
+fn worker_override(settings: &Value, packaged: bool) -> Result<Option<&str>> {
+    let Some(command) = settings.get("worker_executable") else {
+        return Ok(None);
+    };
+    let path = command
+        .as_str()
+        .context("invalid worker executable")?
+        .trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    ensure!(!packaged, "packaged mode requires the installed worker");
+    Ok(Some(path))
+}
+
+impl Native {
+    pub(crate) fn check_installed_worker(profile: &Path) -> Result<()> {
+        let settings = super::catalog::document::load(&profile.join("config"))?;
+        worker_override(&settings["action_surface"]["kernel"], true)?;
+        Ok(())
+    }
+}
+
 fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result<()> {
     ensure!(
         settings.is_object() || settings.is_null(),
@@ -98,20 +121,13 @@ fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result
                 .collect(),
         );
     }
-    if let Some(command) = settings.get("worker_executable") {
-        let path = command
-            .as_str()
-            .context("invalid worker executable")?
-            .trim();
-        if !path.is_empty() {
-            ensure!(!packaged, "packaged mode requires the installed worker");
-            let worker = Path::new(path);
-            ensure!(
-                worker.is_absolute() && worker.is_file(),
-                "worker executable must be an existing absolute path"
-            );
-            cfg.command = vec![path.into()];
-        }
+    if let Some(path) = worker_override(settings, packaged)? {
+        let worker = Path::new(path);
+        ensure!(
+            worker.is_absolute() && worker.is_file(),
+            "worker executable must be an existing absolute path"
+        );
+        cfg.command = vec![path.into()];
     }
     Ok(())
 }

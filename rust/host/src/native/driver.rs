@@ -81,9 +81,14 @@ impl ModelCall<'_> {
         current()?;
         let (tx, mut rx) = mpsc::channel(32);
         let mut cancel = self.cancel.subscribe();
-        let response = client.stream(request, tx, async move {
-            let _ = cancel.wait_for(|v| *v).await;
-        });
+        let response = client.stream_checked(
+            request,
+            tx,
+            async move {
+                let _ = cancel.wait_for(|v| *v).await;
+            },
+            current,
+        );
         let report = async {
             while let Some(event) = rx.recv().await {
                 if let ModelEvent::Usage(sample) = &event {

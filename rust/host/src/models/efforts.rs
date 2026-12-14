@@ -1,6 +1,6 @@
 #[derive(Clone, Copy, Default)]
-pub(super) struct Efforts {
-    pub levels: &'static [&'static str],
+pub(super) struct Efforts<'a> {
+    pub levels: &'a [&'static str],
     pub default: Option<&'static str>,
     pub toggle: bool,
     pub default_enabled: Option<bool>,
@@ -13,9 +13,10 @@ const LOW_HIGH_MAX: &[&str] = &["low", "high", "max"];
 const OFF_EXTENDED: &[&str] = &["off", "low", "medium", "high", "xhigh", "max"];
 const NONE_EXTENDED: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 
-pub(super) fn lookup(provider: &str, model: &str) -> Efforts {
+pub(super) fn lookup(provider: &str, model: &str) -> Efforts<'static> {
     let (levels, default, toggle, default_enabled): (&'static [&'static str], _, _, _) =
         match (provider, model) {
+            (super::ollama::PROVIDER, _) => (&["low", "medium", "high", "max"], None, false, None),
             ("anthropic", "claude-opus-4-5" | "claude-opus-4-5-20251101") => {
                 (STANDARD, None, false, None)
             }

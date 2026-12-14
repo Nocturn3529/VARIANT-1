@@ -1,5 +1,6 @@
 #[path = "bundle.rs"]
 mod bundle;
+mod handshake;
 
 use serde::Deserialize;
 use std::{
@@ -210,24 +211,9 @@ impl Host {
             .recursive(true)
             .create(data)
             .map_err(|e| format!("Could not create the native profile. {e}"))?;
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(data.join("desktop.lock"))
-            .map_err(|_| "Could not access the native profile")?;
-        lock.try_lock()
-            .map_err(|_| "Another native window already owns this profile")?;
+        let lock = handshake::lock(data)?;
         let path = data.join("backend.json");
-        if path
-            .try_exists()
-            .map_err(|_| "Could not inspect the native profile")?
-        {
-            return Err(
-                "A host already has a record in this profile. Wait for it to quit, then retry."
-                    .into(),
-            );
-        }
+        let previous = handshake::previous(&path, config.is_rust())?;
         let instance = Uuid::new_v4().simple().to_string();
         let version = serde_json::from_slice::<serde_json::Value>(
             &fs::read(config.root.join("package.json"))
@@ -264,6 +250,9 @@ impl Host {
             if node.is_file() {
                 command.env("VARIANT1_NODE_EXECUTABLE", node);
             }
+        }
+        if let Some(digest) = previous.as_ref() {
+            command.arg("--recover-record").arg(digest);
         }
         #[cfg(unix)]
         {
@@ -322,6 +311,9 @@ impl Host {
         let start = Instant::now();
         while !stopped.load(Ordering::Acquire) && start.elapsed() < Duration::from_secs(45) {
             if !host.running() {
+                if previous.is_some() {
+                    return Err("The previous connection could not be safely replaced. Check that the other app and host have exited, then reopen the app.".into());
+                }
                 return Err("The host exited during startup".into());
             }
             if let Some(record) = host.read_record()
@@ -336,7 +328,7 @@ impl Host {
     }
 
     fn read_record(&self) -> Option<Record> {
-        let data = fs::read(&self.path).ok()?;
+        let data = handshake::read(&self.path).ok()?;
         let record: Record = serde_json::from_slice(&data).ok()?;
         record
             .belongs_to(self.child.id(), &self.instance, &self.version)

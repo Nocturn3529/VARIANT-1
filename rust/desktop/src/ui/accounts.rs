@@ -1,5 +1,6 @@
+mod foundry;
 use super::*;
-use crate::accounts::{Accounts, Action, Provider, Stage, Status};
+use crate::accounts::{Accounts, Action, Connection, Helper, Provider, Stage, Status};
 use std::time::Instant;
 
 fn status_text(status: Option<Status>) -> (&'static str, Color32) {
@@ -11,6 +12,68 @@ fn status_text(status: Option<Status>) -> (&'static str, Color32) {
         Some(s) if s.available => ("Signed out", MUTED),
         _ => ("Unavailable", MUTED),
     }
+}
+
+fn desktop_service(
+    ui: &mut Ui,
+    manager: &mut sidebar::Manager,
+    helper: Helper,
+    state: Connection,
+    uses_key: bool,
+) -> bool {
+    let mut check = false;
+    ui.add_space(5.);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(helper.label()).on_hover_text(helper.endpoint());
+        if state != Connection::Disabled {
+            let label = if uses_key {
+                "Review key use…"
+            } else {
+                "Check models"
+            };
+            let button = ui.button(label).on_hover_text(helper.endpoint());
+            manager.watch(helper.label(), &button);
+            check = button.clicked();
+        }
+    });
+    match state {
+        Connection::Unchecked => {
+            ui.weak(match helper {
+                Helper::Ollama => "List cloud models from the running Ollama app on this computer.",
+                Helper::Hermes => {
+                    "Check your running Hermes proxy on port 8645. Sign in to Nous through Hermes."
+                }
+                Helper::LmStudio => {
+                    "Check that LM Studio is running on this computer and owns port 1234."
+                }
+            });
+        }
+        Connection::Disabled => {
+            ui.weak("Check the saved provider settings before using this app.");
+        }
+        Connection::Listed => {
+            ui.colored_label(
+                GREEN,
+                if helper == Helper::LmStudio {
+                    "Local models listed"
+                } else {
+                    "Cloud models listed"
+                },
+            );
+            ui.weak(
+                "Supported models appear in the picker. Access is checked when you use a model.",
+            );
+        }
+        Connection::Unavailable => {
+            ui.label(match helper {
+                Helper::Ollama => "Couldn’t list cloud models. Open Ollama, sign in and check again.",
+                Helper::Hermes => "Couldn’t list models. Check that your Hermes proxy is running and signed in to Nous.",
+                Helper::LmStudio => "Couldn’t list models. Check your LM Studio server and its access settings.",
+            });
+        }
+    }
+    check
 }
 
 fn rows(
@@ -29,6 +92,16 @@ fn rows(
         .inner;
     if refresh {
         return panel.reload(now);
+    }
+    if panel.foundry.is_some() && foundry::row(ui, panel, manager, now) {
+        return None;
+    }
+    for helper in Helper::ALL {
+        if let Some(state) = panel.helper(helper)
+            && desktop_service(ui, manager, helper, state, panel.uses_saved_key(helper))
+        {
+            return panel.check_helper(helper, now);
+        }
     }
     let mut disabled = false;
     for provider in Provider::ALL {
@@ -139,7 +212,35 @@ fn actions(
         Stage::Checking { .. } => {
             ui.weak("Checking accounts…");
         }
+        Stage::CheckingHelper { helper, .. } => {
+            ui.strong(helper.label());
+            ui.weak("Checking available models…");
+        }
         Stage::Ready => return rows(ui, panel, manager, now),
+        Stage::EditFoundry(_) | Stage::ReviewFoundry(_) | Stage::SavingFoundry { .. } => {
+            return foundry::actions(ui, panel, manager, now);
+        }
+        Stage::ReviewLmStudio { .. } => {
+            ui.strong("Use your saved LM Studio key?");
+            ui.monospace(Helper::LmStudio.endpoint());
+            ui.add_space(6.);
+            ui.label("Verify that the LM Studio server you control is listening at this address. VARIANT-1 can’t verify which app is listening.");
+            ui.label("VARIANT-1 will send your saved LM Studio API key to this server to list models. Chats using these models will send the key and their requests to the same server.");
+            ui.add_space(10.);
+            ui.horizontal_wrapped(|ui| {
+                let cancel = ui.button("Cancel");
+                manager.watch("Cancel key review", &cancel);
+                let confirm = ui.add(
+                    Button::new(RichText::new("Use saved key").color(INK).strong()).fill(PAPER),
+                );
+                manager.watch("Use saved key", &confirm);
+                if cancel.clicked() {
+                    command = panel.cancel(now);
+                } else if confirm.clicked() {
+                    command = panel.confirm_lm_studio(now);
+                }
+            });
+        }
         Stage::Uncertain => {
             if ui.button("Refresh accounts").clicked() {
                 command = panel.reload(now);

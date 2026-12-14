@@ -7,6 +7,8 @@ mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
+mod foundry;
+mod helper;
 mod local_models;
 mod mcp;
 mod recipes;
@@ -697,6 +699,14 @@ impl Smoke {
         }
         if env::var("VARIANT1_NATIVE_LOCAL_MODELS").as_deref() == Ok("1")
             && self.local_models(app, ctx)
+        {
+            return;
+        }
+        if foundry::enabled() && self.foundry(app, ctx) {
+            return;
+        }
+        if let Some(helper) = helper::selected()
+            && self.helper(app, ctx, helper)
         {
             return;
         }

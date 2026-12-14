@@ -178,7 +178,7 @@ pub fn catalog(frame: &Value) -> Vec<Choice> {
             }
             let label = model["label"]
                 .as_str()
-                .filter(|s| !s.is_empty())
+                .filter(|s| !matches!(source, "hermes" | "lmstudio") && !s.is_empty())
                 .unwrap_or(value);
             let name = normalize(label);
             let id = normalize(value);

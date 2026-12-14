@@ -102,9 +102,43 @@ impl Plan {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Results {
+    current: Mutex<Value>,
+    publication: Mutex<()>,
+}
+
+impl Results {
+    fn state(&self) -> Result<Value> {
+        Ok(self
+            .current
+            .lock()
+            .map_err(|_| anyhow::anyhow!("benchmark state unavailable"))?
+            .clone())
+    }
+
+    pub(super) fn snapshot(&self, profile: &Path) -> Result<Value> {
+        let _guard = self
+            .publication
+            .lock()
+            .map_err(|_| anyhow::anyhow!("benchmark history unavailable"))?;
+        let mut page = inventory::benchmarks(profile)?;
+        page["job"] = self.state()?;
+        Ok(page)
+    }
+
+    fn commit(&self, profile: &Path, row: Value, cancel: &Cancellation) -> Result<()> {
+        let _guard = self
+            .publication
+            .lock()
+            .map_err(|_| anyhow::anyhow!("benchmark history unavailable"))?;
+        save(profile, row, cancel)
+    }
+}
+
 #[derive(Clone)]
 struct Report {
-    current: Arc<Mutex<Value>>,
+    results: Arc<Results>,
     profile: PathBuf,
     out: Sender<Value>,
     cancel: Cancellation,
@@ -113,6 +147,7 @@ struct Report {
 impl Report {
     fn update(&self, changes: Value) -> Result<Value> {
         let mut current = self
+            .results
             .current
             .lock()
             .map_err(|_| anyhow::anyhow!("benchmark state unavailable"))?;
@@ -124,12 +159,11 @@ impl Report {
     }
 
     async fn publish(&self, changes: Value) -> Result<()> {
-        let job = self.update(changes)?;
+        self.update(changes)?;
         let path = self.profile.clone();
-        let mut notice =
-            tokio::task::spawn_blocking(move || inventory::benchmarks(&path.canonicalize()?))
-                .await??;
-        notice["job"] = job;
+        let results = self.results.clone();
+        let notice =
+            tokio::task::spawn_blocking(move || results.snapshot(&path.canonicalize()?)).await??;
         let _ = self.out.try_send(notice);
         Ok(())
     }
@@ -145,7 +179,7 @@ struct Task {
 
 #[derive(Default)]
 pub(super) struct Benchmarks {
-    current: Arc<Mutex<Value>>,
+    pub(super) results: Arc<Results>,
     task: tokio::sync::Mutex<Option<Task>>,
     stopped: AtomicBool,
 }
@@ -159,24 +193,6 @@ impl Benchmarks {
                 let _ = task.handle.await;
             }
         }
-    }
-
-    fn state(&self) -> Result<Value> {
-        Ok(self
-            .current
-            .lock()
-            .map_err(|_| anyhow::anyhow!("benchmark state unavailable"))?
-            .clone())
-    }
-
-    pub(super) fn project(&self, page: &mut Value) -> Result<()> {
-        match field(page, "type") {
-            "inference:benchmarks" => page["job"] = self.state()?,
-            "inference:operations" => page["benchmark_job"] = self.state()?,
-            "inference:platform" => page["benchmarks"]["job"] = self.state()?,
-            _ => (),
-        }
-        Ok(())
     }
 
     async fn request(&self, host: &Native, peer: &Peer, data: &Value) -> Result<Option<Value>> {
@@ -195,7 +211,7 @@ impl Benchmarks {
             } else {
                 task.cancel.cancel();
                 (&mut task.handle).await?;
-                self.state()?["status"] == "cancelled"
+                self.results.state()?["status"] == "cancelled"
             };
             return Ok(Some(
                 json!({"type":"inference:benchmark:cancelled","cancelled":cancelled}),
@@ -205,7 +221,7 @@ impl Benchmarks {
         if let Some(task) = active.as_ref() {
             if task.request == request {
                 ensure!(task.digest == digest, "changed benchmark request");
-                let mut job = self.state()?;
+                let mut job = self.results.state()?;
                 job["type"] = "inference:benchmark:job".into();
                 return Ok(Some(job));
             }
@@ -219,12 +235,13 @@ impl Benchmarks {
              "error":"","created_at":now()?});
         let ack = peer.out.try_reserve().context("owner unavailable")?;
         *self
+            .results
             .current
             .lock()
             .map_err(|_| anyhow::anyhow!("benchmark state unavailable"))? = job.clone();
         let cancel = Cancellation::default();
         let report = Report {
-            current: self.current.clone(),
+            results: self.results.clone(),
             profile: host.inference.profile.clone(),
             out: peer.out.clone(),
             cancel: cancel.clone(),
@@ -300,7 +317,9 @@ async fn execute(mut plan: Plan, engine: LocalEngine, report: &Report) -> Result
     tokio::task::spawn_blocking(move || {
         let job = report.update(json!({}))?;
         let row = measurement::result(&job, samples)?;
-        save(&report.profile.canonicalize()?, row, &report.cancel)?;
+        report
+            .results
+            .commit(&report.profile.canonicalize()?, row, &report.cancel)?;
         Ok(field(&job, "id").to_owned())
     })
     .await?
@@ -334,6 +353,43 @@ fn save(profile: &Path, row: Value, cancel: &Cancellation) -> Result<()> {
     );
     ensure!(!cancel.is_cancelled(), "benchmark cancelled");
     stage.publish(&dir, FILE.as_ref(), previous.is_some())?;
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn snapshot_waits_for_first_publication_and_still_rejects_external_links() -> Result<()> {
+    use std::{fs, sync::mpsc, thread};
+
+    let tmp = tempfile::tempdir()?;
+    let profile = tmp.path().canonicalize()?;
+    let dir = profile.join("data/inference");
+    fs::create_dir_all(&dir)?;
+    let results = Results::default();
+    let publishing = results.publication.lock().unwrap();
+    let staged = dir.join("pending");
+    fs::write(&staged, br#"{"version":1,"items":[{"id":"sample"}]}"#)?;
+    fs::hard_link(&staged, dir.join(FILE))?;
+    assert!(inventory::benchmarks(&profile).is_err());
+    let page = thread::scope(|scope| -> Result<_> {
+        let (started, ready) = mpsc::channel();
+        let snapshot = &results;
+        let root = &profile;
+        let worker = scope.spawn(move || {
+            started.send(()).unwrap();
+            snapshot.snapshot(root)
+        });
+        ready.recv()?;
+        assert!(!worker.is_finished());
+        fs::remove_file(&staged)?;
+        *results.current.lock().unwrap() = json!({"status":"done","result_id":"sample"});
+        drop(publishing);
+        worker.join().unwrap()
+    })?;
+    assert_eq!(page["job"]["status"], "done");
+    assert_eq!(page["job"]["result_id"], page["items"][0]["id"]);
+    fs::hard_link(dir.join(FILE), &staged)?;
+    assert!(results.snapshot(&profile).is_err());
     Ok(())
 }
 
