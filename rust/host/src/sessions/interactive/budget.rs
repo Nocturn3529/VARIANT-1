@@ -38,7 +38,10 @@ impl Budget {
     fn load(db: &Connection, chat: &str) -> Result<Self> {
         let mut stmt=db.prepare_cached("SELECT continuation_state,budget_limits_json,budget_used_json FROM astb_chat_runtime WHERE chat_id=?")?;
         let mut rows = stmt.query([chat])?;
-        let row = rows.next()?.context(INVALID)?;
+        Self::from_row(rows.next()?.context(INVALID)?)
+    }
+
+    fn from_row(row: &rusqlite::Row<'_>) -> Result<Self> {
         let limits = counters(row.get_ref(1)?.as_str()?)?;
         let used = counters(row.get_ref(2)?.as_str()?)?;
         ensure!(
@@ -65,12 +68,15 @@ impl Budget {
     }
 
     fn exhausted(&self) -> bool {
-        self.state == EXHAUSTED
-            || KEYS.iter().any(|key| {
-                self.limited(key)
-                    && self.used[key].as_f64().unwrap_or_default()
-                        >= self.limits[key].as_f64().unwrap_or_default()
-            })
+        self.state == EXHAUSTED || self.at_limit()
+    }
+
+    fn at_limit(&self) -> bool {
+        KEYS.iter().any(|key| {
+            self.limited(key)
+                && self.used[key].as_f64().unwrap_or_default()
+                    >= self.limits[key].as_f64().unwrap_or_default()
+        })
     }
 }
 
@@ -82,6 +88,29 @@ pub(super) fn blocked(db: &Connection, chat: &str) -> Option<&'static str> {
 }
 
 impl Ledger {
+    pub fn budget_review(db: &Connection) -> Result<std::collections::BTreeMap<&'static str, u64>> {
+        let mut totals = std::collections::BTreeMap::new();
+        let mut query = db.prepare(&format!(
+            "SELECT continuation_state,budget_limits_json,budget_used_json,chat_id
+             FROM astb_chat_runtime WHERE {}",
+            schema::WRITABLE
+        ))?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let reason = match Budget::from_row(row) {
+                Err(_) => "session_budgets_invalid",
+                Ok(b) if b.at_limit() => "session_limits_reached",
+                Ok(b) if b.state == EXHAUSTED => "session_budgets_paused",
+                Ok(b) if child::waiting(db, row.get_ref(3)?.as_str()?, &b, true)? => {
+                    "session_budgets_pending"
+                }
+                Ok(_) => continue,
+            };
+            *totals.entry(reason).or_default() += 1;
+        }
+        Ok(totals)
+    }
+
     pub fn budget_state(&self, chat: &str) -> Result<Value> {
         validate(chat, 256)?;
         self.transaction(false,|db|{

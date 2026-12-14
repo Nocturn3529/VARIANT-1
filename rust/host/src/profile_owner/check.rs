@@ -111,6 +111,34 @@ impl Check {
         Ok(value)
     }
 
+    fn recipe_autostarts(&mut self, data: &Directory) -> Result<Option<usize>> {
+        self.step = "inference_recipes_unavailable";
+        let Some(dir) = child(data, "inference")? else {
+            return Ok(None);
+        };
+        let Some(saved) = self.config(&dir, "recipes.json")? else {
+            return Ok(None);
+        };
+        let count = saved["items"]
+            .as_array()
+            .filter(|_| saved["version"] == 1)
+            .and_then(|rows| {
+                rows.iter().try_fold(0, |n, row| {
+                    let enabled = match row.as_object()?.get("autostart") {
+                        Some(flag) => flag.as_bool()?,
+                        None => false,
+                    };
+                    Some(n + usize::from(enabled))
+                })
+            });
+        match count {
+            Some(0) => return Ok(None),
+            Some(_) => self.warnings.push("model_recipe_autostart"),
+            None => self.warnings.push("review_inference_recipes"),
+        }
+        Ok(count)
+    }
+
     fn verify_key(&mut self, key: &Path, settings: &Value) -> Result<bool> {
         self.step = "model_key_unavailable";
         #[cfg(unix)]
@@ -313,7 +341,9 @@ impl Check {
             anyhow::bail!("missing settings");
         }
         let mut browser = None;
+        let mut autostarts = None;
         if let Some(dir) = &data {
+            autostarts = self.recipe_autostarts(dir)?;
             self.stores(dir)?;
             browser = self.browser_inventory(dir)?;
         }
@@ -342,6 +372,9 @@ impl Check {
         }
         if enabled_automations > 0 {
             report["enabled_automations"] = enabled_automations.into();
+        }
+        if let Some(count) = autostarts {
+            report["autostart_recipes"] = count.into();
         }
         if let Some(found) = proof {
             report["model_key_check"] = if found { "verified" } else { "no_saved_tokens" }.into();

@@ -171,24 +171,50 @@ impl Speech {
         self
     }
 
-    pub fn with_python(mut self, python: &Path) -> Result<Self> {
-        self.engines = Some(Arc::new(engines::Engines::open(
+    pub fn with_python(self, python: &Path) -> Result<Self> {
+        self.with_engines(python, None)
+    }
+
+    pub fn with_worker(self, worker: &Path) -> Result<Self> {
+        let root = self.shared.assets.root.join("data/speech");
+        self.with_engines(worker, Some(root))
+    }
+
+    fn with_engines(mut self, python: &Path, gate: Option<std::path::PathBuf>) -> Result<Self> {
+        let engines = engines::Engines::open(
             python,
             &self.shared.assets.app,
             self.shared.stopping.subscribe(),
-            None,
-        )?));
+            gate,
+        )?;
+        if self.needs_inventory() {
+            engines.discover()?;
+        }
+        self.engines = Some(Arc::new(engines));
         Ok(self)
     }
 
-    pub fn with_worker(mut self, worker: &Path) -> Result<Self> {
-        self.engines = Some(Arc::new(engines::Engines::open(
-            worker,
-            &self.shared.assets.app,
-            self.shared.stopping.subscribe(),
-            Some(self.shared.assets.root.join("data/speech")),
-        )?));
-        Ok(self)
+    fn needs_inventory(&self) -> bool {
+        let (model, voices) = self.shared.assets.kokoro();
+        (model.is_file() && voices.is_file())
+            || matches!(
+                provider(&self.config(), "tts").as_str(),
+                "edge" | "kittentts" | "neutts" | "piper"
+            )
+    }
+
+    pub async fn wait_for_discovery(&self) {
+        if let Some(engines) = &self.engines {
+            engines.wait_for_discovery().await;
+        }
+    }
+
+    pub async fn discover_engines(&self) -> Result<()> {
+        self.running()?;
+        if let Some(engines) = &self.engines {
+            engines.ready().await;
+        }
+        self.running()
     }
 
     pub fn session(&self, out: mpsc::Sender<Value>) -> SpeechSession {

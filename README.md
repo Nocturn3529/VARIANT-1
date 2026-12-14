@@ -8,9 +8,10 @@ Keep variables, imports, and helper functions available across calls within a
 live session, combine tools through Python, and inspect intermediate results.
 
 The current preview is for technically comfortable users who want to inspect
-and adapt multi-step workflows. The source setup guide covers Windows and Linux.
-Preview packages are also available for Apple Silicon macOS. The app uses an
-Electron/React interface and a CPython backend.
+and adapt multi-step workflows. The default app uses Electron, React and the
+Python server. The [Rust desktop and host](docs/SETUP.md#rust-desktop-and-host)
+are an opt-in source build with a separate profile. Both apps keep a persistent
+CPython interpreter for each live chat.
 
 [Website](https://variant-1-silk.vercel.app/) · [Setup](docs/SETUP.md) ·
 [Architecture](docs/ARCHITECTURE.md) · [Issues](https://github.com/Nocturn3529/VARIANT-1/issues)
@@ -120,13 +121,13 @@ npm run setup:backend
 npm start
 ```
 
-To try the Rust desktop and host from source, follow the [native launch guide](docs/NATIVE_HOST.md#launch-the-native-development-app). After setup, `npm start -- --native --check` verifies both Rust builds and the CPython worker without opening a window. Use `npm start -- --native` or `cargo native` to open the app with its own profile. The regular `npm start` command still opens Electron.
-
 Backend setup installs the pinned cua-driver for computer use. After updating
 an existing checkout, run `node scripts/install-cua-driver.js` to refresh its
 local copy.
 
-On the first Mac launch, VARIANT-1 opens CuaDriver’s permission guide if desktop
+### Electron setup
+
+On its first Mac launch, Electron opens CuaDriver’s permission guide if desktop
 access is missing. In System Settings → Privacy & Security, allow **CuaDriver**
 under **Accessibility** and **Screen & System Audio Recording**. CuaDriver shows a
 separate cursor during desktop actions. To finish setup later, open
@@ -139,13 +140,24 @@ cloud model, VARIANT-1 saves it for new chats and then applies it to the open
 chat. Other chats keep their saved selections.
 
 Provider Settings distinguishes saved accounts from recently checked connections.
-Use **Check** to refresh a service's status; model listing access does not certify
-every model's inference availability. Reconnect Nous Portal in Settings through
+Use **Check** to refresh a service’s status. Some providers allow model listings
+even when you lack access to a particular model. Reconnect Nous Portal in Settings through
 the installed Hermes account. The model picker shows the exact catalog IDs and
 each model's advertised reasoning controls. Signing out in Provider Settings
 also signs Hermes out.
 The Mutation button in the bottom-right footer turns tool authoring on or off for the active chat. Select the build version to open Updates.
 Start with sample files or recoverable copies while learning how a workflow behaves.
+
+### Try the Rust app
+
+After [setting up Cargo and the worker](docs/SETUP.md#rust-desktop-and-host),
+run `npm start -- --native --check` to verify the builds without opening a window.
+Use `npm start -- --native` or `cargo native` to open the Rust app. Quit it and run
+`npm start` to return to Electron. Each app keeps its own data.
+
+To try an existing chat, [make and verify a separate copy](docs/NATIVE_HOST.md#copy-data-from-an-installed-electron-app)
+before opening it in trial mode. The copy is writable. Trial mode pauses background
+jobs, but a message can still run tools or contact a model.
 
 ## Execution and data
 

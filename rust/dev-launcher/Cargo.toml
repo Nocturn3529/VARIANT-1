@@ -9,3 +9,4 @@ license = "MIT"
 anyhow = "1"
 serde_json = "1"
 tempfile = "3"
+variant1-workbench-files = { path = "../workbench-files" }

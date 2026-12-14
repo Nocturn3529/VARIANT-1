@@ -212,10 +212,12 @@ impl Session {
                         .transcribe_reviewed(msg, viewed, config, authority)
                         .await;
                 }
-            } else {
+            } else if kind != READ
+                || (input.as_object().is_some_and(|o| o.len() == 3)
+                    && owner.review.speech.discover_engines().await.is_ok())
+            {
                 let result = tokio::task::spawn_blocking(move || -> Result<_> {
                     if field(&input, "type") == READ {
-                        ensure!(input.as_object().is_some_and(|o| o.len() == 3), STALE);
                         Ok(Some(owner.review.issue(field(&input, "session_id"))?))
                     } else {
                         owner.review.apply(&input)?;

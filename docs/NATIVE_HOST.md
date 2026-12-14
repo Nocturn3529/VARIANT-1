@@ -98,11 +98,22 @@ When `--verify-upgrade` finds work to recover or jobs in the queue, `work_recove
 
 Review `local_model_prewarm` and `managed_search_autostart` before opening the copy. These settings can start local processes. The `messaging_enabled` warning indicates a saved preference. Connecting still requires explicit activation and credentials.
 
+Check `model_recipe_autostart` before returning to the Python host. The `autostart_recipes` count includes every saved model recipe marked for automatic launch. The native host keeps those settings without starting the recipes. Python considers the first enabled recipe and checks its destination before launch. An older remote recipe may need a fresh review. Inspect its server and credential choice before launching it manually or turning automatic launch off and back on. If `review_inference_recipes` appears, the check could not interpret the saved flags and omits the count. An unreadable file or invalid JSON stops the check or copy with `inference_recipes_unavailable`. Keep the original profile intact and inspect the file in a separate backup before retrying.
+
 Review delivery records even if messaging is currently disabled. The `stores.messaging` counts come from the stopped gateway database. The `pending_messages` warning covers accepted inbound messages and pending outbound replies. Check `unconfirmed_inbound`, `unconfirmed_replies` and any `unconfirmed_chunks` before deciding whether to repeat an action. A single reply can span multiple chunks. The check does not display messages, contact adapters or retry delivery. The upgrade check rehearses the gateway schema on a temporary copy.
 
 Work notifications have a separate queue. The `pending_work_notifications` warning includes notifications with an outstanding lease. The `failed_work_notifications` warning covers those marked dead. Check `stores.work.unfinished_operations` and `stores.work.unconfirmed_operations` for operations that remain unresolved even when the job queue is empty. These fields appear when the corresponding counts are positive.
 
 In a profile with child-task accounting, `pending_child_charges` counts recorded usage awaiting a parent budget update. `unconfirmed_child_usage` counts interrupted runs awaiting reconciliation. `unknown_child_usage` counts runs whose usage recovery could not confirm. A limited budget can remain on hold. Do not resubmit tasks to settle a budget.
+
+With `--verify-upgrade`, `stores.astb` also reports active chat budgets that would block a new turn before reconciliation. Each chat counts once, in the first matching row. Only positive counts appear. The check leaves balances unchanged and omits chat identifiers and amounts.
+
+| Warning and count | What to review |
+| --- | --- |
+| `session_budgets_invalid` | The saved limits or usage cannot be interpreted. Check the original records before continuing. |
+| `session_limits_reached` | Recorded usage has reached at least one configured limit. |
+| `session_budgets_paused` | A saved budget pause remains even though the counters are below their limits. Check for unconfirmed usage. |
+| `session_budgets_pending` | A limited chat is waiting for child accounting. Check the child records before sending more work. |
 
 ### Copy data from an installed Electron app
 
@@ -188,8 +199,11 @@ To check whether the old model credentials can be opened, explicitly add `--veri
 Use a verified copy in an isolated environment for the first launch. Keep the original closed. Give the source launcher the absolute path of the existing copy.
 
 ```sh
+cargo native --check --trial-profile "/absolute/path/to/new-copy"
 cargo native --trial-profile "/absolute/path/to/new-copy"
 ```
+
+The first command checks the trial path before testing the worker or building the desktop and host. It rejects the regular app profiles, the checkout, and their parents and subdirectories. It does not open the copy or verify its contents. Use [the profile comparison](#check-a-copy-before-a-trial) to check the data.
 
 For a [staged native application](#stage-a-private-native-application-with-cargo), quit the running app and start the desktop executable directly. For example, on macOS run the following command.
 
@@ -350,6 +364,60 @@ VARIANT1_RUST_TEST_WORKER="$WORKER" VARIANT1_RUST_HOST="$PWD/target/release/vari
 The opt-in bundled desktop sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native`. Its installation contains `package.json` with the matching app version, `config`, `bin/variant1-host`, `bin/variant1-worker` and `bin/_internal`. Windows executables have the `.exe` suffix. The installed host checks the location of its own executable, requires a live desktop owner and writes `backend.json` in a separate profile. It rejects a configured replacement worker. The kernel, mutation and plugin entry points all use the installed worker. These checks exercise a local staging layout. The published Electron startup and packaging workflows remain unchanged.
 
 For an end-to-end test with a real window on macOS, follow the [desktop harness instructions](NATIVE_DESKTOP.md#run-the-local-fixture). The `--capabilities --browser --relaunch` combination checks two chats, execution IDs, interpreter reuse, typed file continuation, an asynchronous command, transcript restoration and isolated WebKit stores. Run `--agent-browser --relaunch` separately to exercise page handles from CPython. Use `--questions --browser --relaunch` to answer or skip an interactive question and check chat ownership. The desktop has its own Cargo workspace.
+
+### Rehearse a release on a desktop
+
+Run this check on each target platform using a graphical session, a local
+[source environment](SETUP.md#rust-desktop-and-host) and a matching
+[frozen worker](NATIVE_WORKER.md). Use trusted executables built from the
+same checkout. Close other test windows and let the fixture control its own
+windows until it exits. The fixture uses disposable profiles and a loopback
+model. It never asks for a provider key.
+
+Build both desktop variants with the test driver. Keep these builds private.
+Use the ordinary builds without `smoke` for distribution.
+
+```sh
+cargo build --locked --offline --release -p variant1-host --bin variant1-host
+cargo build --locked --offline --release --manifest-path rust/desktop/Cargo.toml --features smoke --target-dir target/source-test
+cargo build --locked --offline --release --manifest-path rust/desktop/Cargo.toml --features smoke,bundled --target-dir target/bundle-test
+```
+
+The arguments below assume Cargo’s default host target directory. Set
+`WORKER` to the absolute worker executable path. Choose a new output
+directory outside the worker tree. The parent directory must exist.
+
+```sh
+node scripts/test-native-rollout.js \
+  --source "$PWD/target/source-test/release/variant1-desktop" \
+  --bundled "$PWD/target/bundle-test/release/variant1-desktop" \
+  --host "$PWD/target/release/variant1-host" --worker "$WORKER" \
+  --out "$PWD/target/desktop-run"
+```
+
+In Windows PowerShell, set `$worker` to the full path of `variant1-worker.exe`
+and run the same check from the checkout root.
+
+```powershell
+node scripts/test-native-rollout.js `
+  --source "$PWD\target\source-test\release\variant1-desktop.exe" `
+  --bundled "$PWD\target\bundle-test\release\variant1-desktop.exe" `
+  --host "$PWD\target\release\variant1-host.exe" --worker "$worker" `
+  --out "$PWD\target\desktop-run"
+```
+
+The runner stages a temporary application, moves it and checks the installed
+files against its staging record. Each build runs setup, trial mode, persistent
+Python cells, history search, detached chats, turn controls and credential
+review. Each scenario relaunches once after a normal quit and once after a
+forced exit in separate profiles. Credential review uses a simulated store.
+
+The output contains one record and a screenshot folder per successful run.
+Only a complete run writes `checks.json`, after all 28 cases, decoding and
+hashing every screenshot, verifying the moved application again and removing
+the temporary package. On a failure, keep the partial results and use a new
+directory for a repeat. These checks leave platform signing, actual key
+storage, live providers and device permissions for separate verification.
 
 ## Read earlier messages
 

@@ -356,7 +356,7 @@ impl Check {
             let Some(db) = self.open_inventory(&dir, filename)? else {
                 continue;
             };
-            let report = probe(&db)?;
+            let mut report = probe(&db)?;
             if report["bound_worktrees"].as_i64().is_some_and(|n| n > 0) {
                 self.warnings.push("managed_worktree_paths");
                 if self.verify_upgrade {
@@ -380,6 +380,14 @@ impl Check {
             if self.verify_upgrade || retain_history {
                 self.step = super::rehearsal::failure(key);
                 let (preview, copy) = super::rehearsal::verify(&db, key)?;
+                if self.verify_upgrade && key == "astb" {
+                    for (reason, count) in
+                        variant1_host::sessions::interactive::Ledger::budget_review(&copy)?
+                    {
+                        report[reason] = count.into();
+                        self.warnings.push(reason);
+                    }
+                }
                 if retain_history {
                     self.history = Some(copy);
                 }

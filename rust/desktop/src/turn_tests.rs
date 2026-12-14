@@ -221,6 +221,11 @@ fn queue_uses_monotonic_revisions_and_explicit_remove_or_continue() {
 #[test]
 fn rejected_continuation_keeps_the_ticket_and_explains_the_next_step() {
     for (code, copy) in [
+        (
+            "paused_budget_exhausted",
+            "waiting for usage from a child task",
+        ),
+        ("invalid_session_budget", "saved session budget is invalid"),
         ("catalog_update_required", "Update catalog"),
         ("catalog_repair_required", "Repair catalog"),
         ("transcript_commit_required", "previous reply"),
@@ -261,6 +266,28 @@ fn rejected_continuation_keeps_the_ticket_and_explains_the_next_step() {
         assert!(d.ingest(json!({"type":"chat:queue_result","operation":"remove","request_id":remove["request_id"],
              "accepted":false,"error":code,"session_id":"a","queue":queue(4,vec![item("later","parked")])})).is_empty());
         assert!(d.chats["a"].controls.error.contains("queue changed"));
+    }
+}
+
+#[test]
+fn a_budget_hold_keeps_the_parked_snapshot_without_another_request() {
+    for code in ["paused_budget_exhausted", "invalid_session_budget"] {
+        let mut d = controls(Value::Null);
+        d.chats.get_mut("a").unwrap().draft = "Keep me".into();
+        let snapshot = queue(7, vec![item("held", "parked")]);
+        d.ingest(snapshot.clone());
+        let cmd = d.turn_action(Action::Continue("held".into())).unwrap();
+        let refusal = json!({"type":"chat:queue_result","operation":"continue","session_id":"a",
+            "request_id":cmd["request_id"],"accepted":false,"error":code,"queue":snapshot});
+        assert!(d.ingest(refusal).is_empty());
+        let chat = &d.chats["a"];
+        assert!(chat.controls.error.contains("session budget"));
+        assert_eq!(chat.draft, "Keep me");
+        assert!(chat.pending.is_none());
+        assert_eq!(chat.controls.items[0].ticket, "held");
+        assert_eq!(chat.controls.items[0].state, "parked");
+        let remove = d.turn_action(Action::Remove("held".into())).unwrap();
+        assert_eq!(remove["expected_revision"], 7);
     }
 }
 
@@ -405,6 +432,53 @@ fn starting_a_goal_requires_idle_chat_valid_budget_and_matching_receipts() {
     assert!(updated.synced && !updated.waiting());
     assert_eq!(updated.current.as_ref().unwrap().status, Status::Active);
     assert!(updated.objective.is_empty());
+}
+
+#[test]
+fn session_budget_refusals_preserve_goals_and_drafts_without_replay() {
+    for (code, text) in [
+        ("paused_budget_exhausted", "session budget is on hold"),
+        ("invalid_session_budget", "saved session budget is invalid"),
+    ] {
+        for action in [
+            GoalAction::Submit,
+            GoalAction::Replace,
+            GoalAction::Edit,
+            GoalAction::Resume,
+        ] {
+            let new = action == GoalAction::Submit;
+            let mut d = controls(if new { Value::Null } else { goal(3, "paused") });
+            let chat = d.chats.get_mut("a").unwrap();
+            chat.draft = "Unsent text".into();
+            if matches!(action, GoalAction::Replace | GoalAction::Edit) {
+                chat.goals.begin(action);
+            }
+            chat.goals.objective = "Keep this objective".into();
+            chat.goals.budget = "900".into();
+            let request = d.goal_action(action).unwrap();
+            let mut rejection = reply(&request, Value::Null);
+            rejection["type"] = "goal:rejected".into();
+            rejection["reason_code"] = code.into();
+            rejection["error"] = "untrusted".into();
+            for field in ["session_id", "request_id", "operation"] {
+                let mut stale = rejection.clone();
+                stale[field] = "other".into();
+                assert!(d.ingest(stale).is_empty());
+                assert!(d.chats["a"].goals.writing());
+            }
+            assert!(d.ingest(rejection.clone()).is_empty());
+            assert!(d.ingest(rejection).is_empty());
+            let chat = &d.chats["a"];
+            assert_eq!(chat.draft, "Unsent text");
+            assert_eq!(chat.goals.objective, "Keep this objective");
+            assert_eq!(chat.goals.budget, "900");
+            assert!(chat.goals.error.contains(text));
+            assert!(!chat.goals.error.contains("untrusted"));
+            assert!(!chat.goals.waiting() && chat.pending.is_none());
+            let status = chat.goals.current.as_ref().map(|g| g.status);
+            assert_eq!(status, (!new).then_some(Status::Paused));
+        }
+    }
 }
 
 #[test]

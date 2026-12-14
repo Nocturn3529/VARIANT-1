@@ -480,6 +480,9 @@ fn queue_rejection(action: &Action, error: &Value) -> &'static str {
     if !matches!(action, Action::Continue(_)) {
         return CHANGED;
     }
+    if let Some(notice) = goals::session_budget_notice(error) {
+        return notice;
+    }
     match error.as_str() {
         Some("catalog_update_required") => {
             "Open Context → Tools and review Update catalog before continuing."

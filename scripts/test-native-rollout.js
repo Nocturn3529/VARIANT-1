@@ -1,0 +1,201 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const {execFileSync} = require('node:child_process');
+const {createHash} = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {parseArgs} = require('node:util');
+
+const root = path.resolve(__dirname, '..');
+const runner = path.join(__dirname, 'test-rust-desktop.js');
+const scenarios = [
+  'get-started', 'trial-profile', 'tools', 'history-pages',
+  'chat-windows', 'turns', 'credential-access',
+];
+const inputs = ['source', 'bundled', 'host', 'worker'];
+const desktopName = process.platform === 'win32' ? 'variant1-desktop.exe' : 'variant1-desktop';
+
+function digest(bytes) {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function binaries(options) {
+  const hashes = {};
+  for (const key of inputs) {
+    const file = options[key];
+    assert.ok(fs.lstatSync(file).isFile(), 'Expected an executable file for --' + key);
+    fs.accessSync(file, fs.constants.X_OK);
+    const bytes = fs.readFileSync(file);
+    if (key === 'source' || key === 'bundled') {
+      assert.ok(bytes.includes('VARIANT1_NATIVE_SETUP'), 'Build --' + key + ' with the smoke feature');
+      assert.equal(bytes.includes('variant1-worker') && bytes.includes('variant1-host'), key === 'bundled',
+        'Check the bundled feature on --' + key);
+    }
+    hashes[key] = digest(bytes);
+  }
+  assert.equal(new Set(Object.values(hashes)).size, inputs.length, 'Provide four distinct builds');
+  return hashes;
+}
+
+function environment() {
+  const env = {};
+  for (const key of [
+    'PATH', 'PATHEXT', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL',
+    'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
+  ]) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  if (process.platform === 'linux' && env.DISPLAY && !env.XAUTHORITY) {
+    const authority = path.join(os.homedir(), '.Xauthority');
+    if (fs.existsSync(authority)) env.XAUTHORITY = authority;
+  }
+  return env;
+}
+
+function invoke(program, args, env) {
+  const output = execFileSync(program, args, {
+    cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true,
+  });
+  return JSON.parse(output);
+}
+
+function verifyRun(result, scenario, bundled, abrupt) {
+  assert.equal(result.host, 'rust');
+  assert.equal(result.service, 'native');
+  assert.equal(result.adapters, 0);
+  assert.equal(result.bundled, bundled);
+  assert.equal(result.relaunched, true);
+  assert.equal(result.exit, abrupt ? 'abrupt' : 'quit');
+  assert.equal(result.trialProfile, scenario === 'trial-profile');
+  assert.equal(result.historyPages, scenario === 'history-pages');
+  assert.equal(result.getStarted, scenario === 'get-started' || result.trialProfile);
+  assert.equal(result.controls, scenario === 'turns');
+  assert.equal(result.chatWindows, scenario === 'chat-windows');
+  assert.equal(result.credentialAccess, scenario === 'credential-access');
+  if (result.getStarted || result.historyPages) {
+    assert.equal(result.turns, 0);
+    assert.equal(result.workers, 0);
+    assert.equal(result.captures, 4);
+  } else if (scenario === 'tools') {
+    assert.equal(result.turns, 3);
+    assert.equal(result.workers, 2);
+  }
+}
+
+function screenshots(directory, count) {
+  const names = fs.readdirSync(directory).sort();
+  assert.equal(names.length, count, 'Capture count mismatch');
+  assert.ok(count > 0);
+  return Object.fromEntries(names.map(name => {
+    const file = path.join(directory, name);
+    assert.ok(name.endsWith('.png') && fs.lstatSync(file).isFile());
+    const bytes = fs.readFileSync(file);
+    assert.ok(bytes.length > 4000 && bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a');
+    return [name, digest(bytes)];
+  }));
+}
+
+function decode(out, runs) {
+  const python = path.join(root, 'backend', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const files = {};
+  for (const run of runs) {
+    for (const [name, sha] of Object.entries(run.images)) files[path.join(run.name, name)] = sha;
+  }
+  execFileSync(python, ['-I', '-B', '-c', `
+import hashlib, io, json, pathlib, sys
+from PIL import Image
+
+for name, expected in json.load(sys.stdin).items():
+    data = pathlib.Path(name).read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError(f'Capture changed: {name}')
+    with Image.open(io.BytesIO(data), formats=['PNG']) as image:
+        image.verify()
+    with Image.open(io.BytesIO(data), formats=['PNG']) as image:
+        image.load()
+`], {cwd: out, env: environment(), input: JSON.stringify(files), windowsHide: true});
+}
+
+function save(file, data) {
+  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', {flag: 'wx', mode: 0o600});
+}
+
+function exercise(options, report, desktop, bundled) {
+  for (const scenario of scenarios) {
+    for (const abrupt of [false, true]) {
+      const name = [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
+      process.stderr.write(name + '\n');
+      const directory = path.join(options.out, name);
+      const args = [runner, '--' + scenario, '--relaunch', '--captures', directory];
+      if (bundled) args.push('--bundled');
+      if (abrupt) args.push('--abrupt');
+      const env = {...environment(), VARIANT1_NATIVE_BINARY: desktop};
+      if (!bundled) {
+        env.VARIANT1_RUST_HOST = options.host;
+        env.VARIANT1_RUST_HOST_MODE = scenario === 'trial-profile' ? 'native-trial' : 'native';
+      }
+      const result = invoke(process.execPath, args, env);
+      verifyRun(result, scenario, bundled, abrupt);
+      const images = screenshots(directory, result.captures);
+      const row = {name, result, images};
+      save(directory + '.json', row);
+      report.runs.push(row);
+    }
+  }
+}
+
+function run(options) {
+  const {out, host, worker, bundled, source} = options;
+  for (const key of [...inputs, 'out']) {
+    assert.ok(options[key] && path.isAbsolute(options[key]), 'Supply an absolute path for --' + key);
+  }
+  const hashes = binaries(options);
+  const fixture = digest(fs.readFileSync(runner));
+  fs.mkdirSync(out, {mode: 0o700});
+  const record = path.join(out, 'staged.json');
+  const temp = fs.mkdtempSync(path.join(out, 'package-'));
+  const suffix = process.platform === 'darwin' ? '.app' : '';
+  const before = path.join(temp, 'Original' + suffix);
+  const after = path.join(temp, 'Moved app Ω' + suffix);
+  let report;
+  try {
+    const staged = invoke(host, [
+      '--stage-installation', '--desktop', bundled, '--worker', worker, '--out', before,
+    ], environment());
+    assert.equal(staged.schema, 'variant1.installation-stage.v1');
+    assert.equal(staged.status, 'staged');
+    assert.equal(staged.host_sha256, hashes.host);
+    assert.equal(staged.desktop_sha256, hashes.bundled);
+    assert.equal(staged.worker_sha256, hashes.worker);
+    save(record, staged);
+    fs.renameSync(before, after);
+    function verify() {
+      const fresh = invoke(host, ['--verify-installation', after, '--record', record], environment());
+      assert.deepEqual(fresh, {...staged, schema: 'variant1.installation-verification.v1', status: 'ok'});
+    }
+    verify();
+    report = {schema: 'variant1.native-rollout.v1', hashes, fixture, staged, runs: []};
+    exercise(options, report, source, false);
+    const moved = process.platform === 'darwin'
+      ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
+    exercise(options, report, moved, true);
+    verify();
+    assert.deepEqual(binaries(options), hashes);
+    assert.equal(digest(fs.readFileSync(runner)), fixture);
+    decode(out, report.runs);
+  } finally {
+    fs.rmSync(temp, {recursive: true, force: true, maxRetries: 3});
+  }
+  save(path.join(out, 'checks.json'), report);
+  const captures = report.runs.reduce((sum, run) => sum + run.result.captures, 0);
+  console.log(JSON.stringify({runs: report.runs.length, captures}));
+}
+
+if (require.main === module) {
+  const options = Object.fromEntries([...inputs, 'out'].map(key => [key, {type: 'string'}]));
+  run(parseArgs({options}).values);
+}
+
+module.exports = {decode, run, screenshots, verifyRun};

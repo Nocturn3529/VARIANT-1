@@ -1,6 +1,8 @@
-# Windows and Linux source setup
+# Source setup
 
-You can run the source preview on Windows x64 or a Linux x86_64 desktop.
+The default Electron source setup covers Windows x64 and Linux x86_64.
+The [Rust desktop and host](#rust-desktop-and-host) also have a source launch
+path tested on Apple Silicon macOS.
 Python and desktop tools run with your user account's permissions and can
 access files outside the chosen project. Use sample files or recoverable copies
 for your first workflows. See the [README](../README.md) for release downloads
@@ -8,7 +10,8 @@ and the [release process](RELEASING.md) for packaging.
 
 ## Prerequisites
 
-- CPython **3.13 x64** with the `venv` module and pip support. If your Linux
+- CPython **3.13** with the `venv` module and pip support. Match the Node.js
+  architecture, x64 on Windows and Linux or arm64 on Apple Silicon. If your Linux
   distribution packages `venv` separately, install the package for Python 3.13.
 - Node.js **22.12.0 or later** with npm. CI runs on the Node 22 release line.
 - Git for source checkout and the Git workbench features.
@@ -61,9 +64,42 @@ desktop driver uses to discover and control other apps, open **Settings →
 Desktop control**. For development tests, see the
 [validation guide](VALIDATION.md).
 
-### Optional Rust components
+## Rust desktop and host
 
-The default source launch needs no Rust installation. Developers can opt
+The native app is an explicit choice for one launch. Source and relocated
+desktop tests run on Apple Silicon macOS. The Windows and Linux builds have
+cross-compilation checks. Their graphical sessions still need testing on those
+platforms.
+
+Install the prerequisites above and a Rust toolchain with Cargo. On Apple
+Silicon, use an arm64 terminal, Node.js and Python. If auto-detection selects
+the wrong interpreter, set `VARIANT1_PYTHON` to the absolute path to CPython
+3.13 before setup. From the repository root, run `npm ci` and
+`npm run setup:backend` once. Next, fetch the dependencies for both Rust
+workspaces and check the launch without opening the app.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path rust/desktop/Cargo.toml
+npm start -- --native --check
+```
+
+After the check succeeds, run `npm start -- --native` or `cargo native`.
+Use `cargo native --release` for an optimized build. The desktop opens a
+[dedicated profile](NATIVE_DESKTOP.md) and shows [model setup](NATIVE_DESKTOP.md#set-up-a-model)
+when needed. To return to the Electron profile, quit the native app and use
+`npm start`. The two profiles do not synchronize.
+
+For a trial with existing data, quit the original app first. Follow the
+[installed app](NATIVE_HOST.md#copy-data-from-an-installed-electron-app) or
+[development checkout](NATIVE_HOST.md#copy-an-electron-development-profile)
+copy procedure. After verifying the copy, use
+[`--trial-profile` on each launch](NATIVE_HOST.md#open-a-copy-with-background-work-paused).
+A normal launch can run queued jobs.
+
+## Optional Rust components for the Python server
+
+The default Electron launch needs no Rust installation. Developers can opt
 into the [worker supervisor](VALIDATION.md#rust-kernel-supervisor), the
 [host bridge and file reader](VALIDATION.md#rust-host-services), or both.
 Each option keeps the persistent CPython interpreter and tool API. Only

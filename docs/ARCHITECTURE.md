@@ -1,9 +1,28 @@
 # Architecture
 
-VARIANT-1 is an AI workspace with an Electron interface, a Python backend,
-and separate persistent CPython workers for live chat runtimes. Preview packages
-target Windows x64, Linux x86_64, and Apple Silicon macOS. For instructions on
-running from source on Windows or Linux, see [Setup](SETUP.md).
+VARIANT-1 has two desktop launch paths. Both keep a persistent CPython
+interpreter for each live chat. See [source setup](SETUP.md) for prerequisites
+and [the host guide](NATIVE_HOST.md#choose-the-host) for the development selectors.
+
+## Desktop and host ownership
+
+| Launch | Desktop | Service owner |
+| --- | --- | --- |
+| `npm start` with default settings | Electron and React | The Python server owns the chat loop and local services. |
+| Development with an explicit Rust listener in adapter mode | Existing desktop | Rust manages the listener, desktop identity and shutdown. One private Python service runs the chat loop. |
+| `npm start -- --native` or `cargo native` | Rust desktop in `rust/desktop` | The Rust host in `rust/host` owns sessions, routing, tool admission and background work. It uses `rust/runtime` for worker and capability management. |
+
+The native host starts chat kernels on demand. It does not start a Python
+server or forward a failed operation to the adapter. The desktop authenticates
+the host and checks its owner, instance, runtime and trial status before use.
+The selected host holds the profile writer locks. A second window attaches to
+that host with an authenticated, chat-scoped view.
+
+The native app uses a separate profile by default. To inspect existing data,
+stop the original writer, [verify a copy](NATIVE_HOST.md#check-a-copy-before-a-trial)
+and open it with background jobs paused. An explicit turn can still have
+external effects. After shutdown, [compare the saved history and receipts](NATIVE_HOST.md#compare-chat-history-after-a-trial)
+before deciding which profile to keep.
 
 ## One model-facing execution path
 

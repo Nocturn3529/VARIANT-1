@@ -1,0 +1,71 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const {run, screenshots, verifyRun} = require('./test-native-rollout');
+
+const setup = {
+  host: 'rust', service: 'native', adapters: 0, bundled: true, relaunched: true, exit: 'quit',
+  getStarted: true, historyPages: false, trialProfile: false, controls: false,
+  chatWindows: false, credentialAccess: false, turns: 0, workers: 0, captures: 4,
+};
+
+function fixture(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'native-rollout-'));
+  t.after(() => fs.rmSync(tmp, {force: true, recursive: true}));
+  return tmp;
+}
+
+test('incomplete or mismatched launches cannot count as successful trials', () => {
+  const trial = {...setup, trialProfile: true};
+  verifyRun(trial, 'trial-profile', true, false);
+  for (const change of [
+    {host: 'python'}, {service: 'adapter'}, {adapters: 1}, {relaunched: false},
+    {exit: 'abrupt'}, {trialProfile: false}, {getStarted: false}, {bundled: false},
+    {workers: 1}, {turns: 1}, {captures: 3}, {historyPages: true},
+  ]) {
+    assert.throws(() => verifyRun({...trial, ...change}, 'trial-profile', true, false));
+  }
+});
+
+test('turn controls and notebook workers require distinct evidence', () => {
+  const tools = {...setup, getStarted: false, turns: 3, workers: 2, exit: 'abrupt'};
+  verifyRun(tools, 'tools', true, true);
+  assert.throws(() => verifyRun({...tools, workers: 1}, 'tools', true, true));
+  assert.throws(() => verifyRun(tools, 'turns', true, true));
+  assert.throws(() => verifyRun(tools, 'chat-windows', true, true));
+  assert.throws(() => verifyRun(tools, 'credential-access', true, true));
+});
+
+test('missing, extra or mislabelled captures stop the run', t => {
+  const tmp = fixture(t);
+  const png = path.join(tmp, 'sample.png');
+  assert.throws(() => screenshots(tmp, 1));
+  fs.writeFileSync(png, Buffer.alloc(4096));
+  assert.throws(() => screenshots(tmp, 1));
+  const bytes = Buffer.alloc(4096);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(bytes);
+  fs.writeFileSync(png, bytes);
+  assert.match(screenshots(tmp, 1)['sample.png'], /^[a-f0-9]{64}$/);
+  fs.writeFileSync(path.join(tmp, 'unknown'), bytes);
+  assert.throws(() => screenshots(tmp, 1));
+  assert.throws(() => screenshots(tmp, 2));
+});
+
+test('rejects swapped binaries and existing output before invoking any binary', t => {
+  const tmp = fixture(t);
+  const options = {out: tmp};
+  for (const name of ['source', 'bundled', 'host', 'worker']) {
+    options[name] = path.join(tmp, name + '.exe');
+    fs.writeFileSync(options[name], name + ' VARIANT1_NATIVE_SETUP ' +
+      (name === 'bundled' ? 'variant1-host variant1-worker' : ''), {mode: 0o700});
+  }
+  assert.throws(() => run({...options, host: 'relative'}), /absolute/);
+  assert.throws(() => run({...options, source: options.bundled}), /bundled feature/);
+  assert.throws(() => run({...options, worker: options.host}), /distinct builds/);
+  assert.throws(() => run(options), {code: 'EEXIST'});
+  assert.equal(fs.readdirSync(tmp).length, 4);
+});

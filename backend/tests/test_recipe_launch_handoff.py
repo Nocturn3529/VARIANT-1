@@ -117,7 +117,10 @@ async def test_valid_python_launch_resets_state_on_progress_failure_and_success(
     job = work.jobs.require(queued["job_id"])
     calls = []
 
-    async def launch(request):
+    async def launch(request, *, check_node=None):
+        if runtime != "llamacpp":
+            assert check_node is not None
+            check_node()
         calls.append(request)
         return "local-fixture"
 
@@ -125,10 +128,12 @@ async def test_valid_python_launch_resets_state_on_progress_failure_and_success(
         raise RuntimeError("lease lost")
 
     monkeypatch.setattr(recipes, "_launch_owned", launch)
+    execution = SimpleNamespace(job=job, progress=failed, cancellation_requested=lambda: False)
     with pytest.raises(RuntimeError, match="lease lost"):
-        await recipes._work_launch(SimpleNamespace(job=job, progress=failed))
+        await recipes._work_launch(execution)
     assert not calls and not recipes.launching_recipe_id and not recipes._launch_job_id
-    result = await recipes._work_launch(SimpleNamespace(job=job, progress=lambda _: None))
+    execution.progress = lambda _: None
+    result = await recipes._work_launch(execution)
     assert calls == [recipe] and result.progress["endpoint"] == "local-fixture"
     assert not recipes.launching_recipe_id and not recipes._launch_job_id
 

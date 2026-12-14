@@ -4,7 +4,13 @@ The native desktop is an opt-in Rust application. It uses egui, winit and wgpu f
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
-When you [open a trial copy](NATIVE_HOST.md#open-a-copy-with-background-work-paused), the connected window shows **Trial profile · Background jobs paused**. The copy is writable. Explicit messages and service actions can still use a provider or change files. Include `--trial-profile` on each trial launch. Disconnecting clears the strip.
+## Try the native desktop
+
+Follow the [source setup instructions](NATIVE_HOST.md#launch-the-native-development-app), then run `cargo native --check` from the checkout root. This checks the worker and builds the desktop and host without opening a profile. Use `cargo native` or `npm start -- --native` to launch. Unless you supply a profile path, the app uses its dedicated native profile. To return to Electron, quit the app and run `npm start` in a shell with the Rust selectors unset. Changes stay in the profile where you made them.
+
+To try an existing profile, quit the app that owns it, [make a copy](NATIVE_HOST.md#create-a-trial-copy) and [verify it](NATIVE_HOST.md#check-a-copy-before-a-trial). Keep the copy outside the checkout and separate from regular app profiles. Use `cargo native --trial-profile "/absolute/path/to/copy"` for [each trial launch](NATIVE_HOST.md#open-a-copy-with-background-work-paused). A regular launch can start scheduled work.
+
+The connected trial window shows **Trial profile · Background jobs paused**. The copy is writable. Check the selected model, project and tool access before sending a message. Explicit actions can still contact a provider or change files. Disconnecting clears the strip.
 
 ## Set up a model
 
@@ -36,6 +42,8 @@ In an idle chat, send `/system-status` to check the local system without selecti
 With the native Rust service, type above the model picker during a turn. Press Enter or click **Steer** to prioritize an instruction at the next step. **Follow up** waits for the current response. **Pause** takes effect between steps, so a running request can finish first. **Resume** continues the same turn. Use **Stop** to end it. Open **Queue** to remove a waiting instruction or explicitly continue one held after Stop. Each chat has its own queue. When delivery is uncertain, the desktop checks the original ticket with the host without submitting the text again.
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
+
+A saved session budget applies to the chat separately from a goal’s token budget. A hold can mean the limit was reached or a child task’s usage is still pending. An invalid saved budget gets a separate warning. If **Continue** or a goal change is declined for either reason, the draft and any held message stay in place. The app does not retry the action.
 
 For a cloud reply with a public provider summary, expand **Reasoning summary** in the chat. Each update replaces the earlier version for that step. Completed summaries are available when you reopen the chat. The desktop ignores untyped and private reasoning fields.
 
@@ -379,7 +387,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--history-pages` | Open a disposable 1,201-message chat, view and close an indexed match beyond 6,000 characters, continue to the first page and return to the latest page. Verify detached paging and that the draft survives docking without a model request. |
-| `--get-started` | Open the guide from an empty chat, visit Accounts and Local models, then open the picker. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
+| `--get-started` | Open the guide from an empty chat, review model setup options and explicitly run both Diagnostics reports. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
+| `--trial-profile` | Use a temporary profile and check the trial banner, paused schedules and Diagnostics. Verify that rejected paths leave the test directories unchanged. Set `VARIANT1_RUST_HOST_MODE=native-trial` for a source run. With `--bundled`, the harness passes the trial path to the executable. |
 | `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
@@ -487,7 +496,7 @@ node scripts/test-rust-desktop.js --relaunch
 For a separate manual profile, leave the smoke feature off. Set `VARIANT1_NATIVE_DATA_DIR` to a dedicated absolute path. The macOS default is `~/Library/Application Support/VARIANT-1 Native`. The profile includes local conversation data and browser addresses. Keep each experimental host mode in its own profile. Use the local fixture above for a fully configured model without credentials.
 
 ```sh
-VARIANT1_NATIVE_DATA_DIR="$PWD/.codex/native-manual" \
+VARIANT1_NATIVE_DATA_DIR="$HOME/.variant1-native-manual" \
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 cargo run --locked --manifest-path rust/desktop/Cargo.toml

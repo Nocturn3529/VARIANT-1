@@ -1896,21 +1896,17 @@ async function main() {
         ]) {
           const capture = path.join(out, name);
           assert.ok((await fs.stat(capture)).size > 4000, 'Empty native screenshot');
+          let verified;
           if (name === 'tab-image.png' || name === 'managed-image.png') {
-            const check = `
-from PIL import Image
-import sys
-with Image.open(sys.argv[1], formats=['PNG']) as preview:
-    r, g, b = preview.convert('RGB').getpixel((preview.width // 2, preview.height // 2))
-    assert b > max(r, g) + 50, (r, g, b)
-`;
-            execFileSync(interpreter, ['-I', '-B', '-c', check, capture], {
-              env: {PATH: process.env.PATH}, timeout: 5000, stdio: ['ignore', 'ignore', 'pipe'],
-            });
+            verified = await fs.readFile(capture);
+            const sample = JSON.parse(await fs.readFile(capture + '.json', 'utf8'));
+            require('./test-native-preview')(verified, sample);
           }
           if (values.captures) {
             await fs.mkdir(values.captures, {recursive: true});
-            await fs.copyFile(capture, path.join(values.captures, name));
+            const destination = path.join(values.captures, name);
+            if (verified) await fs.writeFile(destination, verified);
+            else await fs.copyFile(capture, destination);
           }
         }
       if (spokenReplies) assert.deepEqual(spoken, scenarios.map((s) => s.answer));

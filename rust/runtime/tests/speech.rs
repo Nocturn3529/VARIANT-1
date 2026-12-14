@@ -820,6 +820,10 @@ async fn wait_until(mut condition: impl FnMut() -> bool) -> Result<()> {
 }
 
 #[cfg(unix)]
+#[path = "speech/discovery.rs"]
+mod discovery;
+
+#[cfg(unix)]
 const WHISPER: &str = r#"
 import argparse, http.server, json, os, pathlib, time
 p=argparse.ArgumentParser()

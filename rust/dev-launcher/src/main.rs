@@ -329,10 +329,10 @@ fn main() -> Result<ExitCode> {
     let args = Args::parse(argv, env::var_os("VARIANT1_NATIVE_DATA_DIR"))?;
     if let Some(path) = &args.data {
         check_profile(&root, path)?;
-        ensure!(
-            !args.trial || path.is_dir(),
-            "Choose an existing trial copy."
-        );
+        if args.trial {
+            variant1_workbench_files::profile::validate_trial(path, Some(&root))
+                .map_err(anyhow::Error::msg)?;
+        }
     }
     worker::check(&root)?;
     let host = build::component(&root, "host", "variant1-host", args.release)?;

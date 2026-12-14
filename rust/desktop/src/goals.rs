@@ -3,6 +3,18 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+pub(crate) fn session_budget_notice(code: &Value) -> Option<&'static str> {
+    match code.as_str()? {
+        "paused_budget_exhausted" => Some(
+            "The session budget is on hold. This chat may have reached its limit or be waiting for usage from a child task.",
+        ),
+        "invalid_session_budget" => Some(
+            "This chat’s saved session budget is invalid. Review the budget before continuing.",
+        ),
+        _ => None,
+    }
+}
+
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum Status {
     Active,
@@ -308,8 +320,24 @@ impl Goals {
             return None;
         }
         let action = request.action;
+        let op = match action {
+            None => "current",
+            Some(Action::Submit | Action::Replace) => "submit",
+            Some(_) => "control",
+        };
+        if msg.get("operation").is_some_and(|actual| actual != op) {
+            return None;
+        }
         if msg["type"] == "goal:rejected" {
             self.pending = None;
+            if matches!(
+                action,
+                Some(Action::Submit | Action::Replace | Action::Edit | Action::Resume)
+            ) && let Some(notice) = session_budget_notice(&msg["reason_code"])
+            {
+                self.error = notice;
+                return None;
+            }
             self.synced = false;
             self.error = if action.is_some() {
                 "Goal change was rejected. Check the latest status."
@@ -323,12 +351,7 @@ impl Goals {
         } else {
             "goal:current"
         };
-        let op = match action {
-            None => "current",
-            Some(Action::Submit | Action::Replace) => "submit",
-            Some(_) => "control",
-        };
-        if msg["type"] != kind || msg["operation"].as_str().is_some_and(|actual| actual != op) {
+        if msg["type"] != kind {
             return None;
         }
         let row = msg.get("result")?.get("goal")?;

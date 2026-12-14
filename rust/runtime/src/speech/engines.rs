@@ -4,7 +4,7 @@ use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{oneshot, watch, Semaphore};
 use variant1_execution_hosts::{
@@ -37,11 +37,14 @@ pub(super) fn child_env() -> BTreeMap<String, String> {
 
 const ADAPTER: &str = include_str!("../../../../backend/kernel_runtime/speech_worker.py");
 
+type Inventory = Option<BTreeSet<String>>;
+
 pub(super) struct Engines {
     python: PathBuf,
     cwd: PathBuf,
     gate_root: Option<PathBuf>,
-    installed: watch::Receiver<Option<BTreeSet<String>>>,
+    discovery: Mutex<Option<watch::Sender<Inventory>>>,
+    installed: watch::Receiver<Inventory>,
     stopping: watch::Receiver<bool>,
     inference: Arc<Semaphore>,
     metadata: Arc<Semaphore>,
@@ -59,18 +62,34 @@ impl Engines {
             "Speech Python must be an absolute executable path."
         );
         let (discovery, installed) = watch::channel(None);
-        let engines = Self {
+        Ok(Self {
             python: python.into(),
             cwd: cwd.into(),
             gate_root,
+            discovery: Mutex::new(Some(discovery)),
             installed,
-            stopping: stopping.clone(),
+            stopping,
             inference: Arc::new(Semaphore::new(1)),
             metadata: Arc::new(Semaphore::new(1)),
+        })
+    }
+
+    pub fn discover(&self) -> Result<()> {
+        let Some(discovery) = self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        else {
+            return Ok(());
         };
+        let stopping = self.stopping.clone();
+        if *stopping.borrow() {
+            return Ok(());
+        }
         let job = json!({"provider":"probe","modules":{"edge":"edge_tts","kokoro":"kokoro_onnx",
             "kittentts":"kittentts","neutts":"neutts","piper":"piper"}});
-        let command = engines.command()?;
+        let command = self.command()?;
         std::thread::Builder::new()
             .name("speech-probe".into())
             .spawn(move || {
@@ -81,7 +100,7 @@ impl Engines {
                         .unwrap_or_default();
                 discovery.send_replace(Some(modules));
             })?;
-        Ok(engines)
+        Ok(())
     }
 
     fn command(&self) -> Result<(SpawnSpec, Option<Gate>)> {
@@ -151,12 +170,25 @@ impl Engines {
     }
 
     pub async fn ready(&self) {
+        let _ = self.discover();
+        self.wait_for_discovery().await;
+    }
+
+    pub async fn wait_for_discovery(&self) {
+        if self
+            .discovery
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_some()
+        {
+            return;
+        }
         let mut installed = self.installed.clone();
         let _ = installed.wait_for(Option::is_some).await;
     }
 
     pub async fn drain(&self) -> Result<()> {
-        self.ready().await;
+        self.wait_for_discovery().await;
         let _inference = self.inference.acquire().await?;
         let _metadata = self.metadata.acquire().await?;
         Ok(())

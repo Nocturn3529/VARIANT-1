@@ -86,15 +86,16 @@ pub(super) fn open(profile: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+pub(super) const WRITABLE: &str = "lifecycle_state='active'
+         AND COALESCE(tombstoned_at,0)=0 AND continuation_state<>'owner_tombstoned'
+         AND deletion_saga_state='' AND action_surface='trusted-local.v1' AND trust_profile='trusted-local.v1'";
+
 pub(super) fn writable(db: &Connection, chat: &str) -> Result<()> {
     validate(chat, 256)?;
-    let active = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM astb_chat_runtime WHERE chat_id=? AND lifecycle_state='active'
-         AND COALESCE(tombstoned_at,0)=0 AND continuation_state<>'owner_tombstoned'
-         AND deletion_saga_state='' AND action_surface='trusted-local.v1' AND trust_profile='trusted-local.v1')",
-        [chat],
-        |row| row.get::<_, bool>(0),
-    )?;
+    let mut query = db.prepare_cached(&format!(
+        "SELECT EXISTS(SELECT 1 FROM astb_chat_runtime WHERE chat_id=? AND {WRITABLE})"
+    ))?;
+    let active = query.query_row([chat], |row| row.get::<_, bool>(0))?;
     ensure!(active, "chat_closing");
     Ok(())
 }

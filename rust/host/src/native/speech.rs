@@ -599,6 +599,7 @@ impl SpeechRuntime {
     }
 
     pub(super) async fn state(&self) -> Result<Value> {
+        self.runtime.wait_for_discovery().await;
         let runtime = self.runtime.clone();
         Ok(tokio::task::spawn_blocking(move || runtime.state()).await?)
     }

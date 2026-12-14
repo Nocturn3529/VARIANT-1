@@ -40,6 +40,7 @@ RUNTIME_RECIPE_LAUNCH_JOB = "inference.runtime.recipe.launch.v1"
 _NATIVE_LAUNCH_JOB = "inference.runtime.recipe.launch.native.v1"
 _NODE_LAUNCH_SCHEMA = "variant1.python.recipe.node.v1"
 _AUTOSTART_SCHEMA = "variant1.python.recipe.autostart.v1"
+_STANDALONE_SCHEMA = "variant1.python.recipe.standalone.v1"
 _PENDING = ("queued", "leased", "running", "waiting")
 
 
@@ -161,6 +162,7 @@ class RuntimeRecipeManager:
         self.logs: deque[dict] = deque(maxlen=500)
         self._reader_task: asyncio.Task | None = None
         self._watcher_task: asyncio.Task | None = None
+        self._restart_binding: str | None = None
         self._work = None
         self._launch_job_id = ""
         self._lock = asyncio.Lock()
@@ -381,6 +383,17 @@ class RuntimeRecipeManager:
             return dict(node)
         return None
 
+    def _standalone_binding(self, recipe: dict, source: str) -> str:
+        context = {"source": source}
+        if self.host is not None:
+            cfg = self.host.router.cfg
+            context.update(
+                mode=cfg.get("mode"),
+                runtime=(cfg.get("inference") or {}).get("runtime"),
+                target=runtime_config(cfg, recipe["runtime_id"]),
+            )
+        return _node_binding(recipe, context)
+
     def _create_launch_job(
         self,
         recipe: dict,
@@ -398,6 +411,8 @@ class RuntimeRecipeManager:
                 manifest.update(schema=_AUTOSTART_SCHEMA, binding=binding)
         elif node:
             manifest.update(schema=_NODE_LAUNCH_SCHEMA, binding=_node_binding(recipe, node))
+        elif recipe["runtime_id"] != "llamacpp":
+            manifest.update(schema=_STANDALONE_SCHEMA, binding=self._standalone_binding(recipe, source))
         bound = "binding" in manifest
         return self._work.jobs.create(
             RUNTIME_RECIPE_LAUNCH_JOB,
@@ -431,26 +446,38 @@ class RuntimeRecipeManager:
             self._launch_job_id = ""
         return True
 
-    def _review_node_launch(self, execution: JobExecutionContext, recipe: dict):
+    def _review_launch(self, execution: JobExecutionContext, recipe: dict):
         job = execution.job
         if job.attempt > 1:
-            raise UnknownJobEffect("An earlier remote launch could not be confirmed.")
+            raise UnknownJobEffect("An earlier runtime launch could not be confirmed.")
         manifest = job.input_manifest
-        automatic = manifest.get("source") == "autostart"
-        schema = _AUTOSTART_SCHEMA if automatic else _NODE_LAUNCH_SCHEMA
-        if (manifest.get("schema") != schema or manifest.get("source") not in {"user", "autostart"}
+        source = manifest.get("source")
+        if source == "autostart":
+            schema = _AUTOSTART_SCHEMA
+        elif recipe.get("node_id"):
+            schema = _NODE_LAUNCH_SCHEMA
+        else:
+            schema = _STANDALONE_SCHEMA
+        restart = (source == "crash_restart" and schema == _STANDALONE_SCHEMA
+                   and recipe["runtime_id"] in _RUNTIME_DEFAULT_PORT)
+        if (manifest.get("schema") != schema or (source not in ("user", "autostart") and not restart)
                 or job.max_attempts != 1 or not manifest.get("binding")):
-            raise RuntimeError("Unverified remote launch. Review the node and launch again.")
+            raise RuntimeError("Unverified runtime launch. Review the recipe and launch again.")
 
-        def check_node():
+        def check():
             if execution.cancellation_requested():
                 raise asyncio.CancelledError()
-            binding = (self._check_autostart(recipe) if automatic else
-                       _node_binding(recipe, self._check_launch_environment(recipe)))
+            if schema == _AUTOSTART_SCHEMA:
+                binding = self._check_autostart(recipe)
+            elif schema == _NODE_LAUNCH_SCHEMA:
+                binding = _node_binding(recipe, self._check_launch_environment(recipe))
+            else:
+                binding = self._standalone_binding(recipe, source)
             if self.get(job.owner_id) != recipe or binding != manifest["binding"]:
-                raise RuntimeError("The saved recipe or node changed. Review before launching again.")
+                raise RuntimeError("The recipe or its destination changed. Review before launching again.")
 
-        return check_node
+        check()
+        return check
 
     async def _work_launch(self, execution: JobExecutionContext) -> JobResult:
         job = execution.job
@@ -458,11 +485,11 @@ class RuntimeRecipeManager:
             if job.kind != RUNTIME_RECIPE_LAUNCH_JOB or not _owned_launch(job):
                 raise RuntimeError("Invalid runtime launch ownership")
             recipe = dict(job.input_manifest["recipe"])
-            bound = bool(recipe.get("node_id")) or job.input_manifest.get("schema") == _AUTOSTART_SCHEMA
+            bound = bool(recipe.get("node_id")) or recipe.get("runtime_id") != "llamacpp"
             if (not recipe.get("name") or recipe.get("runtime_id") not in _RUNTIME_IDS
                     or ("schema" in job.input_manifest and not bound)):
                 raise RuntimeError("Incompatible runtime launch manifest")
-            check = self._review_node_launch(execution, recipe) if bound else None
+            check = self._review_launch(execution, recipe) if bound else None
             self.launching_recipe_id = job.owner_id
             self._launch_job_id = job.job_id
             await asyncio.to_thread(execution.progress, {
@@ -563,6 +590,7 @@ class RuntimeRecipeManager:
                         code = self.process.returncode if self.process else None
                         raise RuntimeError(f"runtime did not become ready at {recipe['endpoint']} (exit={code})")
                     await self._attach_recipe(recipe, **guard)
+                    self._restart_binding = self._standalone_binding(recipe, "crash_restart")
                     self.active_recipe_id = recipe_id
                     self.started_at = time.time()
                     self._event("ok", f"Runtime ready: {recipe['name']}", {"recipe_id": recipe_id})
@@ -765,6 +793,7 @@ class RuntimeRecipeManager:
         await self._broadcast_state()
 
     def _schedule_restart(self, recipe_id: str) -> None:
+        expected, self._restart_binding = self._restart_binding, None
         recipe = self.get(recipe_id)
         if (not recipe or recipe.get("node_id") or not recipe.get("restart_on_crash", True)
                 or _has_reserved_env(recipe.get("environment")) or self._blocked(recipe_id)):
@@ -774,6 +803,10 @@ class RuntimeRecipeManager:
         if self._work is None:
             return
         if self._pending(RUNTIME_RECIPE_LAUNCH_JOB) or self._pending(_NATIVE_LAUNCH_JOB):
+            return
+        if (not expected or recipe.get("runtime_id") not in _RUNTIME_DEFAULT_PORT
+                or expected != self._standalone_binding(recipe, "crash_restart")):
+            self._event("info", "Launch settings changed. Review before restarting.", {"recipe_id": recipe_id})
             return
         failures = self._failure_status(recipe_id)["failures"]
         delay = min(8.0, float(2 ** max(0, failures - 1)))
@@ -855,6 +888,7 @@ class RuntimeRecipeManager:
             self._reader_task = None
         watcher = self._watcher_task
         self._watcher_task = None
+        self._restart_binding = None
         if watcher and watcher is not asyncio.current_task() and not watcher.done():
             watcher.cancel()
             await asyncio.gather(watcher, return_exceptions=True)

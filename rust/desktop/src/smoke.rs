@@ -30,6 +30,7 @@ mod managed_trace;
 mod mcp;
 mod messaging;
 mod peers;
+mod preview;
 mod recipes;
 mod recovery;
 mod review;
@@ -137,15 +138,19 @@ impl Smoke {
 
     fn snapshot(&self, ctx: &Context, name: &str) {
         let path = self.output.join(format!("{name}.png"));
+        let tab_preview = matches!(name, "tab-image" | "managed-image");
         ctx.request_screenshot(move |pixels| {
             image::save_buffer(
-                path,
+                &path,
                 pixels.as_raw(),
                 pixels.width() as u32,
                 pixels.height() as u32,
                 image::ColorType::Rgba8,
             )
             .expect("capture disposable native window");
+            if tab_preview {
+                preview::record(path);
+            }
         });
     }
 

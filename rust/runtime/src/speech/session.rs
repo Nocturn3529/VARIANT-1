@@ -345,6 +345,26 @@ impl SpeechSession {
             }
             let id = provider(&cfg, "tts");
             let key = config_key(&cfg);
+            if !refresh && speech.engines.is_some() {
+                tokio::select! {
+                    biased;
+                    _ = closed.changed() => return,
+                    _ = stopped.changed() => return,
+                    _ = speech.discover_engines() => {}
+                }
+                if *closed.borrow() || *stopped.borrow() || config_key(&speech.config()) != key {
+                    return;
+                }
+                if send(&out, json!({"type":"engine","voice":speech.state()}))
+                    .await
+                    .is_err()
+                    || *closed.borrow()
+                    || *stopped.borrow()
+                    || config_key(&speech.config()) != key
+                {
+                    return;
+                }
+            }
             let result = tokio::select! {
                 biased;
                 _ = closed.changed() => return,
@@ -396,6 +416,9 @@ impl SpeechSession {
                 json!({"type":"speech:accepted","request_id":request}),
             )
             .await?;
+        }
+        if self.speech.needs_inventory() {
+            self.speech.discover_engines().await?;
         }
         status(&self.speech, &self.out).await?;
         if msg["type"] == "tts:set"
