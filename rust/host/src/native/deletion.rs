@@ -27,10 +27,15 @@ impl Native {
     async fn cleanup_runtime(&self, chat: &str) -> Result<bool> {
         self.telemetry.forget(chat).await;
         self.speech.cancel(chat).await;
-        self.revoke_desktop(chat).await?;
-        self.browser.external.release(chat).await?;
         self.integrations.grants.revoke(chat, None);
-        self.integrations.connectors.tombstone_chat(chat).await?;
+        let mut cleared = self.revoke_desktop(chat).await.is_ok();
+        cleared &= self.browser.external.release(chat).await.is_ok();
+        cleared &= self
+            .integrations
+            .connectors
+            .tombstone_chat(chat)
+            .await
+            .is_ok();
         let id = chat.to_string();
         let plugins = self.integrations.plugins.clone();
         let extensions = self.integrations.extensions.clone();
@@ -38,28 +43,32 @@ impl Native {
         let browser = self.browser.preferences.clone();
         let journal = self.browser.journal.clone();
         let work = self.work.clone();
-        let jobs = tokio::task::spawn_blocking(move || -> Result<bool> {
-            plugins.cancel_chat(&id)?;
-            extensions.clear_dev_mounts(&id)?;
-            context.delete_chat(&id)?;
-            journal
-                .ok_or_else(|| anyhow::anyhow!("browser cleanup pending"))?
-                .delete(&id)?;
-            browser.delete(&id)?;
-            work.goal(&json!({"action":"delete_chat","chat_id":id}))?;
-            work.retire_chat_jobs(&id)
+        let records = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let mut retired = plugins.cancel_chat(&id).is_ok();
+            retired &= extensions.clear_dev_mounts(&id).is_ok();
+            retired &= context.delete_chat(&id).is_ok();
+            retired &= journal.is_some_and(|journal| journal.delete(&id).is_ok());
+            retired &= browser.delete(&id).is_ok();
+            retired &= work
+                .goal(&json!({"action":"delete_chat","chat_id":id}))
+                .is_ok();
+            let pending = work.retire_chat_jobs(&id)?;
+            ensure!(retired, "chat records still pending");
+            Ok(pending)
         })
-        .await??;
-        self.kernels.tombstone_chat(chat).await?;
+        .await;
+        let kernel = self.kernels.tombstone_chat(chat).await;
         let tools = self.tools.clone();
         let id = chat.to_string();
-        let snapshot = tokio::task::spawn_blocking(move || tools.tombstone_chat(&id)).await??;
+        let snapshot = tokio::task::spawn_blocking(move || tools.tombstone_chat(&id)).await;
+        kernel?;
+        let snapshot = snapshot??;
+        let jobs = records??;
+        ensure!(cleared, "chat services still pending");
         Ok(!jobs && snapshot["pending"] == false && !self.workers.busy(chat))
     }
 
-    async fn finish_deletion(&self, owner: &str) -> Result<bool> {
-        let id = owner.to_owned();
-        self.record(move |ledger| ledger.tombstone(&[id])).await?;
+    async fn retire_children(&self, owner: &str) -> Result<bool> {
         let children = self
             .child_request(json!({"action":"delete_chat","parent_chat_id":owner}))
             .await?;
@@ -70,10 +79,19 @@ impl Native {
         {
             let child = field(item, "child_chat_id");
             ensure!(child.starts_with("childchat_"), "invalid child");
-            complete &= self.cleanup_runtime(child).await?;
+            complete &= self.cleanup_runtime(child).await.unwrap_or(false);
         }
-        complete &= self.cleanup_runtime(owner).await?;
+        Ok(complete)
+    }
+
+    async fn finish_deletion(&self, owner: &str) -> Result<bool> {
+        let id = owner.to_owned();
+        self.record(move |ledger| ledger.tombstone(&[id])).await?;
+        let children = self.retire_children(owner).await;
+        let parent = self.cleanup_runtime(owner).await;
         self.usage.lock().unwrap().remove(owner);
+        let (children, parent) = (children?, parent?);
+        let complete = children && parent;
         if complete {
             let id = owner.to_owned();
             self.db(move |s| s.ack_tombstones(&[id])).await?;

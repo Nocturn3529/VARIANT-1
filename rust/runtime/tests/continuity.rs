@@ -394,6 +394,70 @@ async fn even_portable_values_require_matching_native_bindings_and_interpreter_f
 }
 
 #[tokio::test]
+async fn signed_checkpoint_cannot_automatically_roll_back_a_later_cell_after_crash() -> Result<()> {
+    let Some(fixture) = Fixture::new()? else {
+        return Ok(());
+    };
+    let manager = fixture.open()?;
+    enable(&manager, "a")?;
+    fixture.run(&manager, "a", "seed", "saved = 7").await?;
+    let release = manager.release_idle("a", 1).await?;
+    let checkpoint = &release["checkpoint"];
+    let reference = checkpoint["capsule_ref"]
+        .as_str()
+        .context("missing checkpoint")?;
+    let crash = fixture.request(
+        "a", 2, "crash",
+        "import os\nassert saved == 7\nsaved = 99\nwith open('effect','ab') as f:\n    f.write(b'x')\nos._exit(7)",
+    );
+    let lost = execute(&manager, crash).await?;
+    assert!(lost.retired);
+    assert_eq!(lost.status, "unknown_effect");
+    assert_eq!(fs::read(fixture.cwd.join("effect"))?, b"x");
+    manager.shutdown().await?;
+    let manager = fixture.open()?;
+    assert_eq!(manager.generation("a")?, 3);
+    let next = fixture.request("a", 3, "blocked", "open('never','w').close()");
+    let failure = execute(&manager, next).await.unwrap_err();
+    assert!(
+        format!("{failure:#}").contains("auto_restore_checkpoint_stale"),
+        "{failure:#}"
+    );
+    let status = manager.continuity_status("a")?;
+    assert_eq!(status["latest_checkpoint"], *checkpoint);
+    assert_eq!(status["latest_auto_restore"]["status"], "failed");
+    assert_eq!(
+        status["latest_auto_restore"]["reason"],
+        "auto_restore_checkpoint_stale"
+    );
+    assert_eq!(history(&manager, "a")?, ["seed", "crash"]);
+    assert!(!fixture.cwd.join("never").exists());
+    let db = rusqlite::Connection::open_with_flags(
+        fixture.config.root.join("kernel-cells.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let admitted: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM kernel_cell_admission WHERE execution_id='blocked')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(!admitted);
+    drop(db);
+    let target = fixture.target("a", manager.generation("a")?);
+    manager.restore_capsule(target, reference, true).await?;
+    assert_eq!(
+        fixture
+            .run(&manager, "a", "verify", "print(saved)")
+            .await?
+            .text,
+        "7"
+    );
+    assert_eq!(history(&manager, "a")?, ["seed", "crash", "verify"]);
+    assert_eq!(fs::read(fixture.cwd.join("effect"))?, b"x");
+    manager.shutdown().await
+}
+
+#[tokio::test]
 async fn explicit_restore_wins_over_a_newer_configured_checkpoint() -> Result<()> {
     let Some(fixture) = Fixture::new()? else {
         return Ok(());

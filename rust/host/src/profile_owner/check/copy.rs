@@ -1,0 +1,178 @@
+use super::{same_file, Directory};
+use crate::profile_owner::safe;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, Metadata},
+    io::Read,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+use zeroize::Zeroizing;
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    directory: bool,
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64, u32),
+    #[cfg(windows)]
+    identity: (u32, u32, u32, SystemTime),
+}
+
+impl Stamp {
+    fn read(path: &Path) -> Result<Self> {
+        let meta = path.symlink_metadata()?;
+        ensure!(
+            safe(&meta) && (meta.is_file() || meta.is_dir()),
+            "unsupported entry"
+        );
+        #[cfg(unix)]
+        {
+            Self::new(&meta)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+            };
+            let file = File::options()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            Self::from_file(&file)
+        }
+    }
+
+    #[cfg(unix)]
+    fn new(meta: &Metadata) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(meta.is_dir() || meta.nlink() == 1, "linked file");
+        Ok(Self {
+            directory: meta.is_dir(),
+            size: meta.len(),
+            modified: meta.modified()?,
+            identity: (
+                meta.dev(),
+                meta.ino(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.mode(),
+            ),
+        })
+    }
+
+    #[cfg(unix)]
+    fn from_file(file: &File) -> Result<Self> {
+        Self::new(&file.metadata()?)
+    }
+
+    #[cfg(windows)]
+    fn from_file(file: &File) -> Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let meta: Metadata = file.metadata()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        ensure!(
+            safe(&meta)
+                && unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } != 0
+                && (meta.is_dir() || (meta.is_file() && info.nNumberOfLinks == 1)),
+            "unsupported file"
+        );
+        Ok(Self {
+            directory: meta.is_dir(),
+            size: meta.len(),
+            modified: meta.modified()?,
+            identity: (
+                info.dwVolumeSerialNumber,
+                info.nFileIndexHigh,
+                info.nFileIndexLow,
+                meta.created()?,
+            ),
+        })
+    }
+}
+
+type Inventory = BTreeMap<PathBuf, Stamp>;
+
+fn scan(root: &Path) -> Result<Inventory> {
+    let mut entries = Inventory::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        let dir = Directory::open(&root.join(&relative), false)?;
+        let initial = Stamp::read(&dir.path)?;
+        ensure!(initial.directory, "directory changed");
+        for entry in fs::read_dir(&dir.path)? {
+            let name = entry?.file_name();
+            let entry = Stamp::read(&dir.path.join(&name))?;
+            if entry.directory {
+                pending.push(relative.join(name));
+            } else {
+                entries.insert(relative.join(name), entry);
+            }
+        }
+        ensure!(Stamp::read(&dir.path)? == initial, "directory changed");
+        entries.insert(relative, initial);
+    }
+    Ok(entries)
+}
+
+fn open(root: &Path, name: &Path, stamp: &Stamp) -> Result<File> {
+    let dir = Directory::open(&root.join(name.parent().context("file parent")?), false)?;
+    let file = dir.read(name.file_name().context("file name")?)?;
+    ensure!(
+        same_file(&file, &root.join(name))? && Stamp::from_file(&file)? == *stamp,
+        "file changed"
+    );
+    Ok(file)
+}
+
+pub(super) fn verify(original: &Path, backup: &Path) -> Result<Value> {
+    let source = Directory::open(original, false)?.path.canonicalize()?;
+    let target = Directory::open(backup, false)?.path.canonicalize()?;
+    ensure!(
+        !source.starts_with(&target) && !target.starts_with(&source),
+        "overlapping roots"
+    );
+    let first = scan(&source)?;
+    let second = scan(&target)?;
+    ensure!(first.keys().eq(second.keys()), "different inventory");
+    let mut a = Zeroizing::new(vec![0u8; 128 * 1024]);
+    let mut b = Zeroizing::new(vec![0u8; a.len()]);
+    let mut bytes = 0u64;
+    let mut files = 0usize;
+    for (name, left) in &first {
+        let right = &second[name];
+        ensure!(left.directory == right.directory, "different entry kind");
+        if left.directory {
+            continue;
+        }
+        ensure!(left.size == right.size, "different length");
+        let mut original = open(&source, name, left)?;
+        let mut copy = open(&target, name, right)?;
+        let mut remaining = left.size;
+        while remaining > 0 {
+            let n = remaining.min(a.len() as u64) as usize;
+            original.read_exact(&mut a[..n])?;
+            copy.read_exact(&mut b[..n])?;
+            ensure!(a[..n] == b[..n], "different contents");
+            remaining -= n as u64;
+        }
+        ensure!(
+            Stamp::from_file(&original)? == *left && Stamp::from_file(&copy)? == *right,
+            "file changed during comparison"
+        );
+        bytes = bytes.checked_add(left.size).context("profile too large")?;
+        files += 1;
+    }
+    ensure!(
+        scan(&source)? == first && scan(&target)? == second,
+        "profile changed"
+    );
+    Ok(json!({"files":files, "directories":first.len() - files, "bytes":bytes}))
+}

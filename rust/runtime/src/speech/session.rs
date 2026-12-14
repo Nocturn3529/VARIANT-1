@@ -5,7 +5,7 @@ use super::{
 use anyhow::{anyhow, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 use tokio::{
     sync::{mpsc, oneshot, watch, Mutex},
     task::JoinHandle,
@@ -88,6 +88,19 @@ enum Input {
 enum Output {
     Preview(Audio),
     Transcript(String),
+}
+
+fn mono_pcm(wav: &[u8]) -> bool {
+    (46..=8 * 1024 * 1024).contains(&wav.len())
+        && wav.len().is_multiple_of(2)
+        && &wav[..4] == b"RIFF"
+        && wav[4..8] == ((wav.len() - 8) as u32).to_le_bytes()
+        && &wav[8..22] == b"WAVEfmt \x10\0\0\0\x01\0"
+        && wav[22..24] == 1u16.to_le_bytes()
+        && wav[24..28] == 16000u32.to_le_bytes()
+        && wav[28..32] == 32000u32.to_le_bytes()
+        && &wav[32..40] == b"\x02\0\x10\0data"
+        && wav[40..44] == ((wav.len() - 44) as u32).to_le_bytes()
 }
 
 impl Work {
@@ -240,7 +253,26 @@ impl SpeechSession {
         recording || preview
     }
 
-    async fn start(&self, msg: &Value, viewed: &str, preview: bool) -> Result<()> {
+    pub async fn transcribe_reviewed(
+        &self,
+        msg: &Value,
+        viewed: &str,
+        config: Value,
+        authority: Arc<dyn super::SpeechHost>,
+    ) -> Result<()> {
+        self.speech.running()?;
+        ensure!(!*self.closed.borrow(), "Speech session closed.");
+        let speech = self.speech.clone().with_host(authority);
+        self.start(msg, viewed, false, Some((speech, config))).await
+    }
+
+    async fn start(
+        &self,
+        msg: &Value,
+        viewed: &str,
+        preview: bool,
+        reviewed: Option<(Speech, Value)>,
+    ) -> Result<()> {
         let mut work = Work::new(msg, viewed, preview)?;
         let mut slot = if preview {
             self.preview.lock().await
@@ -253,9 +285,14 @@ impl SpeechSession {
         if let Err(err) = work.validate(msg, viewed) {
             return send(&self.out, work.terminal(Some(Err(err)))).await;
         }
+        if reviewed.is_some()
+            && !matches!(&work.input,Input::Recording { bytes,.. } if mono_pcm(bytes))
+        {
+            let error = anyhow!("Expected a mono 16 kHz PCM recording.");
+            return send(&self.out, work.terminal(Some(Err(error)))).await;
+        }
         slot.cancel("", "").await;
-        let speech = self.speech.clone();
-        let cfg = speech.config();
+        let (speech, cfg) = reviewed.unwrap_or_else(|| (self.speech.clone(), self.speech.config()));
         let out = self.out.clone();
         let (cancel, cancelled) = oneshot::channel();
         let mut closed = self.closed.subscribe();
@@ -379,8 +416,8 @@ impl SpeechSession {
                 self.settings(msg).await?
             }
             "tts:voices" => self.roster(false).await,
-            "tts:preview" => self.start(msg, viewed, true).await?,
-            "voice:transcribe" => self.start(msg, viewed, false).await?,
+            "tts:preview" => self.start(msg, viewed, true, None).await?,
+            "voice:transcribe" => self.start(msg, viewed, false, None).await?,
             "tts:preview:cancel" => {
                 self.preview.lock().await.cancel(request, session).await;
             }

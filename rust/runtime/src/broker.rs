@@ -799,6 +799,7 @@ impl Grant {
             Err(e) => return failure("capability_admission_failed", e, false),
         };
         let dangerous = !read_only(&call.alias);
+        let command = call.alias == "run_command";
         let artifact = artifact_call(&call);
         let mutation = mutations::handles(&call);
         let connector = call.alias == "connectors"
@@ -825,8 +826,9 @@ impl Grant {
                 } else {
                     code
                 };
-                let unclear =
-                    code == "unknown_effect" || dangerous && code == "receipt_persistence_failed";
+                let unclear = code == "unknown_effect"
+                    || dangerous && code == "receipt_persistence_failed"
+                    || command && error.is::<crate::execution::AfterLaunch>();
                 let mut reply = failure(code, error, unclear);
                 if connector && code == "stale_mcp_handle" {
                     if let Some(message) = metadata
@@ -845,9 +847,13 @@ impl Grant {
                 value: meta,
                 terminate: false,
             };
-            let receipt = host
+            let mut receipt = host
                 .receipts
                 .settle(&id, &reply, metadata.get().unwrap_or(&meta))?;
+            if command && reply["error"]["may_have_applied"] == true {
+                receipt["error"] = json!({"code":reply["error"]["code"],
+                    "may_have_applied":true,"retryable":false});
+            }
             reply["receipt"] = receipt;
             Ok::<_, anyhow::Error>(reply)
         })

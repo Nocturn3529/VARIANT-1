@@ -150,6 +150,7 @@ impl Worker {
                     "auto_restore_exact_compatibility_required"
                 );
                 plan.require_identity(&version)?;
+                store.require_current_cursor(&plan)?;
                 Ok(plan)
             }
         })

@@ -1,3 +1,4 @@
+pub(crate) mod inspection;
 mod manifest;
 
 use anyhow::{ensure, Context, Result};
@@ -57,6 +58,16 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
                 == data,
         "packaged host record must belong to the profile"
     );
+    let (worker, _) = installed(root, version)?;
+    ensure!(
+        profile.symlink_metadata()?.is_dir(),
+        "invalid profile directory"
+    );
+    crate::native::Native::check_installed_worker(&data)?;
+    Ok(worker)
+}
+
+fn installed(root: &Path, version: &str) -> Result<(PathBuf, manifest::Verified)> {
     let bin = root.join("bin");
     entry(&bin, true, false)?;
     entry(&root.join("config"), true, false)?;
@@ -82,11 +93,6 @@ pub fn worker(root: &Path, profile: &Path, record: &Path, version: &str) -> Resu
         env::current_exe()?.canonicalize()? == host,
         "unexpected installed host"
     );
-    manifest::verify(&bin, &worker, version)?;
-    ensure!(
-        profile.symlink_metadata()?.is_dir(),
-        "invalid profile directory"
-    );
-    crate::native::Native::check_installed_worker(&data)?;
-    Ok(worker)
+    let summary = manifest::verify(&bin, &worker, version)?;
+    Ok((worker, summary))
 }

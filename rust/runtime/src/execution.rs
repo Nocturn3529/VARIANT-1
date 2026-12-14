@@ -21,6 +21,20 @@ use plan::Plan;
 
 const MAX_INPUT: usize = 1024 * 1024;
 
+#[derive(Debug)]
+pub(crate) struct AfterLaunch(String);
+
+impl std::fmt::Display for AfterLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub(crate) fn after_launch(error: anyhow::Error) -> anyhow::Error {
+    let marker = AfterLaunch(error.to_string());
+    error.context(marker)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
@@ -68,6 +82,7 @@ impl Key {
 #[derive(Default)]
 struct State {
     child: Option<Arc<Process>>,
+    launch_refused: bool,
     input: Input,
     stop: Option<bool>,
     done: bool,
@@ -284,24 +299,32 @@ impl ExecutionService {
             registry.jobs.insert(job.key.clone(), job.clone());
             job
         };
+        let mut dispatched = false;
         let start = catch_unwind(AssertUnwindSafe(|| {
             job.activate(&mut plan, 1, cancelled, |plan| {
                 if plan.spec.transport == Transport::Pty {
                     if let Some(child) = spawn_pty(plan.spec.clone())? {
+                        dispatched = true;
                         return Ok(child);
                     }
                     self.permit_pipe_fallback(&job, cancelled)?;
                     plan.degrade_terminal()?;
                 }
-                Ok(Process::spawn(plan.spec.clone())?)
+                let child = Process::spawn(plan.spec.clone())?;
+                dispatched = true;
+                Ok(child)
             })
         }))
-        .unwrap_or_else(|_| Err(anyhow!("execution startup panicked")));
+        .unwrap_or_else(|_| {
+            dispatched = true;
+            Err(anyhow!("execution startup panicked"))
+        });
         let record = match start {
             Ok(record) => record,
             Err(err) => {
+                lock(&job.state).launch_refused = !dispatched;
                 job.retire(&self.registry, Err(anyhow!("{err}")));
-                return Err(err);
+                return Err(if dispatched { after_launch(err) } else { err });
             }
         };
         let registry = self.registry.clone();
@@ -318,12 +341,12 @@ impl ExecutionService {
                 &self.registry,
                 Err(anyhow!("watcher startup failed: {err}")),
             );
-            return Err(err.into());
+            return Err(after_launch(err.into()));
         }
         if cancelled() {
-            job.request_stop(true, &|| false)?;
-            job.wait_stopped()?;
-            bail!("execution start was cancelled");
+            job.request_stop(true, &|| false).map_err(after_launch)?;
+            job.wait_stopped().map_err(after_launch)?;
+            return Err(after_launch(anyhow!("execution start was cancelled")));
         }
         Ok((record, true))
     }

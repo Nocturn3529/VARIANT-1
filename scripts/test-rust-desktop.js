@@ -58,6 +58,7 @@ const {values} = parseArgs({
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
     'spoken-replies': {type: 'boolean'},
+    'voice-settings': {type: 'boolean'},
     'tool-catalog': {type: 'boolean'},
     'patch-review': {type: 'boolean'},
     'desktop-review': {type: 'boolean'},
@@ -67,6 +68,7 @@ const {values} = parseArgs({
   },
 });
 const mcpGrant = !!values['mcp-grant'];
+const voiceSettings = !!values['voice-settings'];
 const spokenReplies = !!values['spoken-replies'];
 const review = !!values['patch-review'];
 const desktopReview = !!values['desktop-review'];
@@ -960,12 +962,12 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1026,6 +1028,7 @@ async function main() {
   const connector = mcpGrant ? credentialProbe() : null;
   const probe = http.createServer(async (request, response) => {
     if (connector && request.url === '/mcp') return connector.respond(request, response);
+    if (voiceSettings) assert.fail('Changing voice settings must not contact the speech provider');
     if (spokenReplies && request.method === 'POST' && request.url === '/v1/audio/speech') {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -1063,10 +1066,11 @@ async function main() {
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
-    if (spokenReplies) {
+    if (spokenReplies || voiceSettings) {
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
-      env.VARIANT1_NATIVE_SPEECH = '1';
+      if (spokenReplies) env.VARIANT1_NATIVE_SPEECH = '1';
+      if (voiceSettings) env.VARIANT1_NATIVE_VOICE_SETTINGS = '1';
     }
     if (values.browser || values.docking || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
@@ -1232,7 +1236,7 @@ async function main() {
         if (values.runtime || scenarios.some((s) => JSON.stringify(message?.content).includes(s.message))) calls.push(body.model);
       },
     });
-    if (spokenReplies) {
+    if (voiceSettings || spokenReplies) {
       const file = path.join(profile.dataDir, 'config', 'llm_config.json');
       const config = JSON.parse(await fs.readFile(file, 'utf8'));
       config.voice = {tts_provider: 'kokoro', auto_tts: false,
@@ -1334,6 +1338,11 @@ async function main() {
         for (const name of ['secretstore.key', 'secretstore.issued', 'credential-access'])
           assert.ok(!(await exists(path.join(profile.dataDir, 'private', name))), 'Unexpected change to profile credential storage');
       }
+      if (voiceSettings) {
+        const {voice} = JSON.parse(await fs.readFile(settingsFile, 'utf8'));
+        assert.equal(voice.speed, 1.25);
+        assert.equal(voice.auto_tts, false);
+      }
       if (values.engine) {
         const config = JSON.parse(await fs.readFile(path.join(profile.dataDir, 'config', 'llm_config.json'), 'utf8'));
         assert.equal(config.local.binary, 'bin/llama-server');
@@ -1389,6 +1398,7 @@ async function main() {
           ...(review ? ['review.png'] : []),
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
+          ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
           ...(values.recipes ? ['recipes.png', 'recipe-review.png'] : []),
@@ -1495,6 +1505,7 @@ async function main() {
         toolCatalog,
         liveReset,
         spokenReplies,
+        voiceSettings,
         mcpGrant,
         files: !!values.files,
         summaries: !!values.summaries,
@@ -1523,7 +1534,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures:
           3 + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

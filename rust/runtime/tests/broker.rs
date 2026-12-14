@@ -145,6 +145,169 @@ print(owner.refresh().metadata['state'])
 }
 
 #[tokio::test]
+async fn launched_command_errors_preserve_uncertainty_and_keyed_replays_do_not_run() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let Some(fixture) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    fixture
+        .invoke(
+            "build",
+            "commands",
+            r#"
+import sys
+def attempted(code, **args):
+    try:
+        tools.run_command(**args)
+    except Exception as error:
+        assert error.code == code, (error, error.receipt)
+        assert error.receipt["status"] == "unknown_effect", error.receipt
+        assert error.receipt["error"] == {"code":code,"retryable":False,"may_have_applied":True}
+        assert not error.receipt["terminate"]
+    else:
+        raise AssertionError("Command returned a confirmed result")
+
+prefix = [sys.executable, "-I", "-S", "-c"]
+failed = prefix + ["with open('launched','ab') as f: f.write(b'x')\nraise SystemExit(7)"]
+for _ in range(2):
+    attempted("tool_error", argv=failed, check=True, idempotency_key="fail")
+completed = tools.run_command(argv=failed, idempotency_key="fail")
+assert not completed["ok"] and completed["exit_code"] == 7
+try:
+    tools.run_command(argv=prefix + ["raise SystemExit(0)"], idempotency_key="fail")
+except Exception as error:
+    assert "reserved" in str(error), error
+    assert error.receipt["status"] == "failed" and "error" not in error.receipt
+else:
+    raise AssertionError("Conflicting recipe was admitted")
+delayed = prefix + ["with open('delayed','ab') as f: f.write(b'y')\nimport time; time.sleep(30)"]
+attempted("command_timeout", argv=delayed, timeout=2, idempotency_key="slow")
+"#,
+        )
+        .await?;
+    let service = fixture.tools.execution();
+    let store = service.store();
+    let id = |key: &str| {
+        format!(
+            "proc_{:x}",
+            Sha256::digest(format!("process\0chat\0alpha\0{key}"))
+        )
+    };
+    let original = store.get("process", &id("fail"), None)?;
+    let stale_id = id("stale");
+    store.reserve_process(
+        &stale_id,
+        &original["owner"],
+        &original["recipe"],
+        "prior-host",
+    )?;
+    store.reconcile_stale_backends_with("broker", |_, _| json!({}), |_, _| false)?;
+    let stale = store.get("process", &stale_id, None)?;
+    assert_eq!(stale["state"], "unknown_effect");
+    assert_eq!(stale["recovery"]["dispatch_unconfirmed"], true);
+    fixture
+        .invoke(
+            "build",
+            "recovered",
+            r#"
+for _ in range(2):
+    attempted("tool_error", argv=failed, idempotency_key="stale")
+"#,
+        )
+        .await?;
+    assert_eq!(store.get("process", &stale_id, None)?, stale);
+    assert_eq!(fs::read(fixture.cwd.join("launched"))?, b"x");
+    assert_eq!(fs::read(fixture.cwd.join("delayed"))?, b"y");
+    let db = Connection::open_with_flags(
+        fixture
+            .temp
+            .path()
+            .join("data/astb/kernel-tool-receipts.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let counts: (u64, u64, u64, u64) = db.query_row(
+        "SELECT COUNT(*),SUM(o.status='unknown_effect' AND o.code='tool_error'),
+                SUM(o.status='unknown_effect' AND o.code='command_timeout'),SUM(o.status='failed')
+         FROM kernel_tool_admission a LEFT JOIN kernel_tool_outcome o USING(id)
+         WHERE a.capability='run_command'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    assert_eq!(counts, (7, 4, 1, 1));
+    drop(db);
+    drop(service);
+    fixture.close().await
+}
+
+#[tokio::test]
+async fn command_deadline_and_pre_spawn_refusal_keep_distinct_receipts_on_replay() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use variant1_runtime::execution_store::Transition;
+    let Some(fixture) = Fixture::new(ToolRegistry::default())? else {
+        return Ok(());
+    };
+    fixture.invoke(
+        "build",
+        "cancelled-command",
+        r#"
+import pathlib, sys
+blocked = [sys.executable, "-I", "-S", "-c", "with open('ran','ab') as f: f.write(b'x')\nimport time; time.sleep(30)"]
+try:
+    await tools.run_command.async_(argv=blocked, timeout=30, _deadline_ms=2000)
+except Variant1CapabilityError as error:
+    assert error.code == "cancelled", error
+    assert error.receipt["status"] == "unknown_effect" and error.receipt["error"]["may_have_applied"]
+else:
+    raise AssertionError("Deadline returned a confirmed result")
+absent = [str(pathlib.Path.cwd() / "no-such-program.exe")]
+for _ in range(2):
+    try:
+        tools.run_command(argv=absent, idempotency_key="refused")
+    except Variant1CapabilityError as error:
+        assert error.code == "tool_error" and error.receipt["status"] == "failed", error.receipt
+    else:
+        raise AssertionError("Missing executable returned a result")
+"#,
+    ).await?;
+    assert_eq!(fs::read(fixture.cwd.join("ran"))?, b"x");
+    let id = format!(
+        "proc_{:x}",
+        Sha256::digest(b"process\0chat\0alpha\0refused")
+    );
+    let service = fixture.tools.execution();
+    let store = service.store();
+    let refused = store.get("process", &id, None)?;
+    assert_eq!(refused["recovery"]["never_started"], true);
+    let legacy = store.transition(
+        "process",
+        &id,
+        "failed",
+        Transition {
+            recovery: Some(json!({"error":"original launch failed","controllable":false})),
+            event_type: "process.failed".into(),
+            ..Transition::default()
+        },
+    )?;
+    fixture
+        .invoke(
+            "build",
+            "unproven-command",
+            r#"
+try:
+    tools.run_command(argv=absent, idempotency_key="refused")
+except Variant1CapabilityError as error:
+    assert error.code == "tool_error" and error.receipt["status"] == "unknown_effect", error.receipt
+else:
+    raise AssertionError("Legacy launch lost uncertainty")
+"#,
+        )
+        .await?;
+    assert_eq!(store.get("process", &id, None)?, legacy);
+    drop(service);
+    fixture.close().await
+}
+
+#[tokio::test]
 async fn denied_patch_has_no_effect_and_an_approved_request_edits_the_bound_file() -> Result<()> {
     let Some(fixture) = Fixture::new(ToolRegistry::default())? else {
         return Ok(());

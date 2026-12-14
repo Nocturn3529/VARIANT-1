@@ -447,6 +447,59 @@ assert toolbelt.mutate(failure, using=corrected, invoke=failure.arguments)['slot
 }
 
 #[tokio::test]
+async fn a_caught_post_launch_error_cannot_confirm_a_nested_mutation() -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    f.set_authority(true, 0)?;
+    f.cell(
+        CHAT,
+        "nested-command",
+        r#"
+import sys
+def launch_once(program):
+    try:
+        tools.run_command(
+            argv=[program, "-I", "-S", "-c", "with open('effect','ab') as f: f.write(b'x')\nraise SystemExit(7)"],
+            check=True, idempotency_key="nested",
+        )
+    except RuntimeError:
+        return "caught"
+
+try:
+    toolbelt.synthesize(launch_once, slot=7, invoke={"program":sys.executable})
+except Variant1CapabilityError as exc:
+    assert exc.code == "unknown_effect" and exc.receipt["status"] == "unknown_effect", exc.receipt
+    first = exc.receipt["result_metadata"]["mutation_activation"]["first_call"]
+    assert first["status"] == "unknown_effect" and first["error"]["may_have_applied"], first
+else:
+    raise AssertionError("The candidate hid a possible effect")
+try:
+    tools.launch_once(sys.executable)
+except Variant1CapabilityError as exc:
+    assert exc.code == "unknown_effect" and exc.receipt["status"] == "unknown_effect", exc.receipt
+else:
+    raise AssertionError("Keyed replay lost uncertainty")
+"#,
+    )
+    .await?;
+    assert_eq!(fs::read(f.cwd.join("effect"))?, b"x");
+    let db = Connection::open_with_flags(
+        f.root.path().join("data/astb/kernel-tool-receipts.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let attempts: u64 = db.query_row(
+        "SELECT COUNT(*) FROM kernel_tool_admission a JOIN kernel_tool_outcome o USING(id)
+         WHERE a.capability='run_command' AND o.status='unknown_effect' AND o.code='tool_error'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(attempts, 2);
+    drop(db);
+    f.close().await
+}
+
+#[tokio::test]
 async fn nested_overlay_uses_current_seed_wrapper_and_detects_proxy_cycles() -> Result<()> {
     let Some(f) = Fixture::new()? else {
         return Ok(());

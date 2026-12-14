@@ -860,6 +860,21 @@ impl Native {
         ) {
             return self.input_control(peer, msg).await;
         }
+        if matches!(kind, "speech:settings:get" | "speech:settings:set")
+            || (kind == "voice:transcribe"
+                && (msg.get("expected_revision").is_some() || msg.get("approved").is_some()))
+        {
+            let bound = self
+                .listeners
+                .lock()
+                .unwrap()
+                .get(&peer.id)
+                .is_some_and(|listener| listener.viewed == peer.viewed);
+            return peer
+                .speech
+                .control(&peer.viewed, pinned.is_some() || !bound, msg)
+                .await;
+        }
         if peer
             .speech
             .dispatch(&peer.viewed, pinned.is_some(), msg)

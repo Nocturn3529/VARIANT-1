@@ -66,7 +66,7 @@ impl Manifest {
     }
 }
 
-fn hash_file(mut file: File, limit: u64, buffer: &mut [u8]) -> Result<(String, u64)> {
+pub(super) fn hash_file(mut file: File, limit: u64, buffer: &mut [u8]) -> Result<(String, u64)> {
     let before = file.metadata()?;
     let size = before.len();
     ensure!(size <= limit, "unexpected worker payload size");
@@ -188,7 +188,12 @@ impl Contents {
     }
 }
 
-pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<()> {
+pub(super) struct Verified {
+    pub worker: String,
+    pub runtime: String,
+}
+
+pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<Verified> {
     let bin = Directory::open(bin, false)?;
     let expected = Manifest::load(&bin, version).context("invalid installed worker manifest")?;
     let mut buffer = vec![0; 128 * 1024];
@@ -208,7 +213,10 @@ pub(super) fn verify(bin: &Path, worker: &Path, version: &str) -> Result<()> {
             && expected.runtime_sha256 == got.digest(),
         "installed worker runtime mismatch"
     );
-    Ok(())
+    Ok(Verified {
+        worker: expected.executable_sha256,
+        runtime: expected.runtime_sha256,
+    })
 }
 
 #[cfg(test)]

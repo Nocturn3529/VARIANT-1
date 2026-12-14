@@ -1,4 +1,4 @@
-use crate::execution::ExecutionService;
+use crate::execution::{after_launch, AfterLaunch, ExecutionService};
 use crate::execution_store::normalize_owner;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -56,12 +56,18 @@ fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<()> {
 }
 
 fn service_error(err: anyhow::Error, cancelled: &dyn Fn() -> bool) -> anyhow::Error {
-    if cancelled() {
-        error("cancelled", err.to_string())
+    let code = if cancelled() {
+        "cancelled"
     } else if err.to_string() == "execution admission limit reached" {
-        error("execution_busy", err.to_string())
+        "execution_busy"
     } else {
-        err
+        return err;
+    };
+    let mapped = error(code, err.to_string());
+    if err.is::<AfterLaunch>() {
+        after_launch(mapped)
+    } else {
+        mapped
     }
 }
 
@@ -236,7 +242,9 @@ impl Commands {
                 .service
                 .open_terminal(&self.owner, &launch, cancelled)
                 .map_err(|e| service_error(e, cancelled))?;
-            return self.envelope("terminal", &record, None);
+            return self
+                .envelope("terminal", &record, None)
+                .map_err(after_launch);
         }
         let (display, shell_name) = if argv.is_empty() {
             ensure!(!command.is_empty(), "run_command needs 'command' or 'argv'");
@@ -263,7 +271,9 @@ impl Commands {
                 .service
                 .start_process(&self.owner, &launch, cancelled)
                 .map_err(|e| service_error(e, cancelled))?;
-            return self.envelope("process", &record, None);
+            return self
+                .envelope("process", &record, None)
+                .map_err(after_launch);
         }
         let timeout = args["timeout"].as_f64().unwrap_or(120.0).clamp(1., 600.) as u64;
         launch["timeout"] = timeout.into();
@@ -272,6 +282,11 @@ impl Commands {
             .service
             .run_bounded_process(&self.owner, &launch, cancelled)
             .map_err(|e| service_error(e, cancelled))?;
-        self.once_result(&result, &display, shell_name, timeout, check, &project_root)
+        let output = self.once_result(&result, &display, shell_name, timeout, check, &project_root);
+        if result::never_started(&result["process"]) {
+            output
+        } else {
+            output.map_err(after_launch)
+        }
     }
 }

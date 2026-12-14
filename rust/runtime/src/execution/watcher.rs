@@ -229,6 +229,14 @@ impl Job {
         }
         let record = self.record()?;
         if live(&record) {
+            if state.launch_refused
+                && self.key.kind == "process"
+                && record["state"] == "starting"
+                && record["pid"].is_null()
+                && record["attempt"] == 1
+            {
+                recovery["never_started"] = true.into();
+            }
             let event = match (record["state"].as_str(), cancelled) {
                 (Some("restarting"), true) => "restart_cancelled",
                 (Some("restarting"), false) => "restart_failed",

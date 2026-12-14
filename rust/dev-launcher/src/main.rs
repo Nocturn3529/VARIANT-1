@@ -10,7 +10,11 @@ use std::{
     process::{Command, ExitCode},
 };
 
-const USAGE:&str="cargo native [--check] [--release] [--profile-dir /absolute/directory]\nBuild both native components offline and start the source desktop.\n--check verifies the source worker and both builds without opening a window or profile.";
+const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory]
+cargo native --check-profile /absolute/profile [--verify-copy /absolute/copy] [--verify-model-key KEY]
+Build both native components offline and start the source desktop.
+--check verifies the source worker and both builds without opening a window or profile.
+--check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.";
 
 #[derive(Default, Debug)]
 struct Args {
@@ -77,22 +81,46 @@ fn desktop(root: &Path, ui: &Path, host: &Path, args: &Args) -> Command {
     app
 }
 
+fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
+    let [profile, flags @ ..] = args else {
+        bail!(USAGE)
+    };
+    check_profile(root, Path::new(profile))?;
+    let (mut copy, mut key) = (false, false);
+    for pair in flags.chunks(2) {
+        let [flag, value] = pair else { bail!(USAGE) };
+        if flag == "--verify-copy" && !copy {
+            check_profile(root, Path::new(value))?;
+            copy = true;
+        } else if flag == "--verify-model-key" && !key {
+            #[cfg(unix)]
+            ensure!(Path::new(value).is_absolute(), USAGE);
+            #[cfg(windows)]
+            ensure!(value == "current-user", USAGE);
+            key = true;
+        } else {
+            bail!(USAGE);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn start(mut app: Command) -> Result<ExitCode> {
     use std::os::unix::process::CommandExt;
-    Err(app.exec()).context("Could not launch the native desktop")
+    Err(app.exec()).context("Could not launch the native executable")
 }
 
 #[cfg(windows)]
 fn start(mut app: Command) -> Result<ExitCode> {
     let result = app
         .status()
-        .context("Could not launch the native desktop")?;
-    Ok(if result.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+        .context("Could not launch the native executable")?;
+    Ok(result
+        .code()
+        .and_then(|v| u8::try_from(v).ok())
+        .map(ExitCode::from)
+        .unwrap_or(ExitCode::FAILURE))
 }
 
 fn main() -> Result<ExitCode> {
@@ -101,11 +129,18 @@ fn main() -> Result<ExitCode> {
         println!("{USAGE}");
         return Ok(ExitCode::SUCCESS);
     }
-    let args = Args::parse(argv, env::var_os("VARIANT1_NATIVE_DATA_DIR"))?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
         .context("Cannot locate checkout")?;
+    if argv.first().is_some_and(|flag| flag == "--check-profile") {
+        validate_inspection(&root, &argv[1..])?;
+        let host = build::component(&root, "host", "variant1-host", false)?;
+        let mut inspect = Command::new(host);
+        inspect.args(argv);
+        return start(inspect);
+    }
+    let args = Args::parse(argv, env::var_os("VARIANT1_NATIVE_DATA_DIR"))?;
     if let Some(path) = &args.data {
         check_profile(&root, path)?;
     }

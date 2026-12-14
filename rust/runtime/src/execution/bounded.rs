@@ -14,7 +14,20 @@ impl ExecutionService {
             actions::count(args, "max_output_bytes", 16 * 1024 * 1024)?.min(512 * 1024 * 1024);
         let plan = Plan::process(owner, args, true)?;
         let key = plan.key.clone();
-        let (mut record, fresh) = self.launch(plan, &cancelled)?;
+        let launch = self.launch(plan, &cancelled)?;
+        self.collect_bounded(&key, launch, started, timeout, limit, cancelled)
+            .map_err(after_launch)
+    }
+
+    fn collect_bounded(
+        &self,
+        key: &Key,
+        (mut record, fresh): (Value, bool),
+        started: Instant,
+        timeout: Duration,
+        limit: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Value> {
         let wait_start = Instant::now();
         let mut timed_out = false;
         let mut was_cancelled = false;
@@ -26,7 +39,7 @@ impl ExecutionService {
             timed_out = !was_cancelled && wait_start.elapsed() >= timeout;
             if was_cancelled || timed_out {
                 if fresh {
-                    record = self.stop(&key, true)?;
+                    record = self.stop(key, true)?;
                 }
                 break;
             }
@@ -39,7 +52,7 @@ impl ExecutionService {
                 Ok(record) => record,
                 Err(err) => {
                     if fresh {
-                        let _ = self.stop(&key, true);
+                        let _ = self.stop(key, true);
                     }
                     return Err(err);
                 }

@@ -7,7 +7,7 @@ const SECRET: &str = "speech-synthetic-only";
 const OTHER: &str = "shared-synthetic-only";
 const BASE: &str = "http://127.0.0.1:30121/v1";
 
-struct Fixture {
+pub(super) struct Fixture {
     dir: TempDir,
     key: PathBuf,
     file: PathBuf,
@@ -15,7 +15,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Result<Self> {
+    pub(super) fn new() -> Result<Self> {
         let dir = tempdir()?;
         let key = dir.path().join("key");
         #[cfg(unix)]
@@ -40,14 +40,14 @@ impl Fixture {
         })
     }
 
-    fn seal(&self, key: &str) -> Result<String> {
+    pub(super) fn seal(&self, key: &str) -> Result<String> {
         Ok(CredentialStore::open(&self.key)?
             .seal(key)?
             .encoded()
             .into())
     }
 
-    fn save(&self, settings: &Value) -> Result<()> {
+    pub(super) fn save(&self, settings: &Value) -> Result<()> {
         fs::write(&self.file, serde_json::to_vec(settings)?)?;
         Ok(())
     }
@@ -66,7 +66,7 @@ impl Fixture {
         )
     }
 
-    fn available(&self) -> Result<SpeechRuntime> {
+    pub(super) fn available(&self) -> Result<SpeechRuntime> {
         self.open(Some(self.key.clone()))
     }
 }

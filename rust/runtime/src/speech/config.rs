@@ -204,23 +204,50 @@ impl Speech {
     }
 
     pub fn set_config(&self, key: &str, value: &Value) -> Result<()> {
+        self.set_config_with(key, value, |_, next| {
+            self.host
+                .save(next)
+                .map_err(|_| anyhow!("Speech settings could not be saved."))
+        })
+        .map(|_| ())
+    }
+
+    pub fn selected_voice(&self, id: &str) -> String {
+        voice(&self.config(), id)
+    }
+
+    pub fn inspect_config<T>(&self, read: impl FnOnce(&Value) -> Result<T>) -> Result<T> {
         let _guard = self
             .shared
             .writer
             .lock()
             .map_err(|_| anyhow!("Speech settings unavailable."))?;
-        let mut next = self.config();
-        if update(&mut next, key, value)? {
-            self.host
-                .save(&next)
-                .map_err(|_| anyhow!("Speech settings could not be saved."))?;
-            *self
-                .shared
-                .config
-                .write()
-                .unwrap_or_else(|err| err.into_inner()) = next;
+        read(&self.config())
+    }
+
+    pub fn set_config_with(
+        &self,
+        key: &str,
+        value: &Value,
+        save: impl FnOnce(&Value, &Value) -> Result<()>,
+    ) -> Result<bool> {
+        let _guard = self
+            .shared
+            .writer
+            .lock()
+            .map_err(|_| anyhow!("Speech settings unavailable."))?;
+        let current = self.config();
+        let mut next = current.clone();
+        if !update(&mut next, key, value)? {
+            return Ok(false);
         }
-        Ok(())
+        save(&current, &next)?;
+        *self
+            .shared
+            .config
+            .write()
+            .unwrap_or_else(|err| err.into_inner()) = next;
+        Ok(true)
     }
 
     pub fn set_credential(

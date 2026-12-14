@@ -11,6 +11,7 @@ pub(crate) struct Settings {
     pub(super) accounts: bool,
     pub(crate) local: Option<crate::local_models::Library>,
     pub(crate) recipes: Option<crate::recipes::Panel>,
+    pub(crate) voice: Option<Box<crate::voice::Panel>>,
     pub(super) mcp: Option<mcp::Panel>,
 }
 
@@ -177,6 +178,7 @@ impl Settings {
 
     pub(super) fn disconnect(&mut self) {
         self.accounts = false;
+        self.voice = None;
         self.local = None;
         self.recipes = None;
         self.mcp = None;
@@ -205,7 +207,8 @@ impl Settings {
     }
 
     pub(super) fn failed(&mut self, value: &Value) -> bool {
-        if self.local.as_mut().is_some_and(|p| p.failed(value))
+        if self.voice.as_mut().is_some_and(|p| p.failed(value))
+            || self.local.as_mut().is_some_and(|p| p.failed(value))
             || self.recipes.as_mut().is_some_and(|p| p.failed(value))
             || self.mcp.as_mut().is_some_and(|p| p.failed(value))
         {
@@ -373,6 +376,8 @@ impl Desktop {
                 ui.add_space(6.);
                 let active = self.settings.control.is_some();
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.spacing_mut().button_padding.x = 6.;
                     if ui
                         .selectable_label(
                             !active
@@ -380,7 +385,8 @@ impl Desktop {
                                 && self.settings.mcp.is_none()
                                 && !self.settings.accounts
                                 && self.settings.local.is_none()
-                                && self.settings.recipes.is_none(),
+                                && self.settings.recipes.is_none()
+                                && self.settings.voice.is_none(),
                             "General",
                         )
                         .clicked()
@@ -465,6 +471,23 @@ impl Desktop {
                             };
                         }
                     }
+                    if self.config.runtime == Runtime::Native {
+                        let tab = ui.add_enabled(
+                            self.deck.ready(),
+                            Button::selectable(self.settings.voice.is_some(), "Voice"),
+                        );
+                        self.manager.watch("Voice settings", &tab);
+                        if tab.clicked() && self.settings.voice.is_none() {
+                            let (panel, query) =
+                                crate::voice::Panel::open(&self.deck, Instant::now());
+                            self.settings = Settings {
+                                open: true,
+                                voice: Some(panel),
+                                ..Default::default()
+                            };
+                            command = Some(query);
+                        }
+                    }
                     let control = ui.selectable_label(active, "Desktop control");
                     self.manager.watch("Desktop control", &control);
                     if !active && control.clicked() {
@@ -479,6 +502,7 @@ impl Desktop {
                 ScrollArea::vertical()
                     .id_salt((
                         "preferences",
+                        self.settings.voice.as_ref().map(|p| p.review().is_some()),
                         self.settings.control.is_some(),
                         self.settings.browser,
                         self.settings.mcp.is_some(),
@@ -511,6 +535,15 @@ impl Desktop {
                             if let Some(cmd) = recipes::draw(ui, panel, &mut self.manager) {
                                 command = Some(cmd);
                             }
+                        } else if let Some(panel) = self.settings.voice.as_mut() {
+                            if let Some(cmd) = voice::draw(ui, &self.deck, panel, &mut self.manager)
+                            {
+                                command = Some(cmd);
+                            }
+                            #[cfg(target_os = "macos")]
+                            if !self.speech.notice.is_empty() {
+                                ui.weak(self.speech.notice);
+                            }
                         } else if self.settings.accounts {
                             command = self.account_settings(ui);
                         } else if self.settings.browser {
@@ -522,10 +555,6 @@ impl Desktop {
                             ui.strong("Appearance");
                             ui.checkbox(&mut self.animate, "Animate the welcome screen");
                             ui.add_space(6.);
-                            #[cfg(target_os = "macos")]
-                            if self.config.runtime == Runtime::Native {
-                                self.speech_options(ui);
-                            }
                             ui.strong("Desktop");
                             ui.label(self.config.runtime.label());
                             ui.weak("Native profile");

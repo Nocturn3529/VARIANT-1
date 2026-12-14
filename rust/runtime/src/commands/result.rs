@@ -1,6 +1,21 @@
 use super::*;
 use std::borrow::Cow;
 
+pub(super) fn never_started(record: &Value) -> bool {
+    let recovery = &record["recovery"];
+    matches!(record["state"].as_str(), Some("failed" | "terminated"))
+        && record["attempt"] == 1
+        && record["revision"] == 2
+        && record["pid"].is_null()
+        && record["pid_started_at"].is_null()
+        && record["exit_code"].is_null()
+        && record["output_cursor"] == 0
+        && recovery["never_started"] == true
+        && recovery["controllable"] == false
+        && recovery["error"].is_string()
+        && recovery.as_object().is_some_and(|fields| fields.len() == 3)
+}
+
 fn clip(text: &str, limit: usize) -> Cow<'_, str> {
     if text.len() <= limit || text.chars().nth(limit).is_none() {
         return Cow::Borrowed(text);
@@ -118,7 +133,7 @@ impl Commands {
             lines.push("The command leader exited; owned descendants remain active. Use the returned process handle to inspect, wait for, or stop them.".into());
         }
         let text = lines.join("\n");
-        if result["cancelled"] == true {
+        if result["cancelled"] == true || state == "terminated" && record["pid"].is_null() {
             return Err(error("cancelled", text));
         }
         if result["timed_out"] == true {

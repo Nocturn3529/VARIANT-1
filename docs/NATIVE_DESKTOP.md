@@ -202,9 +202,13 @@ In the native host, open **Settings → MCP** from the chat that will use the se
 
 The `--mcp-grant` smoke test uses a loopback server and a generated value. It checks cancellation, connection, disconnect, removal and relaunch, and scans the disposable profile for the test inputs.
 
-## Listen to replies on macOS
+## Voice settings
 
-With native Rust services, open **Settings → General → Read replies aloud**. This setting applies across the profile. When enabled, the host sends completed replies to the configured speech provider, which may run remotely. The setting stays off by default. Configure a provider first if the option is unavailable.
+With native Rust services, open **Settings → Voice** to choose available providers for spoken replies and transcription. You can pick a voice when the provider lists voices. Adjust speed from 0.25× to 4× and choose **Review speed…** to see the proposed change. Check the destination and choose **Save voice setting**. Each change applies to all chats in this profile. An expired review requires a refresh. A lost confirmation never resubmits the change.
+
+**Read replies aloud** starts off. Enabling it sends completed replies to the selected speech provider, which may process them remotely and charge for use. Turning it off remains available even when that provider is unavailable. Selecting a transcription provider does not capture or send audio.
+
+### Listen to replies on macOS
 
 The desktop plays a reply only after the message you submitted in this window finishes successfully in the current chat. Use **Skip speech** while waiting or **Stop speech** during playback. Starting a new turn, switching or deleting the chat, disabling speech or losing the connection discards the pending audio and stops playback. Returning to the chat won’t replay it.
 
@@ -242,6 +246,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--catalog` | Load 403 model entries across two loopback providers. Use keyboard navigation, provider and text filters, favorites and recent choices. Change the default after sending a message, then check the original chat, the new chat and persisted choices after relaunch. |
 | `--manage` | Rename, pin, archive, restore and assign a temporary project folder to the second chat while the first stays selected. Find a message by its text, clear search and verify the folder, name and pin after relaunch. Run separately from the tool scenarios. |
 | `--browser-selection` | With native services on macOS, start with a saved external default in a private profile. Check the settings and cancel a proposed default change. Switch only chat A to the built-in browser, retry its waiting command, cancel chat B’s command and check both choices after relaunch. Run separately. |
+| `--voice-settings` | Cancel a speed review, save a new speed and verify it after relaunch. The loopback speech service must receive no traffic. |
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
@@ -312,6 +317,7 @@ node scripts/test-rust-desktop.js --browser-selection
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --voice-settings
 node scripts/test-rust-desktop.js --spoken-replies
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
@@ -416,7 +422,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation, microphone input and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

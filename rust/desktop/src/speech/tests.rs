@@ -189,7 +189,7 @@ fn stale_or_cancelled_audio_cannot_play_even_when_returning_to_that_chat() {
                 }
                 "disconnect" => d.offline(),
                 "disable" => {
-                    assert!(s.set(false, now).is_some());
+                    s.posted(&d,&json!({"type":"speech:settings:set","request_id":"disable","session_id":d.active}));
                 }
                 "provider" => {
                     let mut v = status(&Value::Null, true);
@@ -250,38 +250,29 @@ fn stop_discards_buffered_audio_before_output_and_late_settings_cannot_reenable_
 fn interrupted_enable_or_disable_waits_for_a_verified_read_and_never_retries() {
     let now = Instant::now();
     let (mut s, d) = ready(now);
-    let cmd = s.set(false, now).unwrap();
-    assert_eq!(cmd["key"], "auto_tts");
+    let cmd = json!({"type":"speech:settings:set","request_id":"disable","session_id":d.active});
+    s.posted(&d, &cmd);
     assert!(!s.available());
-    assert!(s.set(false, now).is_none());
+    assert!(s.refresh(now).is_none());
     s.receive(
         &d,
-        &json!({"type":"speech:accepted","request_id":"wrong"}),
+        &json!({"type":"speech:settings:saved","request_id":"wrong","session_id":d.active}),
         now,
     );
     assert!(s.busy());
-    let next = s
-        .receive(
-            &d,
-            &json!({"type":"speech:accepted","request_id":cmd["request_id"]}),
-            now,
-        )
-        .unwrap();
+    let receipt = json!({"type":"speech:settings:saved","ok":true,"request_id":"disable","session_id":d.active});
+    let next = s.receive(&d, &receipt, now).unwrap();
     assert_eq!(next["type"], "config:get");
     assert_ne!(cmd["request_id"], next["request_id"]);
     s.receive(&d, &status(&next, false), now);
     assert!(!s.busy() && !s.available());
-    let save = s.set(true, now).unwrap();
-    s.tick(&d, now + REQUEST_TIMEOUT);
-    assert!(s.voice.is_none());
-    assert!(
-        s.receive(
-            &d,
-            &json!({"type":"speech:accepted","request_id":save["request_id"]}),
-            now
-        )
-        .is_none()
+    s.posted(
+        &d,
+        &json!({"type":"speech:settings:set","request_id":"enable","session_id":d.active}),
     );
+    s.tick(&d, now + REQUEST_TIMEOUT + Duration::from_secs(1));
+    assert!(s.voice.is_none());
+    assert!(s.receive(&d,&json!({"type":"speech:settings:saved","request_id":"enable","ok":true,"session_id":d.active}),now).is_none());
     let read = s.refresh(now).unwrap();
     assert_eq!(read["type"], "config:get");
     assert!(s.failed(&read));

@@ -41,8 +41,8 @@ impl Voice {
 }
 
 enum Action {
-    Read(Option<bool>),
-    Save(bool),
+    Read,
+    Verify(String),
 }
 struct Request {
     id: String,
@@ -185,20 +185,15 @@ impl Speech {
             epoch,
             ..Default::default()
         };
-        self.request(Action::Read(None), now)
+        self.request(now)
     }
 
-    fn request(&mut self, action: Action, now: Instant) -> Value {
+    fn request(&mut self, now: Instant) -> Value {
         let id = Uuid::new_v4().to_string();
-        let command = match action {
-            Action::Save(value) => {
-                json!({"type":"tts:set","key":"auto_tts","value":value,"request_id":id})
-            }
-            Action::Read(_) => json!({"type":"config:get","request_id":id}),
-        };
+        let command = json!({"type":"config:get","request_id":id});
         self.request = Some(Request {
             id,
-            action,
+            action: Action::Read,
             deadline: now + REQUEST_TIMEOUT,
         });
         self.notice = "";
@@ -206,20 +201,7 @@ impl Speech {
     }
 
     pub fn refresh(&mut self, now: Instant) -> Option<Value> {
-        (self.epoch > 0 && self.request.is_none()).then(|| self.request(Action::Read(None), now))
-    }
-
-    pub fn set(&mut self, enabled: bool, now: Instant) -> Option<Value> {
-        let status = self.voice.as_ref()?;
-        if self.epoch == 0
-            || self.request.is_some()
-            || status.enabled == enabled
-            || (enabled && !status.available)
-        {
-            return None;
-        }
-        self.reply = None;
-        Some(self.request(Action::Save(enabled), now))
+        (self.epoch > 0 && self.request.is_none()).then(|| self.request(now))
     }
 
     pub fn busy(&self) -> bool {
@@ -258,6 +240,15 @@ impl Speech {
 
     pub fn posted(&mut self, deck: &Deck, cmd: &Value) {
         match cmd["type"].as_str().unwrap_or_default() {
+            "speech:settings:set" => {
+                self.reply = None;
+                self.voice = None;
+                self.request = Some(Request {
+                    id: cmd["request_id"].as_str().unwrap_or_default().into(),
+                    deadline: Instant::now() + REQUEST_TIMEOUT,
+                    action: Action::Verify(deck.active.clone()),
+                });
+            }
             "chat" if cmd.get("delivery").is_none() => {
                 self.reply = None;
                 if self.available()
@@ -293,13 +284,13 @@ impl Speech {
             let request = self.request.take()?;
             if now < request.deadline {
                 match (kind, request.action) {
-                    ("speech:accepted", Action::Save(enabled)) => {
-                        return Some(self.request(Action::Read(Some(enabled)), now));
+                    ("speech:settings:saved", Action::Verify(chat))
+                        if msg["session_id"] == chat =>
+                    {
+                        return Some(self.request(now));
                     }
-                    ("config", Action::Read(expected)) => {
-                        if let Some(voice) = Voice::parse(&msg["voice"]["tts"])
-                            && expected.is_none_or(|value| value == voice.enabled)
-                        {
+                    ("config", Action::Read) => {
+                        if let Some(voice) = Voice::parse(&msg["voice"]["tts"]) {
                             if self.voice.as_ref() != Some(&voice) {
                                 self.reply = None;
                             }
@@ -313,6 +304,13 @@ impl Speech {
             }
             self.lose_status();
             return None;
+        }
+        if kind == "speech:settings"
+            && msg["ok"] == true
+            && msg["session_id"] == deck.active
+            && self.voice.is_none()
+        {
+            return self.refresh(now);
         }
         if matches!(kind, "engine" | "config")
             && msg["request_id"].as_str().is_none_or(str::is_empty)

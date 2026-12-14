@@ -26,11 +26,14 @@ def snapshot(profile):
     }
 
 
-def check(profile, *, blocked=False, stable=True, verify=None):
+def check(profile, *, blocked=False, stable=True, verify=None, copy=None):
     before = snapshot(profile) if stable else None
+    copied = snapshot(copy) if stable and copy is not None else None
     args = [BINARY, "--check-profile", str(profile)]
     if verify is not None:
         args.extend(["--verify-model-key", str(verify)])
+    if copy is not None:
+        args.extend(["--verify-copy", str(copy)])
     run = subprocess.run(
         args, cwd=profile.parent,
         capture_output=True, timeout=15, text=True,
@@ -38,6 +41,8 @@ def check(profile, *, blocked=False, stable=True, verify=None):
     )
     if stable:
         assert snapshot(profile) == before
+        if copy is not None:
+            assert snapshot(copy) == copied
     assert run.stderr == ""
     assert run.returncode == int(blocked), run.stdout
     assert str(profile) not in run.stdout and "private-sentinel" not in run.stdout
@@ -64,7 +69,11 @@ def test_check_between_python_and_native(tmp_path, provider, monkeypatch):
     assert not provider.calls
 
 
-@pytest.mark.parametrize("args", [[], ["relative"], ["/unused", "extra"]])
+@pytest.mark.parametrize("args", [
+    [], ["relative"], ["/unused", "extra"], ["/unused", "--verify-copy"],
+    ["/unused", "--verify-copy", "relative"],
+    ["/unused", "--verify-copy", "/a", "--verify-copy", "/b"],
+])
 def test_explicit_profile_only(tmp_path, args):
     result = subprocess.run([BINARY, "--check-profile", *args], cwd=tmp_path,
                             capture_output=True, timeout=5)

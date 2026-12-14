@@ -25,6 +25,7 @@ mod sidebar;
 mod speech;
 mod tools;
 mod turns;
+mod voice;
 use crate::{
     art::*,
     deck::{Deck, Outcome, Step, turns::Pause},
@@ -324,6 +325,22 @@ impl Desktop {
                 Wire::Frame(mut value) => {
                     if matches!(
                         value["type"].as_str(),
+                        Some("speech:settings" | "speech:settings:saved")
+                    ) {
+                        let now = std::time::Instant::now();
+                        #[cfg(target_os = "macos")]
+                        {
+                            let read = self.speech.receive(&self.deck, &value, now);
+                            self.post(read);
+                        }
+                        if let Some(panel) = self.settings.voice.as_mut() {
+                            let next = panel.receive(&self.deck, &value, now);
+                            self.post(next);
+                        }
+                        continue;
+                    }
+                    if matches!(
+                        value["type"].as_str(),
                         Some(
                             "local-models:result"
                                 | "inference:recipes"
@@ -532,6 +549,14 @@ impl Desktop {
             if self.speech.can_stop() || self.speech.busy() {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
+        }
+        if self
+            .settings
+            .voice
+            .as_mut()
+            .is_some_and(|p| !p.tick(&self.deck, std::time::Instant::now()))
+        {
+            self.settings.voice = None;
         }
         if self
             .settings

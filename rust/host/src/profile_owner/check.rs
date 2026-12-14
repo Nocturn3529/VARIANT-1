@@ -1,3 +1,4 @@
+mod copy;
 mod stores;
 
 use super::{lock, same_file};
@@ -192,9 +193,7 @@ impl Check {
             "no application stores"
         );
         self.step = "profile_changed";
-        for file in &self.entries {
-            ensure!(file.unchanged()?, "concurrent change");
-        }
+        self.recheck()?;
         let mut report = json!({"schema":FORMAT,"status":if self.warnings.is_empty() {"ok"}else{"review"},
             "warnings":self.warnings,"stores":self.stores,"model_settings":configured,
             "saved_model_accounts":accounts,"host_locks_verified":guarded});
@@ -203,31 +202,60 @@ impl Check {
         }
         Ok(report)
     }
+
+    fn recheck(&self) -> Result<()> {
+        for file in &self.entries {
+            ensure!(file.unchanged()?, "concurrent change");
+        }
+        Ok(())
+    }
+
+    fn inspect(&mut self, root: &Path, key: Option<&Path>, backup: Option<&Path>) -> Result<Value> {
+        let mut report = self.run(root, key)?;
+        if let Some(path) = backup {
+            self.step = "copy_unavailable";
+            let mut other = Check::default();
+            other.run(path, None)?;
+            self.step = "copy_unverified";
+            report["verified_copy"] = copy::verify(root, path)?;
+            self.step = "profile_changed";
+            self.recheck()?;
+            other.recheck()?;
+        }
+        Ok(report)
+    }
 }
 
 pub(super) fn command(args: &[OsString]) -> i32 {
-    let (path, key) = match args {
-        [path] => (path, None),
-        [path, flag, key] if flag == "--verify-model-key" => {
-            let key = Path::new(key);
+    let Some((path, flags)) = args.split_first() else {
+        return 2;
+    };
+    let (mut key, mut backup) = (None, None);
+    for pair in flags.chunks(2) {
+        let [flag, value] = pair else { return 2 };
+        let value = Path::new(value);
+        if flag == "--verify-copy" && backup.is_none() && value.is_absolute() {
+            backup = Some(value);
+        } else if flag == "--verify-model-key" && key.is_none() {
             #[cfg(unix)]
-            if !key.is_absolute() {
+            if !value.is_absolute() {
                 return 2;
             }
             #[cfg(windows)]
-            if key != Path::new("current-user") {
+            if value != Path::new("current-user") {
                 return 2;
             }
-            (path, Some(key))
+            key = Some(value);
+        } else {
+            return 2;
         }
-        _ => return 2,
-    };
+    }
     let root = Path::new(path);
     if !root.is_absolute() {
         return 2;
     }
     let mut check = Check::default();
-    let result = check.run(root, key);
+    let result = check.inspect(root, key, backup);
     let status = i32::from(result.is_err());
     let frame =
         result.unwrap_or_else(|_| json!({"schema":FORMAT,"status":"blocked","reason":check.step}));

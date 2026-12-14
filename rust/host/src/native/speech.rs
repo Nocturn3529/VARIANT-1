@@ -1,4 +1,5 @@
 mod output;
+mod review;
 pub(super) use output::Reply;
 
 use super::{
@@ -231,6 +232,7 @@ impl Access {
 
 struct Session {
     session: SpeechSession,
+    review: review::Review,
     out: mpsc::Sender<Value>,
     closed: AtomicBool,
     output: Mutex<Option<output::Playback>>,
@@ -238,6 +240,7 @@ struct Session {
 impl Session {
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.review.clear();
         self.invalidate(None, None);
         self.session.close();
     }
@@ -314,6 +317,13 @@ fn replace(settings: &mut Value, target: &SpeechTarget, token: Option<&str>) -> 
 }
 
 impl Host {
+    fn invalidate_reviews(&self) {
+        for session in self.sessions() {
+            session.review.clear();
+            session.invalidate(None, None);
+        }
+    }
+
     fn change_credential(
         &self,
         target: &SpeechTarget,
@@ -356,6 +366,7 @@ impl Host {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .access = Some(Arc::new(refreshed));
+        self.invalidate_reviews();
         Ok(())
     }
 
@@ -377,7 +388,12 @@ impl Host {
             .collect()
     }
 
-    fn inspect(&self, target: &SpeechTarget, request: &mut Request) -> Result<()> {
+    fn inspect(
+        &self,
+        target: &SpeechTarget,
+        request: &mut Request,
+        reviewed: Option<Digest32>,
+    ) -> Result<()> {
         let _guard = self
             .writer
             .lock()
@@ -387,6 +403,9 @@ impl Host {
         let mut signed = Request::new(request.method().clone(), request.url().clone());
         document::inspect(&self.dir, |settings| {
             active.validate(settings)?;
+            if let Some(expected) = reviewed {
+                ensure!(stamp(settings)? == expected, LOCKED);
+            }
             let actual = SpeechTarget::new(target.capability, target.provider, &settings["voice"])?;
             ensure!(actual.requested_base == target.requested_base, LOCKED);
             access.authorize(settings, &actual, &mut signed)
@@ -396,10 +415,8 @@ impl Host {
             .extend(std::mem::take(signed.headers_mut()));
         Ok(())
     }
-}
 
-impl SpeechHost for Host {
-    fn save(&self, voice: &Value) -> Result<()> {
+    fn save_checked(&self, voice: &Value, reviewed: Option<Digest32>) -> Result<()> {
         let _guard = self
             .writer
             .lock()
@@ -407,14 +424,36 @@ impl SpeechHost for Host {
         let current = self.snapshot()?;
         let revision = document::update(&self.dir, |settings| {
             current.validate(settings)?;
+            if let Some(expected) = reviewed {
+                ensure!(stamp(settings)? == expected, UNAVAILABLE);
+            }
             settings["voice"] = voice.clone();
             stamp(voice)
         })?;
         self.current.lock().unwrap_or_else(|e| e.into_inner()).voice = revision;
-        for session in self.sessions() {
-            session.invalidate(None, None);
-        }
+        self.invalidate_reviews();
         Ok(())
+    }
+
+    fn authorize_checked(
+        &self,
+        target: &SpeechTarget,
+        request: &mut Request,
+        reviewed: Option<Digest32>,
+    ) -> Result<()> {
+        if tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+        {
+            tokio::task::block_in_place(|| self.inspect(target, request, reviewed))
+        } else {
+            self.inspect(target, request, reviewed)
+        }
+    }
+}
+
+impl SpeechHost for Host {
+    fn save(&self, voice: &Value) -> Result<()> {
+        self.save_checked(voice, None)
     }
 
     fn configured(&self, target: &SpeechTarget) -> bool {
@@ -432,13 +471,7 @@ impl SpeechHost for Host {
     }
 
     fn authorize(&self, target: &SpeechTarget, request: &mut Request) -> Result<()> {
-        if tokio::runtime::Handle::try_current()
-            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-        {
-            tokio::task::block_in_place(|| self.inspect(target, request))
-        } else {
-            self.inspect(target, request)
-        }
+        self.authorize_checked(target, request, None)
     }
 
     fn broadcast(&self, event: Value) -> bool {
@@ -547,12 +580,14 @@ impl SpeechRuntime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .access = next.as_ref().ok().cloned();
+        self.host.invalidate_reviews();
         next.map(|_| ())
     }
 
     pub(super) fn session(&self, out: mpsc::Sender<Value>) -> SpeechPeer {
         let inner = Arc::new(Session {
             session: self.runtime.session(out.clone()),
+            review: review::Review::new(self.runtime.clone(), self.host.clone()),
             out,
             closed: AtomicBool::new(false),
             output: Mutex::default(),
@@ -586,6 +621,10 @@ impl SpeechRuntime {
 }
 
 impl SpeechPeer {
+    pub(super) async fn control(&self, chat: &str, pinned: bool, msg: &Value) -> Result<()> {
+        self.0.control(chat, pinned, msg).await
+    }
+
     pub(super) async fn dispatch(&self, viewed: &str, pinned: bool, msg: &Value) -> Result<bool> {
         let kind = field(msg, "type");
         if pinned
@@ -606,6 +645,7 @@ impl SpeechPeer {
     }
 
     pub(super) async fn cancel_transcription(&self, chat: &str) -> bool {
+        self.0.review.clear();
         self.0.invalidate(Some(chat), None);
         self.0.session.cancel_transcription(chat).await
     }

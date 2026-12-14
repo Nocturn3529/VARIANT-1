@@ -2,6 +2,54 @@ use super::*;
 use serde_json::{json, Value};
 
 #[test]
+fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let root = base.path().canonicalize()?.join("checkout");
+    fs::create_dir(&root)?;
+    let path = base.path().join("profile").into_os_string();
+    let copy = base.path().join("backup Ω").into_os_string();
+    let key = if cfg!(windows) {
+        OsString::from("current-user")
+    } else {
+        base.path().join("secretstore.key").into_os_string()
+    };
+    validate_inspection(&root, std::slice::from_ref(&path))?;
+    validate_inspection(
+        &root,
+        &[
+            path.clone(),
+            "--verify-copy".into(),
+            copy.clone(),
+            "--verify-model-key".into(),
+            key,
+        ],
+    )?;
+    for invalid in [
+        vec![],
+        vec![path.clone(), "--verify-copy".into()],
+        vec![path.clone(), "--verify-model-key".into(), "raw".into()],
+        vec![
+            path.clone(),
+            "--verify-copy".into(),
+            root.join("inside").into_os_string(),
+        ],
+        vec![
+            path.clone(),
+            "--verify-copy".into(),
+            copy.clone(),
+            "--verify-copy".into(),
+            copy.clone(),
+        ],
+        vec![path.clone(), "--profile-dir".into(), copy.clone()],
+        vec![path.clone(), "--release".into()],
+    ] {
+        assert!(validate_inspection(&root, &invalid).is_err());
+    }
+    assert!(!Path::new(&copy).exists() && !Path::new(&path).exists());
+    Ok(())
+}
+
+#[test]
 fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
     let args = Args::parse(
         ["--check", "--profile-dir", "manual Ω", "--release"].map(Into::into),

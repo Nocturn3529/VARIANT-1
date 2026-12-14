@@ -27,6 +27,7 @@ mod review;
 mod speech;
 mod summaries;
 mod tool_catalog;
+mod voice;
 mod workspace;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
@@ -708,6 +709,11 @@ impl Smoke {
             return;
         }
         if env::var("VARIANT1_NATIVE_RECIPES").as_deref() == Ok("1") && self.recipes(app, ctx) {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_VOICE_SETTINGS").as_deref() == Ok("1")
+            && self.voice_settings(app, ctx)
+        {
             return;
         }
         if env::var("VARIANT1_NATIVE_ENGINE").as_deref() == Ok("1") && self.engine(app, ctx) {

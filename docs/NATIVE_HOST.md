@@ -39,7 +39,13 @@ After changing hosts, open **Context → Tools** in an affected chat. The first 
 
 ## Inspect a stopped profile
 
-Quit both hosts. Keep a backup and use a disposable copy for migration trials. Point the host executable at the absolute path of that copy.
+Quit both hosts. Keep a backup and use a disposable copy for migration trials. From a source checkout, the following command builds just the host and inspects the named profile. It skips the worker probe and desktop startup. Supply absolute paths outside the checkout.
+
+```sh
+cargo native --check-profile "/absolute/path/to/profile-copy"
+```
+
+If you already have the host executable, run it directly.
 
 ```sh
 variant1-host --check-profile "/absolute/path/to/profile-copy"
@@ -52,13 +58,40 @@ The command takes existing host and kernel locks, reads the local configuration 
 | `ok` (exit 0) | The inspected files passed these checks. Verify the actual handoff and rollback separately. |
 | `review` (exit 0) | Inspect the warnings. Check ownership on legacy copies without both locks. Review credential access, unfinished work, pending replies and uncertain effects before switching hosts. |
 | `blocked` (exit 1) | Stop. A host may still own the profile, a store may need recovery, or the format may be unsupported. For a pending SQLite journal, let the original host finish recovery and shut down cleanly before making a fresh copy. Preserve all sidecar files. |
-| Exit 2 | Supply one absolute directory path. |
+| Exit 2 | Check the options and supply absolute paths. |
 
 The check covers local data under the named profile. It does not assess external storage overrides, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
+
+### Check a copy before a trial
+
+Create an independent, private copy while both hosts are stopped. Before opening the copy, compare its contents with the source.
+
+```sh
+cargo native --check-profile "/absolute/path/to/source" --verify-copy "/absolute/path/to/copy"
+```
+
+Both directories must pass inspection. The comparison reads every regular file, including local models and private settings. It checks relative names, directories including empty ones, lengths and file bytes. The `verified_copy` field reports file, directory and byte counts. Review any warnings on the source, particularly missing ownership locks. No file contents, paths or digests appear in the report.
+
+An unavailable copy, differences, overlapping trees, links, special files or a detected concurrent change block verification. Keep both hosts closed until it finishes. The check does not validate permissions, extended attributes or references outside the profile. Restrict access to the copy separately.
+
+Use the disposable copy for the trial. Quit the native app before reopening that same copy with the prior host. Check the original chat IDs and transcript, completed replies, pending work and tool receipts. Do not restore an earlier backup over newer committed work.
 
 To check whether the old model credentials can be opened, explicitly add `--verify-model-key "/absolute/path/to/secretstore.key"` on macOS or Linux. Use the private key file from the original installation. On Windows run as the original user and add `--verify-model-key current-user` to use that account's DPAPI protection. Never supply a key value. This optional check decrypts the saved model keys, pool entries and OAuth access and refresh tokens in memory. It never copies a key, enables access or tests the account online. It does not check messaging credentials.
 
 `model_key_check` reports `verified` if every stored token opens and `no_saved_tokens` when no tokens were available to test. A missing key, unreadable token or unsafe file blocks verification. A successful check still requires a separate review of credential access.
+
+## Inspect a staged installation
+
+Use the host inside the [staged native app](NATIVE_DESKTOP.md#stage-a-private-native-build). Run this from outside the installation before opening a profile. On macOS the host is under `Contents/Resources/bin`. On Linux and Windows it is under `bin`.
+
+```sh
+"/absolute/path/to/bin/variant1-host" --check-installation
+"/absolute/path/to/bin/variant1-host" --check-installation --desktop-sha256 "$EXPECTED_DESKTOP_SHA256"
+```
+
+Use the lowercase SHA-256 of the desktop executable from the trusted build record. The first command reports `review` with the observed desktop digest. The second reports `ok` only when the expected desktop digest matches and the remaining checks pass. A mismatch, a missing component or a damaged worker blocks the check with exit code 1. Invalid arguments return 2.
+
+The `variant1.installation-check.v1` report includes the host, desktop, worker and runtime digests. Compare these against the build records. The host checks the bundled version, worker protocol, required roles, source contract, frozen payload and eight shipped resources. It never starts the UI, worker or server. Verify platform signatures separately and run a relocated launch test. Optional browser and desktop drivers have their own checks.
 
 ## Exercise the host without an account
 
@@ -73,8 +106,10 @@ cargo test --locked -p variant1-host -- --ignored --skip fixture_recipe
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
   node scripts/test-python.js tests/test_rust_host.py tests/test_rust_host_continuity.py \
     tests/test_rust_host_extensions.py tests/test_rust_host_media.py tests/test_rust_host_packaged.py \
+    tests/test_rust_host_installation.py tests/test_rust_host_profile_copy.py \
     tests/test_rust_host_boundaries.py tests/test_rust_host_capabilities.py tests/test_rust_host_local.py \
-    tests/test_rust_host_speech.py tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
+    tests/test_rust_host_speech.py tests/test_rust_host_speech_review.py \
+    tests/test_rust_host_mcp.py tests/test_rust_host_coding.py \
     tests/test_rust_host_onboarding.py tests/test_rust_host_credentials.py tests/test_rust_host_budget.py \
     tests/test_rust_host_input.py tests/test_rust_host_goals.py tests/test_rust_host_context.py \
     tests/test_rust_host_patch.py tests/test_rust_host_desktop_review.py \
@@ -295,6 +330,16 @@ Leave the following selections unset when running the offline suite.
 - An installed messaging plugin requires the same messaging and credential switches plus an enabled adapter and a grant in `VARIANT1_RUST_MESSAGING_PLUGINS`. Supply a JSON array of up to 16 objects, each specifying `adapter`, `package_id`, `package_digest` and `contribution_id`. A plugin runs installed code. Review the package and the account before granting access. A package update needs a new matching grant.
 - A coding check requires a matching visible review and a recipe already registered by the host. No recipes are registered by default. A cancelled or unconfirmed recipe stops the batch.
 - `desktop:status` checks availability without starting a driver. The native permission action requires the main window, a request ID and an explicit `user_initiated` confirmation. Status checks and tests do not request OS permissions.
+
+### Reviewing speech and dictation
+
+The main window reads `speech:settings:get` with a fresh `request_id` and the viewed `session_id`. A successful `speech:settings` response contains `voice.tts`, `voice.stt` and a single-use `revision` for that window and chat. Showing the providers makes no network requests. Review the destination before sending any text or audio. A local server can forward requests to another service.
+
+For a confirmed profile change send `speech:settings:set` with the same `session_id`, a fresh `request_id`, `expected_revision`, `approved: true`, `key` and `value`. Use one of `tts_provider`, `stt_provider`, `voice`, `speed` or `auto_tts`. The speed range is 0.25 to 4. Choose available providers and a listed voice. Wait for the matching `speech:settings:saved` response and read the settings again. Turning off automatic playback is possible even when the selected service is unavailable.
+
+For a confirmed recording use `voice:transcribe` with `request_id`, `session_id`, `expected_revision`, `approved: true`, `audio` and optional `language`. Send a base64 WAV with a 44-byte header, mono 16-bit PCM at 16 kHz and a maximum decoded size of 8 MiB. To cancel, send `voice:transcribe:cancel` with the same request and session IDs. Accept only a matching `transcript` response. Cancellation cannot recall audio already sent to a service.
+
+The revision expires after five minutes. A new read, a settings or credential change, leaving the chat or disconnecting can invalidate it earlier. On refusal or an uncertain result, refresh the status and require a new decision. Never resend a recording automatically.
 
 ### Reviewing a desktop action
 

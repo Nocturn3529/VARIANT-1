@@ -1,0 +1,391 @@
+use crate::deck::Deck;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const TIMEOUT: Duration = Duration::from_secs(15);
+const REVIEW_WINDOW: Duration = Duration::from_secs(300);
+const EXPIRED: &str = "These settings expired. Refresh to review them again.";
+const UNCONFIRMED: &str = "Couldn’t verify the change. Refresh to check the current settings.";
+const UNAVAILABLE: &str = "Voice settings are unavailable. Refresh to try again.";
+
+#[derive(Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    kind: String,
+    pub destination: String,
+    pub configured: bool,
+    pub available: bool,
+    pub voices: Vec<String>,
+    pub voice: String,
+}
+
+fn label(text: &str) -> bool {
+    text.len() <= 160
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+}
+
+fn local_endpoint(raw: &str) -> bool {
+    let Ok(u) = url::Url::parse(raw) else {
+        return false;
+    };
+    matches!(u.scheme(), "http" | "https")
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && matches!(u.path(), "/" | "/v1" | "/api/v1")
+        && u.port() != Some(0)
+        && (matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(u.host(),Some(url::Host::Ipv6(ip)) if ip.is_loopback()))
+        && u.as_str().trim_end_matches('/') == raw
+}
+
+impl Provider {
+    fn destination_valid(&self) -> bool {
+        if self.destination.is_empty() {
+            return !self.available;
+        }
+        if self.kind == "local" {
+            return self.destination == "local"
+                && matches!(
+                    self.id.as_str(),
+                    "local" | "kokoro" | "kittentts" | "neutts" | "piper"
+                );
+        }
+        let standard = match self.id.as_str() {
+            "edge" => return self.destination == "Microsoft Edge",
+            "kokoro" => return local_endpoint(&self.destination),
+            "openai" => "https://api.openai.com/v1",
+            "groq" => "https://api.groq.com/openai/v1",
+            "mistral" => "https://api.mistral.ai/v1",
+            "xai" => "https://api.x.ai/v1",
+            "elevenlabs" => "https://api.elevenlabs.io",
+            "deepinfra" => "https://api.deepinfra.com/v1/openai",
+            "gemini" => "https://generativelanguage.googleapis.com/v1beta",
+            "minimax" => "https://api.minimax.io/v1/t2a_v2",
+            _ => return false,
+        };
+        self.destination == standard || local_endpoint(&self.destination)
+    }
+
+    fn valid(&self) -> bool {
+        !self.id.is_empty()
+            && self.id.len() <= 64
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+            && !self.name.trim().is_empty()
+            && label(&self.name)
+            && label(&self.voice)
+            && matches!(self.kind.as_str(), "local" | "cloud")
+            && self.destination_valid()
+            && self.voices.len() <= 512
+            && self
+                .voices
+                .iter()
+                .all(|name| !name.trim().is_empty() && label(name))
+    }
+
+    pub fn endpoint(&self) -> &str {
+        match self.destination.as_str() {
+            "" => "Unavailable",
+            "local" => "On this computer",
+            destination => destination,
+        }
+    }
+
+    pub fn external(&self) -> bool {
+        self.kind == "cloud" && !self.destination.is_empty() && !local_endpoint(&self.destination)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Channel {
+    pub provider: String,
+    pub available: bool,
+    pub providers: Vec<Provider>,
+}
+
+impl Channel {
+    pub fn lookup(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    pub fn active(&self) -> Option<&Provider> {
+        self.lookup(&self.provider)
+    }
+
+    fn valid(&self) -> bool {
+        let mut ids = std::collections::HashSet::new();
+        label(&self.provider)
+            && self.providers.len() <= 64
+            && self
+                .providers
+                .iter()
+                .all(|p| p.valid() && ids.insert(&p.id))
+            && self.available == self.active().is_some_and(|p| p.available)
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Playback {
+    #[serde(flatten)]
+    pub channel: Channel,
+    pub enabled: bool,
+    pub voice: String,
+    pub speed: f64,
+}
+
+#[derive(Deserialize)]
+pub struct Settings {
+    pub stt: Channel,
+    pub tts: Playback,
+}
+
+impl Settings {
+    fn parse(value: &Value) -> Option<Self> {
+        let v: Self = serde_json::from_value(value.clone()).ok()?;
+        (v.tts.channel.valid()
+            && v.stt.valid()
+            && label(&v.tts.voice)
+            && (0.25..=4.).contains(&v.tts.speed))
+        .then_some(v)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Change {
+    Auto(bool),
+    Speed(f64),
+    Voice(String),
+    Speaker(String),
+    Transcriber(String),
+}
+
+impl Change {
+    fn fields(&self) -> (&'static str, Value) {
+        match self {
+            Self::Auto(on) => ("auto_tts", json!(on)),
+            Self::Speed(rate) => ("speed", json!(rate)),
+            Self::Voice(name) => ("voice", json!(name)),
+            Self::Speaker(id) => ("tts_provider", json!(id)),
+            Self::Transcriber(id) => ("stt_provider", json!(id)),
+        }
+    }
+
+    fn applied(&self, s: &Settings) -> bool {
+        match self {
+            Self::Auto(on) => s.tts.enabled == *on,
+            Self::Speed(speed) => s.tts.speed == *speed,
+            Self::Voice(name) => s.tts.voice == *name,
+            Self::Speaker(id) => s.tts.channel.provider == *id,
+            Self::Transcriber(id) => s.stt.provider == *id,
+        }
+    }
+
+    pub fn allowed(&self, s: &Settings) -> bool {
+        !self.applied(s)
+            && match self {
+                Self::Auto(on) => !*on || s.tts.channel.available,
+                Self::Speed(rate) => (0.25..=4.).contains(rate),
+                Self::Voice(name) => s
+                    .tts
+                    .channel
+                    .active()
+                    .is_some_and(|p| p.available && p.voices.contains(name)),
+                Self::Speaker(id) => s.tts.channel.lookup(id).is_some_and(|p| p.available),
+                Self::Transcriber(id) => s.stt.lookup(id).is_some_and(|p| p.available),
+            }
+    }
+}
+
+enum Stage {
+    Loading(Option<Change>),
+    Ready,
+    Review(Change),
+    Saving(Change),
+    Failed,
+}
+
+pub struct Panel {
+    epoch: u64,
+    chat: String,
+    request: String,
+    deadline: Instant,
+    revision: Zeroizing<String>,
+    stage: Stage,
+    state: Option<Settings>,
+    pub speed: f64,
+    pub notice: &'static str,
+}
+
+impl Panel {
+    pub fn open(deck: &Deck, now: Instant) -> (Box<Self>, Value) {
+        let mut panel = Box::new(Self {
+            epoch: deck.epoch,
+            chat: deck.active.clone(),
+            request: String::new(),
+            deadline: now,
+            revision: Zeroizing::default(),
+            stage: Stage::Failed,
+            state: None,
+            speed: 1.,
+            notice: "",
+        });
+        let request = panel.read(now, None);
+        (panel, request)
+    }
+
+    fn request(&mut self, now: Instant) {
+        self.revision = Zeroizing::default();
+        self.request = Uuid::new_v4().to_string();
+        self.deadline = now + TIMEOUT;
+        self.state = None;
+        self.notice = "";
+    }
+
+    fn read(&mut self, now: Instant, verify: Option<Change>) -> Value {
+        self.request(now);
+        self.stage = Stage::Loading(verify);
+        json!({"type":"speech:settings:get","request_id":self.request,"session_id":self.chat})
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.stage, Stage::Loading(_) | Stage::Saving(_))
+    }
+
+    pub fn refresh(&mut self, now: Instant) -> Option<Value> {
+        (!self.busy()).then(|| self.read(now, None))
+    }
+
+    pub fn state(&self) -> Option<&Settings> {
+        self.state.as_ref()
+    }
+
+    pub fn review(&self) -> Option<&Change> {
+        if let Stage::Review(ch) = &self.stage {
+            Some(ch)
+        } else {
+            None
+        }
+    }
+
+    pub fn propose(&mut self, change: Change) {
+        if matches!(self.stage, Stage::Ready) && self.state().is_some_and(|s| change.allowed(s)) {
+            self.notice = "";
+            self.stage = Stage::Review(change);
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if self.review().is_some() {
+            self.stage = Stage::Ready;
+        }
+    }
+
+    pub fn confirm(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        if !self.tick(deck, now) || self.revision.is_empty() {
+            return None;
+        }
+        let change = self.review()?.clone();
+        if !change.allowed(self.state()?) {
+            return None;
+        }
+        let (key, value) = change.fields();
+        let revision = std::mem::take(&mut self.revision);
+        self.request(now);
+        self.stage = Stage::Saving(change);
+        Some(
+            json!({"type":"speech:settings:set","request_id":self.request,"session_id":self.chat,
+        "expected_revision": revision.as_str(),"approved":true,"key":key,"value":value}),
+        )
+    }
+
+    fn fail(&mut self) {
+        self.notice = match self.stage {
+            Stage::Saving(_) | Stage::Loading(Some(_)) => UNCONFIRMED,
+            Stage::Loading(None) => UNAVAILABLE,
+            _ => EXPIRED,
+        };
+        self.stage = Stage::Failed;
+        self.revision = Zeroizing::default();
+        self.state = None;
+        self.request.clear();
+    }
+
+    pub fn tick(&mut self, deck: &Deck, now: Instant) -> bool {
+        if !deck.ready() || self.epoch != deck.epoch || self.chat != deck.active {
+            self.fail();
+            return false;
+        }
+        if !matches!(self.stage, Stage::Failed) && now >= self.deadline {
+            self.fail();
+        }
+        true
+    }
+
+    pub fn failed(&mut self, msg: &Value) -> bool {
+        if self.busy() && msg["request_id"] == self.request {
+            self.fail();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn receive(&mut self, deck: &Deck, msg: &Value, now: Instant) -> Option<Value> {
+        if !self.tick(deck, now)
+            || !self.busy()
+            || msg["session_id"] != self.chat
+            || msg["request_id"] != self.request
+        {
+            return None;
+        }
+        if msg["ok"] != true {
+            self.fail();
+            return None;
+        }
+        match (&self.stage, msg["type"].as_str()) {
+            (Stage::Saving(change), Some("speech:settings:saved")) => {
+                return Some(self.read(now, Some(change.clone())));
+            }
+            (Stage::Loading(expected), Some("speech:settings")) => {
+                let Some(rev) = msg["revision"].as_str().filter(|v| {
+                    v.len() == 64
+                        && v.bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                }) else {
+                    self.fail();
+                    return None;
+                };
+                let Some(settings) = Settings::parse(&msg["voice"]) else {
+                    self.fail();
+                    return None;
+                };
+                self.notice = match expected {
+                    Some(change) if !change.applied(&settings) => UNCONFIRMED,
+                    Some(_) => "Voice setting saved.",
+                    None => "",
+                };
+                self.revision = Zeroizing::new(rev.into());
+                self.deadline += REVIEW_WINDOW - TIMEOUT;
+                self.request.clear();
+                self.stage = Stage::Ready;
+                self.speed = settings.tts.speed;
+                self.state = Some(settings);
+            }
+            _ => self.fail(),
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests;
