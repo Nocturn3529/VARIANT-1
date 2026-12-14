@@ -8,6 +8,12 @@ fn hit(ui: &mut Ui, manager: &mut sidebar::Manager, text: &str, enabled: bool) -
     button.clicked()
 }
 
+#[derive(PartialEq, Eq)]
+enum Hit {
+    Review,
+    Decide(Action),
+}
+
 fn bar(
     ui: &mut Ui,
     manager: &mut sidebar::Manager,
@@ -15,16 +21,21 @@ fn bar(
     bottom: f32,
     action: Action,
     busy: bool,
-) -> (f32, Option<Action>) {
+    managed: bool,
+) -> (f32, Option<Hit>) {
     let (text, button) = match action {
+        Action::Choose if managed => ("Choose a browser for this chat.", "Use built-in"),
         Action::Choose => (
             "External browser unavailable for this chat.",
             "Use built-in",
         ),
+        Action::Retry if managed => ("Managed browser selected. Retry this action?", "Retry"),
         Action::Retry => ("Built-in browser selected. Retry this action?", "Retry"),
         Action::Refresh => ("Check this chat’s browser choice.", "Refresh"),
         Action::Cancel => ("Browser choice changed. Cancel this request.", ""),
     };
+    let options = action == Action::Choose && managed;
+    let buttons = if options { 252. } else { 174. };
     let stacked = composer.width() < 510.;
     let rect = Rect::from_min_max(
         pos2(composer.left(), bottom - if stacked { 60. } else { 36. }),
@@ -37,7 +48,7 @@ fn bar(
         if stacked {
             rect.right_top() + vec2(-8., 29.)
         } else {
-            rect.right_bottom() - vec2(176., 0.)
+            rect.right_bottom() - vec2(buttons + 4., 0.)
         },
     );
     fit(
@@ -50,7 +61,7 @@ fn bar(
     let mut row = sub(
         ui,
         Rect::from_min_max(
-            rect.right_bottom() - vec2(174., if stacked { 31. } else { 36. }),
+            rect.right_bottom() - vec2(buttons, if stacked { 31. } else { 36. }),
             rect.max - vec2(6., 0.),
         ),
         ("browser-choice", button),
@@ -60,10 +71,13 @@ fn bar(
     row.spacing_mut().item_spacing.x = 6.;
     row.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if hit(ui, manager, "Cancel", !busy) {
-            choice = Some(Action::Cancel);
+            choice = Some(Hit::Decide(Action::Cancel));
+        }
+        if options && hit(ui, manager, "Managed…", !busy) {
+            choice = Some(Hit::Review);
         }
         if !button.is_empty() && hit(ui, manager, button, !busy) {
-            choice = Some(action);
+            choice = Some(Hit::Decide(action));
         }
     });
     (rect.top() - 6., choice)
@@ -82,8 +96,12 @@ impl Desktop {
             top,
             action,
             prefs.busy() || !self.deck.ready(),
+            prefs.managed_available && prefs.current.as_ref().is_some_and(|s| s.selection.managed),
         );
-        if let Some(clicked) = choice {
+        if choice == Some(Hit::Review) && prefs.can_manage(&self.deck) {
+            prefs.confirm_managed = true;
+            self.settings.review_browser();
+        } else if let Some(Hit::Decide(clicked)) = choice {
             let command = prefs.decide(&self.deck, clicked, Instant::now());
             self.post(command);
         }
@@ -100,6 +118,28 @@ impl Desktop {
             ui.strong("This chat");
             ui.add(Label::new(RichText::new(self.deck.title()).weak()).truncate());
         });
+        if prefs.confirm_managed && prefs.can_manage(&self.deck) {
+            ui.add_space(6.);
+            ui.strong("Allow a managed browser for this chat?");
+            ui.label("The agent can use a separate browser without a visible window. Recording is off. You’ll need to approve it again after restarting VARIANT-1.");
+            if active {
+                ui.weak("You’ll still need to choose Retry to continue the waiting action.");
+            }
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                if hit(ui, &mut self.manager, "Back", true) {
+                    prefs.confirm_managed = false;
+                }
+                if hit(ui, &mut self.manager, "Allow for this chat", true) {
+                    command = prefs.allow_managed(&self.deck, Instant::now());
+                    if active && command.is_some() {
+                        self.settings.toggle();
+                    }
+                }
+            });
+            return command;
+        }
+        prefs.confirm_managed = false;
         if active {
             ui.label("Close Settings to respond to the browser request above the composer.");
         } else if let Some(state) = &prefs.current {
@@ -109,12 +149,25 @@ impl Desktop {
                 "Chat choice"
             };
             ui.label(format!("{} · {}", state.selection.label, source));
-            ui.weak(state.summary);
+            ui.weak(
+                if state.selection.managed && state.requires_choice && !prefs.managed_available {
+                    "Unavailable in this desktop"
+                } else {
+                    state.summary
+                },
+            );
             if !state.selection.embedded
                 && hit(ui, &mut self.manager, "Use built-in for this chat", idle)
             {
                 command = prefs.select(&self.deck, Scope::Chat, Instant::now());
             }
+        }
+        if idle
+            && prefs.can_manage(&self.deck)
+            && hit(ui, &mut self.manager, "Use managed browser…", true)
+        {
+            prefs.confirm_default = false;
+            prefs.confirm_managed = true;
         }
         if self.deck.epoch == 0 {
             ui.weak("Offline");
@@ -175,11 +228,13 @@ mod tests {
     #[test]
     fn decision_and_cancel_fit_above_the_composer_at_every_width() {
         for width in [298., 350., 498., 510., 760.] {
-            for action in [
-                Action::Choose,
-                Action::Retry,
-                Action::Refresh,
-                Action::Cancel,
+            for (action, managed) in [
+                (Action::Choose, false),
+                (Action::Choose, true),
+                (Action::Retry, false),
+                (Action::Retry, true),
+                (Action::Refresh, false),
+                (Action::Cancel, false),
             ] {
                 let ctx = Context::default();
                 let input = RawInput {
@@ -196,6 +251,7 @@ mod tests {
                         composer.top() - 10.,
                         action,
                         false,
+                        managed,
                     );
                     top = result.0;
                     assert!(result.1.is_none());
@@ -213,7 +269,16 @@ mod tests {
                         labels.push(bounds);
                     }
                 }
-                assert_eq!(labels.len(), if action == Action::Cancel { 2 } else { 3 });
+                assert_eq!(
+                    labels.len(),
+                    if action == Action::Cancel {
+                        2
+                    } else if action == Action::Choose && managed {
+                        4
+                    } else {
+                        3
+                    }
+                );
             }
         }
     }

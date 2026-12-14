@@ -1,0 +1,241 @@
+use super::{field, preferences, secret, Browser, Cancellation, Request};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use variant1_runtime::broker::unknown_effect;
+use variant1_runtime::browser::BrowserRuntime;
+
+#[derive(Clone)]
+pub(in crate::native) struct External {
+    pub(in crate::native) runtime: BrowserRuntime,
+    changed: Arc<tokio::sync::Mutex<()>>,
+    approved: Arc<Mutex<HashMap<String, Binding>>>,
+    activity: Arc<Mutex<HashMap<String, Binding>>>,
+}
+
+#[derive(Clone)]
+pub(super) struct Binding {
+    pub(super) selection: Value,
+    pub(super) nonce: String,
+    revision: i64,
+}
+
+impl External {
+    pub(super) fn new(runtime: BrowserRuntime) -> Self {
+        Self {
+            runtime,
+            changed: Arc::default(),
+            approved: Arc::default(),
+            activity: Arc::default(),
+        }
+    }
+
+    pub(super) fn approved(&self, chat: &str, stored: &Value) -> Option<Binding> {
+        self.approved
+            .lock()
+            .unwrap()
+            .get(chat)
+            .filter(|binding| {
+                stored["selection_source"] == "chat"
+                    && stored["revision"] == binding.revision
+                    && stored["selection"] == binding.selection
+            })
+            .cloned()
+    }
+
+    async fn retire(&self, chat: &str) -> Result<()> {
+        self.approved.lock().unwrap().remove(chat);
+        self.runtime.release(chat).await
+    }
+
+    pub(in crate::native) async fn release(&self, chat: &str) -> Result<()> {
+        let _guard = self.changed.lock().await;
+        self.retire(chat).await
+    }
+
+    pub(in crate::native) async fn finish(&self, chat: &str, run: &str) {
+        let active = self.activity.lock().unwrap().remove(run);
+        if let Some(binding) = active {
+            if !self
+                .approved
+                .lock()
+                .unwrap()
+                .get(chat)
+                .is_some_and(|current| current.nonce == binding.nonce)
+            {
+                return;
+            }
+            let command = json!({"owner_chat_id":chat,"run_id":run,"action":"cleanup_run"});
+            if !self
+                .runtime
+                .execute(command, binding.selection, Cancellation::default())
+                .await
+                .is_ok_and(|v| v["ok"] == true)
+            {
+                eprintln!("[op] level=warn source=browser event=cleanup_unconfirmed");
+            }
+        }
+    }
+}
+
+impl Browser {
+    pub(super) async fn binding(&self, chat: &str) -> Result<(Value, Option<Binding>)> {
+        let prefs = self.preferences.clone();
+        let id = chat.to_owned();
+        let mut info = tokio::task::spawn_blocking(move || prefs.stored(&id)).await??;
+        let binding = self.external.approved(chat, &info);
+        info["selection"] = preferences::public(&info["selection"]);
+        if binding.is_some() {
+            info["approved_for_process"] = true.into();
+        }
+        Ok((info, binding))
+    }
+
+    pub(super) async fn change(
+        &self,
+        chat: &str,
+        selection: Value,
+        revision: i64,
+        confirmed: bool,
+    ) -> Result<Value> {
+        let _guard = self.external.changed.lock().await;
+        let prefs = self.preferences.clone();
+        let id = chat.to_owned();
+        let runtime = self.external.runtime.clone();
+        let (prefs, chosen) = tokio::task::spawn_blocking(move || -> Result<_> {
+            ensure!(
+                prefs.stored(&id)?["revision"] == revision,
+                preferences::STALE
+            );
+            let selection = preferences::normalize(&selection)?;
+            if selection["mode"] != "embedded" {
+                ensure!(confirmed && !id.is_empty(), preferences::UNSUPPORTED);
+                let catalog = runtime.available_catalog_for(&id, &selection);
+                ensure!(
+                    catalog["modes"]
+                        .as_array()
+                        .is_some_and(|m| m.contains(&selection["mode"])),
+                    preferences::UNSUPPORTED
+                );
+                if selection["record_sessions"] == true {
+                    ensure!(
+                        catalog["fields"].as_array().is_some_and(|fields| fields
+                            .iter()
+                            .any(|f| f["key"] == "record_sessions")),
+                        preferences::UNSUPPORTED
+                    );
+                }
+            }
+            Ok((prefs, selection))
+        })
+        .await??;
+        let next = if chosen["mode"] == "embedded" {
+            None
+        } else {
+            Some(Binding {
+                selection: chosen.clone(),
+                nonce: secret()?,
+                revision: revision.checked_add(1).context(preferences::STALE)?,
+            })
+        };
+        if !chat.is_empty() {
+            self.inside.lock().unwrap().observations.forget_chat(chat);
+            self.external.retire(chat).await?;
+        }
+        let id = chat.to_owned();
+        let mut reply =
+            tokio::task::spawn_blocking(move || prefs.select(&id, &chosen, revision)).await??;
+        if let Some(binding) = next {
+            self.external
+                .approved
+                .lock()
+                .unwrap()
+                .insert(chat.to_owned(), binding);
+            reply["approved_for_process"] = true.into();
+        }
+        Ok(reply)
+    }
+}
+
+impl Request<'_> {
+    pub(super) async fn dispatch_external(
+        &self,
+        mut command: Value,
+        grant: &Binding,
+        modifying: bool,
+    ) -> Result<Value> {
+        let chat = &self.call.chat_id;
+        let run = &self.call.run_id;
+        let external = &self.browser.external;
+        let input = super::elements::is_input(&command);
+        let current = self.browser.binding(chat).await?.1;
+        ensure!(
+            current.is_some_and(|entry| entry.nonce == grant.nonce),
+            preferences::STALE
+        );
+        {
+            let active = self.browser.runs.lock().unwrap();
+            let turn = active
+                .get(chat)
+                .filter(|r| r.id == *run && !r.finalizing && !r.ticket.is_empty())
+                .context("Browser requires an active turn")?;
+            let host = self.browser.inside.lock().unwrap();
+            ensure!(
+                host.epoch == self.epoch
+                    && turn.owner == host.owner
+                    && !*turn.cancel.borrow()
+                    && !self.cancel.is_cancelled(),
+                "Browser owner changed"
+            );
+            if input {
+                host.observations.authorize(
+                    chat,
+                    &command,
+                    self.call.args["handle"]["revision"].as_u64(),
+                )?;
+            }
+        }
+        command["owner_chat_id"] = json!(chat);
+        command["run_id"] = json!(run);
+        if field(&command, "action") != "tabs" {
+            external
+                .activity
+                .lock()
+                .unwrap()
+                .insert(run.clone(), grant.clone());
+        }
+        let reply = external
+            .runtime
+            .execute_scoped(
+                command,
+                grant.selection.clone(),
+                self.call.owner["scope"].clone(),
+                self.cancel.clone(),
+            )
+            .await;
+        let current =
+            self.browser.inside.lock().unwrap().epoch == self.epoch && !self.cancel.is_cancelled();
+        if current {
+            if let Ok(value) = reply {
+                if input {
+                    if let Some(reason) = super::elements::refusal(&value) {
+                        anyhow::bail!(reason);
+                    }
+                }
+                if value["ok"] == true {
+                    return Ok(value);
+                }
+            }
+        }
+        if modifying {
+            Err(unknown_effect(
+                "External browser action unconfirmed. Check the tab before continuing.",
+            ))
+        } else {
+            anyhow::bail!("Could not confirm the external browser result. Check the session.")
+        }
+    }
+}

@@ -2,6 +2,7 @@ pub mod artifact_tools;
 pub mod artifacts;
 pub mod bridge;
 pub mod broker;
+pub mod browser;
 pub mod catalog;
 pub mod children;
 pub mod coding;

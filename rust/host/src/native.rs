@@ -243,7 +243,9 @@ impl Native {
                 runs.clone(),
                 kernels.artifacts()?,
                 &profile,
+                &app_root,
                 installed_worker.is_some(),
+                service_settings::browser_lookup(&integrations.search),
             )?;
             jobs::start(&work, &kernels)?;
             let peers = PeerService::open(&profile, &store)?;
@@ -411,6 +413,7 @@ impl Native {
         .context("turn shutdown exceeded the deadline");
         let work = self.work.shutdown().await;
         let local = self.catalog.local.shutdown().await;
+        let browser = self.browser.external.runtime.shutdown().await;
         self.inference.stop().await;
         let kernels = self.kernels.shutdown().await;
         let integrations = self.integrations.shutdown().await;
@@ -424,6 +427,7 @@ impl Native {
         automation?;
         work?;
         local?;
+        browser?;
         cleanup??;
         integrations?;
         kernels?;

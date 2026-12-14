@@ -24,7 +24,7 @@ fn failure(error: &anyhow::Error) -> Value {
         ),
         preferences::UNSUPPORTED => (
             preferences::UNSUPPORTED,
-            "Choose the built-in browser in the native desktop.",
+            "Choose an available browser and confirm this chat's selection.",
         ),
         preferences::STALE => (
             preferences::STALE,
@@ -48,13 +48,12 @@ fn failure(error: &anyhow::Error) -> Value {
 
 impl Browser {
     pub(super) async fn effective(&self, chat: &str) -> Result<Value> {
-        let prefs = self.preferences.clone();
-        let owner = chat.to_owned();
-        spawn_blocking(move || prefs.effective(&owner)).await?
+        Ok(self.binding(chat).await?.0)
     }
 
-    pub(super) async fn embedded(&self, chat: &str) -> Result<bool> {
-        Ok(self.effective(chat).await?["selection"]["mode"] == "embedded")
+    pub(super) async fn selected(&self, chat: &str) -> Result<bool> {
+        let (info, binding) = self.binding(chat).await?;
+        Ok(info["selection"]["mode"] == "embedded" || binding.is_some())
     }
 
     async fn inventory(&self, chat: &str) -> Result<bool> {
@@ -85,12 +84,22 @@ impl Browser {
     }
 
     async fn state(&self, chat: &str) -> Result<Value> {
-        let mut info = self.effective(chat).await?;
+        let (mut info, binding) = self.binding(chat).await?;
         if self.waiting(chat, &mut info) {
             return Ok(info);
         }
+        if let Some(grant) = binding {
+            let state = self.external.runtime.state(chat, &grant.selection).await?;
+            ensure!(info == self.effective(chat).await?, preferences::STALE);
+            for key in ["state", "message", "actions", "browser_session_id"] {
+                if let Some(value) = state.get(key) {
+                    info[key] = value.clone();
+                }
+            }
+            return Ok(info);
+        }
         let (state, message) = if info["selection"]["mode"] != "embedded" {
-            ("selection_required","This chat uses an external browser. Select the built-in browser or use the existing Python host.")
+            ("selection_required","This chat uses an external browser. Confirm a selection or choose the built-in browser.")
         } else {
             let result = self.inventory(chat).await;
             ensure!(info == self.effective(chat).await?, preferences::STALE);
@@ -140,9 +149,12 @@ impl Native {
         }
         let prefs = self.browser.preferences.clone();
         let id = chat.to_owned();
+        let runtime = self.browser.external.runtime.clone();
         match kind {
-            "browser:settings:get" => spawn_blocking(move || prefs.settings()).await?,
-            "browser:recordings:get" => spawn_blocking(move || prefs.recordings(&id)).await?,
+            "browser:settings:get" => spawn_blocking(move || ->Result<_>{ Ok(json!({
+                "default":prefs.effective("")?,"browsers":[],"catalog":runtime.available_catalog()
+            })) }).await?,
+            "browser:recordings:get" => spawn_blocking(move ||->Result<_>{Ok(json!({"items":runtime.recordings(&id)?}))}).await?,
             "browser:selection:set" => {
                 ensure!(peer.pinned.is_none(), OWNER);
                 ensure!(global || msg["scope"] == "chat", INVALID);
@@ -159,11 +171,8 @@ impl Native {
                             .map_err(|_| anyhow::anyhow!(BUSY))?,
                     )
                 };
-                spawn_blocking(move || {
-                    let _guard = admission;
-                    prefs.select(&id, &selection, revision)
-                })
-                .await?
+                let _guard=admission;
+                self.browser.change(&id,selection,revision,msg["confirmed"]==true).await
             }
             "browser:resolve" => {
                 ensure!(peer.pinned.is_none(), OWNER);
@@ -175,7 +184,7 @@ impl Native {
                 let operation = field(msg, "operation_id");
                 ensure!(self.browser.current(peer, chat, operation), NO_WAIT);
                 if retry {
-                    ensure!(self.browser.embedded(chat).await?, preferences::UNSUPPORTED);
+                    ensure!(self.browser.selected(chat).await?, preferences::UNSUPPORTED);
                 }
                 ensure!(self.browser.resolve(peer, chat, operation, retry), NO_WAIT);
                 Ok(json!({"ok":true}))

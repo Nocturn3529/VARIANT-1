@@ -220,3 +220,16 @@ impl Native {
         send(&peer.out, response).await
     }
 }
+
+pub(super) fn browser_lookup(
+    web: &super::web::Web,
+) -> Option<variant1_runtime::browser::CredentialLookup> {
+    let (directory, key) = web.service_storage();
+    let dir = directory.to_owned();
+    let key = key?.to_owned();
+    Some(Arc::new(move |provider, origin| {
+        document::inspect(&dir, |settings| {
+            records::browser(settings, &key, provider, origin)
+        })
+    }))
+}

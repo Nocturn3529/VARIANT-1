@@ -247,6 +247,11 @@ impl Admission {
         )
         .generate(&route, &mut history, &mut steps, &mut totals)
         .await;
+        self.native
+            .browser
+            .external
+            .finish(&self.sid, &self.run.id)
+            .await;
         let cancelled = {
             let mut active = self.native.active.lock().unwrap();
             if let Some(run) = active.get_mut(&self.sid) {

@@ -26,7 +26,9 @@ In **Settings → Browser**, check which browser this chat uses and whether it i
 
 If a saved external browser is unavailable, **Use built-in for this chat** changes only this chat. To change the inherited choice for all chats that follow the default, select **Set built-in as default**, review the change and choose **Change default**. This leaves explicit chat choices in place.
 
-When an agent is waiting for an unavailable browser, a prompt appears above the composer. **Use built-in** saves the choice for this chat. After the host confirms the change, choose **Retry** to continue the waiting action or **Cancel** to skip it. Cancelling after a save keeps the new browser choice. Switching chats or disconnecting ends the pending request. The desktop never retries an action on its own.
+When the host has a verified managed browser, choose **Use managed browser…** and **Allow for this chat**. The agent can use a separate browser without a visible window. Recording is off. The choice applies only to this chat. Approval expires when the host exits. A saved preference alone never starts the browser. With the optional Playwright runtime installed, `--managed-browser` checks approval, cancellation and the need to approve again on relaunch.
+
+When an agent is waiting for an unavailable browser, a prompt appears above the composer. **Use built-in** saves the choice for this chat. For a managed browser request, **Managed…** opens the same review when supported. After the host confirms the change, choose **Retry** to continue the waiting action or **Cancel** to skip it. Cancelling after a save keeps the new browser choice. Switching chats or disconnecting ends the pending request. The desktop never retries an action on its own.
 
 ## Listen to replies on macOS
 

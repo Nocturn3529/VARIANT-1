@@ -23,6 +23,7 @@ const {values} = parseArgs({
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
+    'managed-browser': {type: 'boolean'},
     screenshots: {type: 'boolean'},
     tools: {type: 'boolean'},
     capabilities: {type: 'boolean'},
@@ -47,7 +48,8 @@ if (toolCatalog) {
   values.capabilities = true;
   values.relaunch = true;
 }
-const browserSelection = !!values['browser-selection'];
+const managedBrowser = !!values['managed-browser'];
+const browserSelection = !!values['browser-selection'] || managedBrowser;
 const browserInput = !!values['browser-input'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
 const nativeService =
@@ -514,9 +516,12 @@ with sqlite3.connect(store) as db:
     else:
         first,second=json.loads((out/"owners.json").read_text())
         rows={o:(json.loads(raw),rev) for o,raw,rev in db.execute("SELECT owner_id,selection_json,revision FROM browser_preference")}
-        assert first!=second and rows=={"@default":({"mode":"managed"},5),first:({"mode":"embedded"},1)}
+        expected={"@default":({"mode":"managed"},5),first:({"mode":"embedded"},1)}
+        if sys.argv[3]=="managed":
+            expected[second]=({"mode":"managed","headed":False,"record_sessions":False},1)
+        assert first!=second and rows==expected
 db.close()
-`, out, seed ? 'seed' : 'check'], {env, cwd: root, timeout: 5000, windowsHide: true});
+`, out, seed ? 'seed' : 'check', managedBrowser ? 'managed' : 'built-in'], {env, cwd: root, timeout: 5000, windowsHide: true});
   if (!seed) return;
   const check = ['assert len(browser.tabs()["items"]) == 0'];
   const cancel = [
@@ -677,7 +682,7 @@ async function main() {
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
   if (spokenReplies || browserSelection) {
-    const scenario = spokenReplies ? 'spoken-replies' : 'browser-selection';
+    const scenario = spokenReplies ? 'spoken-replies' : managedBrowser ? 'managed-browser' : 'browser-selection';
     assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
@@ -813,7 +818,7 @@ async function main() {
           : agentBrowser
             ? 'agent-browser'
             : browserSelection
-              ? 'browser-selection'
+              ? (managedBrowser ? 'managed-browser' : 'browser-selection')
               : cells
                 ? 'capabilities'
                 : '1';
@@ -962,6 +967,7 @@ async function main() {
           ...(review ? ['review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
+          ...(managedBrowser ? ['managed-review.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
           ...(values['desktop-status'] ? ['desktop-status.png'] : []),
@@ -1018,6 +1024,7 @@ async function main() {
         agentBrowser,
         browserInput,
         browserSelection,
+        managedBrowser,
         screenshots: !!values.screenshots,
         manage: !!values.manage,
         automations: !!values.automations,
@@ -1033,7 +1040,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures:
           3 + Number(review) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + (browserSelection || turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

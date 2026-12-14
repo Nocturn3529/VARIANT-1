@@ -25,6 +25,7 @@ impl Scope {
 pub struct Selection {
     pub label: &'static str,
     pub embedded: bool,
+    pub managed: bool,
     revision: i64,
 }
 
@@ -41,8 +42,31 @@ impl Selection {
                 _ => return None,
             },
             embedded: mode == "embedded",
+            managed: mode == "managed",
             revision: value["revision"].as_i64().filter(|n| *n >= 0)?,
         })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    BuiltIn,
+    Managed,
+}
+
+impl Target {
+    fn selection(self) -> Value {
+        match self {
+            Self::BuiltIn => json!({"mode":"embedded"}),
+            Self::Managed => json!({"mode":"managed","headed":false,"record_sessions":false}),
+        }
+    }
+
+    fn matches(self, selection: &Value) -> bool {
+        match self {
+            Self::BuiltIn => selection["mode"] == "embedded",
+            Self::Managed => *selection == self.selection(),
+        }
     }
 }
 
@@ -50,21 +74,29 @@ pub struct Status {
     pub selection: Selection,
     pub inherited: bool,
     pub summary: &'static str,
+    pub requires_choice: bool,
 }
 impl Status {
     fn read(msg: &Value) -> Option<Self> {
         let selection = Selection::read(msg)?;
-        let summary = match (msg["state"].as_str()?, selection.embedded) {
-            ("idle", true) => "No tabs open",
-            ("ready", true) => "Connected",
-            ("connection_failed", true) => "Couldn’t check open tabs",
-            ("selection_required", false) => "Unavailable in this desktop",
-            ("selection_required", true) if operation(msg).is_some() => "Waiting for you",
+        let state = msg["state"].as_str()?;
+        let summary = match state {
+            "idle" if selection.embedded => "No tabs open",
+            "idle" if selection.managed => "Approved for this launch · Not started",
+            "connecting" if selection.managed => "Connecting…",
+            "login_required" if selection.managed => "Sign-in required",
+            "ready" if selection.embedded || selection.managed => "Connected",
+            "connection_failed" if selection.managed => "Couldn’t connect",
+            "connection_failed" if selection.embedded => "Couldn’t check open tabs",
+            "selection_required" if operation(msg).is_some() => "Waiting for you",
+            "selection_required" if selection.managed => "Approval required for this chat",
+            "selection_required" if !selection.embedded => "Unavailable in this desktop",
             _ => return None,
         };
         Some(Self {
             selection,
             summary,
+            requires_choice: state == "selection_required",
             inherited: match msg["selection_source"].as_str()? {
                 "default" => true,
                 "chat" => false,
@@ -88,16 +120,16 @@ pub enum Action {
     Refresh,
 }
 
-fn allowed(msg: &Value, embedded: bool) -> Option<Action> {
+fn allowed(msg: &Value, selection: Selection) -> Option<Action> {
     let actions = msg["actions"].as_array()?;
     if msg["state"] != "selection_required" || !actions.iter().any(|a| a == "cancel") {
         return None;
     }
     let select = actions.iter().any(|a| a == "select_profile");
     let retry = actions.iter().any(|a| a == "retry");
-    match (embedded, select, retry) {
-        (false, true, false) => Some(Action::Choose),
-        (true, false, true) => Some(Action::Retry),
+    match (select, retry) {
+        (true, false) if !selection.embedded => Some(Action::Choose),
+        (false, true) if selection.embedded || selection.managed => Some(Action::Retry),
         _ => None,
     }
 }
@@ -108,14 +140,14 @@ struct Choice {
     id: String,
     until: Instant,
     action: Action,
-    selected_revision: Option<i64>,
+    selected: Option<(Target, i64)>,
 }
 
 enum Query {
     State,
     Settings,
     Recordings,
-    Save(Scope, i64),
+    Save(Scope, i64, Target),
     Resolve(String),
 }
 
@@ -138,6 +170,8 @@ pub struct Preferences {
     pub error: &'static str,
     pub notice: Option<&'static str>,
     pub confirm_default: bool,
+    pub managed_available: bool,
+    pub confirm_managed: bool,
 }
 
 impl Preferences {
@@ -147,9 +181,12 @@ impl Preferences {
             Query::State => json!({"type":"browser:state:get","chat_id":self.chat}),
             Query::Settings => json!({"type":"browser:settings:get"}),
             Query::Recordings => json!({"type":"browser:recordings:get","chat_id":self.chat}),
-            Query::Save(scope, revision) => {
+            Query::Save(scope, revision, target) => {
                 let mut cmd = json!({"type":"browser:selection:set","scope":scope.name(),
-                    "expected_revision":revision,"selection":{"mode":"embedded"}});
+                    "expected_revision":revision,"selection":target.selection()});
+                if *target == Target::Managed {
+                    cmd["confirmed"] = json!(true);
+                }
                 if *scope == Scope::Chat {
                     cmd["chat_id"] = json!(self.chat)
                 }
@@ -166,6 +203,7 @@ impl Preferences {
         });
         self.error = "";
         self.confirm_default = false;
+        self.confirm_managed = false;
         cmd
     }
 
@@ -201,6 +239,7 @@ impl Preferences {
                     .is_some_and(|c| c.loaded && c.active_turn(&wait.run, &wait.admission))
             {
                 self.waiting = None;
+                self.confirm_managed = false;
                 self.current = None;
                 if !matches!(
                     self.request.as_ref().map(|r| &r.kind),
@@ -210,6 +249,7 @@ impl Preferences {
                 }
             } else if now >= wait.until {
                 self.waiting = None;
+                self.confirm_managed = false;
                 self.request = None;
                 self.current = None;
                 self.notice = Some("The browser request expired.");
@@ -228,6 +268,7 @@ impl Preferences {
         self.current = None;
         self.default = None;
         self.recordings = None;
+        self.managed_available = false;
         Some(self.request(Query::Settings, now))
     }
 
@@ -257,7 +298,33 @@ impl Preferences {
         if selection.embedded {
             return None;
         }
-        Some(self.request(Query::Save(scope, selection.revision), now))
+        Some(self.request(Query::Save(scope, selection.revision, Target::BuiltIn), now))
+    }
+
+    pub fn can_manage(&self, deck: &Deck) -> bool {
+        self.managed_available
+            && deck.ready()
+            && !self.busy()
+            && self.chat == deck.active
+            && self.epoch == deck.epoch
+            && self
+                .current
+                .as_ref()
+                .is_some_and(|s| !s.selection.managed || s.requires_choice)
+            && match self.prompt() {
+                Some(Action::Choose) => true,
+                None => deck.current().is_some_and(|c| c.pending.is_none()),
+                _ => false,
+            }
+    }
+
+    pub fn allow_managed(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        self.sync(deck, now);
+        if !self.confirm_managed || !self.can_manage(deck) {
+            return None;
+        }
+        let revision = self.current.as_ref()?.selection.revision;
+        Some(self.request(Query::Save(Scope::Chat, revision, Target::Managed), now))
     }
 
     pub fn decide(&mut self, deck: &Deck, action: Action, now: Instant) -> Option<Value> {
@@ -271,7 +338,11 @@ impl Preferences {
         }
         Some(match action {
             Action::Choose => self.request(
-                Query::Save(Scope::Chat, self.current.as_ref()?.selection.revision),
+                Query::Save(
+                    Scope::Chat,
+                    self.current.as_ref()?.selection.revision,
+                    Target::BuiltIn,
+                ),
                 now,
             ),
             Action::Refresh => self.request(Query::State, now),
@@ -304,6 +375,7 @@ impl Preferences {
     fn failure(&mut self, message: &'static str) {
         self.error = message;
         self.confirm_default = false;
+        self.confirm_managed = false;
         self.current = None;
         self.default = None;
         if matches!(
@@ -337,7 +409,7 @@ impl Preferences {
             return None;
         }
         let status = Status::read(msg)?;
-        let action = allowed(msg, status.selection.embedded)?;
+        let action = allowed(msg, status.selection)?;
         if action != Action::Choose {
             return None;
         }
@@ -347,12 +419,13 @@ impl Preferences {
             id: id.to_owned(),
             until: now + Duration::from_secs(120),
             action,
-            selected_revision: None,
+            selected: None,
         });
         self.previous = Some(id.to_owned());
         self.current = Some(status);
         self.request = None;
         self.confirm_default = false;
+        self.confirm_managed = false;
         self.error = "";
         Some(())
     }
@@ -364,7 +437,11 @@ impl Preferences {
         }
         let kind = msg["type"].as_str()?;
         if kind == "browser:state" && msg.get("request_id").is_none() {
-            self.offer(deck, msg, now);
+            self.offer(deck, msg, now)?;
+            self.managed_available = false;
+            if self.current.as_ref()?.selection.managed {
+                return Some(self.request(Query::Settings, now));
+            }
             return None;
         }
         if !self.matches(msg) {
@@ -373,7 +450,7 @@ impl Preferences {
         let request = self.request.as_ref()?;
         let global = matches!(
             request.kind,
-            Query::Settings | Query::Save(Scope::Default, _)
+            Query::Settings | Query::Save(Scope::Default, _, _)
         );
         if (global && msg["chat_id"].as_str().is_some_and(|id| !id.is_empty()))
             || (!global && msg["chat_id"] != self.chat)
@@ -396,7 +473,12 @@ impl Preferences {
                 if let Some(default) = Selection::read(&msg["default"]) =>
             {
                 self.default = Some(default);
-                next = Some(Query::State);
+                self.managed_available = msg["catalog"]["modes"]
+                    .as_array()
+                    .is_some_and(|modes| modes.iter().any(|m| m == "managed"));
+                if self.waiting.is_none() {
+                    next = Some(Query::State);
+                }
             }
             (Query::State, "browser:state") if let Some(status) = Status::read(msg) => {
                 if let Some(w) = &mut self.waiting {
@@ -405,12 +487,15 @@ impl Preferences {
                         || msg["admission_id"] != w.admission
                     {
                         self.waiting = None;
+                        self.confirm_managed = false;
                         self.notice = Some("The browser request is no longer waiting.");
-                    } else if let Some(action) = allowed(msg, status.selection.embedded) {
+                    } else if let Some(action) = allowed(msg, status.selection) {
                         w.action = if action == Action::Retry
                             && (status.inherited
-                                || Some(status.selection.revision) != w.selected_revision)
-                        {
+                                || !w.selected.is_some_and(|(target, revision)| {
+                                    status.selection.revision == revision
+                                        && target.matches(&msg["selection"])
+                                })) {
                             Action::Cancel
                         } else {
                             action
@@ -422,16 +507,16 @@ impl Preferences {
                 }
                 self.current = Some(status);
             }
-            (Query::Save(scope, revision), "browser:selection:result")
+            (Query::Save(scope, revision, target), "browser:selection:result")
                 if msg["ok"] == true
                     && msg["scope"] == scope.name()
-                    && msg["selection"]["mode"] == "embedded"
+                    && target.matches(&msg["selection"])
                     && revision
                         .checked_add(1)
                         .is_some_and(|n| msg["revision"] == n) =>
             {
                 if let Some(wait) = &mut self.waiting {
-                    wait.selected_revision = msg["revision"].as_i64();
+                    wait.selected = msg["revision"].as_i64().map(|r| (*target, r));
                 }
                 next = Some(if *scope == Scope::Default {
                     Query::Settings
@@ -443,6 +528,7 @@ impl Preferences {
                 if msg["operation_id"] == *id && msg["ok"] == true =>
             {
                 self.waiting = None;
+                self.confirm_managed = false;
                 self.current = None;
             }
             (Query::Recordings, "browser:recordings") if let Some(rows) = recordings(msg) => {

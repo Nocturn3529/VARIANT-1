@@ -30,7 +30,7 @@ impl Images {
             .image
     }
 
-    fn deliver(&self, origin: &Value, image: Value) -> Result<()> {
+    pub(in crate::native) fn deliver(&self, origin: &Value, image: Value) -> Result<()> {
         let mut slot = self.0.lock().unwrap();
         let item = slot
             .as_mut()
@@ -85,7 +85,8 @@ impl Request<'_> {
         ensure!(body.len() <= 8_000_000, "capture exceeds image budget");
         let store = self.browser.artifacts.clone();
         let chat = self.call.chat_id.clone();
-        let (reference, size, image) = tokio::task::spawn_blocking(move || {
+        let call = self.call.clone();
+        let (reference, size, image, blob) = tokio::task::spawn_blocking(move || {
             let raw = STANDARD.decode(&body).context("invalid capture encoding")?;
             let reader = image::ImageReader::with_format(
                 std::io::Cursor::new(&raw),
@@ -99,7 +100,15 @@ impl Request<'_> {
             let reference = store.put_bytes(&raw, "image/png", "browser_screenshot", &chat)?;
             let mut image = json!({"media_type":"image/png"});
             image["data_b64"] = Value::String(body);
-            Ok::<_, anyhow::Error>((reference, raw.len(), image))
+            let blob = variant1_runtime::artifact_tools::ArtifactTools::new(
+                store,
+                &call.cwd,
+                &chat,
+                &call.origin,
+                &call.dispatch,
+            )?
+            .blob(&reference)?;
+            Ok::<_, anyhow::Error>((reference, raw.len(), image, blob))
         })
         .await??;
         let active = self.browser.runs.lock().unwrap();
@@ -113,6 +122,7 @@ impl Request<'_> {
         );
         run.images.deliver(&self.call.origin, image)?;
         view["artifact"] = json!({"ref":reference,"media_type":"image/png","bytes":size});
+        view["image"] = blob;
         view["image_width"] = width.into();
         view["image_height"] = height.into();
         Ok(())

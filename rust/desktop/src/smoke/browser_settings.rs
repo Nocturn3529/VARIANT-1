@@ -2,7 +2,12 @@ use super::*;
 use crate::browser::preferences::Action;
 
 impl Smoke {
-    pub(super) fn browser_settings(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
+    pub(super) fn browser_settings(
+        &mut self,
+        app: &mut Desktop,
+        ctx: &Context,
+        managed: bool,
+    ) -> bool {
         let prefs = &app.browser.preferences;
         assert!(
             prefs.error.is_empty() && app.deck.notice.is_empty(),
@@ -65,11 +70,36 @@ impl Smoke {
             (12, 10) if prefs.prompt() == Some(Action::Choose) => {
                 assert_eq!(app.deck.active, self.second);
                 assert!(prefs.current.as_ref().unwrap().inherited);
+                if managed {
+                    assert!(prefs.can_manage(&app.deck), "Managed browser unavailable");
+                    self.browser_settings_ready = None;
+                    "Managed…"
+                } else {
+                    "Cancel"
+                }
+            }
+            (12, 11) if managed && app.settings.open && prefs.confirm_managed => {
+                let ready = self.browser_settings_ready.get_or_insert_with(Instant::now);
+                if ready.elapsed().as_secs_f32() < ctx.global_style().animation_time {
+                    return true;
+                }
+                self.snapshot(ctx, "managed-review");
+                self.answer_step += 1;
+                return true;
+            }
+            (12, 12) if managed && self.output.join("managed-review.png").is_file() => {
+                "Allow for this chat"
+            }
+            (12, 13) if managed && prefs.prompt() == Some(Action::Retry) => {
+                let status = prefs.current.as_ref().unwrap();
+                assert!(!status.inherited && status.selection.managed && !app.settings.open);
+                assert!(!app.browser.has_group(&self.second));
                 "Cancel"
             }
             (12, 10) => return true,
+            (12, 11..=13) if managed => return true,
             (13, _) if app.deck.ready() && app.deck.active == self.first => {
-                assert_eq!(self.answer_step, 11);
+                assert_eq!(self.answer_step, if managed { 14 } else { 11 });
                 assert!(prefs.prompt().is_none());
                 assert!(app.browser.has_group(&self.first));
                 assert!(!app.browser.has_group(&self.second));
@@ -79,6 +109,19 @@ impl Smoke {
                 assert!(prefs.prompt().is_none());
                 return false;
             }
+            (31, 0) if managed && app.deck.ready() && app.deck.active == self.second => "Settings",
+            (31, 1) if managed && app.settings.open => "Browser settings",
+            (31, 2) if managed && prefs.current.is_some() => {
+                let status = prefs.current.as_ref().unwrap();
+                assert!(!status.inherited && status.selection.managed && status.requires_choice);
+                assert!(!prefs.confirm_managed && prefs.prompt().is_none());
+                "Close settings"
+            }
+            (31, 3) if managed && !app.settings.open => {
+                self.answer_step = 0;
+                return false;
+            }
+            (31, _) if managed => return true,
             (32, 0) if app.deck.ready() && app.deck.active == self.first => "Settings",
             (32, 1) if app.settings.open => "Browser settings",
             (32, 2) if prefs.current.is_some() => {

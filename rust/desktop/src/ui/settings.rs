@@ -155,6 +155,15 @@ impl Control {
 }
 
 impl Settings {
+    #[cfg(target_os = "macos")]
+    pub(super) fn review_browser(&mut self) {
+        *self = Self {
+            open: true,
+            browser: true,
+            ..Default::default()
+        };
+    }
+
     pub(super) fn toggle(&mut self) {
         *self = Self {
             open: !self.open,
@@ -351,6 +360,7 @@ impl Desktop {
                             self.settings.control = None;
                             self.settings.browser = true;
                             self.browser.preferences.confirm_default = false;
+                            self.browser.preferences.confirm_managed = false;
                             command = self.browser.preferences.refresh(&self.deck, Instant::now());
                         }
                     }

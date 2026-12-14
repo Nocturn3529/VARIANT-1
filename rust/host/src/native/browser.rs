@@ -1,5 +1,6 @@
 mod capture;
 mod elements;
+mod external;
 mod pages;
 mod preferences;
 mod recovery;
@@ -18,6 +19,7 @@ use variant1_runtime::broker::{ToolCall, ToolRegistry};
 
 #[derive(Clone)]
 pub(super) struct Browser {
+    pub(super) external: external::External,
     pub(super) preferences: preferences::Preferences,
     runs: ActiveRuns,
     artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
@@ -53,6 +55,8 @@ struct Request<'a> {
     call: &'a ToolCall,
     cancel: &'a Cancellation,
     epoch: u64,
+    generation: u64,
+    binding: Option<external::Binding>,
 }
 
 impl Browser {
@@ -60,9 +64,17 @@ impl Browser {
         runs: ActiveRuns,
         artifacts: Arc<variant1_runtime::artifacts::ArtifactStore>,
         profile: &std::path::Path,
+        root: &std::path::Path,
         installed: bool,
+        lookup: Option<variant1_runtime::browser::CredentialLookup>,
     ) -> Result<Self> {
+        let mut runtime =
+            variant1_runtime::browser::BrowserRuntime::open(root, profile, installed)?;
+        if let Some(lookup) = lookup {
+            runtime = runtime.with_credentials(lookup);
+        }
         Ok(Self {
+            external: external::External::new(runtime),
             preferences: preferences::Preferences::new(profile, installed)?,
             runs,
             artifacts,
@@ -90,12 +102,27 @@ impl Browser {
     async fn invoke(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
         let epoch = self.inside.lock().unwrap().epoch;
         ensure!(epoch != 0, "browser host is not connected");
-        self.require_embedded(&call, &cancel, epoch).await?;
+        self.require_selection(&call, &cancel, epoch).await?;
+        let (snapshot, binding) = self.binding(&call.chat_id).await?;
+        ensure!(
+            snapshot["selection"]["mode"] == "embedded" || binding.is_some(),
+            preferences::STALE
+        );
+        use sha2::{Digest, Sha256};
+        let stamp = Sha256::digest(serde_json::to_vec(&(
+            epoch,
+            &call.chat_id,
+            &snapshot,
+            binding.as_ref().map(|b| &b.nonce),
+        ))?);
+        let generation = (u64::from_le_bytes(stamp[..8].try_into()?) >> 12) + 1;
         Request {
             browser: self,
             call: &call,
             cancel: &cancel,
             epoch,
+            generation,
+            binding,
         }
         .execute()
         .await
@@ -223,7 +250,19 @@ impl Browser {
     }
 
     pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
-        if !matches!(self.embedded(chat).await, Ok(true)) {
+        let Ok((preferences, grant)) = self.binding(chat).await else {
+            return Value::Null;
+        };
+        if let Some(grant) = grant {
+            let command = json!({"action":"tabs","owner_chat_id":chat,"run_id":run});
+            return self
+                .external
+                .runtime
+                .execute(command, grant.selection, Cancellation::default())
+                .await
+                .unwrap_or(Value::Null);
+        }
+        if preferences["selection"]["mode"] != "embedded" {
             return Value::Null;
         }
         let epoch = self.inside.lock().unwrap().epoch;
@@ -250,6 +289,9 @@ impl Request<'_> {
             "tabs" | "read" | "state" | "screenshot"
         );
         ensure!(!self.cancel.is_cancelled(), "browser request cancelled");
+        if let Some(grant) = &self.binding {
+            return self.dispatch_external(command, grant, modifying).await;
+        }
         let (_pending, rx) = self.browser.post(
             &self.call.chat_id,
             &self.call.run_id,

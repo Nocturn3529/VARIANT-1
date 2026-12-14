@@ -291,3 +291,152 @@ fn saved_recordings_list_only_completed_names_and_sizes_from_the_requested_chat(
     p.sync(&d, now);
     assert!(p.recordings.is_none());
 }
+
+fn catalog(cmd: &Value, enabled: bool) -> Value {
+    let modes = if enabled {
+        json!(["embedded", "managed"])
+    } else {
+        json!(["embedded"])
+    };
+    json!({"type":"browser:settings","request_id":cmd["request_id"],"catalog":{"modes":modes},
+           "default":{"revision":5,"selection":{"mode":"managed"}}})
+}
+
+fn managed(mode: &str, cmd: &Value) -> Value {
+    json!({"type":"browser:state", "state":mode, "selection_source":"chat","chat_id":"a",
+           "request_id":cmd["request_id"],"revision":1,"selection":Target::Managed.selection()})
+}
+
+#[test]
+fn managed_is_per_chat_explicit_and_requires_host_support_on_every_launch() {
+    let now = Instant::now();
+    let mut d = ready();
+    let mut p = Preferences::default();
+    for supported in [false, true] {
+        let req = p.refresh(&d, now).unwrap();
+        let read = p.receive(&d, &catalog(&req, supported), now).unwrap();
+        let mut current = managed("selection_required", &read);
+        current["revision"] = 0.into();
+        assert!(p.receive(&d, &current, now).is_none());
+        assert_eq!(p.can_manage(&d), supported);
+        assert!(p.allow_managed(&d, now).is_none());
+        p.confirm_managed = true;
+        let cmd = p.allow_managed(&d, now);
+        if !supported {
+            assert!(cmd.is_none());
+            continue;
+        }
+        let cmd = cmd.unwrap();
+        assert_eq!(cmd["scope"], "chat");
+        assert_eq!(cmd["chat_id"], "a");
+        assert_eq!(cmd["expected_revision"], 0);
+        assert_eq!(cmd["confirmed"], true);
+        assert_eq!(
+            cmd["selection"],
+            json!({"mode":"managed","headed":false,"record_sessions":false})
+        );
+        assert!(!p.confirm_managed);
+        let mut result = saved(&cmd);
+        result["selection"] = cmd["selection"].clone();
+        let read = p.receive(&d, &result, now).unwrap();
+        assert_eq!(read["type"], "browser:state:get");
+        for status in [
+            "idle",
+            "connecting",
+            "ready",
+            "login_required",
+            "connection_failed",
+        ] {
+            let row = Status::read(&managed(status, &read)).unwrap();
+            assert!(row.selection.managed && !row.requires_choice);
+        }
+        assert!(p.receive(&d, &managed("idle", &read), now).is_none());
+        assert!(!p.can_manage(&d));
+        d.online(2);
+        p.sync(&d, now);
+        assert!(!p.managed_available && !p.confirm_managed && p.current.is_none());
+        assert!(p.allow_managed(&d, now).is_none());
+    }
+}
+#[test]
+fn exact_approved_managed_choice_still_requires_separate_retry() {
+    let now = Instant::now();
+    let d = turn();
+    for field in [
+        "ok",
+        "mode",
+        "record_sessions",
+        "headed",
+        "missing",
+        "revision",
+        "wrong_receipt",
+    ] {
+        let mut p = Preferences::default();
+        let mut wait = prompt();
+        wait["selection"]["mode"] = "managed".into();
+        let req = p.receive(&d, &wait, now).unwrap();
+        assert_eq!(req["type"], "browser:settings:get");
+        assert!(p.receive(&d, &catalog(&req, true), now).is_none());
+        assert!(p.can_manage(&d));
+        assert!(p.allow_managed(&d, now).is_none());
+        p.confirm_managed = true;
+        let cmd = p.allow_managed(&d, now).unwrap();
+        assert!(!p.confirm_managed && p.allow_managed(&d, now).is_none());
+        let mut result = saved(&cmd);
+        if field == "wrong_receipt" {
+            assert!(p.receive(&d, &result, now).is_none());
+            assert!(p.decide(&d, Action::Retry, now).is_none());
+            continue;
+        }
+        result["selection"] = cmd["selection"].clone();
+        let read = p.receive(&d, &result, now).unwrap();
+        assert_eq!(read["type"], "browser:state:get");
+        let mut state = updated(&read);
+        state["selection"] = cmd["selection"].clone();
+        match field {
+            "mode" => state["selection"] = json!({"mode":"embedded"}),
+            "missing" => state["selection"] = json!({"mode":"managed"}),
+            "revision" => state["revision"] = 2.into(),
+            "ok" => (),
+            _ => state["selection"][field] = true.into(),
+        }
+        assert!(p.receive(&d, &state, now).is_none());
+        let retry = p.decide(&d, Action::Retry, now);
+        if field == "ok" {
+            let retry = retry.unwrap();
+            assert_eq!(retry["operation_id"], "op");
+            assert_eq!(retry["action"], "retry");
+            assert!(p.decide(&d, Action::Retry, now).is_none());
+        } else {
+            assert!(retry.is_none());
+            assert_eq!(
+                p.decide(&d, Action::Cancel, now).unwrap()["action"],
+                "cancel"
+            );
+        }
+    }
+}
+
+#[test]
+fn dismissed_or_stale_managed_review_never_grants_authority() {
+    let now = Instant::now();
+    for event in ["switch", "end", "timeout", "cancel", "different_turn"] {
+        let mut d = turn();
+        let mut p = Preferences::default();
+        let mut wait = prompt();
+        wait["selection"]["mode"] = "managed".into();
+        let req = p.receive(&d, &wait, now).unwrap();
+        p.receive(&d, &catalog(&req, true), now);
+        p.confirm_managed = true;
+        let mut when = now;
+        match event {
+            "switch" => d.active = "b".into(),
+            "end" => d.chats.get_mut("a").unwrap().pending = None,
+            "timeout" => when += Duration::from_secs(121),
+            "cancel" => p.confirm_managed = false,
+            _ => d.chats.get_mut("a").unwrap().pending.as_mut().unwrap().run = "other".into(),
+        }
+        assert!(p.allow_managed(&d, when).is_none());
+        assert!(!p.confirm_managed);
+    }
+}

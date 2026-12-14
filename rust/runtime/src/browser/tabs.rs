@@ -1,0 +1,263 @@
+use super::connect::milliseconds;
+use super::elements::{capture, stale, Observation};
+use super::protocol::{guid, Wire};
+use super::{field, settings};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+struct Tab {
+    page: String,
+    run: String,
+    mark: String,
+    title: String,
+    epoch: u64,
+    observed: Observation,
+}
+
+pub(super) struct Tabs {
+    chat: String,
+    options: Value,
+    active: String,
+    items: BTreeMap<String, Tab>,
+}
+
+impl Tabs {
+    pub fn new(chat: String, options: Value) -> Self {
+        Self {
+            chat,
+            options,
+            active: String::new(),
+            items: BTreeMap::new(),
+        }
+    }
+
+    pub fn login_required(&self) -> bool {
+        self.items
+            .get(&self.active)
+            .is_some_and(|t| t.observed.login)
+    }
+
+    fn visible(&self) -> bool {
+        matches!(field(&self.options, "mode"), "personal" | "managed")
+            && self.options["headed"] != false
+    }
+
+    fn row(&self, wire: &Wire, id: &str) -> Result<Value> {
+        let tab = self.items.get(id).context("Missing browser tab.")?;
+        let page = wire.page(&tab.page).context("Browser page closed.")?;
+        let active = id == self.active;
+        let url = if settings::navigation(&page.url).is_ok() {
+            &page.url
+        } else {
+            ""
+        };
+        Ok(
+            json!({"owner_chat_id":self.chat,"id":id,"tab_id":id,"url":url,
+            "title":tab.title,"active":active,"shown":active && self.visible(),
+            "opened_by":"agent","opened_run_id":tab.run,"kept":tab.mark,"document_epoch":page.epoch,
+            "storage_scope":if self.options["mode"]=="cdp"{"attached"}else{"chat"}}),
+        )
+    }
+
+    fn inventory(&self, wire: &Wire) -> Result<Value> {
+        let rows = self
+            .items
+            .keys()
+            .map(|id| self.row(wire, id))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(json!({"ok":true,"tabs":rows}))
+    }
+
+    async fn refresh(&mut self, wire: &mut Wire) -> Result<()> {
+        let gone = self
+            .items
+            .iter()
+            .filter(|(_, t)| wire.page(&t.page).is_none())
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in gone {
+            if let Some(mut tab) = self.items.remove(&id) {
+                tab.observed.clear(wire).await?;
+            }
+        }
+        if !self.items.contains_key(&self.active) {
+            self.active = self.items.keys().next_back().cloned().unwrap_or_default();
+        }
+        for tab in self.items.values_mut() {
+            let Some(page) = wire.page(&tab.page) else {
+                continue;
+            };
+            if page.epoch != tab.epoch {
+                tab.epoch = page.epoch;
+                tab.title.clear();
+                tab.observed.clear(wire).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(&mut self, wire: &mut Wire, id: &str) -> Result<()> {
+        let tab = self.items.get_mut(id).context("Missing browser tab.")?;
+        tab.observed.clear(wire).await?;
+        if wire.page(&tab.page).is_some() {
+            wire.call(&tab.page, "close", json!({})).await?;
+            ensure!(
+                wire.page(&tab.page).is_none(),
+                "Page closure is unconfirmed."
+            );
+        }
+        self.items.remove(id);
+        self.refresh(wire).await
+    }
+
+    pub async fn disconnect(&mut self, wire: &mut Wire) -> Result<()> {
+        while let Some(id) = self.items.keys().next().cloned() {
+            self.close(wire, &id).await?;
+        }
+        Ok(())
+    }
+
+    async fn new_page(&mut self, wire: &mut Wire, id: &str, run: &str) -> Result<()> {
+        ensure!(
+            !self.items.contains_key(id) && self.items.len() < 128,
+            "Browser page unavailable."
+        );
+        let reply = wire.call(&wire.context(), "newPage", json!({})).await?;
+        let page = guid(&reply["page"])?;
+        ensure!(
+            !self.items.values().any(|t| t.page == page),
+            "Duplicate browser target."
+        );
+        let epoch = wire.page(&page).context("Page failed to open.")?.epoch;
+        self.items.insert(
+            id.to_owned(),
+            Tab {
+                page,
+                run: run.to_owned(),
+                mark: String::new(),
+                epoch,
+                title: String::new(),
+                observed: Observation::default(),
+            },
+        );
+        wire.scope(&self.items[id].page).await?;
+        self.active = id.to_owned();
+        Ok(())
+    }
+
+    async fn title(&mut self, wire: &mut Wire, id: &str) -> Result<()> {
+        let tab = self.items.get_mut(id).context("Missing browser page.")?;
+        let page = wire.page(&tab.page).context("Missing page.")?;
+        let frame = page.frame.clone();
+        let epoch = page.epoch;
+        let title = wire.call(&frame, "title", json!({})).await?;
+        if wire.page(&tab.page).is_some_and(|p| p.epoch == epoch) {
+            tab.title = field(&title, "value").chars().take(500).collect();
+        }
+        Ok(())
+    }
+
+    pub async fn execute(&mut self, wire: &mut Wire, cmd: &Value) -> Result<Value> {
+        self.refresh(wire).await?;
+        let run = field(cmd, "run_id");
+        let id = field(cmd, "tab_id");
+        let action = field(cmd, "action");
+        match action {
+            "tabs" => return self.inventory(wire),
+            "cleanup_run" => {
+                let ids = self
+                    .items
+                    .iter()
+                    .filter(|(_, tab)| tab.run == run && tab.mark.is_empty())
+                    .map(|(id, _)| id.clone())
+                    .collect::<Vec<_>>();
+                for key in ids {
+                    self.close(wire, &key).await?;
+                }
+                return self.inventory(wire);
+            }
+            "new_page" if self.items.contains_key(id) => {
+                return Ok(json!({"ok":false,"phase":"admission","code":"DUPLICATE_TAB"}))
+            }
+            "new_page" => self.new_page(wire, id, run).await?,
+            _ if !self.items.contains_key(id) => return Ok(stale()),
+            "close_page" => {
+                self.close(wire, id).await?;
+                return self.inventory(wire);
+            }
+            _ => (),
+        }
+        let timeout = milliseconds(&self.options, "command_timeout_s");
+        let exposed = self
+            .items
+            .values()
+            .map(|t| t.observed.count())
+            .sum::<usize>();
+        let visible = self.visible();
+        let tab = self.items.get_mut(id).context("Missing tab.")?;
+        let page = wire.page(&tab.page).context("Page closed.")?;
+        let mut value = json!({});
+        if !matches!(action, "new_page" | "navigate")
+            && !settings::permitted(&page.url, self.options["allow_private_urls"] != false).await
+        {
+            return Ok(json!({"ok":false,"phase":"admission","code":"BLOCKED_URL"}));
+        }
+        match action {
+            "new_page" | "navigate" => {
+                let frame = page.frame.clone();
+                tab.observed.clear(wire).await?;
+                wire.call(
+                    &frame,
+                    "goto",
+                    json!({"url":cmd["url"],"waitUntil":"domcontentloaded",
+                    "timeout":milliseconds(&self.options,"navigation_timeout_s")}),
+                )
+                .await?;
+            }
+            "activate_page" => {
+                wire.call(&tab.page, "bringToFront", json!({})).await?;
+                self.active = id.into();
+                value["shown"] = visible.into();
+            }
+            "mark_page" => {
+                tab.mark = field(cmd, "mark").to_owned();
+                value["marked"] = true.into();
+            }
+            "read" => {
+                if exposed.saturating_sub(tab.observed.count()) > 3456 {
+                    return Ok(json!({"ok":false,"phase":"admission","code":"OBSERVATION_LIMIT"}));
+                }
+                let max = cmd["max_chars"].as_u64().unwrap_or(200000) as usize;
+                value = tab.observed.read(wire, &tab.page, max).await?;
+            }
+            "screenshot" => value = capture(wire, &tab.page, timeout).await?,
+            _ => {
+                value = tab
+                    .observed
+                    .input(
+                        wire,
+                        &tab.page,
+                        cmd,
+                        milliseconds(&self.options, "click_timeout_s"),
+                    )
+                    .await?;
+                if value["ok"] == false {
+                    return Ok(value);
+                }
+            }
+        }
+        self.refresh(wire).await?;
+        if matches!(action, "new_page" | "navigate" | "read") {
+            self.title(wire, id).await?;
+        }
+        let row = self.row(wire, id)?;
+        if action == "read" && row["document_epoch"] != self.items[id].epoch {
+            return Ok(stale());
+        }
+        value["ok"] = true.into();
+        value["target"] = row.clone();
+        value["state"] = row;
+        Ok(value)
+    }
+}

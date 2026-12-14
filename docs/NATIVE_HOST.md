@@ -44,6 +44,29 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 
 The ignored host checks need the local Python environment with SQLite FTS5 and Node. Their filter skips a subprocess entry point exercised by its parent test. The local inference tests compile a small simulator with rustc. They use disposable files and never download weights.
 
+### Test an isolated Chromium session
+
+With the pinned Playwright 1.61.0 wheel in `backend/.venv` and the matching Chromium builds and ffmpeg in `backend/.playwright-browsers`, run the following from the checkout. These tests create private profiles, use loopback pages and never open a personal browser.
+
+```sh
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" VARIANT1_RUST_TEST_BROWSER=1 \
+  node scripts/test-python.js tests/test_rust_host_managed_browser.py tests/test_native_external_browser.py -q
+VARIANT1_TEST_PLAYWRIGHT_ROOT="$PWD" cargo test --locked -p variant1-runtime \
+  --test browser_cdp --test browser_legacy --test browser_shutdown --test browser_managed \
+  -- --ignored --skip relocated_installed_runtime
+node --test scripts/test-stage-native-playwright.js
+```
+
+To include the pinned runtime in a private native installation, first stage the application. Set `APP_ROOT` to the absolute directory holding the staged `bin` and version-only `package.json` (on macOS, `Contents/Resources`). The following example uses the source environment with CPython 3.13 on macOS. The staging utility checks the wheel record and the browser build and refuses to replace an existing runtime.
+
+```sh
+node scripts/stage-native-playwright.js --app-root "$APP_ROOT" \
+  --driver "$PWD/backend/.venv/lib/python3.13/site-packages/playwright/driver" \
+  --browsers "$PWD/backend/.playwright-browsers"
+VARIANT1_TEST_PLAYWRIGHT_APP="$APP_ROOT" cargo test --locked -p variant1-runtime \
+  --test browser_managed relocated_installed_runtime -- --ignored
+```
+
 ### Test a relocated installation
 
 Build the [private CPython worker](NATIVE_WORKER.md) first. Set `WORKER` to its absolute executable path next to the matching `_internal` directory.
@@ -170,8 +193,10 @@ Switching chats, disconnecting, stopping the turn or declining cancels the revie
 - Use `browser.screenshot(tab_id=...)` or `page.screenshot()` to capture one owned browser viewport. A successful capture places a PNG in the chat’s artifact store and attaches the last capture in the cell to its linked tool response. The tool receipt and saved history omit the image bytes. A changed document or owner invalidates the capture.
 - A completed chat reply and its receipt commit together. The host can rebuild model input from the transcript when a checkpoint is missing or incomplete. It verifies the original sender and branch for recorded peer turns, including inherited turns. A prompt that quotes a peer envelope remains ordinary user text.
 - A pending question belongs to its original chat. A detached view of that chat can answer or skip it. Cancelling the turn closes the question. Reopening the profile retires abandoned questions.
-- Browser commands go to the registered main window. `browser.tabs()` reports this chat’s page handles. Use `page.observe()` for a fresh read and check `page.show()["shown"]` for visibility. A reconnect invalidates old handles. Check the tab inventory after a lost reply before deciding whether to repeat an action.
-- `browser:state:get` queries this chat’s inventory without creating or showing tabs. A confirmed blank tab is ready. An empty inventory is idle. `browser:settings:get` lists native options and `browser:recordings:get` lists the viewed chat’s saved recordings. The native browser currently supports embedded sessions. A saved external selection blocks embedded commands until explicitly changed. A main window that registers `selection_recovery: true` can offer the waiting user a choice. After saving with `browser:selection:set` and the current revision, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.
+- Browser commands require a registered main window. Embedded tabs use the window’s browser. For other selections the Rust host owns a private Playwright driver. `browser.tabs()` reports this chat’s page handles. Use `page.observe()` for a fresh read. A reconnect or selection change invalidates old handles. Check the inventory after a lost reply before deciding whether to repeat an action.
+- `browser:state:get` queries this chat’s inventory without creating or showing tabs. A confirmed blank tab is ready. An empty inventory is idle. `browser:settings:get` lists available options and `browser:recordings:get` lists the viewed chat’s saved recordings. The main window may save an external choice for the active chat with `browser:selection:set`, `scope: "chat"`, `confirmed: true` and the current `expected_revision`. The desktop offers a headless managed browser with recording off. The choice persists. Its approval expires on a project change or host restart.
+- The host also accepts loopback CDP, a previously provisioned application-owned browser copy with verified scope, and supported cloud services when enabled. These require their own explicit selections. An existing external default grants no access. Cloud service lookup uses fixed provider origins. The local tests use synthetic responses and do not exercise live accounts.
+- A main window registered with `selection_recovery: true` can offer a choice when a browser command is blocked. After saving, read the state again. Require a separate Retry or Cancel with the original `pending_operation_id` in `browser:resolve.operation_id`. The request expires after two minutes or when the owner disconnects or switches chats.
 - For native WebKit, inspect `browser.read().elements` or `page.observe().elements` and each element’s `metadata`. Use the current observation’s `element.click()`, `element.fill(text)` or `element.keys("Shift+Tab")` when available. A fresh observation supersedes older references. Input is scoped to the main document of the selected target tab, including a background tab. These are page events and some sites require hardware input. After an `unknown_effect` result, inspect the page before taking further action.
 - Child runs and automations verify their saved worker identity and restricted tool catalog before contacting a model. A pinned assignment can outlive the process. An incompatible assignment is unavailable until resolved. Other workers remain inspectable.
 - For a webhook task, send a POST to the loopback host at `/hook/<token>`. Treat the per-task URL as private. Include an `Idempotency-Key` or `X-Request-ID` to identify one occurrence. The host admits up to 8,000 bytes of payload as untrusted input, with a 1 MiB request limit. The same key and admitted payload recover the same job across restart. A changed payload for that key is rejected. Without a key each request starts a new occurrence.

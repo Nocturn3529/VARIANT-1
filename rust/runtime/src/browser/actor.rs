@@ -1,0 +1,291 @@
+use super::cloud::CloudLease;
+use super::connect::{self, milliseconds};
+use super::core::{identifier, status, Config, Work};
+use super::profiles::Profile;
+use super::protocol::Wire;
+use super::tabs::Tabs;
+use super::transport::Driver;
+use super::{field, settings};
+use crate::bridge::Cancellation;
+use anyhow::{bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
+
+pub(super) fn validate(command: &Value) -> Result<()> {
+    let action = field(command, "action");
+    let extra: &[&str] = match action {
+        "tabs" | "cleanup_run" => &[],
+        "new_page" | "navigate" => {
+            settings::navigation(field(command, "url"))?;
+            &["url"]
+        }
+        "activate_page" => {
+            ensure!(
+                command["visible"] == true,
+                "Only page activation is supported."
+            );
+            &["visible"]
+        }
+        "close_page" | "screenshot" => &[],
+        "mark_page" => {
+            ensure!(
+                matches!(field(command, "mark"), "handoff" | "deliverable"),
+                "Invalid page mark."
+            );
+            &["mark"]
+        }
+        "read" => {
+            ensure!(
+                command
+                    .get("max_chars")
+                    .is_none_or(|v| v.as_u64().is_some_and(|n| (1..=200000).contains(&n))),
+                "Invalid read limit."
+            );
+            &["max_chars"]
+        }
+        "click" => &["target", "document_epoch"],
+        "fill" => &["target", "document_epoch", "text"],
+        "keys" => &["target", "document_epoch", "keys"],
+        _ => bail!("Unsupported browser action."),
+    };
+    let tab = !matches!(action, "tabs" | "cleanup_run");
+    ensure!(
+        !tab || identifier(field(command, "tab_id")),
+        "Missing browser target."
+    );
+    ensure!(
+        command
+            .as_object()
+            .context("Invalid browser command.")?
+            .keys()
+            .all(
+                |name| matches!(name.as_str(), "owner_chat_id" | "run_id" | "action")
+                    || tab && name == "tab_id"
+                    || extra.contains(&name.as_str())
+            ),
+        "Invalid browser command fields."
+    );
+    Ok(())
+}
+
+fn refused(code: &str) -> Value {
+    json!({"ok":false,"phase":"admission","code":code,"error":"Browser command was not admitted."})
+}
+
+pub(super) struct Owner {
+    pub config: Arc<Config>,
+    pub chat: String,
+    pub session: String,
+    pub selection: Value,
+    pub stop: Cancellation,
+    pub publish: watch::Sender<Value>,
+    pub recv: mpsc::Receiver<Work>,
+}
+
+struct Session {
+    profile: Profile,
+    wire: Wire,
+    cloud: Option<CloudLease>,
+    owned: bool,
+    tabs: Tabs,
+}
+
+impl Session {
+    async fn prepare(owner: &Owner, scope: &Value) -> Result<Self> {
+        let cfg = &owner.config;
+        let (headed, headless, ffmpeg) =
+            Driver::availability(&cfg.app, cfg.installed).context("Missing Playwright driver.")?;
+        let options = &owner.selection;
+        if matches!(field(options, "mode"), "managed" | "personal") {
+            ensure!(
+                options.get("executable_path").is_some()
+                    || (if options["headed"] == false {
+                        headless
+                    } else {
+                        headed
+                    }),
+                "Missing selected browser executable."
+            );
+            ensure!(
+                options["record_sessions"] != true || ffmpeg,
+                "Missing video recorder."
+            );
+        }
+        let mut profile = Profile::acquire(cfg, &owner.chat, &owner.session, options)?;
+        ensure!(
+            super::legacy::permits(&profile.pins, scope),
+            "Profile scope has changed."
+        );
+        for key in [
+            "chat_id",
+            "conversation_id",
+            "branch_id",
+            "workspace_id",
+            "workspace_revision",
+            "worktree_id",
+        ] {
+            profile.pins[key] = scope[key].clone();
+        }
+        let driver = Driver::start(&cfg.app, cfg.installed, &profile.home).await?;
+        Ok(Self {
+            profile,
+            wire: Wire::new(driver, options, cfg.local_only),
+            cloud: None,
+            owned: false,
+            tabs: Tabs::new(owner.chat.clone(), options.clone()),
+        })
+    }
+
+    async fn open(&mut self, owner: &Owner, cancel: &Cancellation) -> Result<()> {
+        let chromium = self.wire.initialize().await?;
+        let options = &owner.selection;
+        let endpoint = match field(options, "mode") {
+            "cdp" => connect::cdp_endpoint(options).await?,
+            "cloud" => {
+                let lookup = owner
+                    .config
+                    .lookup
+                    .clone()
+                    .context("Browser credential unavailable.")?;
+                self.cloud
+                    .insert(CloudLease::open(&self.profile.data, options, lookup)?)
+                    .connect(cancel)
+                    .await?
+            }
+            _ => {
+                self.owned = true;
+                return connect::launch(
+                    &mut self.wire,
+                    &chromium,
+                    &self.profile,
+                    options,
+                    owner.config.local_only,
+                )
+                .await;
+            }
+        };
+        self.owned = connect::attach(&mut self.wire, &chromium, &endpoint, options).await?;
+        Ok(())
+    }
+
+    async fn close(mut self) -> Result<()> {
+        let context = self.wire.context();
+        let closing = async {
+            if self.owned && !context.is_empty() && self.wire.live() {
+                self.wire.call(&context, "close", json!({})).await?;
+            } else if !self.owned && self.cloud.is_none() {
+                self.tabs.disconnect(&mut self.wire).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let closed = matches!(timeout(Duration::from_secs(12), closing).await, Ok(Ok(())));
+        let retired = self.wire.driver.shutdown().await;
+        if let Some(cloud) = self.cloud.as_mut() {
+            cloud.close().await?;
+        }
+        retired?;
+        ensure!(closed, "Browser close was not confirmed.");
+        if self.owned && !context.is_empty() {
+            self.profile.complete_recording()?;
+        }
+        Ok(())
+    }
+}
+
+impl Owner {
+    fn publish(&self, value: &str) {
+        self.publish
+            .send_replace(status(&self.chat, &self.session, value));
+    }
+
+    pub async fn run(mut self) -> bool {
+        let Some(first) = self.recv.recv().await else {
+            return true;
+        };
+        if self.stop.is_cancelled() || first.cancel.is_cancelled() || first.result.is_closed() {
+            self.publish("connection_failed");
+            let _ = first.result.send(Ok(refused("CANCELLED")));
+            return true;
+        }
+        let Ok(mut session) = Session::prepare(&self, &first.scope).await else {
+            self.publish("connection_failed");
+            let _ = first.result.send(Ok(refused("PROFILE_UNAVAILABLE")));
+            return true;
+        };
+        let mut next = Some(first);
+        let mut opening = true;
+        loop {
+            let mut work = if let Some(first) = next.take() {
+                first
+            } else {
+                tokio::select! {
+                    biased;
+                    _=self.stop.cancelled()=>break,
+                    item=self.recv.recv()=>if let Some(work)=item {work} else {break},
+                    event=session.wire.driver.recv()=>{
+                        let Ok(msg)=event else{break};
+                        if session.wire.event(msg).await.is_err() || !session.wire.live(){break}
+                        continue
+                    }
+                }
+            };
+            if work.command["action"] != "cleanup_run"
+                && !super::legacy::permits(&session.profile.pins, &work.scope)
+            {
+                drop(work.permit);
+                let _ = work.result.send(Ok(refused("PROFILE_SCOPE_CHANGED")));
+                continue;
+            }
+            let duration =
+                Duration::from_millis(milliseconds(&self.selection, "command_timeout_s") + 2000);
+            if opening {
+                let ready = tokio::select! {
+                    biased;
+                    _=self.stop.cancelled()=>false,
+                    _=work.cancel.cancelled()=>false,
+                    _=work.result.closed()=>false,
+                    result=timeout(duration, session.open(&self,&work.cancel))=>matches!(result,Ok(Ok(())))
+                };
+                if !ready {
+                    self.publish("connection_failed");
+                    let _=work.result.send(Ok(json!({"ok":false,"code":"CONNECTION_FAILED",
+                        "phase":"connection","error":"Browser connection could not be confirmed."})));
+                    break;
+                }
+                self.publish("ready");
+                opening = false;
+            }
+            let key = match field(&work.command, "action") {
+                "new_page" | "navigate" => "navigation_timeout_s",
+                "click" | "fill" | "keys" => "click_timeout_s",
+                _ => "command_timeout_s",
+            };
+            let deadline = Duration::from_millis(milliseconds(&self.selection, key) + 2000);
+            let reply = tokio::select! {
+                biased;
+                _=self.stop.cancelled()=>None,
+                _=work.cancel.cancelled()=>None,
+                _=work.result.closed()=>None,
+                result=timeout(deadline,session.tabs.execute(&mut session.wire,&work.command))=>result.ok().and_then(Result::ok)
+            };
+            let Some(value) = reply else {
+                self.publish("connection_failed");
+                let _=work.result.send(Ok(json!({"ok":false,"phase":"action","code":"UNCONFIRMED",
+                    "error":"Browser command outcome unknown. Inspect the page before continuing."})));
+                break;
+            };
+            self.publish(if session.tabs.login_required() {
+                "login_required"
+            } else {
+                "ready"
+            });
+            drop(work.permit);
+            let _ = work.result.send(Ok(value));
+        }
+        self.publish("connection_failed");
+        session.close().await.is_ok()
+    }
+}

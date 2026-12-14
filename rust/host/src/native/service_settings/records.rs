@@ -100,6 +100,29 @@ pub(super) fn compare(
 }
 
 fn fixed_status(settings: &Value, key: &Path, service: &str, provider: &str) -> Result<bool> {
+    Ok(
+        fixed_credential(settings, key, service, provider, |value| !value.is_empty())?
+            .unwrap_or(false),
+    )
+}
+
+pub(super) fn browser(
+    settings: &Value,
+    key: &Path,
+    provider: &str,
+    origin: &str,
+) -> Result<Option<String>> {
+    ensure!(fixed("browser", provider) == Some(origin), FAILED);
+    fixed_credential(settings, key, "browser", provider, str::to_owned)
+}
+
+fn fixed_credential<T>(
+    settings: &Value,
+    key: &Path,
+    service: &str,
+    provider: &str,
+    apply: impl FnOnce(&str) -> T,
+) -> Result<Option<T>> {
     let target = fixed(service, provider).context(FAILED)?;
     let name = service_key(service, provider)?;
     let options = &settings["cloud"]["provider_options"];
@@ -119,13 +142,13 @@ fn fixed_status(settings: &Value, key: &Path, service: &str, provider: &str) -> 
     let pools = CredentialPools::from_settings(settings, CredentialStore::open(key)?)?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     let Some(lease) = pools.resolve_service(service, provider, target, None, now)? else {
-        return Ok(false);
+        return Ok(None);
     };
     ensure!(
         lease.provider() == name && lease.base_url() == target,
         FAILED
     );
-    Ok(lease.with_secret_for(target, |secret| !secret.is_empty())?)
+    Ok(Some(lease.with_secret_for(target, apply)?))
 }
 
 pub(super) fn fixed_edit(

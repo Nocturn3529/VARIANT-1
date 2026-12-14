@@ -8,7 +8,6 @@ use variant1_runtime::artifacts::files::Directory;
 #[derive(Clone)]
 pub(in crate::native) struct Preferences {
     path: PathBuf,
-    profiles: PathBuf,
 }
 
 pub(super) const STALE: &str = "revision_conflict";
@@ -59,10 +58,14 @@ fn load(db: &Connection, owner: &str) -> Result<(Value, i64)> {
         matches!(mode, "personal" | "managed" | "cloud" | "cdp"),
         "invalid browser mode"
     );
-    Ok((json!({"mode":mode}), revision))
+    Ok((selection, revision))
 }
 
-fn normalize(selection: &Value) -> Result<Value> {
+pub(super) fn normalize(selection: &Value) -> Result<Value> {
+    if selection["mode"] != "embedded" {
+        return variant1_runtime::browser::BrowserRuntime::normalize(selection)
+            .map_err(|_| anyhow::anyhow!(UNSUPPORTED));
+    }
     ensure!(
         selection["mode"] == "embedded"
             && selection.as_object().is_some_and(|m| m
@@ -91,12 +94,6 @@ impl Preferences {
                 profile,
                 "VARIANT1_BROWSER_FABRIC_DB",
                 "browser-fabric.sqlite3",
-                installed,
-            )?,
-            profiles: location(
-                profile,
-                "VARIANT1_BROWSER_PROFILE_ROOT",
-                "profiles",
                 installed,
             )?,
         })
@@ -135,7 +132,7 @@ impl Preferences {
         Ok(Some(db))
     }
 
-    pub(super) fn effective(&self, chat: &str) -> Result<Value> {
+    pub(super) fn stored(&self, chat: &str) -> Result<Value> {
         let (choice, revision, default) = if let Some(mut db) = self.open(false, false)? {
             let tx = db.transaction()?;
             if table(&tx, "browser_preference")? {
@@ -167,10 +164,10 @@ impl Preferences {
         Ok(result)
     }
 
-    pub(super) fn settings(&self) -> Result<Value> {
-        Ok(
-            json!({"default":self.effective("")?,"browsers":[],"catalog":{"modes":["embedded"],"fields":[],"defaults":{},"cloud_providers":[]}}),
-        )
+    pub(super) fn effective(&self, chat: &str) -> Result<Value> {
+        let mut row = self.stored(chat)?;
+        row["selection"] = public(&row["selection"]);
+        Ok(row)
     }
 
     pub(super) fn select(&self, chat: &str, selection: &Value, revision: i64) -> Result<Value> {
@@ -194,7 +191,7 @@ impl Preferences {
         let changed=tx.execute("INSERT INTO browser_preference(owner_id,selection_json,state_json,revision,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(owner_id) DO UPDATE SET selection_json=excluded.selection_json,state_json=excluded.state_json,revision=excluded.revision,updated_at=excluded.updated_at",rusqlite::params![owner,chosen.to_string(),state.to_string(),next,updated])?;
         ensure!(changed == 1, STALE);
         tx.commit()?;
-        Ok(json!({"selection":chosen,"revision":next,"ok":true}))
+        Ok(json!({"selection":public(&chosen),"revision":next,"ok":true}))
     }
 
     pub(in crate::native) fn delete(&self, chat: &str) -> Result<()> {
@@ -206,71 +203,19 @@ impl Preferences {
         }
         Ok(())
     }
+}
 
-    pub(super) fn recordings(&self, chat: &str) -> Result<Value> {
-        let mut items = Vec::new();
-        let Some(db) = self.open(false, false)? else {
-            return Ok(json!({"items":[]}));
-        };
-        if table(&db, "browser_session")?
-            && table(&db, "browser_profile")?
-            && self.profiles.try_exists()?
-        {
-            let root = Directory::open(&self.profiles, false)?;
-            let mut query=db.prepare("SELECT s.session_id,p.profile_id,p.user_data_dir FROM browser_session s JOIN browser_profile p ON p.profile_id=s.profile_id WHERE json_extract(s.scope_json,'$.chat_id')=?1 AND coalesce(json_extract(p.scope_json,'$.chat_id'),'') IN ('',?1)")?;
-            let mut sessions = query.query([chat])?;
-            while let Some(row) = sessions.next()? {
-                let id = row.get::<_, String>(0)?;
-                let profile = row.get::<_, String>(1)?;
-                let path = PathBuf::from(row.get::<_, String>(2)?);
-                let Ok(dir) = root.child(&profile, false) else {
-                    continue;
-                };
-                if dir.path != path {
-                    continue;
-                }
-                let Ok(folder) = dir
-                    .child("recordings", false)
-                    .and_then(|d| d.child(&id, false))
-                else {
-                    continue;
-                };
-                for entry in std::fs::read_dir(&folder.path)? {
-                    let entry = entry?;
-                    let Some(name) = entry
-                        .file_name()
-                        .to_str()
-                        .map(String::from)
-                        .filter(|s| s.ends_with(".webm"))
-                    else {
-                        continue;
-                    };
-                    if !entry.file_type()?.is_file() {
-                        continue;
-                    }
-                    let Ok(file) = folder.read(&name) else {
-                        continue;
-                    };
-                    let stat = file.metadata()?;
-                    if !stat.is_file() {
-                        continue;
-                    }
-                    let modified = stat
-                        .modified()?
-                        .duration_since(UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs_f64();
-                    items.push(json!({"name":name,"path":folder.path.join(&name),"bytes":stat.len(),"modified_at":modified,"session_id":id,"complete":true}));
-                    ensure!(items.len() <= 4096, "recording list too large");
-                }
-            }
+pub(super) fn public(selection: &Value) -> Value {
+    let mut visible = json!({"mode":selection["mode"]});
+    for key in [
+        "headed",
+        "record_sessions",
+        "allow_private_urls",
+        "evaluate_enabled",
+    ] {
+        if let Some(value) = selection[key].as_bool() {
+            visible[key] = value.into();
         }
-        items.sort_by(|a, b| {
-            b["modified_at"]
-                .as_f64()
-                .partial_cmp(&a["modified_at"].as_f64())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        Ok(json!({"items":items}))
     }
+    visible
 }

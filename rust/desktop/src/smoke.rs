@@ -680,8 +680,9 @@ impl Smoke {
             return;
         }
         #[cfg(target_os = "macos")]
-        if env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref() == Ok("browser-selection")
-            && self.browser_settings(app, ctx)
+        if let Ok(probe @ ("browser-selection" | "managed-browser")) =
+            env::var("VARIANT1_NATIVE_TOOL_PROBE").as_deref()
+            && self.browser_settings(app, ctx, probe == "managed-browser")
         {
             return;
         }

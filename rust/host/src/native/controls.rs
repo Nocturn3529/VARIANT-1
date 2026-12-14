@@ -190,6 +190,7 @@ impl Native {
                 })
                 .await?;
             if changed {
+                host.browser.external.release(&chat).await?;
                 host.integrations.grants.revoke(&chat, None);
                 host.integrations.connectors.disconnect_chat(&chat).await?;
                 let status = host.kernels.status(&chat)?;

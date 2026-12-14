@@ -136,12 +136,15 @@ pub(super) fn inventory_rows(chat: &str, result: &Value) -> Result<Vec<Value>> {
 
 impl Request<'_> {
     pub(super) fn session_id(&self) -> String {
+        if self.binding.is_some() {
+            return format!("external:{}", self.generation);
+        }
         format!("builtin:{}", self.call.chat_id)
     }
 
     pub(super) fn handle(&self, kind: &str, id: &str, metadata: Value, methods: &Value) -> Value {
         json!({"$variant1_handle":{"service":"browser","kind":kind,"id":id,
-            "generation":self.epoch,"revision":1,"metadata":metadata,"_dispatch":self.call.dispatch,
+            "generation":self.generation,"revision":1,"metadata":metadata,"_dispatch":self.call.dispatch,
             "methods":{"schema":"variant1.remote-handle-methods.v1","items":methods}}})
     }
 
@@ -149,14 +152,23 @@ impl Request<'_> {
         self.handle(
             "session",
             &self.session_id(),
-            json!({"profile_id":"builtin","adapter_kind":"embedded",
+            json!({"profile_id":if self.binding.is_some(){"external"}else{"builtin"},"adapter_kind":self.kind(),
             "owner_chat_id":self.call.chat_id,"current_target_id":current,"state":"ready"}),
             &SESSION,
         )
     }
 
+    fn kind(&self) -> &str {
+        self.binding
+            .as_ref()
+            .map(|b| field(&b.selection, "mode"))
+            .unwrap_or("embedded")
+    }
+
     fn page(&self, row: &Value, session: &Value) -> Value {
         let mut meta = row.clone();
+        meta["adapter_kind"] = self.kind().into();
+        meta["session_id"] = self.session_id().into();
         meta["session"] = session.clone();
         self.handle("page", tab_id(row), meta, &PAGE)
     }
@@ -195,7 +207,7 @@ impl Request<'_> {
         let h = &args["handle"];
         exact_keys(h, &["service", "kind", "id", "generation", "revision"])?;
         ensure!(
-            h["service"] == "browser" && h["generation"] == self.epoch,
+            h["service"] == "browser" && h["generation"] == self.generation,
             "stale browser handle"
         );
         let id = field(h, "id");
@@ -299,7 +311,7 @@ impl Request<'_> {
             );
         }
         let input = matches!(name, "click" | "fill" | "keys");
-        let row = if input {
+        let mut row = if input {
             row(&self.call.chat_id, &result["state"])
                 .and_then(|row| {
                     ensure!(
@@ -332,6 +344,8 @@ impl Request<'_> {
                 .find(|r| r["active"] == true && tab_id(r) != id)
                 .map(tab_id)
         };
+        row["adapter_kind"] = self.kind().into();
+        row["session_id"] = self.session_id().into();
         let session = self.session(active);
         let page = self.page(&row, &session);
         if name == "new_page" {

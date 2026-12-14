@@ -71,6 +71,10 @@ struct Observation {
 pub(super) struct Observations(VecDeque<Observation>);
 
 impl Observations {
+    pub(super) fn forget_chat(&mut self, chat: &str) {
+        self.0.retain(|item| item.chat != chat);
+    }
+
     fn forget(&mut self, chat: &str, tab: &str) {
         self.0.retain(|item| item.chat != chat || item.tab != tab);
     }

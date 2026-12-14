@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
-const CHOOSE: &str = "Choose the built-in browser for this chat before using the native browser.";
+const CHOOSE: &str = "Choose or confirm a browser for this chat before continuing.";
 
 pub(super) struct Choice {
     admission: String,
@@ -37,11 +37,11 @@ impl Drop for Wait<'_> {
 fn pending(value: &mut Value, id: &str) {
     value["state"] = json!("selection_required");
     value["pending_operation_id"] = json!(id);
-    let chosen = value["selection"]["mode"] == "embedded";
+    let chosen = value["selection"]["mode"] == "embedded" || value["approved_for_process"] == true;
     value["message"] = json!(if chosen {
-        "The built-in browser is selected. Retry to continue the waiting command."
+        "The browser is selected. Retry to continue the waiting command."
     } else {
-        "Choose the built-in browser to continue this command or cancel it."
+        "Choose a browser to continue this command or cancel it."
     });
     value["actions"] = if chosen {
         json!(["retry", "cancel"])
@@ -115,7 +115,7 @@ impl Browser {
         self.owned_choice(peer, chat, Some(operation), Some(retry))
     }
 
-    pub(super) async fn require_embedded(
+    pub(super) async fn require_selection(
         &self,
         call: &ToolCall,
         cancel: &Cancellation,
@@ -123,7 +123,7 @@ impl Browser {
     ) -> Result<()> {
         let chat = &call.chat_id;
         let mut info = self.effective(chat).await?;
-        if info["selection"]["mode"] == "embedded" {
+        if info["selection"]["mode"] == "embedded" || info["approved_for_process"] == true {
             return Ok(());
         }
         let id = secret()?;
@@ -183,7 +183,7 @@ impl Browser {
             result=rx=>result.unwrap_or(false)
         };
         ensure!(
-            retry && !cancel.is_cancelled() && self.embedded(chat).await?,
+            retry && !cancel.is_cancelled() && self.selected(chat).await?,
             "The browser command was cancelled before dispatch."
         );
         Ok(())
