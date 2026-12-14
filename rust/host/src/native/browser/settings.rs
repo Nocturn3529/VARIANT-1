@@ -155,6 +155,13 @@ impl Native {
                 spawn_blocking(move || -> Result<_> {
                     let mut catalog = runtime.available_catalog();
                     catalog["external_confirmation_required"] = true.into();
+                    if catalog["modes"]
+                        .as_array()
+                        .is_some_and(|modes| modes.iter().any(|m| m == "managed"))
+                    {
+                        catalog["managed_trace_review"] = 1.into();
+                        catalog["trace_requires_share"] = true.into();
+                    }
                     Ok(json!({"default":prefs.effective("")?,"browsers":[],"catalog":catalog}))
                 })
                 .await?
@@ -173,6 +180,14 @@ impl Native {
                     .filter(|r| *r >= 0)
                     .context(INVALID)?;
                 let selection = msg["selection"].clone();
+                let trace = msg
+                    .get("allow_next_trace")
+                    .map_or(Some(false), Value::as_bool)
+                    .context(INVALID)?;
+                ensure!(
+                    !trace || (!global && self.browser.trace_owner(peer, msg)),
+                    OWNER
+                );
                 let admission = if global || self.browser.choosing(peer, chat) {
                     None
                 } else {
@@ -182,9 +197,22 @@ impl Native {
                     )
                 };
                 let _guard = admission;
-                self.browser
+                let workspace = if trace {
+                    ensure!(_guard.is_some(), BUSY);
+                    Some(self.workspace(chat).await?)
+                } else {
+                    None
+                };
+                let mut result = self
+                    .browser
                     .change(&id, selection, revision, msg["confirmed"] == true)
-                    .await
+                    .await?;
+                if let Some(workspace) = workspace {
+                    if let Ok(grant) = self.browser.arm_trace(peer, workspace).await {
+                        result["trace"] = grant;
+                    }
+                }
+                Ok(result)
             }
             "browser:resolve" => {
                 ensure!(peer.pinned.is_none(), OWNER);

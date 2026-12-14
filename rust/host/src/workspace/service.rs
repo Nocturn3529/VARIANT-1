@@ -332,6 +332,15 @@ impl WorkService {
         })
     }
 
+    pub async fn disable_dispatch(&self) -> Result<()> {
+        let task = self.0.task.lock().await;
+        ensure!(
+            task.is_none() && !self.0.started.load(Ordering::Acquire),
+            "work service already started"
+        );
+        self.0.dispatch.stop().await
+    }
+
     pub async fn start(&self) -> Result<()> {
         let mut task = self.0.task.lock().await;
         let mut stop = self.0.shutdown.subscribe();
@@ -339,6 +348,7 @@ impl WorkService {
         if task.is_some() {
             return Ok(());
         }
+        ensure!(!self.0.dispatch.stopping(), "work dispatch disabled");
         let service = self.clone();
         spawn_blocking(move || service.reconcile()).await??;
         self.0.dispatch.start(&self.0)?;

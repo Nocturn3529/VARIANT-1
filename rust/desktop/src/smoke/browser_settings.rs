@@ -8,13 +8,21 @@ impl Smoke {
         ctx: &Context,
         managed: bool,
     ) -> bool {
+        let trace = managed && env::var_os("VARIANT1_NATIVE_MANAGED_TRACE").is_some();
+        if trace && matches!(self.step, 9 | 12) {
+            return self.managed_trace(app, ctx);
+        }
         let managed_image = managed && env::var_os("VARIANT1_NATIVE_MANAGED_IMAGE").is_some();
         if managed_image && self.step == 12 && self.answer_step >= 14 {
             return self.managed_image(app, ctx);
         }
         let prefs = &app.browser.preferences;
         assert!(
-            prefs.error.is_empty() && app.deck.notice.is_empty(),
+            prefs.error.is_empty()
+                && (app.deck.notice.is_empty()
+                    || (trace
+                        && app.deck.notice
+                            == "Trace permission and any private recording discarded.")),
             "Browser choice failed at {}",
             self.answer_step
         );
@@ -128,6 +136,7 @@ impl Smoke {
                 let status = prefs.current.as_ref().unwrap();
                 assert!(!status.inherited && status.selection.managed && status.requires_choice);
                 assert!(!prefs.confirm_managed && prefs.prompt().is_none());
+                assert!(prefs.trace.is_none() && !prefs.allow_next_trace);
                 "Close settings"
             }
             (31, 3) if managed && !app.settings.open => {

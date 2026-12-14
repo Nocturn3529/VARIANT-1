@@ -4,6 +4,8 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 import hashlib
+import hmac
+import secrets
 import re
 import sqlite3
 import stat
@@ -15,7 +17,10 @@ from core_invariants import canonical_digest, sqlite_session_connection
 from session_runtime.repository import chat_id_value
 
 from .catalog import CatalogError, MountConflict
-from .profiles import ACTION_SURFACE
+from .profiles import (
+    ACTION_SURFACE, CHAT_GRAPH_REVISION, DISCLOSURE_PROFILE, DISCLOSURE_REVISION,
+    IPYTHON_SCHEMA_REVISION,
+)
 
 
 _BLOCKED = (
@@ -24,6 +29,8 @@ _BLOCKED = (
 )
 _INVALID = "Cannot verify the native catalog handoff. Check the profile with the native host closed."
 _REASON = "native_clear_acknowledged"
+_REVIEW_KEY = secrets.token_bytes(32)
+_ENROLL = "Review the Python tools for this native chat before continuing."
 RETIRED = "retired_by_native_clear"
 
 
@@ -31,6 +38,7 @@ RETIRED = "retired_by_native_clear"
 class Witness:
     stamp: str
     nonce: str
+    enrollment: str = ""
 
 
 def _witness(row: sqlite3.Row) -> Witness:
@@ -85,12 +93,36 @@ def _read_peer(path: str, chat_id: str) -> Witness | None:
             "SELECT * FROM catalog_peer WHERE chat_id COLLATE BINARY=? LIMIT 2",
             (chat_id,),
         ).fetchall()
-    if not rows:
-        return None
-    row = rows[0]
-    if len(rows) != 1 or type(row["cleared"]) is not int or row["cleared"] not in (0, 1):
-        raise CatalogError(_INVALID)
-    return _witness(row) if row["cleared"] else None
+        if not rows:
+            return None
+        row = rows[0]
+        if len(rows) != 1 or type(row["cleared"]) is not int or row["cleared"] not in (0, 1):
+            raise CatalogError(_INVALID)
+        if row["cleared"]:
+            return _witness(row)
+        blank = canonical_digest(["variant1.catalog-peer.v1", chat_id, "", "", 0, 0, False, 0])
+        if row["stamp"] != blank or row["clear_nonce"] != "":
+            return None
+        if db.execute(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN "
+            "('mounts','mutation_authority','catalog_retired_chat')"
+        ).fetchone()[0] != 3:
+            return None
+        mounts = db.execute(
+            "SELECT m.mount_revision,m.epoch,m.catalog_release_id,m.category_id,"
+            "a.generation,a.write_enabled,a.authority_revision,a.overlay_revision "
+            "FROM mounts m JOIN mutation_authority a ON a.chat_id COLLATE BINARY=m.chat_id "
+            "WHERE m.chat_id COLLATE BINARY=? AND NOT EXISTS("
+            "SELECT 1 FROM catalog_retired_chat WHERE chat_id=m.chat_id) LIMIT 2", (chat_id,),
+        ).fetchall()
+        if len(mounts) != 1:
+            return None
+        mount = list(mounts[0])
+        if (not isinstance(mount[2], str) or not mount[2] or not isinstance(mount[3], str)
+                or any(type(mount[i]) is not int or mount[i] < 0 for i in (0, 1, 4, 5, 6, 7))
+                or mount[5] not in (0, 1)):
+            raise CatalogError(_INVALID)
+        return Witness(blank, "", canonical_digest(mount))
 
 
 def _peer(path: str, chat_id: str) -> Witness | None:
@@ -123,6 +155,43 @@ def _confirmed(conn: sqlite3.Connection, chat: str) -> Witness | None:
     return _witness(row)
 
 
+def _pending(conn: sqlite3.Connection, chat: str, witness: Witness | None) -> Witness | None:
+    if witness is None or not witness.enrollment:
+        return witness
+    row = conn.execute("SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat,)).fetchone()
+    if not row or row["catalog_release_id"]:
+        return None
+    expected = {
+        "lifecycle_state": "active", "tombstoned_at": None, "creation_saga_state": "complete",
+        "deletion_saga_state": "", "action_surface": ACTION_SURFACE, "trust_profile": "trusted-local.v1",
+        "provider_tool_schema_revision": IPYTHON_SCHEMA_REVISION, "graph_revision": CHAT_GRAPH_REVISION,
+        "disclosure_profile_id": DISCLOSURE_PROFILE, "disclosure_profile_revision": DISCLOSURE_REVISION,
+        "catalog_release_id": "", "selected_category_id": "", "environment_digest": "",
+        "discovery_state_ref": "", "kernel_generation": 0, "mount_revision": 0, "overlay_revision": 0,
+        "mutation_write_enabled": 0, "mutation_authority_revision": 0,
+        "mutation_authority_updated_at": 0, "mutation_authority_actor": "",
+    }
+    if (any(row[key] != expected_value for key, expected_value in expected.items())
+            or row["continuation_state"] == "owner_tombstoned" or _confirmed(conn, chat)):
+        raise CatalogError(_INVALID)
+    if conn.execute(
+        "SELECT 1 WHERE EXISTS(SELECT 1 FROM astb_mount_history WHERE chat_id=?1) "
+        "OR EXISTS(SELECT 1 FROM astb_activation WHERE chat_id=?1) "
+        "OR EXISTS(SELECT 1 FROM astb_slot_version WHERE chat_id=?1) "
+        "OR EXISTS(SELECT 1 FROM mutation_draft WHERE chat_id=?1) "
+        "OR EXISTS(SELECT 1 FROM mutation_probation WHERE chat_id=?1)", (chat,),
+    ).fetchone():
+        raise CatalogError(_INVALID)
+    target = conn.execute(
+        "SELECT release_id FROM session_catalog_pointer WHERE name='current'"
+    ).fetchone()
+    if not target or not target[0]:
+        raise CatalogError(_INVALID)
+    identity = canonical_digest([chat, witness.stamp, witness.enrollment, row["version"], target[0]])
+    nonce = hmac.digest(_REVIEW_KEY, identity.encode(), "sha256").hex()[:32]
+    return Witness(witness.stamp, nonce, witness.enrollment)
+
+
 def require_current(path: str, chat_id: str, conn: sqlite3.Connection | None = None) -> str:
     chat = chat_id_value(chat_id)
     witness = _peer(path, chat)
@@ -130,12 +199,15 @@ def require_current(path: str, chat_id: str, conn: sqlite3.Connection | None = N
         return ""
     if conn is None:
         with closing(sqlite_session_connection(path)) as db:
+            db.execute("BEGIN")
+            witness = _pending(db, chat, witness)
             confirmed = _confirmed(db, chat)
     else:
+        witness = _pending(conn, chat, witness)
         confirmed = _confirmed(conn, chat)
-    if confirmed != witness:
-        raise CatalogError(_BLOCKED)
-    return witness.nonce
+    if witness is not None and confirmed != witness:
+        raise CatalogError(_ENROLL if witness.enrollment else _BLOCKED)
+    return confirmed.nonce if confirmed else ""
 
 
 def grant_epoch(path: str, chat_id: str) -> str:
@@ -143,9 +215,9 @@ def grant_epoch(path: str, chat_id: str) -> str:
     with closing(sqlite_session_connection(path)) as db:
         db.execute("BEGIN")
         confirmed = _confirmed(db, chat)
-        pending = _peer(path, chat)
+        pending = _pending(db, chat, _peer(path, chat))
         if pending and pending != confirmed:
-            raise CatalogError(_BLOCKED)
+            raise CatalogError(_ENROLL if pending.enrollment else _BLOCKED)
         return confirmed.nonce if confirmed else ""
 
 
@@ -176,7 +248,8 @@ def status(path: str, chat_id: str) -> dict[str, Any]:
     if witness is not None:
         with closing(sqlite_session_connection(path)) as conn:
             conn.execute("BEGIN")
-            if _confirmed(conn, chat) != witness:
+            witness = _pending(conn, chat, witness)
+            if witness is not None and _confirmed(conn, chat) != witness:
                 row = conn.execute("SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat,)).fetchone()
                 return {
                     "required": True, "chat_id": chat, "clear_nonce": witness.nonce,
@@ -193,7 +266,8 @@ def acknowledge(
 ) -> dict[str, Any]:
     with repository._lock, closing(repository._connect()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
-        witness = _peer(repository.path, chat)
+        original = _peer(repository.path, chat)
+        witness = _pending(conn, chat, original)
         if not witness or witness.nonce != nonce or _confirmed(conn, chat) == witness:
             raise MountConflict("native clear confirmation is stale")
         row = conn.execute("SELECT * FROM astb_chat_runtime WHERE chat_id=?", (chat,)).fetchone()
@@ -262,7 +336,8 @@ def acknowledge(
             (chat, nonce, witness.stamp, target, mount, environment_digest, generation,
              authority, version + 1, ACTION_SURFACE, RETIRED, RETIRED),
         ).fetchone()
-        if not complete or _confirmed(conn, chat) != witness or _peer(repository.path, chat) != witness:
+        if (not complete or _confirmed(conn, chat) != Witness(witness.stamp, witness.nonce)
+                or _peer(repository.path, chat) != original):
             raise MountConflict("native clear was not fully recorded")
         return {
             "changed": True, "chat_id": chat, "rebased_from": expected_release_id,

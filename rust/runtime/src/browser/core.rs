@@ -33,6 +33,7 @@ struct Registry {
 pub struct ToolReply {
     pub result: Value,
     pub downloads: Vec<super::BrowserDownload>,
+    pub trace: Option<super::TraceArchive>,
 }
 
 impl From<Value> for ToolReply {
@@ -46,6 +47,7 @@ impl From<Value> for ToolReply {
 
 pub(super) struct Work {
     pub collect: bool,
+    pub trace: Option<super::TraceControl>,
     pub command: Value,
     pub scope: Value,
     pub cancel: Cancellation,
@@ -269,7 +271,7 @@ impl BrowserRuntime {
         cancel: Cancellation,
     ) -> Result<Value> {
         Ok(self
-            .dispatch(command, selection, scope, cancel, false)
+            .dispatch(command, selection, scope, cancel, false, None)
             .await?
             .result)
     }
@@ -281,7 +283,29 @@ impl BrowserRuntime {
         scope: Value,
         cancel: Cancellation,
     ) -> Result<ToolReply> {
-        self.dispatch(command, selection, scope, cancel, true).await
+        self.dispatch(command, selection, scope, cancel, true, None)
+            .await
+    }
+
+    pub async fn trace(
+        &self,
+        run: &str,
+        control: super::TraceControl,
+        selection: Value,
+        scope: Value,
+        cancel: Cancellation,
+    ) -> Result<Option<super::TraceArchive>> {
+        control.validate()?;
+        let command =
+            json!({"action":control.action(),"run_id":run,"owner_chat_id":scope["chat_id"]});
+        let reply = self
+            .dispatch(command, selection, scope, cancel, true, Some(control))
+            .await?;
+        ensure!(
+            reply.result["ok"] == true,
+            "Managed trace did not complete."
+        );
+        Ok(reply.trace)
     }
 
     async fn dispatch(
@@ -291,6 +315,7 @@ impl BrowserRuntime {
         scope: Value,
         cancel: Cancellation,
         collect: bool,
+        trace: Option<super::TraceControl>,
     ) -> Result<ToolReply> {
         let chat = field(&command, "owner_chat_id");
         let scope = crate::execution_store::normalize_scope(&scope)?;
@@ -304,7 +329,14 @@ impl BrowserRuntime {
             "Missing browser owner."
         );
         let selection = Self::normalize(&selection)?;
-        actor::validate(&command)?;
+        if let Some(control) = &trace {
+            ensure!(
+                collect && action == control.action() && selection["mode"] == "managed",
+                "Tracing requires a managed browser."
+            );
+        } else {
+            actor::validate(&command)?;
+        }
         ensure!(
             !matches!(action, "inspect_tabs" | "inspect_tab" | "preview_tab")
                 || selection["mode"] == "managed",
@@ -363,6 +395,7 @@ impl BrowserRuntime {
         let (result, rx) = oneshot::channel();
         ensure!(
             send.try_send(Work {
+                trace,
                 collect,
                 scope,
                 command,

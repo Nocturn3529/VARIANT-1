@@ -15,7 +15,7 @@ use anyhow::Result;
 pub use cloud::CredentialLookup;
 use core::Config;
 pub use core::{BrowserRuntime, ToolReply};
-pub use protocol::BrowserDownload;
+pub use protocol::{BrowserDownload, TraceArchive, TraceControl};
 use serde_json::Value;
 pub use transport::PlaywrightLayout;
 

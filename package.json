@@ -6,8 +6,8 @@
   "license": "MIT",
   "private": true,
   "scripts": {
-    "start": "npm run build:deck && node scripts/start-desktop.js .",
-    "dev": "npm run build:deck && node scripts/start-desktop.js . --enable-logging",
+    "start": "node scripts/start-desktop.js --start",
+    "dev": "node scripts/start-desktop.js --dev",
     "dev:deck": "node scripts/build-deck.js --watch",
     "build:deck": "node scripts/build-deck.js",
     "setup:backend": "node scripts/setup-backend.js",

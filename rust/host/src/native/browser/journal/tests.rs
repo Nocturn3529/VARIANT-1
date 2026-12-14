@@ -32,6 +32,7 @@ fn sample(journal: &Journal, scope: &Scope, key: &str, modifying: bool) -> Resul
         interrupted: false,
         downloads: None,
         attachment_epoch: None,
+        trace: None,
     })
 }
 

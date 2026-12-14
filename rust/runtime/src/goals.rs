@@ -97,10 +97,11 @@ fn completion(db: &Connection, chat: &str, run: &str, at: f64) -> Result<Value> 
 
 pub fn apply(db: &Connection, req: &Value) -> Result<Value> {
     let action = field(req, "action", 64)?;
-    storage::install(db, action == "migrate")?;
+    storage::install(db, matches!(action, "migrate" | "startup"))?;
     let at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64();
     match action {
         "migrate" => return Ok(json!(storage::migrate(db, at)?)),
+        "startup" => return Ok(json!(storage::startup(db, at)?)),
         "active_chat_ids" => {
             let mut statement=db.prepare("SELECT chat_id FROM chat_goal WHERE status='active' AND cleared_at IS NULL ORDER BY updated_at")?;
             let ids = statement
@@ -145,6 +146,10 @@ pub fn apply(db: &Connection, req: &Value) -> Result<Value> {
             db.execute(
                 "INSERT OR IGNORE INTO chat_goal_tombstone(chat_id,retired_at) VALUES(?,?)",
                 params![chat, at],
+            )?;
+            db.execute(
+                "DELETE FROM native_goal_activation WHERE chat_id=?1",
+                [chat],
             )?;
             db.execute("DELETE FROM chat_goal_turn WHERE chat_id=?1", [chat])?;
             db.execute("DELETE FROM chat_goal_usage WHERE chat_id=?1", [chat])?;

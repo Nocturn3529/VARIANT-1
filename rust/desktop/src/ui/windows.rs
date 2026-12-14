@@ -33,6 +33,18 @@ pub(super) fn allowed(owner: &str, cmd: &Value) -> bool {
         Some("chat") => cmd["session_id"] == owner && cmd.get("resume").is_none(),
         Some("cancel" | "chat:execution:get") => cmd["session_id"] == owner,
         Some("chat:session:get" | "chat:context") => cmd["id"] == owner,
+        Some("chat:history:before") => {
+            cmd["session_id"] == owner
+                && cmd.as_object().is_some_and(|v| v.len() == 4)
+                && cmd["before"]
+                    .as_str()
+                    .is_some_and(|s| crate::local_models::hex(s, 48))
+                && cmd["request_id"].as_str().is_some_and(|s| {
+                    (1..=128).contains(&s.len())
+                        && s.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+                })
+        }
         Some("clarification:list" | "clarification:response") => cmd["chat_id"] == owner,
         _ => false,
     }
@@ -56,6 +68,12 @@ fn scoped(owner: &str, msg: &Value) -> bool {
 }
 
 fn move_draft(source: &mut Deck, dest: &mut Deck, chat: &str) {
+    if source.active == chat {
+        source.history.clear();
+    }
+    if dest.active == chat {
+        dest.history.clear();
+    }
     let Some(from) = source.chats.get_mut(chat) else {
         return;
     };
@@ -209,9 +227,14 @@ impl Window {
                 Err(_) => Wire::Offline,
             };
             match event {
-                Wire::Online(epoch, id, false, false)
-                    if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) =>
-                {
+                Wire::Online {
+                    epoch,
+                    origin: id,
+                    chat_windows: false,
+                    managed_capture: false,
+                    trial_profile,
+                } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
+                    self.view.trial_profile = trial_profile;
                     self.view.deck.online(epoch);
                     self.view.deck.bind_origin(&id);
                     self.view.deck.recovery.native = true;
@@ -220,6 +243,7 @@ impl Window {
                 Wire::Frame(frame) => self.received(main, frame),
                 Wire::Account(_) => (),
                 _ => {
+                    self.view.trial_profile = false;
                     self.view.link = None;
                     if matches!(self.handoff.phase, Phase::Connecting | Phase::Viewing) {
                         self.handoff.close("The chat window couldn’t connect.");
@@ -319,6 +343,7 @@ impl Window {
             );
             let mut body = Rect::from_min_max(top.left_bottom(), rect.max);
             if self.handoff.phase == Phase::Live {
+                body.min.y = self.view.trial_banner(ui, body.min, body.width());
                 let dock = ui.put(back, Button::new("Dock chat"));
                 self.view.manager.watch("Dock chat", &dock);
                 self.dock |= dock.clicked();
@@ -402,6 +427,12 @@ impl Desktop {
         }
         if !idle(self) || self.dock.dragging() {
             self.deck.notice = "Wait until this chat is idle before detaching it.".into();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.browser.preferences.trace.is_some() || self.browser.preferences.busy() {
+            self.deck.notice =
+                "Finish the browser request or discard the trace before detaching.".into();
             return;
         }
         #[cfg(target_os = "macos")]
@@ -594,6 +625,22 @@ mod tests {
             &json!({"type":"chat","session_id":"A","chat_id":"B"})
         ));
         assert!(!allowed("A", &json!({"type":"chat:session:get","id":"B"})));
+        let before = json!({"type":"chat:history:before","request_id":"p:1","session_id":"A","before":"f".repeat(48)});
+        assert!(allowed("A", &before));
+        assert!(!allowed("B", &before));
+        for (field, value) in [
+            ("before", "oops"),
+            ("request_id", ""),
+            ("chat_id", "A"),
+            ("text", "unsafe"),
+        ] {
+            let mut bad = before.clone();
+            bad[field] = value.into();
+            assert!(!allowed("A", &bad));
+        }
+        let reply = json!({"type":"chat:history:page","session_id":"A"});
+        assert!(scoped("A", &reply));
+        assert!(!scoped("B", &reply));
         assert!(!scoped(
             "A",
             &json!({"type":"chat:session","session":{"id":"B"}})

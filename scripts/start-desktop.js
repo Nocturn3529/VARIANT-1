@@ -53,18 +53,62 @@ async function macDevelopmentExecutable(electron) {
   return executable;
 }
 
+const root = path.resolve(__dirname, '..');
+const usage = 'Use npm start -- --native [--release] [--check] [--profile-dir PATH | --trial-profile COPY].';
+
+function launchPlan(argv, env) {
+  const mode = argv[0];
+  const build = mode === '--start' || mode === '--dev';
+  const args = build ? argv.slice(1) : argv;
+  if (build && ['native', 'trial_profile', 'profile_dir'].some(key => env['npm_config_' + key] !== undefined)) {
+    throw new Error(usage);
+  }
+  if (args[0] === '--native') {
+    const flags = new Set();
+    for (let i = 1; i < args.length; i++) {
+      const flag = args[i];
+      if (flag === '--profile-dir' || flag === '--trial-profile') {
+        if (flags.has('profile') || !args[++i] || !path.isAbsolute(args[i])) throw new Error(usage);
+        flags.add('profile');
+      } else if ((flag === '--release' || flag === '--check') && !flags.has(flag)) {
+        flags.add(flag);
+      } else {
+        throw new Error(usage);
+      }
+    }
+    return {kind: 'native', args: ['native', ...args.slice(1)]};
+  }
+  if (args.some(arg => /^--(?:native|trial-profile|profile-dir|check|release)(?:=|$)/.test(arg))) {
+    throw new Error(usage);
+  }
+  if (!build) return {kind: 'electron', build, args};
+  return {kind: 'electron', build, args: ['.', ...(mode === '--dev' ? ['--enable-logging'] : []), ...args]};
+}
+
 async function start() {
-  const electron = require('electron');
-  const executable = process.platform === 'darwin' ? await macDevelopmentExecutable(electron) : electron;
-  const child = spawn(executable, process.argv.slice(2), {stdio: 'inherit'});
+  const plan = launchPlan(process.argv.slice(2), process.env);
+  let executable;
+  if (plan.kind === 'native') {
+    executable = process.platform === 'win32' ? 'cargo.exe' : 'cargo';
+  } else {
+    if (plan.build) execFileSync(process.execPath, [path.join(__dirname, 'build-deck.js')], {cwd: root, stdio: 'inherit'});
+    const electron = require('electron');
+    executable = process.platform === 'darwin' ? await macDevelopmentExecutable(electron) : electron;
+  }
+  const child = spawn(executable, plan.args, {cwd: plan.build || plan.kind === 'native' ? root : process.cwd(), stdio: 'inherit'});
   const signals = process.platform === 'win32' ? ['SIGINT', 'SIGBREAK'] : ['SIGINT', 'SIGTERM', 'SIGUSR2', 'SIGHUP'];
   for (const signal of signals) {
     process.on(signal, () => {
       if (process.platform !== 'win32' && child.exitCode === null && child.signalCode === null) child.kill(signal);
     });
   }
-  child.on('error', error => { console.error(error.message); process.exitCode = 1; });
-  child.on('close', code => { process.exitCode = code ?? 1; });
+  child.on('error', error => {
+    console.error(plan.kind === 'native' && error.code === 'ENOENT'
+      ? 'Cargo is unavailable. Set up the Rust toolchain in docs/NATIVE_HOST.md and try again.'
+      : error.message);
+    process.exitCode = 1;
+  });
+  child.on('close', code => { process.exitCode = code !== null && code >= 0 ? code : 1; });
 }
 
 if (require.main === module) {
@@ -74,4 +118,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = {macDevelopmentExecutable};
+module.exports = {launchPlan, macDevelopmentExecutable};

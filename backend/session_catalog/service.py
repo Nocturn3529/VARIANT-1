@@ -1636,6 +1636,16 @@ class CatalogService:
             "mutation_reset": mutation_reset,
         }
 
+    def needs_native_handoff(self, chat_id: str) -> bool:
+        record = self.runtime_registry.repository.get_runtime(chat_id)
+        if record is not None and not record.identity.catalog_release_id:
+            return True
+        try:
+            self.repository.require_current(chat_id)
+        except CatalogError:
+            return True
+        return False
+
     def native_handoff_status(self, chat_id: str) -> dict[str, Any]:
         return native_handoff.status(self.repository.path, chat_id)
 

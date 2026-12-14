@@ -57,12 +57,15 @@ fn cleanup(args: &[OsString]) -> i32 {
 }
 
 pub(super) fn helper(args: &[OsString]) -> Option<i32> {
+    use crate::profile_owner::{copy_profile, inspect, Scope};
     match args.first()?.to_str()? {
         "--check-installation" => Some(crate::bundle::inspection::command(&args[1..])),
         "--verify-installation" => Some(crate::bundle::record::command(&args[1..])),
         "--stage-installation" => Some(crate::bundle::stage::command(&args[1..])),
-        "--check-profile" => Some(crate::profile_owner::inspect(&args[1..])),
-        "--copy-profile" => Some(crate::profile_owner::copy_profile(&args[1..])),
+        "--check-profile" => Some(inspect(&args[1..], Scope::Profile)),
+        "--copy-profile" => Some(copy_profile(&args[1..], Scope::Profile)),
+        "--check-development-profile" => Some(inspect(&args[1..], Scope::Development)),
+        "--copy-development-profile" => Some(copy_profile(&args[1..], Scope::Development)),
         "--workbench-file" => Some(workbench(&args[1..])),
         "--cleanup-searxng" => Some(cleanup(&args[1..])),
         _ => None,

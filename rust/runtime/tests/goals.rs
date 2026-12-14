@@ -918,3 +918,61 @@ fn limits_unicode_validation_and_opaque_usage_key_replay_are_safe() -> Result<()
     assert_eq!(current(&db)?["status"], "budget_limited");
     Ok(())
 }
+
+#[test]
+fn startup_pauses_just_active_goals_once_and_preserves_charges() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    work(&db)?;
+    let goal = model_goal(&db, 200)?;
+    let id = &goal["goal_id"];
+    run(&db, charge(id, 17, "old-request"))?;
+    for (chat, status) in [
+        ("other", "paused"),
+        ("done", "complete"),
+        ("limit", "budget_limited"),
+    ] {
+        run(
+            &db,
+            json!({"action":"submit", "chat_id":chat, "request_id":"saved","objective":"kept"}),
+        )?;
+        db.execute("UPDATE chat_goal SET status=?1,active_since=NULL,status_reason='kept' WHERE chat_id=?2", [status, chat])?;
+    }
+    let active = current(&db)?;
+    run(&db, json!({"action":"migrate"}))?;
+    assert_eq!(current(&db)?["status"], "active");
+    assert_eq!(run(&db, json!({"action":"startup"}))?, 1);
+    let held = current(&db)?;
+    assert_eq!(held["status"], "paused");
+    assert_eq!(held["tokens_used"], 17);
+    assert_eq!(held["version"], active["version"].as_i64().unwrap() + 1);
+    assert_eq!(held["goal_id"], *id);
+    assert_eq!(binding(&db)?["attributed_id"], "");
+    assert_eq!(run(&db, json!({"action":"startup"}))?, 0);
+    assert_eq!(run(&db, json!({"action":"prepare"}))?, Value::Null);
+    assert_eq!(current(&db)?, held);
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM chat_goal WHERE status_reason='kept'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        3
+    );
+    let mut resume = control(id, "resume");
+    resume["expected_version"] = active["version"].clone();
+    check(&db, resume.clone(), "GoalVersionConflict");
+    resume["expected_version"] = held["version"].clone();
+    run(&db, resume)?;
+    run(&db, charge(id, 17, "old-request"))?;
+    assert_eq!(current(&db)?["tokens_used"], 17);
+    assert!(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM native_goal_activation a JOIN chat_goal g USING(chat_id,goal_id,active_since)
+         WHERE a.chat_id='owner' AND g.status='active')",[], |r|r.get::<_,bool>(0))?);
+    run(&db, json!({"action":"delete_chat"}))?;
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM native_goal_activation", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    Ok(())
+}

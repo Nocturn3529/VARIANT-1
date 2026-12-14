@@ -15,6 +15,7 @@ use dock::{Dock, Pane};
 mod engine;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
+mod history;
 mod local_models;
 mod mcp;
 mod picker;
@@ -28,6 +29,8 @@ mod speech;
 #[cfg(target_os = "macos")]
 mod tab_image;
 mod tools;
+#[cfg(target_os = "macos")]
+mod trace;
 mod turns;
 mod voice;
 mod windows;
@@ -64,6 +67,7 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 pub struct Desktop {
     pub(crate) windows: windows::Windows,
     pinned: bool,
+    pub(crate) trial_profile: bool,
     attachments: attachments::Picker,
     dock: Dock,
     pub deck: Deck,
@@ -135,6 +139,7 @@ impl Desktop {
         Self {
             windows: Default::default(),
             pinned,
+            trial_profile: false,
             deck: Deck::default(),
             dock: Dock::default(),
             link: Some(link),
@@ -248,6 +253,7 @@ impl Desktop {
                     | "browser:managed:tabs:get"
                     | "browser:managed:capture"
                     | "browser:managed:confirm"
+                    | "browser:trace:decision"
                     | "inference:attachment:get"
                     | "inference:attachment:connect"
                     | "inference:attachment:disconnect"
@@ -264,12 +270,20 @@ impl Desktop {
                 && !self.console.failed(&receipt)
             {
                 #[cfg(target_os = "macos")]
-                if self.managed_failed(&receipt)
+                if self.browser.preferences.failed(&receipt)
+                    || self.managed_failed(&receipt)
                     || self.dictation.as_mut().is_some_and(|p| p.failed(&receipt))
                 {
                     return;
                 }
                 self.settings.failed(&receipt);
+            }
+            return;
+        }
+        if value["type"] == "chat:history:before" {
+            let receipt = serde_json::json!({"type":"chat:history:before","session_id":value["session_id"],"request_id":value["request_id"]});
+            if !Link::send(self.link.as_ref(), self.deck.epoch, value) {
+                self.deck.failed_send(&receipt);
             }
             return;
         }
@@ -379,8 +393,15 @@ impl Desktop {
                 break;
             };
             match event {
-                Wire::Online(epoch, origin, supports_windows, _managed) => {
-                    self.windows.supported = supports_windows;
+                Wire::Online {
+                    epoch,
+                    origin,
+                    chat_windows,
+                    managed_capture: _managed,
+                    trial_profile,
+                } => {
+                    self.trial_profile = trial_profile;
+                    self.windows.supported = chat_windows;
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
@@ -418,7 +439,7 @@ impl Desktop {
                 }
                 Wire::Frame(mut value) => {
                     #[cfg(target_os = "macos")]
-                    if self.managed_response(ctx, &mut value) {
+                    if self.trace_response(&mut value) || self.managed_response(ctx, &mut value) {
                         continue;
                     }
                     if value["type"] == "chat:window:state" {
@@ -592,6 +613,9 @@ impl Desktop {
                                 &value,
                                 std::time::Instant::now(),
                             );
+                            if let Some(Value::String(id)) = value.pointer_mut("/trace/review_id") {
+                                zeroize::Zeroize::zeroize(id);
+                            }
                             self.post(command);
                             continue;
                         }
@@ -691,6 +715,10 @@ impl Desktop {
                     for cmd in self.deck.ingest(value) {
                         self.post(Some(cmd));
                     }
+                    #[cfg(target_os = "macos")]
+                    self.browser
+                        .preferences
+                        .sync_trace(&self.deck, std::time::Instant::now());
                     if let Some(key) = self.deck.applied.take() {
                         self.models.remember(&self.config.data, key);
                     }
@@ -713,6 +741,7 @@ impl Desktop {
                         self.attachments.managed_available = false;
                         self.browser.disconnect();
                     }
+                    self.trial_profile = false;
                     self.deck.offline();
                     self.menu = false
                 }
@@ -731,6 +760,7 @@ impl Desktop {
                         self.browser.disconnect();
                     }
                     self.failure = Some(reason);
+                    self.trial_profile = false;
                     self.deck.offline();
                     self.menu = false
                 }
@@ -738,12 +768,19 @@ impl Desktop {
         }
         #[cfg(target_os = "macos")]
         {
+            let owns_trace = self.trace_owner();
             let browser = &mut self.browser.preferences;
+            if !owns_trace {
+                browser.trace = None;
+            }
+            if !self.settings.browser_open() || (!owns_trace && browser.allow_next_trace) {
+                browser.cancel_managed();
+            }
             browser.sync(&self.deck, std::time::Instant::now());
             if let Some(message) = browser.notice.take() {
                 self.deck.notice = message.into();
             }
-            if browser.prompt().is_some() || browser.busy() {
+            if browser.prompt().is_some() || browser.busy() || browser.trace.is_some() {
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
             self.speech.tick(&self.deck, std::time::Instant::now());
@@ -822,6 +859,10 @@ impl Desktop {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if self.files.quitting {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.trace_reviewing() {
             return;
         }
         if self.dictating() || self.attachments.reviewing() {
@@ -1000,6 +1041,28 @@ impl Desktop {
                 self.toggle_pane(Pane::Browser);
             }
         }
+    }
+
+    fn trial_banner(&self, ui: &Ui, left: Pos2, width: f32) -> f32 {
+        if !self.trial_profile || self.deck.epoch == 0 {
+            return left.y;
+        }
+        let bar = Rect::from_min_size(left, vec2(width, 24.));
+        let painter = ui.painter();
+        painter.rect_filled(bar, 0., Color32::from_rgb(36, 33, 26));
+        painter.hline(
+            bar.x_range(),
+            bar.bottom(),
+            (1., Color32::from_rgb(81, 70, 47)),
+        );
+        fit(
+            painter,
+            bar.shrink2(vec2(12., 0.)),
+            "Trial profile · Background jobs paused",
+            12.,
+            Color32::from_rgb(240, 212, 151),
+        );
+        bar.bottom()
     }
 
     fn footer(&mut self, ui: &mut Ui, r: Rect) {
@@ -1233,7 +1296,10 @@ impl Desktop {
             }
             detail.add_space(14.);
             detail.weak("Session");
-            detail.label(format!("{} messages", chat.lines.len()));
+            detail.label(format!(
+                "{} messages",
+                self.deck.history_total().unwrap_or(chat.lines.len() as u64)
+            ));
             if let Some((pid, generation)) = self.deck.workers.get(&self.deck.active) {
                 detail.label(format!("Python process {pid} · generation {generation}"));
             } else if let Some(generation) = chat.generation {
@@ -1384,13 +1450,20 @@ impl Desktop {
             pos2(rect.left(), rect.top()),
             pos2(rect.right(), top.max(rect.top())),
         );
+        let content = self.history_bar(ui, content);
+        let older = self.deck.earlier_lines();
         let browser_waiting = self.browser_waiting();
         if let Some(chat) = self.deck.current()
-            && (!chat.lines.is_empty() || chat.pending.is_some())
+            && (!chat.lines.is_empty() || chat.pending.is_some() || older.is_some())
         {
             let mut area = sub(ui, content, ("messages", &active));
-            ScrollArea::vertical()
-                .id_salt(("thread", &active))
+            let thread = ScrollArea::vertical();
+            let thread = if let Some((_, start)) = older {
+                thread.id_salt(("earlier", &active, start))
+            } else {
+                thread.id_salt(("thread", &active))
+            };
+            thread
                 .auto_shrink([false, false])
                 .stick_to_bottom(true)
                 .show(&mut area, |ui| {
@@ -1401,7 +1474,16 @@ impl Desktop {
                         ui.add_space((left - 7.).max(0.));
                         ui.vertical(|ui| {
                             ui.set_width(width);
-                            for line in &chat.lines {
+                            for line in older.map_or(chat.lines.as_slice(), |(rows, _)| rows) {
+                                if line.omitted {
+                                    ui.weak(if line.user {
+                                        "You · Message too large for this view."
+                                    } else {
+                                        "Assistant · Message too large for this view."
+                                    });
+                                    ui.add_space(12.);
+                                    continue;
+                                }
                                 activity(ui, &line.steps, &mut self.manager);
                                 attachments::chips(ui, &line.chips, width, line.text.is_empty());
                                 bubble(ui, line.user, &line.text, width);
@@ -1841,6 +1923,8 @@ impl eframe::App for Desktop {
         self.attachments.poll(&mut self.deck);
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
+        #[cfg(target_os = "macos")]
+        let reviewing = reviewing || self.trace_reviewing();
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let quitting = self.files.quitting;
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -1857,13 +1941,23 @@ impl eframe::App for Desktop {
         };
         let top = Rect::from_min_size(r.min, vec2(r.width(), 36.));
         let foot = Rect::from_min_size(r.left_bottom() - vec2(0., 25.), vec2(r.width(), 25.));
-        let mid = Rect::from_min_max(pos2(r.left() + w, top.bottom()), foot.right_top());
         ui.painter().rect_filled(r, 0., INK);
+        #[cfg(not(target_os = "macos"))]
+        let body_top = top.bottom();
+        #[cfg(target_os = "macos")]
+        let body_top = self.trace_bar(ui, top);
+        let body_top = self.trial_banner(ui, pos2(r.left(), body_top), r.width());
+        let mid = Rect::from_min_max(pos2(r.left() + w, body_top), foot.right_top());
         if w > 0. {
-            let side = Rect::from_min_max(r.min, mid.left_bottom());
+            let side = Rect::from_min_max(pos2(r.left(), body_top), mid.left_bottom());
+            ui.painter().rect_filled(
+                Rect::from_min_max(r.min, pos2(side.right(), top.bottom())),
+                0.,
+                PANEL,
+            );
             ui.painter().rect_filled(side, 0., PANEL);
             ui.painter().vline(side.right(), side.y_range(), (1., EDGE));
-            self.history(ui, Rect::from_min_max(top.left_bottom(), side.max));
+            self.history(ui, side);
         }
         self.top(ui, top);
         let _browser = self.docked(
@@ -1917,6 +2011,8 @@ impl eframe::App for Desktop {
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);
+        #[cfg(target_os = "macos")]
+        self.review_trace(&ctx);
         self.show_windows(&ctx);
         self.show_details_window(&ctx, reviewing || quitting);
         #[cfg(feature = "smoke")]

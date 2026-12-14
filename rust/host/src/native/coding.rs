@@ -17,6 +17,13 @@ pub(super) struct Health {
 }
 
 impl Health {
+    pub(super) fn deferred(runtime: CodingRuntime) -> Self {
+        Self {
+            runtime,
+            startup: json!({"snapshot":"startup","status":"paused","trial_profile":true}),
+        }
+    }
+
     pub(super) fn capture(runtime: CodingRuntime, startup: &Value) -> Self {
         let report = runtime.health().unwrap_or(Value::Null);
         let errors = startup["errors"].as_array().map(Vec::len);

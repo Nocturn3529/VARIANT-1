@@ -95,8 +95,32 @@ impl Native {
             reply["error"] = "A valid session and request ID are required.".into();
             return send(&peer.out, reply).await;
         }
-        let operation = field(msg, "action");
-        if action == "submit" || (action == "control" && matches!(operation, "resume" | "edit")) {
+        let operation = field(msg, "action").to_ascii_lowercase();
+        let operation = operation.as_str();
+        let launch =
+            action == "submit" || (action == "control" && matches!(operation, "resume" | "edit"));
+        let _access = if current {
+            None
+        } else {
+            let Some(access) = (!launch || peer.viewed == chat)
+                .then(|| self.claim_window(chat, &peer.id))
+                .flatten()
+            else {
+                reply["reason_code"] = "window_not_owner".into();
+                reply["error"] = "Use the window that owns this chat.".into();
+                return send(&peer.out, reply).await;
+            };
+            Some(access)
+        };
+        if action == "control"
+            && operation == "resume"
+            && !msg["expected_version"].as_i64().is_some_and(|v| v > 0)
+        {
+            reply["reason_code"] = "GoalValidationError".into();
+            reply["error"] = "Check the current goal before resuming.".into();
+            return send(&peer.out, reply).await;
+        }
+        if launch {
             let sid = chat.to_owned();
             let state = self.record(move |ledger| ledger.budget_state(&sid)).await?;
             if let Some(code) = state["budget_blocker"].as_str() {
@@ -132,12 +156,11 @@ impl Native {
                 if !current {
                     self.notify_view(chat, updated(chat, &goal), None);
                 }
-                let launch = match action {
-                    "submit" => goal["request_id"] == request && goal["submission_pending"] == true,
-                    "control" => matches!(operation, "resume" | "edit"),
-                    _ => false,
-                };
-                if launch && goal["status"] == "active" {
+                if launch
+                    && goal["status"] == "active"
+                    && (action != "submit"
+                        || (goal["request_id"] == request && goal["submission_pending"] == true))
+                {
                     self.schedule_goal(chat, &peer.id, &peer.out, field(&goal, "goal_id"));
                 }
                 Ok(())

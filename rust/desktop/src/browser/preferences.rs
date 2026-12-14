@@ -1,6 +1,8 @@
+pub(crate) mod trace;
 use crate::deck::Deck;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
+use trace::Trace;
 use uuid::Uuid;
 
 const UNKNOWN: &str = "Couldn’t confirm the browser choice. Refresh to check.";
@@ -52,20 +54,23 @@ impl Selection {
 enum Target {
     BuiltIn,
     Managed,
+    Trace,
 }
 
 impl Target {
     fn selection(self) -> Value {
         match self {
             Self::BuiltIn => json!({"mode":"embedded"}),
-            Self::Managed => json!({"mode":"managed","headed":false,"record_sessions":false}),
+            Self::Managed | Self::Trace => {
+                json!({"mode":"managed","headed":false,"record_sessions":false})
+            }
         }
     }
 
     fn matches(self, selection: &Value) -> bool {
         match self {
             Self::BuiltIn => selection["mode"] == "embedded",
-            Self::Managed => *selection == self.selection(),
+            Self::Managed | Self::Trace => *selection == self.selection(),
         }
     }
 }
@@ -172,6 +177,9 @@ pub struct Preferences {
     pub confirm_default: bool,
     pub managed_available: bool,
     pub confirm_managed: bool,
+    pub(crate) trace: Option<Box<Trace>>,
+    pub(crate) allow_next_trace: bool,
+    trace_capability: bool,
 }
 
 impl Preferences {
@@ -184,7 +192,10 @@ impl Preferences {
             Query::Save(scope, revision, target) => {
                 let mut cmd = json!({"type":"browser:selection:set","scope":scope.name(),
                     "expected_revision":revision,"selection":target.selection()});
-                if *target == Target::Managed {
+                if *target == Target::Trace && *scope == Scope::Chat {
+                    cmd["allow_next_trace"] = json!(true);
+                }
+                if matches!(target, Target::Managed | Target::Trace) {
                     cmd["confirmed"] = json!(true);
                 }
                 if *scope == Scope::Chat {
@@ -204,6 +215,7 @@ impl Preferences {
         self.error = "";
         self.confirm_default = false;
         self.confirm_managed = false;
+        self.allow_next_trace = false;
         cmd
     }
 
@@ -231,6 +243,10 @@ impl Preferences {
         {
             self.reset_chat(deck);
             return;
+        }
+        self.sync_trace(deck, now);
+        if self.allow_next_trace && (!self.confirm_managed || !self.can_arm(deck)) {
+            self.cancel_managed();
         }
         if let Some(wait) = &self.waiting {
             if !deck.sessions.iter().any(|s| s.id == self.chat)
@@ -269,6 +285,7 @@ impl Preferences {
         self.default = None;
         self.recordings = None;
         self.managed_available = false;
+        self.trace_capability = false;
         Some(self.request(Query::Settings, now))
     }
 
@@ -287,6 +304,7 @@ impl Preferences {
             || self.busy()
             || self.waiting.is_some()
             || deck.current()?.pending.is_some()
+            || self.trace.is_some()
         {
             return None;
         }
@@ -303,6 +321,7 @@ impl Preferences {
 
     pub fn can_manage(&self, deck: &Deck) -> bool {
         self.managed_available
+            && self.trace.is_none()
             && deck.ready()
             && !self.busy()
             && self.chat == deck.active
@@ -318,13 +337,52 @@ impl Preferences {
             }
     }
 
+    pub(crate) fn can_arm(&self, deck: &Deck) -> bool {
+        self.trace_capability
+            && self.managed_available
+            && self.trace.is_none()
+            && self.waiting.is_none()
+            && !self.busy()
+            && self.chat == deck.active
+            && self.epoch == deck.epoch
+            && deck.ready()
+            && self.current.is_some()
+            && deck
+                .current()
+                .is_some_and(|c| c.pending.is_none() && c.controls_idle())
+            && deck.recovery.status().is_none()
+            && !deck.questions.pending(&deck.active)
+    }
+
+    pub(crate) fn reselecting(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|s| s.selection.managed && !s.requires_choice)
+    }
+
+    pub(crate) fn cancel_managed(&mut self) {
+        self.confirm_managed = false;
+        self.allow_next_trace = false;
+    }
+
     pub fn allow_managed(&mut self, deck: &Deck, now: Instant) -> Option<Value> {
+        let tracing = self.allow_next_trace;
         self.sync(deck, now);
-        if !self.confirm_managed || !self.can_manage(deck) {
+        if !self.confirm_managed || tracing != self.allow_next_trace {
             return None;
         }
+        let target = if self.allow_next_trace {
+            if !self.can_arm(deck) {
+                return None;
+            }
+            Target::Trace
+        } else if self.can_manage(deck) {
+            Target::Managed
+        } else {
+            return None;
+        };
         let revision = self.current.as_ref()?.selection.revision;
-        Some(self.request(Query::Save(Scope::Chat, revision, Target::Managed), now))
+        Some(self.request(Query::Save(Scope::Chat, revision, target), now))
     }
 
     pub fn decide(&mut self, deck: &Deck, action: Action, now: Instant) -> Option<Value> {
@@ -365,6 +423,11 @@ impl Preferences {
     }
 
     pub fn failed(&mut self, msg: &Value) -> bool {
+        if self.trace.as_ref().is_some_and(|trace| trace.matches(msg)) {
+            self.trace = None;
+            self.notice = Some(trace::UNKNOWN);
+            return true;
+        }
         if !self.matches(msg) {
             return false;
         }
@@ -374,8 +437,15 @@ impl Preferences {
 
     fn failure(&mut self, message: &'static str) {
         self.error = message;
+        if self
+            .request
+            .as_ref()
+            .is_some_and(|q| matches!(q.kind, Query::Save(_, _, Target::Trace)))
+        {
+            self.notice = Some(message);
+        }
         self.confirm_default = false;
-        self.confirm_managed = false;
+        self.cancel_managed();
         self.current = None;
         self.default = None;
         if matches!(
@@ -473,6 +543,8 @@ impl Preferences {
                 if let Some(default) = Selection::read(&msg["default"]) =>
             {
                 self.default = Some(default);
+                self.trace_capability = msg["catalog"]["managed_trace_review"] == 1
+                    && msg["catalog"]["trace_requires_share"] == true;
                 self.managed_available = msg["catalog"]["modes"]
                     .as_array()
                     .is_some_and(|modes| modes.iter().any(|m| m == "managed"));
@@ -515,6 +587,13 @@ impl Preferences {
                         .checked_add(1)
                         .is_some_and(|n| msg["revision"] == n) =>
             {
+                if *target == Target::Trace {
+                    let Some(grant) = Trace::arm(deck, &msg["trace"], now) else {
+                        self.failure("Trace permission could not be confirmed. Check the browser before sending a message.");
+                        return None;
+                    };
+                    self.trace = Some(grant);
+                }
                 if let Some(wait) = &mut self.waiting {
                     wait.selected = msg["revision"].as_i64().map(|r| (*target, r));
                 }

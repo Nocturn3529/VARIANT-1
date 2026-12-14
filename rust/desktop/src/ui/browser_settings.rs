@@ -99,6 +99,7 @@ impl Desktop {
             prefs.managed_available && prefs.current.as_ref().is_some_and(|s| s.selection.managed),
         );
         if choice == Some(Hit::Review) && prefs.can_manage(&self.deck) {
+            prefs.cancel_managed();
             prefs.confirm_managed = true;
             self.settings.review_browser();
         } else if let Some(Hit::Decide(clicked)) = choice {
@@ -109,37 +110,68 @@ impl Desktop {
     }
 
     pub(super) fn browser_settings(&mut self, ui: &mut Ui) -> Option<Value> {
+        let main = self.trace_owner();
         let prefs = &mut self.browser.preferences;
         let active = prefs.prompt().is_some();
-        let available = self.deck.ready() && !prefs.busy() && !active;
+        let available = self.deck.ready() && !prefs.busy() && !active && prefs.trace.is_none();
+        let can_arm = main && prefs.can_arm(&self.deck);
+        let repeat = can_arm && prefs.reselecting();
         let idle = available && self.deck.current().is_some_and(|c| c.pending.is_none());
         let mut command = None;
         ui.horizontal(|ui| {
             ui.strong("This chat");
             ui.add(Label::new(RichText::new(self.deck.title()).weak()).truncate());
         });
-        if prefs.confirm_managed && prefs.can_manage(&self.deck) {
+        if prefs.trace.is_some() {
+            ui.label("Close Settings to review or discard this chat’s trace.");
+        }
+        if prefs.allow_next_trace && !can_arm {
+            prefs.cancel_managed();
+        }
+        if prefs.confirm_managed && (prefs.can_manage(&self.deck) || repeat) {
             ui.add_space(6.);
-            ui.strong("Allow a managed browser for this chat?");
-            ui.label("The agent can use a separate browser without a visible window. Recording is off. You’ll need to approve it again after restarting VARIANT-1.");
+            if repeat {
+                ui.strong("Allow a trace in this chat?");
+                ui.label("Confirming closes all managed tabs and stops the browser for this chat. A new browser starts on the next browser request. Other chats stay open.");
+            } else {
+                ui.strong("Allow a managed browser for this chat?");
+                ui.label("The agent can use a separate browser without a visible window. Video recording is off. You’ll need to approve the browser again after restarting VARIANT-1.");
+            }
             if active {
                 ui.weak("You’ll still need to choose Retry to continue the waiting action.");
             }
+            if can_arm {
+                ui.separator();
+                let check = ui.checkbox(
+                    &mut prefs.allow_next_trace,
+                    "Allow one trace on my next turn",
+                );
+                self.manager.watch("Allow one trace", &check);
+                ui.label("For two minutes, the agent can start a trace during your next turn. It can capture passwords, cookies, typed input, requests, screenshots and page contents across this chat’s managed tabs.");
+                ui.weak("You’ll decide separately whether to share the ZIP with code and the model. You can stop and discard it at any time.");
+            }
+            let tracing = prefs.allow_next_trace;
+            let action = if repeat {
+                "Close tabs and allow trace"
+            } else if tracing {
+                "Allow browser and trace"
+            } else {
+                "Allow for this chat"
+            };
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
                 if hit(ui, &mut self.manager, "Back", true) {
-                    prefs.confirm_managed = false;
-                }
-                if hit(ui, &mut self.manager, "Allow for this chat", true) {
+                    prefs.cancel_managed();
+                } else if hit(ui, &mut self.manager, action, !repeat || tracing) {
                     command = prefs.allow_managed(&self.deck, Instant::now());
-                    if active && command.is_some() {
+                    if (active || tracing) && command.is_some() {
                         self.settings.toggle();
                     }
                 }
             });
             return command;
         }
-        prefs.confirm_managed = false;
+        prefs.cancel_managed();
         if active {
             ui.label("Close Settings to respond to the browser request above the composer.");
         } else if let Some(state) = &prefs.current {
@@ -163,8 +195,17 @@ impl Desktop {
             }
         }
         if idle
-            && prefs.can_manage(&self.deck)
-            && hit(ui, &mut self.manager, "Use managed browser…", true)
+            && (prefs.can_manage(&self.deck) || repeat)
+            && hit(
+                ui,
+                &mut self.manager,
+                if repeat {
+                    "Review tracing…"
+                } else {
+                    "Use managed browser…"
+                },
+                true,
+            )
         {
             prefs.confirm_default = false;
             prefs.confirm_managed = true;

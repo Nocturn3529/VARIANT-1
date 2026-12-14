@@ -23,6 +23,7 @@ pub use attachments::ChatInput;
 pub(crate) use checkpoints::path as checkpoint_path;
 pub(crate) use store::{id, now};
 pub use store::{DeletionPlan, ModelSwitch, SessionHead, SessionStore};
+pub use transcript::pages::{HistoryCursor, HistoryPage};
 
 use anyhow::{ensure, Result};
 use rusqlite::{Connection, OpenFlags};

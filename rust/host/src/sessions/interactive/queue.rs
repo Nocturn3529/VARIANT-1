@@ -201,7 +201,11 @@ impl Ledger {
              delivery=CASE WHEN ?4 THEN 'follow_up' ELSE delivery END,error=''
              WHERE chat_id=?5 AND ticket_id=?6 AND state IN ('queued','parked')
              AND delivery IN ('steer','follow_up') AND source NOT GLOB 'peer:*'
-             AND client_id NOT GLOB 'peer-message:*' AND transcript_committed_at IS NULL",
+             AND client_id NOT GLOB 'peer-message:*' AND transcript_committed_at IS NULL
+             AND run_id='' AND selected_at IS NULL AND completed_at IS NULL AND initial_admission_id=''
+             AND (json(proof_json)='{}' OR (json_type(proof_json,'$.native_ledger')='text'
+             AND json_type(proof_json,'$.queued_for')='text'
+             AND (SELECT count(*) FROM json_each(proof_json))=2))",
             params![run, proof.to_string(), now()?, root, sid, ticket],
         )?;
         ensure!(count == 1, "ticket_not_available");
@@ -219,6 +223,23 @@ impl Ledger {
         row["session_id"] = sid.into();
         row["admission_id"] = admission.into();
         Ok(row)
+    }
+
+    pub fn parked_text(&self, sid: &str, ticket: &str, expected: u64) -> Result<String> {
+        self.transaction(false, |db| {
+            validate(ticket, 96)?;
+            ensure!(
+                selected(db, sid, ticket, expected)? == "parked",
+                "ticket_not_parked"
+            );
+            let text = db.query_row(
+                "SELECT text FROM astb_input_ticket WHERE chat_id=? AND ticket_id=?
+                 AND length(CAST(text AS BLOB))<=8388608",
+                [sid, ticket],
+                |row| row.get(0),
+            )?;
+            Ok(text)
+        })
     }
 
     pub fn continue_ticket(

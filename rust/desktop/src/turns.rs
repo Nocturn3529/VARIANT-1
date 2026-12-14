@@ -475,6 +475,35 @@ impl Deck {
     }
 }
 
+fn queue_rejection(action: &Action, error: &Value) -> &'static str {
+    const CHANGED: &str = "The queue changed. Review it before trying again.";
+    if !matches!(action, Action::Continue(_)) {
+        return CHANGED;
+    }
+    match error.as_str() {
+        Some("catalog_update_required") => {
+            "Open Context → Tools and review Update catalog before continuing."
+        }
+        Some("catalog_repair_required") => {
+            "Open Context → Tools and review Repair catalog before continuing."
+        }
+        Some("transcript_commit_required") => "Finish saving the previous reply before continuing.",
+        Some("legacy_transcript_commit_required") => {
+            "Choose “Review reply” then “Finish saving” if available. Otherwise, open this chat in the previous app."
+        }
+        Some("model_selection_required") => {
+            "Choose an available model for this chat before continuing."
+        }
+        Some("local_attachment_required") => {
+            "Reconnect this chat under Settings → Models → Existing server."
+        }
+        Some("ticket_not_available") => {
+            "Delivery is uncertain. Check chat history before sending anything again."
+        }
+        _ => CHANGED,
+    }
+}
+
 impl Chat {
     pub fn refresh_controls(&mut self, owner: &str) -> Vec<Value> {
         let now = Instant::now();
@@ -626,7 +655,7 @@ impl Chat {
                 let write = state.write.take()?;
                 let synced = state.snapshot(owner, &msg["queue"]);
                 if msg["accepted"] != true {
-                    state.error = "The queue changed. Review it before trying again.";
+                    state.error = queue_rejection(&write.action, &msg["error"]);
                 } else if let Action::Continue(ticket) = write.action
                     && self.pending.is_none()
                 {

@@ -171,6 +171,10 @@ impl Control {
 
 impl Settings {
     #[cfg(target_os = "macos")]
+    pub(super) fn browser_open(&self) -> bool {
+        self.open && self.browser
+    }
+    #[cfg(target_os = "macos")]
     pub(super) fn review_browser(&mut self) {
         *self = Self {
             open: true,
@@ -438,7 +442,7 @@ impl Desktop {
             Page::Browser => {
                 self.settings.browser = true;
                 self.browser.preferences.confirm_default = false;
-                self.browser.preferences.confirm_managed = false;
+                self.browser.preferences.cancel_managed();
                 return self.browser.preferences.refresh(&self.deck, now);
             }
             Page::Local => return self.settings.local.get_or_insert_default().refresh(now),

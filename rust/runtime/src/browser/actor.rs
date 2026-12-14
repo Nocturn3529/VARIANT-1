@@ -2,7 +2,7 @@ use super::cloud::CloudLease;
 use super::connect::{self, milliseconds};
 use super::core::{identifier, status, Config, Work};
 use super::profiles::Profile;
-use super::protocol::Wire;
+use super::protocol::{Signal, Wire};
 use super::tabs::Tabs;
 use super::transport::Driver;
 use super::{field, settings};
@@ -289,6 +289,12 @@ impl Owner {
                 tokio::select! {
                     biased;
                     _=self.stop.cancelled()=>break,
+                    _=Signal::expired(session.wire.trace_signal())=>{
+                        if !matches!(timeout(Duration::from_secs(5),session.wire.discard_trace()).await,Ok(Ok(()))) {
+                            break;
+                        }
+                        continue;
+                    }
                     item=self.recv.recv()=>if let Some(work)=item {work} else {break},
                     event=session.wire.driver.recv()=>{
                         let Ok(msg)=event else{break};
@@ -334,15 +340,39 @@ impl Owner {
                     .max(work.command["timeout_ms"].as_u64().unwrap_or_default())
                     + 2000,
             );
+            if !session
+                .wire
+                .permits_trace(&work.command, work.trace.as_ref(), work.collect)
+            {
+                drop(work.permit);
+                let _ = work.result.send(Ok(refused("TRACE_SCOPE_CHANGED")));
+                continue;
+            }
             session.wire.prepare_downloads(work.collect);
+            let active_trace = session.wire.trace_signal();
+            let operation = async {
+                if let Some(control) = work.trace.take() {
+                    let archive = session.wire.trace_action(&work.command, control).await?;
+                    return Ok::<_, anyhow::Error>((json!({"ok":true}), archive));
+                }
+                if work.command["action"] == "cleanup_run" {
+                    session.wire.discard_trace().await?;
+                }
+                let value = session
+                    .tabs
+                    .execute(&mut session.wire, &work.command)
+                    .await?;
+                Ok((value, None))
+            };
             let reply = tokio::select! {
                 biased;
+                _=Signal::expired(active_trace)=>None,
                 _=self.stop.cancelled()=>None,
                 _=work.cancel.cancelled()=>None,
                 _=work.result.closed()=>None,
-                result=timeout(deadline,session.tabs.execute(&mut session.wire,&work.command))=>result.ok().and_then(Result::ok)
+                result=timeout(deadline,operation)=>result.ok().and_then(Result::ok)
             };
-            let Some(value) = reply else {
+            let Some((value, trace)) = reply else {
                 self.publish("connection_failed");
                 let _ =
                     work.result
@@ -362,6 +392,7 @@ impl Owner {
                 .take_downloads(&self.chat, field(&work.command, "tab_id"));
             let _ = work.result.send(Ok(super::ToolReply {
                 result: value,
+                trace,
                 downloads,
             }));
         }

@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -15,6 +16,12 @@ from tests.test_rust_host_installation import RESOURCES, inspect
 from tests.test_rust_host_packaged import SUFFIX, WORKER
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
+
+
+@pytest.fixture(name="tmp_path")
+def staging_directory(tmp_path_factory):
+    with TemporaryDirectory(prefix="staging-", dir=tmp_path_factory.getbasetemp()) as stage:
+        yield Path(stage)
 
 
 def stage(home, desktop, worker, destination, code=0, *extra):

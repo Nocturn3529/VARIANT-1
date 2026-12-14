@@ -20,10 +20,13 @@ mod foundry;
 #[cfg(all(unix, not(feature = "bundled")))]
 mod google;
 mod helper;
+mod history;
 mod keys;
 mod local_models;
 #[cfg(target_os = "macos")]
 mod managed_image;
+#[cfg(target_os = "macos")]
+mod managed_trace;
 mod mcp;
 mod messaging;
 mod peers;
@@ -805,6 +808,10 @@ impl Smoke {
                 port.parse()
                     .expect("Server fixture requires a loopback port"),
             );
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_HISTORY").as_deref() == Ok("1") && self.step != 22 {
+            self.history_pages(app, ctx);
             return;
         }
         if env::var("VARIANT1_NATIVE_SETUP").as_deref() == Ok("1") && self.step != 22 {

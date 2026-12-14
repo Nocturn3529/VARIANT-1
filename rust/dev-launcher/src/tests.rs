@@ -106,6 +106,57 @@ fn installation_verification_requires_two_explicit_absolute_paths() -> Result<()
 }
 
 #[test]
+fn development_profile_is_scoped_to_the_checkout_only_on_explicit_copy_or_check() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let root = base.path().canonicalize()?.join("checkout");
+    fs::create_dir(&root)?;
+    let inside = root.join("data").into_os_string();
+    let target = root.with_file_name("copy").into_os_string();
+    let check = OsString::from("--check-development-profile");
+    let copy = OsString::from("--copy-development-profile");
+    assert_eq!(
+        inspection_args(&root, std::slice::from_ref(&check))?,
+        Some(vec![check.clone(), root.clone().into_os_string()])
+    );
+    assert_eq!(
+        inspection_args(&root, &[copy.clone(), target.clone()])?,
+        Some(vec![
+            copy.clone(),
+            root.clone().into_os_string(),
+            target.clone()
+        ])
+    );
+    let mut args = vec![
+        check.clone(),
+        "--verify-upgrade".into(),
+        "--verify-copy".into(),
+        target.clone(),
+    ];
+    let command = inspection_args(&root, &args)?.unwrap();
+    args.insert(1, root.clone().into_os_string());
+    assert_eq!(command, args);
+    for bad in [
+        vec![check.clone(), "--verify-copy".into(), inside.clone()],
+        vec![check, target.clone()],
+        vec![copy.clone(), inside],
+        vec![copy.clone()],
+        vec![copy.clone(), root.clone().into_os_string(), target.clone()],
+        vec![
+            "--copy-profile".into(),
+            root.clone().into_os_string(),
+            target.clone(),
+        ],
+        vec!["--check-profile".into(), root.clone().into_os_string()],
+    ] {
+        assert!(inspection_args(&root, &bad).is_err());
+    }
+    fs::create_dir(&target)?;
+    assert!(inspection_args(&root, &[copy, target]).is_err());
+    assert!(inspection_args(&root, &["--check".into()])?.is_none());
+    Ok(())
+}
+
+#[test]
 fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()> {
     let base = tempfile::tempdir()?;
     let root = base.path().canonicalize()?.join("checkout");
@@ -185,8 +236,43 @@ fn source_options_do_not_change_the_compatibility_launcher() -> Result<()> {
         defaults.data.as_deref(),
         Some(Path::new("test environment"))
     );
+    let trial = Args::parse(
+        ["--release", "--trial-profile", "copy Ω"].map(Into::into),
+        Some("unrelated".into()),
+    )?;
+    assert!(trial.trial && trial.release && !args.trial && !defaults.trial);
+    let launch = desktop(
+        Path::new("source"),
+        Path::new("desktop"),
+        Path::new("host"),
+        &trial,
+    );
+    let options = launch
+        .get_envs()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        options[std::ffi::OsStr::new("VARIANT1_RUST_HOST_MODE")],
+        Some(std::ffi::OsStr::new("native-trial"))
+    );
+    assert_eq!(
+        options[std::ffi::OsStr::new("VARIANT1_NATIVE_DATA_DIR")],
+        Some(std::ffi::OsStr::new("copy Ω"))
+    );
+    for isolated in [
+        "VARIANT1_RUST_PEER_DISCOVERY",
+        "VARIANT1_RUST_MESSAGING",
+        "VARIANT1_RUST_PROVISION_CREDENTIALS",
+        "VARIANT1_RUST_MODEL_CREDENTIALS",
+        "VARIANT1_RUST_SERVICE_CREDENTIALS",
+    ] {
+        assert_eq!(options[std::ffi::OsStr::new(isolated)], None);
+    }
     for bad in [
         vec!["--profile-dir"],
+        vec!["--trial-profile"],
+        vec!["--trial-profile", "a", "--profile-dir", "b"],
+        vec!["--profile-dir", "a", "--trial-profile", "a"],
+        vec!["--trial-profile", "a", "--trial-profile", "b"],
         vec!["--check", "--check"],
         vec!["--release", "--release"],
         vec!["--adapter"],

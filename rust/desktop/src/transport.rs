@@ -15,7 +15,13 @@ use tungstenite::Message;
 mod window;
 
 pub enum Event {
-    Online(u64, String, bool, bool),
+    Online {
+        epoch: u64,
+        origin: String,
+        chat_windows: bool,
+        managed_capture: bool,
+        trial_profile: bool,
+    },
     Frame(Value),
     Account(crate::accounts::Reply),
     Offline,
@@ -61,6 +67,7 @@ impl Drop for Outbound {
             token.zeroize();
         }
         for key in [
+            "before",
             "recovery_proof",
             "review_id",
             "expected_review_id",
@@ -91,6 +98,13 @@ pub struct Link {
     out: SyncSender<(u64, Outbound)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+}
+
+fn trial_profile(runtime: Runtime, hello: &Value) -> bool {
+    runtime == Runtime::Native
+        && hello["type"] == "hello"
+        && hello["ready"] == true
+        && hello["trial_profile"] == true
 }
 
 fn managed_capture_supported(runtime: Runtime, hello: &Value) -> bool {
@@ -368,13 +382,16 @@ impl Link {
                                     frame["submission_origin"].as_str().unwrap_or_default();
                                 chat_windows =
                                     config.runtime == Runtime::Native && window::supports(&frame);
-                                let managed = managed_capture_supported(config.runtime, &frame);
-                                if !notify(Event::Online(
+                                if !notify(Event::Online {
                                     epoch,
-                                    origin.to_owned(),
+                                    origin: origin.to_owned(),
                                     chat_windows,
-                                    managed,
-                                )) {
+                                    managed_capture: managed_capture_supported(
+                                        config.runtime,
+                                        &frame,
+                                    ),
+                                    trial_profile: trial_profile(config.runtime, &frame),
+                                }) {
                                     return;
                                 }
                             } else if let Some(event) = incoming(config.runtime, frame)
@@ -432,6 +449,29 @@ impl Drop for Link {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn trial_indicator_requires_an_explicit_native_hello() {
+        let mut hello = json!({"type":"hello","trial_profile":true,"ready":true});
+        assert!(trial_profile(Runtime::Native, &hello));
+        for runtime in [Runtime::Python, Runtime::Adapter] {
+            assert!(!trial_profile(runtime, &hello));
+        }
+        for (key, value) in [
+            ("type", json!("chat:session")),
+            ("ready", json!(false)),
+            ("trial_profile", json!(false)),
+            ("trial_profile", json!(1)),
+            ("trial_profile", json!("true")),
+            ("trial_profile", Value::Null),
+        ] {
+            let mut msg = hello.clone();
+            msg[key] = value;
+            assert!(!trial_profile(Runtime::Native, &msg));
+        }
+        hello.as_object_mut().unwrap().remove("trial_profile");
+        assert!(!trial_profile(Runtime::Native, &hello));
+    }
+
     #[test]
     fn managed_capture_requires_explicit_main_native_support() {
         let hello = json!({"view_role":"main","managed_tab_capture":true});

@@ -26,6 +26,7 @@ pub(super) struct Review {
 impl Browser {
     pub(in crate::native) fn clear_capture(&self, chat: &str) {
         let mut host = self.inside.lock().unwrap();
+        host.revoke_trace(chat, None);
         if host
             .capture
             .as_ref()
@@ -70,7 +71,7 @@ impl Review {
     }
 }
 
-fn owned(host: &Host, peer: &Peer) -> bool {
+pub(super) fn owned(host: &Host, peer: &Peer) -> bool {
     host.epoch != 0
         && host.owner == peer.id
         && host.viewed == peer.viewed
@@ -80,7 +81,7 @@ fn owned(host: &Host, peer: &Peer) -> bool {
             .is_some_and(|out| out.same_channel(&peer.out) && !out.is_closed())
 }
 
-fn request_id(id: &str) -> bool {
+pub(super) fn request_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()

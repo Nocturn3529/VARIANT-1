@@ -1,3 +1,5 @@
+pub(super) mod pages;
+
 use super::project::stored as project;
 use super::projection::DISPLAY;
 use super::{display, history, peer};
@@ -148,30 +150,15 @@ impl Snapshot<'_> {
         sid: &str,
         span: Option<(&str, &str)>,
     ) -> Result<Option<Value>> {
-        let found = self.db.query_row(
-            "SELECT b.runtime_chat_id AS id,c.title,c.created_at AS created,
-                    max(c.updated_at,b.updated_at) AS updated,c.pinned,c.archived,
-                    c.conversation_id,b.head_node_id,s.state_json
-             FROM conversation c JOIN conversation_branch b ON b.conversation_id=c.conversation_id
-             LEFT JOIN conversation_session_state s ON s.runtime_chat_id=b.runtime_chat_id AND s.branch_id=b.branch_id
-             WHERE c.tombstoned_at IS NULL AND b.tombstoned_at IS NULL AND b.runtime_chat_id=?",
-            [sid], |row| Ok((session_base(row)?,row.get::<_,String>("conversation_id")?,
-                row.get::<_,String>("head_node_id")?,row.get::<_,Option<String>>("state_json")?)),
-        ).optional()?;
-        let Some((mut entry, cid, head, state)) = found else {
+        let Some(Transcript {
+            mut entry,
+            cid,
+            head,
+            state,
+        }) = self.header(sid)?
+        else {
             return Ok(None);
         };
-        let state: Value = serde_json::from_str(state.as_deref().unwrap_or("{}"))?;
-        ensure!(state.is_object(), "invalid session state");
-        entry["project"] = project(&state["project"]);
-        entry["project_revision"] = state["project_revision"]
-            .as_i64()
-            .unwrap_or_default()
-            .into();
-        copy_keys(&state, &mut entry, &["model_route"]);
-        if let Some(receipt) = state.get("last_run_receipt") {
-            entry["last_run_receipt"] = super::receipts::sanitize(receipt);
-        }
         let ordered = if let Some((first, last)) = span {
             ensure!(!first.is_empty() && head == last, "stale turn view");
             let mut query = self.db.prepare(
@@ -203,7 +190,58 @@ impl Snapshot<'_> {
             history::ordered(self.db, &cid, &head)?
         };
         let ids = &ordered[ordered.len().saturating_sub(1000)..];
-        let mut stmt = self.db.prepare(&format!(
+        let messages = self.visible_messages(&cid, &state, ids)?;
+        if let Some((first, last)) = span {
+            ensure!(
+                messages.len() == ids.len()
+                    && messages
+                        .first()
+                        .is_some_and(|row| row["node_id"] == first && row["role"] == "user")
+                    && messages
+                        .last()
+                        .is_some_and(|row| row["node_id"] == last && row["role"] == "assistant"),
+                "incomplete turn messages"
+            );
+        }
+        entry["messages"] = Value::Array(messages);
+        Ok(Some(entry))
+    }
+
+    fn header(&self, sid: &str) -> Result<Option<Transcript>> {
+        let found = self.db.query_row(
+            "SELECT b.runtime_chat_id AS id,c.title,c.created_at AS created,
+                    max(c.updated_at,b.updated_at) AS updated,c.pinned,c.archived,
+                    c.conversation_id,b.head_node_id,s.state_json
+             FROM conversation c JOIN conversation_branch b ON b.conversation_id=c.conversation_id
+             LEFT JOIN conversation_session_state s ON s.runtime_chat_id=b.runtime_chat_id AND s.branch_id=b.branch_id
+             WHERE c.tombstoned_at IS NULL AND b.tombstoned_at IS NULL AND b.runtime_chat_id=?",
+            [sid], |row| Ok((session_base(row)?,row.get::<_,String>("conversation_id")?,
+                row.get::<_,String>("head_node_id")?,row.get::<_,Option<String>>("state_json")?)),
+        ).optional()?;
+        let Some((mut entry, cid, head, state)) = found else {
+            return Ok(None);
+        };
+        let state: Value = serde_json::from_str(state.as_deref().unwrap_or("{}"))?;
+        ensure!(state.is_object(), "invalid session state");
+        entry["project"] = project(&state["project"]);
+        entry["project_revision"] = state["project_revision"]
+            .as_i64()
+            .unwrap_or_default()
+            .into();
+        copy_keys(&state, &mut entry, &["model_route"]);
+        if let Some(receipt) = state.get("last_run_receipt") {
+            entry["last_run_receipt"] = super::receipts::sanitize(receipt);
+        }
+        Ok(Some(Transcript {
+            entry,
+            cid,
+            head,
+            state,
+        }))
+    }
+
+    fn visible_messages(&self, cid: &str, state: &Value, ids: &[String]) -> Result<Vec<Value>> {
+        let mut stmt = self.db.prepare_cached(&format!(
             "SELECT n.node_id,n.role,n.created_at,n.content_json,n.metadata_json,{DISPLAY},
             CASE WHEN n.role='assistant' AND json_extract(n.metadata_json,'$.run_id')!='' THEN
               (SELECT b.runtime_chat_id FROM conversation_turn t JOIN conversation_branch b ON t.branch_id=b.branch_id
@@ -309,20 +347,15 @@ impl Snapshot<'_> {
             }
             messages.push(message);
         }
-        if let Some((first, last)) = span {
-            ensure!(
-                messages.len() == ids.len()
-                    && messages
-                        .first()
-                        .is_some_and(|row| row["node_id"] == first && row["role"] == "user")
-                    && messages
-                        .last()
-                        .is_some_and(|row| row["node_id"] == last && row["role"] == "assistant"),
-                "incomplete turn messages"
-            );
-        }
+        ensure!(messages.len() == ids.len(), "incomplete visible history");
         self.attach_sent(&mut messages, runs);
-        entry["messages"] = Value::Array(messages);
-        Ok(Some(entry))
+        Ok(messages)
     }
+}
+
+struct Transcript {
+    entry: Value,
+    cid: String,
+    head: String,
+    state: Value,
 }

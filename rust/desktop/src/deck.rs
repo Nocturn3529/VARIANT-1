@@ -7,6 +7,7 @@ use std::{
 use uuid::Uuid;
 
 pub mod attachments;
+pub(crate) mod history;
 pub mod recovery;
 mod summaries;
 use summaries::PublicSummary;
@@ -35,10 +36,49 @@ pub struct Summary {
 }
 #[derive(Default, Clone)]
 pub struct Line {
+    pub(crate) omitted: bool,
     pub chips: Vec<attachments::Chip>,
     pub user: bool,
     pub text: String,
     pub steps: Vec<Step>,
+}
+
+impl Line {
+    fn history(row: &Value, route: &Value) -> Self {
+        if row["content_omitted"] == true {
+            return Self {
+                omitted: true,
+                user: row["role"] == "user",
+                ..Self::default()
+            };
+        }
+        let mut steps = Vec::new();
+        if row["role"] == "assistant" {
+            let cloud = row["receipt"]["route"]
+                .as_str()
+                .or_else(|| route["mode"].as_str())
+                == Some("cloud");
+            for step in list(&row["steps"]) {
+                if step["kind"] == "tool" {
+                    record_step(&mut steps, step);
+                } else if cloud {
+                    PublicSummary::restore(&mut steps, step);
+                }
+            }
+            if cloud {
+                for summary in list(&row["provider_summaries"]) {
+                    PublicSummary::restore(&mut steps, summary);
+                }
+            }
+        }
+        Line {
+            omitted: false,
+            chips: attachments::history(row),
+            user: row["role"] == "user",
+            text: string(&row["text"]),
+            steps,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -325,46 +365,20 @@ impl Chat {
         self.loaded = false;
     }
 
-    fn hydrate(&mut self, s: &Value) {
+    fn hydrate(&mut self, s: &Value) -> bool {
         if self.history_unavailable && !s["messages"].is_array() {
-            return;
+            return false;
         }
         let mut current = string(&s["runtime"]["active_run_id"]);
         if !current.is_empty() && (self.ended.contains(&current) || current == self.completed.run) {
             if self.loaded {
-                return;
+                return false;
             }
             current.clear();
         }
         let lines = list(&s["messages"])
             .filter(|row| matches!(row["role"].as_str(), Some("user" | "assistant")))
-            .map(|row| {
-                let mut steps = Vec::new();
-                if row["role"] == "assistant" {
-                    let cloud = row["receipt"]["route"]
-                        .as_str()
-                        .or_else(|| s["model_route"]["mode"].as_str())
-                        == Some("cloud");
-                    for step in list(&row["steps"]) {
-                        if step["kind"] == "tool" {
-                            record_step(&mut steps, step);
-                        } else if cloud {
-                            PublicSummary::restore(&mut steps, step);
-                        }
-                    }
-                    if cloud {
-                        for summary in list(&row["provider_summaries"]) {
-                            PublicSummary::restore(&mut steps, summary);
-                        }
-                    }
-                }
-                Line {
-                    chips: attachments::history(row),
-                    user: row["role"] == "user",
-                    text: string(&row["text"]),
-                    steps,
-                }
-            })
+            .map(|row| Line::history(row, &s["model_route"]))
             .collect();
         if let Some(turn) = self.pending.as_mut() {
             let admitted = !turn.ticket.is_empty()
@@ -415,11 +429,13 @@ impl Chat {
         self.controls.bind(self.pending.as_ref());
         self.set_route(&s["model_route"]);
         self.runtime(&string(&s["id"]), &s["runtime"], None);
+        true
     }
 }
 
 #[derive(Default)]
 pub struct Deck {
+    pub(crate) history: history::History,
     pub recovery: recovery::Recovery,
     pub library: crate::library::Library,
     pub questions: crate::questions::Questions,
@@ -497,6 +513,7 @@ impl Deck {
         cmds
     }
     pub fn online(&mut self, epoch: u64) -> Value {
+        self.history.clear();
         self.recovery.reset();
         self.epoch = epoch;
         if self.client.is_empty() {
@@ -513,6 +530,7 @@ impl Deck {
         self.automatic_default = false;
     }
     pub fn offline(&mut self) {
+        self.history.clear();
         self.recovery.reset();
         self.library.offline();
         self.questions.offline();
@@ -562,6 +580,7 @@ impl Deck {
         }
         let key = nonce();
         self.recovery.reset();
+        self.history.invalidate();
         self.switching = Some((key.clone(), Instant::now()));
         Some(match id {
             Some(id) => json!({"type":"chat:session:switch","id":id,"request_id":key}),
@@ -590,6 +609,7 @@ impl Deck {
                 return None;
             }
         };
+        self.history.invalidate();
         chat.pending = Some(PendingTurn {
             chips: files.items().iter().map(|f| f.chip.clone()).collect(),
             files,
@@ -646,7 +666,7 @@ impl Deck {
         Some(cmd)
     }
     pub fn failed_send(&mut self, cmd: &Value) {
-        if self.recovery.failed(cmd) {
+        if self.history.failed(cmd) || self.recovery.failed(cmd) {
             return;
         }
         if let Some(c) = cmd["session_id"]
@@ -759,6 +779,9 @@ impl Deck {
         {
             return self.reply_event(&msg, Instant::now());
         }
+        if self.history_event(&msg, kind, &id) {
+            return vec![];
+        }
         if let Some(commands) = self.ingest_controls(&id, kind, &msg) {
             return commands;
         }
@@ -858,6 +881,7 @@ impl Deck {
                             self.clear_catalog();
                         }
                         self.recovery.reset();
+                        self.history.clear();
                         self.active = target;
                         return vec![json!({"type":"chat:session:get","id":self.active})];
                     }
@@ -886,8 +910,17 @@ impl Deck {
                     let chat = self.chats.entry(session_id.clone()).or_default();
                     chat.inline_attachments =
                         self.recovery.native && msg["inline_attachments"] == true;
-                    chat.hydrate(s);
+                    let hydrated = chat.hydrate(s);
                     if self.active == session_id {
+                        self.history.clear();
+                        if hydrated && self.recovery.native && chat.pending.is_none() {
+                            self.history.bind(
+                                self.epoch,
+                                &session_id,
+                                &msg["history_page"],
+                                &s["messages"],
+                            );
+                        }
                         if self.recovery.status() != Some(recovery::Status::Saving) {
                             self.recovery.reset();
                         }
@@ -1105,6 +1138,7 @@ impl Deck {
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
                         if !turn.text.is_empty() || !turn.chips.is_empty() {
                             chat.lines.push(Line {
+                                omitted: false,
                                 chips: std::mem::take(&mut turn.chips),
                                 user: true,
                                 text: turn.display_text().into(),
@@ -1120,6 +1154,7 @@ impl Deck {
                                 }
                             }
                             chat.lines.push(Line {
+                                omitted: false,
                                 chips: Vec::new(),
                                 user: false,
                                 text: reply.into(),

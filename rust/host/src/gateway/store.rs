@@ -80,48 +80,7 @@ impl Writer {
         )?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "trusted_schema", false)?;
-        let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        ensure!(version == 0, "unsupported messaging schema");
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let invalid: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name GLOB 'messaging_*')
-             OR EXISTS(SELECT 1 FROM pragma_table_list WHERE name GLOB 'messaging_*' AND type<>'table')
-             OR (EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table')
-                 AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messaging_ingress'))",
-            [], |r| r.get(0))?;
-        ensure!(!invalid, "unexpected messaging database");
-        tx.execute_batch(include_str!("schema.sql"))?;
-        for name in ["available_at", "confirmed_chars"] {
-            let has: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messaging_outbox') WHERE name=?)",
-                [name],
-                |r| r.get(0),
-            )?;
-            if !has {
-                let kind = if name == "available_at" {
-                    "REAL"
-                } else {
-                    "INTEGER"
-                };
-                tx.execute_batch(&format!(
-                    "ALTER TABLE messaging_outbox ADD COLUMN {name} {kind} NOT NULL DEFAULT 0"
-                ))?;
-            }
-        }
-        for (table, keys) in [
-            ("messaging_ingress", "adapter,conversation_id,message_id"),
-            ("messaging_outbox", "adapter,conversation_id,message_id"),
-            ("messaging_adapter_cursor", "adapter"),
-            ("messaging_adapter_state", "adapter,key"),
-            ("messaging_native_ticket", "ticket_id"),
-            ("messaging_native_delivery", "delivery_id"),
-        ] {
-            let columns:String=tx.query_row("SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk)",[table],|r|r.get(0))?;
-            ensure!(columns == keys, "invalid messaging table");
-        }
-        tx.prepare("SELECT request_fingerprint,payload_json,status,reply,error,attempts,created_at,updated_at FROM messaging_ingress LIMIT 0")?;
-        tx.prepare("SELECT reply,confirmed_chars,status,attempts,last_error,available_at,created_at,updated_at FROM messaging_outbox LIMIT 0")?;
-        tx.commit()?;
+        migrate_schema(&mut db)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
         Ok(Self { db, _lock: lock })
@@ -135,4 +94,50 @@ impl Writer {
         tx.commit()?;
         Ok(result)
     }
+}
+
+pub fn migrate_schema(db: &mut Connection) -> Result<()> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    ensure!(version == 0, "unsupported messaging schema");
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let invalid: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name GLOB 'messaging_*')
+             OR EXISTS(SELECT 1 FROM pragma_table_list WHERE name GLOB 'messaging_*' AND type<>'table')
+             OR (EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table')
+                 AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messaging_ingress'))",
+            [], |r| r.get(0))?;
+    ensure!(!invalid, "unexpected messaging database");
+    tx.execute_batch(include_str!("schema.sql"))?;
+    for name in ["available_at", "confirmed_chars"] {
+        let has: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messaging_outbox') WHERE name=?)",
+            [name],
+            |r| r.get(0),
+        )?;
+        if !has {
+            let kind = if name == "available_at" {
+                "REAL"
+            } else {
+                "INTEGER"
+            };
+            tx.execute_batch(&format!(
+                "ALTER TABLE messaging_outbox ADD COLUMN {name} {kind} NOT NULL DEFAULT 0"
+            ))?;
+        }
+    }
+    for (table, keys) in [
+        ("messaging_ingress", "adapter,conversation_id,message_id"),
+        ("messaging_outbox", "adapter,conversation_id,message_id"),
+        ("messaging_adapter_cursor", "adapter"),
+        ("messaging_adapter_state", "adapter,key"),
+        ("messaging_native_ticket", "ticket_id"),
+        ("messaging_native_delivery", "delivery_id"),
+    ] {
+        let columns:String=tx.query_row("SELECT group_concat(name,',') FROM (SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk)",[table],|r|r.get(0))?;
+        ensure!(columns == keys, "invalid messaging table");
+    }
+    tx.prepare("SELECT request_fingerprint,payload_json,status,reply,error,attempts,created_at,updated_at FROM messaging_ingress LIMIT 0")?;
+    tx.prepare("SELECT reply,confirmed_chars,status,attempts,last_error,available_at,created_at,updated_at FROM messaging_outbox LIMIT 0")?;
+    tx.commit()?;
+    Ok(())
 }

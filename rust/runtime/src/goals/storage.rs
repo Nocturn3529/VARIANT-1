@@ -89,6 +89,34 @@ pub(super) fn migrate(db: &Connection, at: f64) -> Result<usize> {
     Ok(count)
 }
 
+pub(super) fn startup(db: &Connection, at: f64) -> Result<usize> {
+    migrate(db, at)?;
+    let count = db.execute(
+        "UPDATE chat_goal SET status='paused',status_reason=?1,updated_at=?2,version=version+1,
+            time_used_s=time_used_s+CASE WHEN active_since>0 THEN max(0,?2-active_since) ELSE 0 END,
+            active_since=NULL
+         WHERE status='active' AND cleared_at IS NULL
+         AND NOT EXISTS(SELECT 1 FROM chat_goal_tombstone t WHERE t.chat_id=chat_goal.chat_id)",
+        params![
+            "Paused after restart. Check the last turn before resuming.",
+            at
+        ],
+    )?;
+    db.execute("DELETE FROM native_goal_activation", [])?;
+    Ok(count)
+}
+
+pub(super) fn own(db: &Connection, chat: &str) -> Result<()> {
+    db.execute(
+        "INSERT INTO native_goal_activation(chat_id,goal_id,active_since)
+         SELECT chat_id,goal_id,active_since FROM chat_goal
+         WHERE chat_id=? AND status='active' AND cleared_at IS NULL
+         ON CONFLICT(chat_id) DO UPDATE SET goal_id=excluded.goal_id,active_since=excluded.active_since",
+        [chat],
+    )?;
+    Ok(())
+}
+
 pub(super) struct Create<'a> {
     pub input: &'a Value,
     pub request: &'a str,
@@ -143,7 +171,7 @@ impl Create<'_> {
                     active_since,submission_pending,created_at,updated_at,submitted_objective,first_run_id)
                     VALUES(?1,?2,?3,?4,'active',?5,?6,?7,?6,?6,?4,?8)",
                     params![id,chat,request,objective,budget,at,self.creator.is_none(),self.creator.unwrap_or_default()])?;
-        Ok(())
+        own(db, chat)
     }
 }
 

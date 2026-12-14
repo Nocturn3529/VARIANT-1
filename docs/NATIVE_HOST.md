@@ -15,7 +15,17 @@ Run `cargo native --check` to verify the checkout offline. It checks the worker 
 
 Use `cargo native` to start the same pair, or `cargo native --release` for optimized builds. The launcher uses the executables reported by Cargo for the requested manifests. A build or worker check failure stops the launch. The desktop starts the native host, and the host starts a persistent CPython worker when a chat needs a cell.
 
-For a disposable profile, supply `--profile-dir` with an absolute path outside the checkout. This overrides `VARIANT1_NATIVE_DATA_DIR` for the current launch. Otherwise the desktop uses its [dedicated profile](NATIVE_DESKTOP.md). Keep the regular app profile separate. To return to the regular desktop, quit the native app and run `npm start` from a shell with the Rust selectors unset.
+For a disposable profile, supply `--profile-dir` with an absolute path outside the checkout. This overrides `VARIANT1_NATIVE_DATA_DIR` for the current launch. Otherwise the desktop uses its [dedicated profile](NATIVE_DESKTOP.md). For a copy of an existing profile, [pause background work during the trial](#open-a-copy-with-background-work-paused). Keep the regular app profile separate. To return to the regular desktop, quit the native app and run `npm start` from a shell with the Rust selectors unset.
+
+With npm, put `--native` immediately after the argument separator. These commands run the same offline Cargo launcher and skip the Electron build.
+
+```sh
+npm start -- --native --check
+npm start -- --native
+npm run dev -- --native --release
+```
+
+The choice applies to one launch. Both npm scripts accept `--profile-dir` or `--trial-profile` with an absolute path after `--native`. If Cargo or a dependency is missing, the command stops. Quit the native app and run `npm start` without flags to open Electron with its usual profile. Changes made in a separate native profile stay there.
 
 ## Choose the host
 
@@ -86,7 +96,27 @@ When `--verify-upgrade` finds work to recover or jobs in the queue, `work_recove
 
 Review `local_model_prewarm` and `managed_search_autostart` before opening the copy. These settings can start local processes. The `messaging_enabled` warning indicates a saved preference. Connecting still requires explicit activation and credentials.
 
+Review delivery records even if messaging is currently disabled. The `stores.messaging` counts come from the stopped gateway database. The `pending_messages` warning covers accepted inbound messages and pending outbound replies. Check `unconfirmed_inbound`, `unconfirmed_replies` and any `unconfirmed_chunks` before deciding whether to repeat an action. A single reply can span multiple chunks. The check does not display messages, contact adapters or retry delivery. The upgrade check rehearses the gateway schema on a temporary copy.
+
+Work notifications have a separate queue. The `pending_work_notifications` warning includes notifications with an outstanding lease. The `failed_work_notifications` warning covers those marked dead. Check `stores.work.unfinished_operations` and `stores.work.unconfirmed_operations` for operations that remain unresolved even when the job queue is empty. These fields appear when the corresponding counts are positive.
+
 In a profile with child-task accounting, `pending_child_charges` counts recorded usage awaiting a parent budget update. `unconfirmed_child_usage` counts interrupted runs awaiting reconciliation. `unknown_child_usage` counts runs whose usage recovery could not confirm. A limited budget can remain on hold. Do not resubmit tasks to settle a budget.
+
+### Copy an Electron development profile
+
+When you run the Electron app from source, it can keep its data in the checkout. Quit both apps, stop any other writers and keep an independent backup. From that checkout, use these commands with a new private directory outside it.
+
+```sh
+cargo native --check-development-profile --verify-upgrade
+cargo native --copy-development-profile "/absolute/path/to/trial"
+cargo native --check-development-profile --verify-copy "/absolute/path/to/trial" --verify-upgrade
+```
+
+The development copy includes the existing `config`, `data`, `models`, `attachments`, `artifacts` and `terminals` directories. These can contain private credentials, files and model weights. The report identifies the scope as `development`. Verification checks the selected source directories against the **entire** destination, including empty directories. Extra destination files fail the comparison.
+
+Source files outside those directories, logs, `.env`, installed runtimes, dependency caches and external projects stay where they are. The report lists the directories it found. A `development_runtime_excluded` warning means a local `runtime` entry exists. The copy skips it, including any installed engines and virtual environments. Back up anything you need from those locations separately. Review warnings about custom paths, external resources and saved credentials before opening the trial. A symlink or linked file within the selected data can block the copy.
+
+After a successful comparison, follow [Open a copy with background work paused](#open-a-copy-with-background-work-paused). After quitting, use `cargo native --check-development-profile --verify-history "/absolute/path/to/trial"` to check conversation continuity. The normal launcher still refuses to use the checkout as a native profile.
 
 ### Create a trial copy
 
@@ -124,6 +154,20 @@ To check whether the old model credentials can be opened, explicitly add `--veri
 
 `model_key_check` reports `verified` if every stored token opens and `no_saved_tokens` when no tokens were available to test. A missing key, unreadable token or unsafe file blocks verification. A successful check still requires a separate review of credential access.
 
+### Open a copy with background work paused
+
+Use a verified copy in an isolated environment for the first launch. Keep the original closed. Give the source launcher the absolute path of the existing copy.
+
+```sh
+cargo native --trial-profile "/absolute/path/to/new-copy"
+```
+
+The source desktop checks that the host reports a paused scheduler before connecting. The trial leaves queued work, expired job leases and the outbox for a later normal startup. It blocks new job submissions and changes to automations. It also skips pending deletion cleanup, Git worktree reconciliation, messaging links, peer discovery, local model prewarming and managed search autostart. The launcher clears inherited credential, project and database selectors. The profile can still contain its own saved credentials.
+
+**The copy is writable.** The host can migrate its databases, reconcile session state and save new turns. Inspect the active model, projects and tools before sending a message. An explicit turn or service action can still use a provider, launch a process, run code or change external files. Use `--check-profile` for offline inspection with no running host.
+
+Repeat `--trial-profile` on every trial launch. This option does not change saved startup preferences. A normal launch, including `--profile-dir`, can process due jobs and activate the saved settings. Quit the trial before opening either profile again.
+
 ### Compare chat history after a trial
 
 Keep the original profile unchanged. After using the trial copy, quit both apps and run the following command. Put the original first and the trial second.
@@ -136,7 +180,9 @@ The host opens temporary copies of the two conversation databases. It checks tha
 
 If the check reports `history_unavailable`, confirm that the directories are separate, both apps are closed and both profiles contain readable conversations. For `history_unverified`, keep both profiles and inspect the differences. Rewinding or deleting a branch can cause this result even if the change was intentional. Never overwrite a newer profile with its earlier backup.
 
-Use `--verify-copy` before a trial for file equality. Use `--verify-history` after a trial for conversation continuity. The latter does not compare external files, credentials, projects, job or tool receipts, or mutable chat settings. You can combine either option with `--verify-upgrade` to check the other supported stores.
+The `verified_receipts` counts cover the original run settlements, budget events, budget charges, tool admissions and tool outcomes in the stores present before the trial. The host compares the original records by their stored keys and allows new entries. A `receipts_unverified` result means it could not confirm that those earlier records are intact. Keep both profiles for review. An intact receipt does not prove the outcome of an external action.
+
+Use `--verify-copy` before a trial for file equality and `--verify-history` afterward for conversation and receipt checks. External files, credentials, projects, job state, pending inputs and mutable chat settings are outside the history check. You can combine either option with `--verify-upgrade` to check the other supported stores.
 
 ## Stage a private native application with Cargo
 
@@ -257,6 +303,14 @@ VARIANT1_RUST_TEST_WORKER="$WORKER" VARIANT1_RUST_HOST="$PWD/target/release/vari
 The opt-in bundled desktop sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native`. Its installation contains `package.json` with the matching app version, `config`, `bin/variant1-host`, `bin/variant1-worker` and `bin/_internal`. Windows executables have the `.exe` suffix. The installed host checks the location of its own executable, requires a live desktop owner and writes `backend.json` in a separate profile. It rejects a configured replacement worker. The kernel, mutation and plugin entry points all use the installed worker. These checks exercise a local staging layout. The published Electron startup and packaging workflows remain unchanged.
 
 For an end-to-end test with a real window on macOS, follow the [desktop harness instructions](NATIVE_DESKTOP.md#run-the-local-fixture). The `--capabilities --browser --relaunch` combination checks two chats, execution IDs, interpreter reuse, typed file continuation, an asynchronous command, transcript restoration and isolated WebKit stores. Run `--agent-browser --relaunch` separately to exercise page handles from CPython. Use `--questions --browser --relaunch` to answer or skip an interactive question and check chat ownership. The desktop has its own Cargo workspace.
+
+## Read earlier messages
+
+Opening a chat returns its newest 1,000 visible messages at most. The host limits the serialized messages array to 4 MiB. If an individual message exceeds that limit, the display includes its ID, role and time with `content_omitted: true` and a short notice. The stored message stays intact. Reading a page does not send a turn or change the model context.
+
+The top-level `history_page` on `chat:session` has schema `variant1.history-page.v1`. Its zero-based range includes `start` and excludes `end`. The count in `total` covers visible messages on that branch. When `has_before` is true, use `before` once on the same socket to fetch the preceding 100 messages at most. Send exactly `type` set to `chat:history:before`, a fresh `request_id`, the current `session_id` and `before`. A successful `chat:history:page` echoes those three fields and includes `ok`, `messages` in conversation order and the new `history_page`. At the beginning, `has_before` is false and `before` is null.
+
+A new session read, window handoff, chat switch, changed branch head or reconnection invalidates the old cursor. On `history_stale`, reload the current session before trying again. On `history_unavailable`, the host could not read that page safely. It returns no partial rows. Reloading history does not retry a message.
 
 ## Existing Python host with optional Rust services
 

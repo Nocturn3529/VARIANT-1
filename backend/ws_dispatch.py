@@ -338,16 +338,30 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         })
         return
     from agent_engine.snapshot_utils import is_resume_request
-    from chat_turn_plan import TranscriptCommitRequired, transcript_guard
+    from chat_turn_plan import (
+        RecoveryInputUnverified, TranscriptCommitRequired, requests_resume, transcript_guard,
+    )
 
     chat_runtime = getattr(srv.require_runtime(), "chat", None)
-    resume_requested = bool(msg.get("resume")) or is_resume_request(str(msg.get("text") or ""))
+    source = "queue_continue" if queued_ticket is not None else str(msg.get("source") or "")
+    resume_requested = requests_resume(source, bool(msg.get("resume")), str(msg.get("text") or ""), is_resume_request)
     runtime_registry.attach(
         bound_sid,
         getattr(session, "attachment_id", ""),
         session,
         websocket,
     )
+    catalog = getattr(srv.require_runtime(), "catalog", None)
+    handoff = getattr(catalog, "needs_native_handoff", None)
+    if callable(handoff) and handoff(bound_sid):
+        if queued_ticket is not None:
+            raise RuntimeError("native_handoff_required")
+        await websocket.send_json({
+            "type": "chat:rejected", "error": "native_handoff_required",
+            "text": "Review the Python tools for this chat before continuing.",
+            **_input_reply_fields(msg, bound_sid),
+        })
+        return
     from chat_attachments import parse_chat_attachments
 
     from chat_attachments import validate_chat_attachments
@@ -379,9 +393,15 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         runtime_admission_id = await runtime_registry.reserve_run(
             bound_sid,
             attachment_id=getattr(session, "attachment_id", ""),
-            before_admit=None if resume_requested else transcript_guard(chat_runtime),
+            before_admit=transcript_guard(chat_runtime, resume=resume_requested, registry=runtime_registry),
             **({"initial_ticket_id": ticket_id, "submission_fingerprint": fingerprint} if ticket_id else {}),
         ) or ""
+    except RecoveryInputUnverified as exc:
+        await websocket.send_json({
+            "type": "chat:rejected", "error": "recovery_input_unverified", "text": str(exc),
+            **_input_reply_fields(msg, bound_sid),
+        })
+        return
     except TranscriptCommitRequired:
         await websocket.send_json({
             "type": "chat:rejected",
@@ -477,7 +497,7 @@ async def _admit_chat(srv, websocket, session, msg, *, queued_ticket=None):
         runtime_admission_id=runtime_admission_id,
         resume=resume_requested,
         client_id=str(msg.get("client_id") or ""),
-        source=("queue_continue" if queued_ticket is not None else str(msg.get("source") or "")),
+        source=source,
         images=images, attachment_text=attachment_text,
         ticket_id=initial_ticket_id,
     )

@@ -110,7 +110,13 @@ impl Link {
                                     break;
                                 };
                                 ready = true;
-                                if !notify(Event::Online(epoch, id.to_owned(), false, false)) {
+                                if !notify(Event::Online {
+                                    epoch,
+                                    origin: id.to_owned(),
+                                    chat_windows: false,
+                                    managed_capture: false,
+                                    trial_profile: trial_profile(Runtime::Native, &frame),
+                                }) {
                                     break;
                                 }
                             } else if let Some(Event::Frame(frame)) =

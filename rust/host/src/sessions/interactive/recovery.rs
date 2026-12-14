@@ -232,6 +232,49 @@ impl Pending {
 }
 
 impl Ledger {
+    pub(in crate::sessions) fn verified_legacy_settlement(
+        db: &Connection,
+        sid: &str,
+        run: &str,
+        admission: &str,
+    ) -> Result<Value> {
+        schema::writable(db, sid)?;
+        let mut record =
+            terminal::settlement(db, sid, run, admission)?.context("missing terminal receipt")?;
+        let receipt = &record["receipt"];
+        ensure!(
+            record["reply_truncated"] == false
+                && record["settled_at"] == receipt["settled_at"]
+                && receipt["version"] == 2
+                && receipt["status"] == "ok"
+                && receipt["terminal_reason"] == "completed"
+                && receipt["cause_class"] == "model"
+                && receipt["stop_reason"] == "stop"
+                && receipt["tool_calls"] == 0
+                && receipt["tool_sequence"] == json!([])
+                && receipt["descendants"]["total"] == 0
+                && receipt["llm_calls"] == 1
+                && receipt["provider_attempts"] == 1
+                && receipt["total_tokens"].is_u64()
+                && receipt["wall_time_s"].is_number()
+                && receipt["cost_usd"].is_number(),
+            "unverified legacy receipt"
+        );
+        let (_, usage) = budget::usage(receipt)?;
+        let event: String = db.query_row(
+            "SELECT c.event_id FROM astb_budget_charge c JOIN astb_budget_event e
+               ON e.event_id=c.event_id AND e.chat_id=c.chat_id AND e.run_id=c.run_id
+             WHERE c.chat_id=?1 AND c.run_id=?2 AND c.usage_json=?3 AND e.usage_json=c.usage_json
+             AND NOT EXISTS(SELECT 1 FROM astb_run_settlement WHERE chat_id=?1 AND sequence>?4)
+             AND NOT EXISTS(SELECT 1 FROM astb_outer_tool_call WHERE chat_id=?1 AND run_id=?2)
+             AND NOT EXISTS(SELECT 1 FROM native_reply_checkpoint WHERE chat_id=?1)",
+            params![sid, run, usage, record["sequence"].as_i64()],
+            |r| r.get(0),
+        )?;
+        record["event_id"] = event.into();
+        Ok(record)
+    }
+
     pub fn stage_reply(
         &self,
         head: &SessionHead,

@@ -14,6 +14,7 @@ pub use ingress::{Admission, MessageId, RouteKey};
 pub use links::{CredentialResolver, Links};
 pub use media::Attachments;
 pub use route::{Router, Ticket, Turn};
+pub use store::migrate_schema;
 
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};

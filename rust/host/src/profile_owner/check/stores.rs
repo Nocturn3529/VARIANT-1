@@ -54,6 +54,7 @@ fn work(db: &Connection) -> Result<Value> {
         "jobs":scalar(db,"SELECT count(*) FROM work_job")?,
         "unfinished":scalar(db,"SELECT count(*) FROM work_job WHERE status IN ('queued','running','leased','waiting','paused')")?,
         "unknown_effects":scalar(db,"SELECT count(*) FROM work_job WHERE status='unknown_effect'")?});
+    super::deliveries::work(db, &mut report)?;
     if scalar(
         db,
         "SELECT count(*) FROM pragma_table_info('work_job') WHERE name='kind'",
@@ -335,6 +336,12 @@ impl Check {
             if report.get("active_automations").is_some() {
                 self.warnings.push("startup_automation_jobs");
             }
+            if report.get("pending_notifications").is_some() {
+                self.warnings.push("pending_work_notifications");
+            }
+            if report.get("failed_notifications").is_some() {
+                self.warnings.push("failed_work_notifications");
+            }
             let retain_history = self.compare_history && key == "conversations";
             if self.verify_upgrade || retain_history {
                 self.step = super::rehearsal::failure(key);
@@ -353,12 +360,14 @@ impl Check {
                     self.work_recovery = Some(preview);
                 }
             }
-            if report["unfinished"].as_i64().is_some_and(|n| n > 0)
+            if (report["unfinished"].as_i64().is_some_and(|n| n > 0)
+                || report.get("unfinished_operations").is_some())
                 && !self.warnings.contains(&"unfinished_work")
             {
                 self.warnings.push("unfinished_work");
             }
-            if report["unknown_effects"].as_i64().is_some_and(|n| n > 0)
+            if (report["unknown_effects"].as_i64().is_some_and(|n| n > 0)
+                || report.get("unconfirmed_operations").is_some())
                 && !self.warnings.contains(&"uncertain_effects")
             {
                 self.warnings.push("uncertain_effects");
@@ -385,6 +394,13 @@ impl Check {
                 self.warnings.push("pending_reply");
             }
             self.stores.insert(key.to_owned(), report);
+            if self.compare_history {
+                match key {
+                    "astb" => self.ledgers.sessions = Some(db),
+                    "tools" => self.ledgers.tools = Some(db),
+                    _ => {}
+                }
+            }
         }
         Ok(())
     }

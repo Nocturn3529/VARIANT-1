@@ -1,5 +1,5 @@
 use super::{same_file, Directory};
-use crate::profile_owner::safe;
+use crate::profile_owner::{safe, Scope};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
@@ -103,20 +103,43 @@ impl Stamp {
 
 type Inventory = BTreeMap<PathBuf, Stamp>;
 
-fn scan(root: &Path) -> Result<Inventory> {
+const DEVELOPMENT_DIRS: &[&str] = &[
+    "config",
+    "data",
+    "models",
+    "attachments",
+    "artifacts",
+    "terminals",
+];
+
+pub(super) fn development_dirs(root: &Directory) -> Result<Vec<&'static str>> {
+    let mut names = Vec::new();
+    for &name in DEVELOPMENT_DIRS {
+        if super::child(root, name)?.is_some() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+fn scan(root: &Path, scope: Scope) -> Result<Inventory> {
     let mut entries = Inventory::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
         let dir = Directory::open(&root.join(&relative), false)?;
         let initial = Stamp::read(&dir.path)?;
         ensure!(initial.directory, "directory changed");
-        for entry in fs::read_dir(&dir.path)? {
-            let name = entry?.file_name();
-            let entry = Stamp::read(&dir.path.join(&name))?;
-            if entry.directory {
-                pending.push(relative.join(name));
-            } else {
-                entries.insert(relative.join(name), entry);
+        if scope == Scope::Development && relative.as_os_str().is_empty() {
+            pending.extend(development_dirs(&dir)?.into_iter().map(PathBuf::from));
+        } else {
+            for entry in fs::read_dir(&dir.path)? {
+                let name = entry?.file_name();
+                let entry = Stamp::read(&dir.path.join(&name))?;
+                if entry.directory {
+                    pending.push(relative.join(name));
+                } else {
+                    entries.insert(relative.join(name), entry);
+                }
             }
         }
         ensure!(Stamp::read(&dir.path)? == initial, "directory changed");
@@ -145,10 +168,10 @@ pub(super) fn separate(original: &Path, backup: &Path) -> Result<(PathBuf, PathB
     Ok((source, target))
 }
 
-pub(super) fn verify(original: &Path, backup: &Path) -> Result<Value> {
+pub(super) fn verify(original: &Path, backup: &Path, scope: Scope) -> Result<Value> {
     let (source, target) = separate(original, backup)?;
-    let first = scan(&source)?;
-    let second = scan(&target)?;
+    let first = scan(&source, scope)?;
+    let second = scan(&target, Scope::Profile)?;
     ensure!(first.keys().eq(second.keys()), "different inventory");
     let mut a = Zeroizing::new(vec![0u8; 128 * 1024]);
     let mut b = Zeroizing::new(vec![0u8; a.len()]);
@@ -179,7 +202,7 @@ pub(super) fn verify(original: &Path, backup: &Path) -> Result<Value> {
         files += 1;
     }
     ensure!(
-        scan(&source)? == first && scan(&target)? == second,
+        scan(&source, scope)? == first && scan(&target, Scope::Profile)? == second,
         "profile changed"
     );
     Ok(json!({"files":files, "directories":first.len() - files, "bytes":bytes}))

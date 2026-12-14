@@ -4,15 +4,24 @@ The native desktop is an opt-in Rust application. It uses egui, winit and wgpu f
 
 The desktop crate has its own workspace and lockfile under [rust/desktop](../rust/desktop). Run its checks explicitly. A build of the root workspace only builds the host and runtime components.
 
+When you [open a trial copy](NATIVE_HOST.md#open-a-copy-with-background-work-paused), the connected window shows **Trial profile · Background jobs paused**. The copy is writable. Explicit messages and service actions can still use a provider or change files. Include `--trial-profile` on each trial launch. Disconnecting clears the strip.
+
 ## Set up a model
 
 In an empty chat without an available model, choose **Set up a model**. You can return to **Settings → Get started** from the main window at any time. In a narrow window, use the menu at the top of Settings to switch sections.
 
-- For a provider account, choose **Open Accounts**. Review **Credential access** for models before saving a key or signing in. Restart the app if you change access.
-- For a model on this computer, choose **Browse local models** to review the engine and load an installed model.
+- For a provider account, choose **Open Accounts**. Review **Credential access → Model providers** and restart the app if you change access. Sign in or save a key in this profile. The guide does not import sign-ins from other apps.
+- For a model on this computer, choose **Browse local models**. Check llama.cpp under **Engine…**. To add a model, put a supported GGUF file in this profile’s `models/user` folder, refresh the list and load the model.
+- For a server already configured in the profile, choose **Review existing server**. This reads the saved settings without contacting the server. Connecting the current chat requires a separate confirmation.
 - Choose **Open model picker** to select a model for the current chat. Dock a detached chat first.
 
 Opening the guide uses the current chat’s model information. It does not sign in, download a model, change defaults or send your draft.
+
+## Read a long chat
+
+Choose **Earlier messages** above the conversation to view the preceding page in the main or detached chat window. The range shows where you are in the conversation. **Back to latest** returns to the newest messages. Reading older messages leaves the draft and model context unchanged.
+
+If the history changes or the connection is interrupted, choose **Reload history** when prompted. A message that exceeds the view’s size limit is marked in place. Its saved contents stay intact.
 
 ## Control a running chat
 
@@ -125,7 +134,11 @@ In **Settings → Browser**, check which browser this chat uses and whether it i
 
 If a saved external browser is unavailable, **Use built-in for this chat** changes only this chat. To change the inherited choice for all chats that follow the default, select **Set built-in as default**, review the change and choose **Change default**. This leaves explicit chat choices in place.
 
-When the host has a verified managed browser, choose **Use managed browser…** and **Allow for this chat**. The agent can use a separate browser without a visible window. Recording is off. The choice applies only to this chat. Approval expires when the host exits. A saved preference alone never starts the browser. With the optional Playwright runtime installed, `--managed-browser` checks approval, cancellation and the need to approve again on relaunch.
+When the host has a verified managed browser, choose **Use managed browser…** and **Allow for this chat**. The agent can use a separate browser without a visible window. Video recording is off. The choice applies only to this chat. Approval expires when the host exits. A saved preference alone never starts the browser. With the optional Playwright runtime installed, `--managed-browser` checks approval, cancellation and the need to approve again on relaunch.
+
+Tracing is off by default. If the host supports it, open **Use managed browser…** or **Review tracing…** in an idle chat. Check **Allow one trace on my next turn** and confirm. Replacing an active managed browser closes its tabs and stops its process for this chat. A new process starts only on a later browser request. This permission expires in two minutes and applies only to your next turn. The agent still has to start the trace. Use **Disarm** before recording or **Stop and discard** during recording.
+
+**Review the ZIP separately.** Traces can contain passwords, cookies, typed input, screenshots, request data and page content across all managed tabs in this chat. Check the size and SHA-256 before choosing **Share ZIP with code and model**. Sharing saves the ZIP as a chat artifact that remains accessible after the turn. **Discard**, dismissal, expiry, disconnection and chat changes leave an unapproved archive unshared. The isolated `--managed-trace` check opens one synthetic page, verifies a second confirmation and discards the ZIP.
 
 When an agent is waiting for an unavailable browser, a prompt appears above the composer. **Use built-in** saves the choice for this chat. For a managed browser request, **Managed…** opens the same review when supported. After the host confirms the change, choose **Retry** to continue the waiting action or **Cancel** to skip it. Cancelling after a save keeps the new browser choice. Switching chats or disconnecting ends the pending request. The desktop never retries an action on its own.
 
@@ -349,6 +362,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
+| `--history-pages` | Open a disposable 1,201-message chat, read to the start, return to the latest page and verify paging in a detached window. Check the draft survives docking without a model request. |
 | `--get-started` | Open the guide from an empty chat, visit Accounts and Local models, then open the picker. Relaunch and verify one empty chat, unchanged model settings and no credential creation or worker launch. |
 | `--details-window` | Detach Details, refocus the same panel, close it and verify its selected tab and the unsent draft. Switch conversations and check that the panel returns to the main window. |
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |

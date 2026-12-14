@@ -15,6 +15,7 @@ mod driver;
 mod execution;
 mod extensions;
 mod foundry;
+mod history;
 mod inference;
 mod input_meter;
 mod integrations;
@@ -97,6 +98,7 @@ fn registry(
 }
 
 pub struct Native {
+    trial: bool,
     access: onboarding::Access,
     desktop: Arc<variant1_desktop_control::DesktopControl>,
     computer: variant1_runtime::computer::Computer,
@@ -133,6 +135,7 @@ pub struct Native {
 }
 
 struct Listener {
+    history: Option<history::Cursor>,
     window: windows::Window,
     submitting: Option<String>,
     local_telemetry: bool,
@@ -184,6 +187,7 @@ impl Native {
         instance: &str,
         version: &str,
         installed_worker: Option<PathBuf>,
+        trial: bool,
     ) -> Result<Arc<Self>> {
         let packaged = installed_worker.is_some();
         let desktop = Arc::new(
@@ -258,7 +262,7 @@ impl Native {
             ledger.tombstone(&store.pending_tombstones()?)?;
             ledger.startup()?;
             let work = WorkService::open(&profile, &owner, 4)?;
-            work.goal(&json!({"action":"migrate"}))?;
+            work.goal(&json!({"action":"startup"}))?;
             let integrations = Integrations::open(
                 &profile,
                 &version,
@@ -315,10 +319,13 @@ impl Native {
                 kernels.artifacts()?,
                 tools.execution(),
             )?;
-            let startup = coding.startup()?;
+            let startup = if trial { None } else { Some(coding.startup()?) };
             tools.set_coding(coding.clone())?;
             coding::start(&work, &coding)?;
-            let coding = coding::Health::capture(coding, &startup);
+            let coding = match startup {
+                Some(startup) => coding::Health::capture(coding, &startup),
+                None => coding::Health::deferred(coding),
+            };
             tools.set_mutation_allowed(policy.mutation_allowed())?;
             store.active_with_default(&catalog.new_chat_route())?;
             let telemetry = usage::Telemetry::open(&profile, catalog.local.clone());
@@ -347,6 +354,7 @@ impl Native {
         .await??;
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
+            trial,
             access,
             desktop,
             oauth: oauth::OAuth::new(packaged),
@@ -387,20 +395,29 @@ impl Native {
         native.register_installs()?;
         native.register_children()?;
         native.register_extension_jobs()?;
-        native.recover_deletions().await?;
-        native.work.start().await?;
-        if let Err(error) = native.automations.start().await {
-            let _ = native.stop().await;
-            return Err(error);
-        }
-        if let Err(error) = native.messaging.start(&native).await {
-            let _ = native.stop().await;
-            return Err(error);
+        if trial {
+            native.work.disable_dispatch().await?;
+        } else {
+            native.start_background().await?;
         }
         native.start_policy();
         native.start_local_telemetry();
-        native.start_local_prewarm();
-        let search = native.integrations.search.clone();
+        Ok(native)
+    }
+
+    async fn start_background(self: &Arc<Self>) -> Result<()> {
+        self.recover_deletions().await?;
+        self.work.start().await?;
+        if let Err(error) = self.automations.start().await {
+            let _ = self.stop().await;
+            return Err(error);
+        }
+        if let Err(error) = self.messaging.start(self).await {
+            let _ = self.stop().await;
+            return Err(error);
+        }
+        self.start_local_prewarm();
+        let search = self.integrations.search.clone();
         tokio::spawn(async move {
             if let Ok(Ok(managed)) =
                 tokio::task::spawn_blocking(move || search.managed_searxng()).await
@@ -408,7 +425,7 @@ impl Native {
                 let _ = managed.start(false).await;
             }
         });
-        Ok(native)
+        Ok(())
     }
 
     async fn db<T: Send + 'static>(
@@ -491,6 +508,9 @@ impl Native {
         port: u16,
         packaged: bool,
     ) -> Result<Option<variant1_host::peers::bridge::PeerBridge>> {
+        if self.trial {
+            return Ok(None);
+        }
         let Some(directory) =
             std::env::var_os("VARIANT1_RUST_PEER_DISCOVERY").filter(|d| !packaged && !d.is_empty())
         else {
@@ -525,7 +545,12 @@ impl Native {
 
     pub fn work_status(&self) -> Value {
         let state = self.work.state();
-        json!({"ready":state["started"],"scheduler_running":state["scheduler"]["running"]})
+        let mut status =
+            json!({"ready":state["started"],"scheduler_running":state["scheduler"]["running"]});
+        if self.trial {
+            status["trial_profile"] = true.into();
+        }
+        status
     }
 
     fn cancel_owned(&self, owner: Option<&str>) {
@@ -570,6 +595,7 @@ impl Native {
         self.listeners.lock().unwrap().insert(
             id.clone(),
             Listener {
+                history: None,
                 window: windows::Window::new(handoff),
                 submitting: None,
                 local_telemetry: false,
@@ -611,7 +637,7 @@ impl Native {
                 "engine_ready":local["ready"]==true,
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
                 "chat_windows":true,"view_handoff":handoff,
-                "managed_tab_capture":peer.pinned.is_none(),
+                "managed_tab_capture":peer.pinned.is_none(),"trial_profile":self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -670,16 +696,8 @@ impl Native {
             .as_ref()
             .is_some_and(|nav| nav.requested.is_some());
         let select = switching && peer.pinned.is_none();
-        let loaded = self
-            .db(move |s| {
-                if select {
-                    s.select_session(&id).map(Some)
-                } else {
-                    s.get(&id)
-                }
-            })
-            .await;
-        let Ok(Some(mut current)) = loaded else {
+        let loaded = self.db(move |s| s.session_page(&id, select, None)).await;
+        let Ok(Some(page)) = loaded else {
             if let Some(nav) = navigation {
                 return nav.reject(peer, "session_unavailable").await;
             }
@@ -697,6 +715,7 @@ impl Native {
         if switching {
             self.list(peer).await?;
         }
+        let (mut current, history_page, earlier) = history::project(page)?;
         let session_id = field(&current, "id").to_owned();
         let sid = session_id.as_str();
         current["session_controls"] = self.policy.snapshot();
@@ -714,14 +733,17 @@ impl Native {
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
         let notice = self.reply_notice(peer, sid).await;
-        let mut frame = json!({"type":"chat:session","session":current});
+        let mut frame =
+            json!({"type":"chat:session","session":current,"history_page":history_page});
         if let Some(nav) = navigation {
             frame["navigation"] = nav.outcome(sid)
         }
         let slot = timeout(Duration::from_secs(5), peer.out.reserve()).await??;
         {
             let mut listeners = self.listeners.lock().unwrap();
+            let can_page = windows::can_admit(&listeners, sid, &peer.id);
             if let Some(listener) = listeners.get_mut(&peer.id) {
+                listener.history = if can_page { earlier } else { None };
                 listener.viewed = sid.to_owned();
             }
             frame["inline_attachments"] = windows::inline(&listeners, sid, &peer.id).into();
@@ -754,6 +776,9 @@ impl Native {
         }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
+        }
+        if kind == "chat:history:before" {
+            return self.earlier_messages(peer, msg).await;
         }
         if matches!(kind, "credentials:access:get" | "credentials:access:set") {
             return self.credential_access(peer, msg).await;
@@ -822,6 +847,9 @@ impl Native {
             "browser:managed:tabs:get" | "browser:managed:capture" | "browser:managed:confirm"
         ) {
             return self.managed_capture(peer, msg).await;
+        }
+        if kind == "browser:trace:decision" {
+            return self.browser.trace_decision(peer, msg).await;
         }
         if let Some(owner) = pinned {
             if kind.starts_with("automation:") || kind == "automations:history" {
@@ -1035,6 +1063,10 @@ impl Native {
             }
         }
         if kind.starts_with("automation:") || kind == "automations:history" {
+            if self.trial && !matches!(kind, "automation:list" | "automations:history") {
+                return send(out,json!({"type":"automation:error","request_id":msg["request_id"],
+                    "action":kind.strip_prefix("automation:").unwrap_or_default(),"error":"trial_profile"})).await;
+            }
             return self.automation(peer, msg).await;
         }
         if let Some(reply) = self.work.handle(msg, &peer.viewed).await {

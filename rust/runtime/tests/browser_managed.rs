@@ -542,3 +542,105 @@ async fn managed_downloads_stream_only_from_the_active_document() -> Result<()> 
     rt.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium"]
+async fn trace_only_seals_one_explicit_run_and_keeps_the_archive_private() -> Result<()> {
+    use std::io::{Cursor, Read};
+    use variant1_runtime::browser::TraceControl;
+
+    let app = std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+        .context("Explicit Chromium fixture required")?;
+    let dir = tempfile::tempdir()?;
+    let rt = runtime(Path::new(&app), dir.path())?;
+    let store = variant1_runtime::artifacts::ArtifactStore::open(dir.path().join("output"))?;
+    let url = page(HTML).await?;
+    let selection = json!({"mode":"managed","headed":false,"command_timeout_s":15});
+    let id = "b".repeat(48);
+    let start = |discard| TraceControl::Start {
+        id: id.clone(),
+        screenshots: true,
+        snapshots: true,
+        discard,
+    };
+    let stop = || TraceControl::Stop { id: id.clone() };
+    let scope = || json!({"chat_id":"chat"});
+    let invoke = |body| {
+        rt.execute_tool(
+            command("chat", body),
+            selection.clone(),
+            scope(),
+            Cancellation::default(),
+        )
+    };
+    let trace = |action| {
+        rt.trace(
+            "run",
+            action,
+            selection.clone(),
+            scope(),
+            Cancellation::default(),
+        )
+    };
+
+    assert!(trace(start(Cancellation::default())).await.is_err());
+    assert_eq!(rt.state("chat", &selection).await?["state"], "idle");
+    for cancelled in [true, false] {
+        let open = invoke(json!({"action":"new_page","url":url})).await?;
+        assert_eq!(open.result["ok"], true);
+        assert!(invoke(json!({"action":"trace_start"})).await.is_err());
+        let discard = Cancellation::default();
+        assert!(trace(start(discard.clone())).await?.is_none());
+        assert!(trace(start(Cancellation::default())).await.is_err());
+        assert!(rt
+            .trace(
+                "other",
+                stop(),
+                selection.clone(),
+                scope(),
+                Cancellation::default()
+            )
+            .await
+            .is_err());
+        assert!(trace(TraceControl::Stop { id: "c".repeat(48) })
+            .await
+            .is_err());
+        let denied = rt
+            .execute_scoped(
+                json!({"action":"inspect_tabs", "owner_chat_id":"chat", "run_id":"run"}),
+                selection.clone(),
+                scope(),
+                Cancellation::default(),
+            )
+            .await?;
+        assert_eq!(denied["ok"], false);
+        let view = invoke(json!({"action":"read"})).await?.result;
+        let action = invoke(json!({"action":"fill","target":entry(&view,"Search")?,
+            "text":"synthetic marker","document_epoch":view["state"]["document_epoch"]}))
+        .await?;
+        assert_eq!(action.result["ok"], true);
+        assert!(action.trace.is_none());
+        if cancelled {
+            discard.cancel();
+            assert!(trace(stop()).await.is_err());
+            rt.release("chat").await?;
+            continue;
+        }
+        let archive = trace(stop()).await?.context("no trace")?;
+        assert!(trace(stop()).await.is_err());
+        assert!(trace(start(Cancellation::default())).await.is_err());
+        let reference = format!("artifact://sha256/{}", archive.digest());
+        assert!(store.read_bytes_scoped(&reference, "chat").is_err());
+        assert_eq!(archive.publish(&store, "chat", "run", &id)?, reference);
+        assert!(store.read_bytes_scoped(&reference, "other").is_err());
+        let mut zip =
+            zip::ZipArchive::new(Cursor::new(store.read_bytes_scoped(&reference, "chat")?))?;
+        let mut steps = String::new();
+        zip.by_name("trace.trace")?.read_to_string(&mut steps)?;
+        assert!(steps.contains("synthetic marker"));
+        assert!(zip
+            .file_names()
+            .all(|key| !key.starts_with("resources/src@")));
+    }
+    rt.shutdown().await
+}

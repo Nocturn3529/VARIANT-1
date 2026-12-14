@@ -120,7 +120,7 @@ npm run setup:backend
 npm start
 ```
 
-To try the Rust desktop and host from source, follow the [native launch guide](docs/NATIVE_HOST.md#launch-the-native-development-app). After setup, `cargo native --check` verifies the two builds and the CPython worker without opening a window. `cargo native` launches the app with its own profile. The regular `npm start` command still opens Electron.
+To try the Rust desktop and host from source, follow the [native launch guide](docs/NATIVE_HOST.md#launch-the-native-development-app). After setup, `npm start -- --native --check` verifies both Rust builds and the CPython worker without opening a window. Use `npm start -- --native` or `cargo native` to open the app with its own profile. The regular `npm start` command still opens Electron.
 
 Backend setup installs the pinned cua-driver for computer use. After updating
 an existing checkout, run `node scripts/install-cua-driver.js` to refresh its

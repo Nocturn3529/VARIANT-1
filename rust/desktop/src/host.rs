@@ -37,9 +37,9 @@ impl Runtime {
         match (rust, mode) {
             (false, "") => Ok(Self::Python),
             (true, "" | "adapter") => Ok(Self::Adapter),
-            (true, "native") => Ok(Self::Native),
+            (true, "native" | "native-trial") => Ok(Self::Native),
             (false, _) => Err("Set VARIANT1_RUST_HOST to select a Rust host mode".into()),
-            _ => Err("Set VARIANT1_RUST_HOST_MODE to adapter or native".into()),
+            _ => Err("Set VARIANT1_RUST_HOST_MODE to adapter, native or native-trial".into()),
         }
     }
 
@@ -63,6 +63,7 @@ impl Runtime {
 
 #[derive(Clone)]
 pub struct Config {
+    trial: bool,
     pub root: PathBuf,
     pub data: PathBuf,
     pub runtime: Runtime,
@@ -102,6 +103,7 @@ impl Config {
                 env::consts::EXE_SUFFIX,
             )?;
             return Ok(Self {
+                trial: false,
                 root,
                 data,
                 runtime: Runtime::Native,
@@ -119,10 +121,12 @@ impl Config {
             root
         };
         let executable = env::var_os("VARIANT1_RUST_HOST").map(PathBuf::from);
-        let runtime = Runtime::select(
-            executable.is_some(),
-            &env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default(),
-        )?;
+        let mode = env::var("VARIANT1_RUST_HOST_MODE").unwrap_or_default();
+        let runtime = Runtime::select(executable.is_some(), &mode)?;
+        let trial = mode == "native-trial";
+        if trial && (env::var_os("VARIANT1_NATIVE_DATA_DIR").is_none() || !data.is_dir()) {
+            return Err("Choose an existing trial copy with VARIANT1_NATIVE_DATA_DIR.".into());
+        }
         if executable
             .as_ref()
             .is_some_and(|p| !p.is_absolute() || !p.is_file())
@@ -130,6 +134,7 @@ impl Config {
             return Err("Use an absolute path to the Rust host".into());
         }
         Ok(Self {
+            trial,
             root,
             data,
             runtime,
@@ -170,7 +175,7 @@ impl Record {
                 .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
     }
 
-    fn healthy(&self, agent: &ureq::Agent, runtime: Runtime) -> bool {
+    fn healthy(&self, agent: &ureq::Agent, runtime: Runtime, trial: bool) -> bool {
         let url = format!("http://127.0.0.1:{}/health", self.port);
         let Ok(mut response) = agent.get(url).call() else {
             return false;
@@ -194,10 +199,23 @@ impl Record {
             && state["version"] == self.version
             && state["instance_id"] == self.instance_id
             && runtime.matches(&state)
+            && trial_matches(&state, trial)
+    }
+}
+
+fn trial_matches(state: &serde_json::Value, requested: bool) -> bool {
+    let work = &state["work"];
+    if requested {
+        work["trial_profile"] == true
+            && work["scheduler_running"] == false
+            && work["ready"] == false
+    } else {
+        work["trial_profile"] != true
     }
 }
 
 pub struct Host {
+    trial: bool,
     child: Child,
     instance: String,
     path: PathBuf,
@@ -217,10 +235,12 @@ impl Host {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder
-            .recursive(true)
-            .create(data)
-            .map_err(|e| format!("Could not create the native profile. {e}"))?;
+        if !config.trial {
+            builder
+                .recursive(true)
+                .create(data)
+                .map_err(|e| format!("Could not create the native profile. {e}"))?;
+        }
         let lock = handshake::lock(data)?;
         let path = data.join("backend.json");
         let previous = handshake::previous(&path, config.is_rust())?;
@@ -255,6 +275,9 @@ impl Host {
             bundle::configure(&mut command, env::vars_os());
         } else {
             command.env_remove("VARIANT1_RUST_PACKAGED");
+            if config.trial {
+                command.env("VARIANT1_RUST_HOST_MODE", "native-trial");
+            }
             let node = config.root.join(if cfg!(windows) {
                 "runtimes/node/node.exe"
             } else {
@@ -312,6 +335,7 @@ impl Host {
             .build()
             .into();
         let mut host = Host {
+            trial: config.trial,
             child,
             instance,
             path,
@@ -334,7 +358,7 @@ impl Host {
                 Err(_) => return Err("Could not check the host process during startup".into()),
             }
             if let Some(record) = host.read_record()
-                && record.healthy(&host.agent, host.runtime)
+                && record.healthy(&host.agent, host.runtime, host.trial)
             {
                 host.record = Some(record);
                 return Ok(host);
@@ -362,7 +386,7 @@ impl Host {
         (disk.port == record.port
             && disk.token == record.token
             && disk.process_started_at == record.process_started_at
-            && record.healthy(&self.agent, self.runtime))
+            && record.healthy(&self.agent, self.runtime, self.trial))
         .then_some(record)
     }
 
@@ -434,6 +458,26 @@ pub fn timed_out(e: &tungstenite::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_trial_requires_an_explicitly_paused_scheduler() {
+        let mut state = serde_json::json!({"work":{"trial_profile":true,"scheduler_running":false,"ready":false}});
+        assert!(super::trial_matches(&state, true));
+        assert!(!super::trial_matches(&state, false));
+        for field in ["scheduler_running", "ready"] {
+            state["work"][field] = true.into();
+            assert!(!super::trial_matches(&state, true));
+            state["work"][field] = false.into();
+        }
+        state["work"]["trial_profile"] = serde_json::Value::Null;
+        assert!(!super::trial_matches(&state, true));
+        assert!(super::trial_matches(&state, false));
+        assert!(matches!(
+            Runtime::select(true, "native-trial"),
+            Ok(Runtime::Native)
+        ));
+        assert!(Runtime::select(false, "native-trial").is_err());
+    }
+
     #[test]
     fn database_guidance_requires_the_native_startup_code() {
         for previous in [true, false] {

@@ -101,6 +101,13 @@ struct Host {
     work: WorkReader,
 }
 
+#[derive(PartialEq)]
+enum Mode {
+    Adapter,
+    Native,
+    Trial,
+}
+
 enum Runtime {
     Attached {
         service: Adapter,
@@ -180,20 +187,22 @@ fn run(config: Config) -> Result<ExitCode> {
     } else {
         None
     };
-    let native = match env::var("VARIANT1_RUST_HOST_MODE")
+    let mode = match env::var("VARIANT1_RUST_HOST_MODE")
         .unwrap_or_default()
         .as_str()
     {
-        "" | "adapter" => false,
-        "native" => {
-            ensure!(
-                data.is_absolute() && data.canonicalize()? != config.root,
-                "native mode requires its own absolute VARIANT1_DATA_DIR"
-            );
-            true
-        }
+        "" | "adapter" => Mode::Adapter,
+        "native" => Mode::Native,
+        "native-trial" => Mode::Trial,
         _ => bail!("unsupported VARIANT1_RUST_HOST_MODE"),
     };
+    let native = mode != Mode::Adapter;
+    if native {
+        ensure!(
+            data.is_absolute() && data.canonicalize()? != config.root,
+            "native mode requires its own absolute VARIANT1_DATA_DIR"
+        );
+    }
     if config.previous_record.is_some() {
         ensure!(
             owner.ui_pid.is_some()
@@ -206,14 +215,16 @@ fn run(config: Config) -> Result<ExitCode> {
     if native
         && variant1_host::check_native_databases(&data, &config.port_file, config.packaged).is_err()
     {
-        eprintln!("Check the native database locations. Use separate files inside the selected profile without links.");
+        eprintln!(
+            "Check the native database locations. Use separate files inside the selected profile without links."
+        );
         return Ok(ExitCode::from(78));
     }
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
         .build()?
-        .block_on(serve(config, owner, version, data, worker, native))?;
+        .block_on(serve(config, owner, version, data, worker, mode))?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -223,7 +234,7 @@ async fn serve(
     version: String,
     data: PathBuf,
     worker: Option<PathBuf>,
-    native: bool,
+    mode: Mode,
 ) -> Result<()> {
     let token = secret()?;
     let instance = env::var("VARIANT1_BACKEND_INSTANCE_ID")
@@ -248,8 +259,16 @@ async fn serve(
     let signal = termination(owner);
     tokio::pin!(signal);
     let startup = async {
-        if native {
-            let host = Native::open(&config.root, &data, &instance, &version, worker).await?;
+        if mode != Mode::Adapter {
+            let host = Native::open(
+                &config.root,
+                &data,
+                &instance,
+                &version,
+                worker,
+                mode == Mode::Trial,
+            )
+            .await?;
             Ok::<_, anyhow::Error>((Runtime::Native(host), None))
         } else {
             let (service, child) =

@@ -1318,6 +1318,37 @@ class ChatSessionService:
                 raise ConversationNotFound("appended conversation disappeared")
             return final_conversation, final_branch, True
 
+    def contains_finished_turn(self, sid: str, run_id: str, question: str, answer: str) -> bool:
+        if not all(isinstance(value, str) and value for value in (sid, run_id, question, answer)):
+            return False
+        with self.repository._read() as conn:
+            rows = conn.execute(
+                "SELECT b.conversation_id,b.head_node_id,t.user_node_id,t.assistant_node_id,"
+                "u.content_json AS question,a.content_json AS answer "
+                + _SESSION_OWNER_JOIN +
+                " JOIN conversation_turn t ON t.branch_id=b.branch_id AND t.conversation_id=c.conversation_id "
+                "JOIN conversation_node u ON u.node_id=t.user_node_id AND u.turn_id=t.turn_id "
+                "JOIN conversation_node a ON a.node_id=t.assistant_node_id AND a.turn_id=t.turn_id "
+                "JOIN conversation_edge e ON e.from_node_id=u.node_id AND e.to_node_id=a.node_id "
+                "WHERE b.runtime_chat_id=? AND t.run_id=? AND " + _LIVE_SESSION_OWNER +
+                " AND t.status='completed' AND u.role='user' AND a.role='assistant' "
+                "AND u.conversation_id=c.conversation_id AND a.conversation_id=c.conversation_id "
+                "AND e.conversation_id=c.conversation_id AND u.content_text=? AND a.content_text=? "
+                "AND json_extract(u.metadata_json,'$.transcript_id')=t.run_id "
+                "AND length(json_extract(u.metadata_json,'$.ticket_id')) BETWEEN 1 AND 96 "
+                "AND json_extract(a.metadata_json,'$.run_chat_id')=b.runtime_chat_id "
+                "AND json_extract(a.metadata_json,'$.run_id')=t.run_id LIMIT 2",
+                (sid, run_id, question, answer),
+            ).fetchall()
+            if len(rows) != 1:
+                return False
+            row = rows[0]
+            if json.loads(row["question"]) != question or json.loads(row["answer"]) != answer:
+                return False
+            nodes = history_order(conn, row["conversation_id"], row["head_node_id"])
+            return any(pair == (row["user_node_id"], row["assistant_node_id"])
+                       for pair in zip(nodes, nodes[1:]))
+
     def has_message_ticket(self, sid: str, ticket_id: str) -> bool:
         target = str(ticket_id or "").strip()
         if not target:

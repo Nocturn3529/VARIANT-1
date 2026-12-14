@@ -16,6 +16,25 @@ use variant1_host::workspace::{JobOutcome, WorkService};
 
 const WAIT: Duration = Duration::from_secs(5);
 
+#[tokio::test]
+async fn disabling_dispatch_keeps_queued_work_inert_without_disabling_reads() {
+    let (_root, work, _db) = fixture(1);
+    queue(&work, "fixture.job", "original");
+    let original = work.get("original").unwrap();
+    work.register_job_handler("fixture.job", 1, |_| async { panic!("unexpected handler") })
+        .unwrap();
+    work.disable_dispatch().await.unwrap();
+    assert!(work.claim(&["fixture.job"], WAIT).is_err());
+    assert!(work.start().await.is_err());
+    assert!(work.enqueue(&json!({
+        "job_id":"blocked","kind":"fixture.job","scope":{"chat_id":"chat:a"},"owner_id":"chat:a",
+        "input_manifest":{"value":"blocked"}
+    })).unwrap_err().to_string().contains("work service stopping"));
+    assert_eq!(work.get("original").unwrap(), original);
+    assert!(work.get("blocked").is_err());
+    work.shutdown().await.unwrap();
+}
+
 fn fixture(capacity: usize) -> (TempDir, WorkService, Connection) {
     assert!(std::env::var_os("VARIANT1_WORK_DB").is_none());
     let dir = tempdir().unwrap();

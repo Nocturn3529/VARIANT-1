@@ -26,6 +26,7 @@ pub(super) fn guard(
 struct Offer {
     challenge: String,
     task: Value,
+    legacy: bool,
     issued: Instant,
 }
 
@@ -123,29 +124,42 @@ impl Review {
 impl Native {
     async fn recovery_offer(&self, peer: &Peer, sid: &str) -> Option<Value> {
         *peer.origin.review.0.lock().ok()? = None;
-        if peer.pinned.is_some() || sid.is_empty() || self.active.lock().ok()?.contains_key(sid) {
+        if peer.pinned.is_some()
+            || sid.is_empty()
+            || !self.admits(sid, &peer.id)
+            || self.active.lock().ok()?.contains_key(sid)
+        {
             return None;
         }
         let challenge = secret().ok()?;
         let nonce = challenge.clone();
         let ledger = self.ledger.clone();
         let id = sid.to_owned();
-        let task = self
+        let (task, legacy) = self
             .db(move |store| {
                 let task = ledger.reply_notice(&store, &id, &nonce)?;
+                if task.is_none() {
+                    return Ok(store
+                        .legacy_reply_notice(&id, &nonce)?
+                        .map(|task| (task, true)));
+                }
                 if task.is_some() && store.is_gateway(&id)? {
                     return Ok(None);
                 }
-                Ok(task)
+                Ok(task.map(|task| (task, false)))
             })
             .await
             .ok()??;
-        if self.deletions.blocked(sid) || self.active.lock().ok()?.contains_key(sid) {
+        if self.deletions.blocked(sid)
+            || !self.admits(sid, &peer.id)
+            || self.active.lock().ok()?.contains_key(sid)
+        {
             return None;
         }
         *peer.origin.review.0.lock().ok()? = Some(Offer {
             challenge,
             task: task.clone(),
+            legacy,
             issued: Instant::now(),
         });
         Some(task)
@@ -196,7 +210,11 @@ impl Native {
                         && !store.is_gateway(&guard.sid)?,
                     "recovery owner unavailable"
                 );
-                ledger.finish_saved_reply(&store, &guard.sid, &offer.challenge, &offer.task)
+                if offer.legacy {
+                    store.finish_legacy_reply(&guard.sid, &offer.challenge, &offer.task)
+                } else {
+                    ledger.finish_saved_reply(&store, &guard.sid, &offer.challenge, &offer.task)
+                }
             })
             .await;
         if restored.is_err() {

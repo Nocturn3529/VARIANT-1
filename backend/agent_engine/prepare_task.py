@@ -62,7 +62,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         full_tspec = runtime.full_tspec
         resume_state = runtime.resume_snap if isinstance(runtime.resume_snap, dict) else {}
         resume_task_state = dict(resume_state.get("task") or {}) if resume_state else {}
-        resume_goal = str(resume_task_state.get("goal") or resume_state.get("goal") or "").strip()
         resume_active = bool(runtime.is_resume and resume_state)
         terminal_commit_only = bool(
             resume_active and is_terminal_commit_only_state(resume_state)
@@ -95,7 +94,6 @@ def main_prepare_task_node(config: AgentRunConfig, runtime: MainTaskRuntime):
         if resume_active:
             print(
                 f"[native_snapshot] resuming task id={resume_task_state.get('task_id') or resume_state.get('run_id')} "
-                f"goal={resume_goal[:80]!r} "
                 f"(model={resume_task_state.get('model_name') or 'unknown'})",
                 flush=True,
             )

@@ -133,7 +133,7 @@ async fn exercise(with_media: bool) -> Result<()> {
     if with_media {
         seed_media(&root, &profile)?;
     }
-    let host = Native::open(&root, &profile, "fixture-messaging", "1.0.0", None).await?;
+    let host = Native::open(&root, &profile, "fixture-messaging", "1.0.0", None, false).await?;
     let desktop = host.store.active()?;
     let gateway = &host.messaging.gateway;
     let proof = &[41; 32];

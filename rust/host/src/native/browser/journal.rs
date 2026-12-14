@@ -135,6 +135,8 @@ struct Record {
     downloads: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachment_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trace: Option<String>,
 }
 
 impl Record {
@@ -146,6 +148,7 @@ impl Record {
         };
         self.updated = now();
         self.downloads = None;
+        self.trace = None;
         self.attachment_epoch = None;
         self.interrupted = true;
     }
@@ -563,6 +566,8 @@ impl Request<'_> {
         let value = if args["kind"] == "downloads" {
             let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
             self.read_downloads(value, limit).await?
+        } else if args["kind"] == "traces" {
+            self.trace_history(value).await?
         } else {
             value
         };
@@ -622,6 +627,7 @@ impl Request<'_> {
             interrupted: false,
             downloads: None,
             attachment_epoch: None,
+            trace: None,
         };
         let op = spawn_blocking(move || journal.admit(record)).await??;
         self.check_journal_selection().await?;
@@ -640,6 +646,18 @@ pub(super) struct Operation {
 impl Operation {
     pub(super) fn target(&self) -> &str {
         &self.record.target
+    }
+
+    pub(super) fn accept_trace(&mut self, manifest: String) -> Result<()> {
+        ensure!(
+            !self.replay
+                && self.record.modifying
+                && self.record.trace.is_none()
+                && self.record.action == "stop_trace",
+            INVALID
+        );
+        self.record.trace = Some(manifest);
+        Ok(())
     }
 
     pub(super) fn accept_downloads(&mut self, manifest: String, epoch: Option<u64>) -> Result<()> {
@@ -704,6 +722,7 @@ impl Operation {
             self.record.state = state;
             if state != State::Committed {
                 self.record.downloads = None;
+                self.record.trace = None;
                 self.record.attachment_epoch = None;
             }
             self.record.updated = now();

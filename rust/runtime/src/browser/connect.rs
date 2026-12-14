@@ -134,6 +134,9 @@ pub(super) async fn launch(
     if options["allow_private_urls"] == false || local_only {
         params["serviceWorkers"] = json!("block");
     }
+    if wire.downloads_enabled() && options["mode"] == "managed" {
+        params["tracesDir"] = wire.trace_directory()?;
+    }
     if let Some(dir) = &profile.recording {
         params["recordVideo"] = json!({"dir":dir.path});
     }

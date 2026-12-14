@@ -16,14 +16,38 @@ class TranscriptCommitRequired(RuntimeError):
     pass
 
 
-def transcript_guard(chat):
+class RecoveryInputUnverified(RuntimeError):
+    pass
+
+
+UNVERIFIED_INPUT = "The original message could not be verified. The saved task is unchanged."
+
+
+def recovery_input(state, chat_id, registry):
+    import sqlite3
+    from message_context_extents import checkpoint_user_text
+
+    if state.get("chat_id") and state["chat_id"] != chat_id:
+        return None
+    repository = getattr(registry, "repository", None)
+    lookup = getattr(repository, "initial_submission_fingerprint", None)
+    try:
+        fingerprint = lookup(chat_id, state.get("run_id")) if callable(lookup) else ""
+        return checkpoint_user_text(state, fingerprint)
+    except (ValueError, OSError, sqlite3.Error):
+        return None
+
+
+def transcript_guard(chat, *, resume=False, registry=None):
     def check(chat_id: str) -> None:
         from agent_engine.snapshot_utils import is_terminal_commit_only_state
 
         snapshot = getattr(chat, "snapshot_resume_state", None)
         if callable(snapshot):
             state, error = snapshot(chat_id)
-            if error == NATIVE_REPLY_PENDING or is_terminal_commit_only_state(state):
+            if resume and state and recovery_input(state, chat_id, registry) is None:
+                raise RecoveryInputUnverified(UNVERIFIED_INPUT)
+            if error == NATIVE_REPLY_PENDING or (not resume and is_terminal_commit_only_state(state)):
                 raise TranscriptCommitRequired("transcript_commit_required")
 
     return check
@@ -170,6 +194,12 @@ def check_engine_ready(router) -> EngineGate:
     return EngineGate(ok=True)
 
 
+def requests_resume(source: str, explicit: bool, text: str, matcher) -> bool:
+    if source in {"queue_continue", "goal:submit", "goal:continue", "peer"} or str(source or "").startswith("peer:"):
+        return False
+    return bool(explicit) or bool(matcher(text))
+
+
 def build_resume_plan(
     *,
     text: str,
@@ -180,9 +210,10 @@ def build_resume_plan(
     is_resume_request,
     log_snapshot_event=None,
     snapshot_follow_up_state=None,
+    source: str = "",
 ) -> ResumePlan:
     """Decide resume vs ordinary turn. May log miss events via optional hook."""
-    resume_requested = bool(resume_flag) or bool(is_resume_request(text))
+    resume_requested = requests_resume(source, resume_flag, text, is_resume_request)
     if resume_requested and session_busy and not reserved:
         if log_snapshot_event:
             try:

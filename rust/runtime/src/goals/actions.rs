@@ -30,7 +30,8 @@ pub(super) fn control(db: &Connection, chat: &str, req: &Value, at: f64) -> Resu
         ("pause", "active") => goal.transition(db, "paused", "Paused by you", "", at),
         ("resume", "paused" | "blocked" | "usage_limited") => {
             super::turns::reset(db, &goal)?;
-            goal.transition(db, "active", "", "", at)
+            goal.transition(db, "active", "", "", at)?;
+            super::storage::own(db, chat)
         }
         ("pause", "paused") => Ok(()),
         ("resume", "active") => super::turns::reset(db, &goal),

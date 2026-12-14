@@ -1,5 +1,5 @@
 use super::super::{present, Check, Directory};
-use super::{open, scan, verify, Inventory, Stamp};
+use super::{open, scan, verify, Inventory, Scope, Stamp};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -67,7 +67,7 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
         "unsafe destination"
     );
     check.step = "copy_source_unavailable";
-    let first = scan(&source)?;
+    let first = scan(&source, check.scope)?;
     check.step = "copy_staging_failed";
     let mut builder = tempfile::Builder::new();
     builder.prefix(".variant1-profile-");
@@ -81,12 +81,12 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
     check.step = "copy_unverified";
     let mut other = Check::default();
     other.run(staging.path(), None)?;
-    report["verified_copy"] = verify(&source, staging.path())?;
+    report["verified_copy"] = verify(&source, staging.path(), check.scope)?;
     other.recheck()?;
     drop(other);
     check.step = "profile_changed";
     check.recheck()?;
-    ensure!(scan(&source)? == first, "source changed");
+    ensure!(scan(&source, check.scope)? == first, "source changed");
     check.step = "copy_publish_failed";
     variant1_workbench_files::rename(staging.path(), &target)?;
     let _ = staging.keep();
@@ -100,7 +100,7 @@ fn create(check: &mut Check, profile: &Path, destination: &Path) -> Result<Value
     Ok(report)
 }
 
-pub(in crate::profile_owner) fn command(args: &[OsString]) -> i32 {
+pub(in crate::profile_owner) fn command(args: &[OsString], scope: Scope) -> i32 {
     let [source, destination] = args else {
         return 2;
     };
@@ -108,7 +108,10 @@ pub(in crate::profile_owner) fn command(args: &[OsString]) -> i32 {
     if !source.is_absolute() || !destination.is_absolute() {
         return 2;
     }
-    let mut check = Check::default();
+    let mut check = Check {
+        scope,
+        ..Check::default()
+    };
     let result = create(&mut check, source, destination);
     let code = i32::from(result.is_err());
     let report =

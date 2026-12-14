@@ -1,3 +1,6 @@
+mod proof;
+mod reply;
+
 use super::super::{append, state, store::resolve, trimmed};
 use super::{mutation, state_limit, SessionHead, SessionStore};
 use anyhow::{anyhow, ensure, Context, Result};
@@ -17,7 +20,7 @@ fn stamp(path: &Path, suffix: &str) -> Result<Option<(u64, SystemTime)>> {
     Ok(Some((meta.len(), meta.modified()?)))
 }
 
-fn inspect(path: &Path, check: impl FnOnce(&Connection) -> Result<bool>) -> Result<Option<bool>> {
+fn inspect<T>(path: &Path, check: impl FnOnce(&Connection) -> Result<T>) -> Result<Option<T>> {
     let Some(before) = stamp(path, "")? else {
         return Ok(None);
     };
@@ -113,11 +116,21 @@ fn terminal(graph: &Value) -> bool {
                 .is_some_and(|last| last["role"] == "assistant" && text(&last["content"])))
 }
 
-fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option<(String, f64)>> {
+struct Evidence {
+    run: String,
+    updated: f64,
+    graph: Value,
+    snapshot_id: String,
+    hash: String,
+    finalized: bool,
+}
+
+fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option<Evidence>> {
     let limit = state_limit()?;
     let mut statement = db.prepare(
         "SELECT t.run_id,t.source,t.chat_id,t.status,t.model,t.updated_at,
-                s.state_blob,s.payload_sha256,s.completed_node,s.next_node
+                s.state_blob,s.payload_sha256,s.completed_node,s.next_node,
+                CASE WHEN length(CAST(s.snapshot_id AS BLOB))<=256 THEN s.snapshot_id ELSE '' END AS snapshot_id
          FROM agent_threads t JOIN agent_snapshots s ON s.thread_id=t.thread_id
          AND s.seq=t.head_seq AND s.snapshot_id=t.head_snapshot_id AND s.run_id=t.run_id
          WHERE t.thread_id=? AND s.updated_at=t.updated_at AND s.snapshot_id<>''
@@ -168,7 +181,15 @@ fn evidence(db: &Connection, owner: &SessionHead, thread: &str) -> Result<Option
     {
         return Ok(None);
     }
-    Ok(Some((run, updated)))
+    Ok(Some(Evidence {
+        run,
+        updated,
+        graph,
+        snapshot_id: row.get("snapshot_id")?,
+        hash: row.get("payload_sha256")?,
+        finalized: row.get_ref("completed_node")?.as_str()? == "finalize"
+            && row.get_ref("next_node")?.as_str()? == "end",
+    }))
 }
 
 fn live(db: &Connection, sid: &str, thread: &str) -> Result<bool> {
@@ -235,11 +256,11 @@ impl SessionStore {
                 let Ok(owner) = resolve(snapshot.db, sid) else {
                     return Ok(false);
                 };
-                let Some((run, stamp)) = evidence(db, &owner, &thread)? else {
+                let Some(saved) = evidence(db, &owner, &thread)? else {
                     return Ok(false);
                 };
                 if self.gateway_owned(snapshot.db, &owner)?
-                    || !uncommitted(snapshot.db, &owner, &run, stamp)?
+                    || !uncommitted(snapshot.db, &owner, &saved.run, saved.updated)?
                 {
                     return Ok(false);
                 }

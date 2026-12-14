@@ -210,6 +210,22 @@ class ChatGoalStore:
                 "SELECT 1 FROM chat_goal WHERE goal_id=? AND cleared_at IS NULL "
                 "AND status IN ('active','budget_limited')", (goal_id,)).fetchone() is not None
 
+    def pause_native_goals(self) -> int:
+        with self._write() as conn:
+            if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='native_goal_activation'").fetchone() is None:
+                return 0
+            rows = conn.execute(
+                "SELECT g.* FROM chat_goal g JOIN native_goal_activation a "
+                "ON g.chat_id=a.chat_id AND g.goal_id=a.goal_id AND g.active_since=a.active_since "
+                "WHERE g.status='active' AND g.cleared_at IS NULL"
+            ).fetchall()
+            now = self._clock()
+            for row in rows:
+                self._set_status_tx(conn, self._row(row), "paused",
+                                    "Paused after restart. Check the last turn before resuming.", now)
+            conn.execute("DELETE FROM native_goal_activation")
+            return len(rows)
+
     def active_chat_ids(self) -> list[str]:
         with self._read() as conn:
             return [row["chat_id"] for row in conn.execute(

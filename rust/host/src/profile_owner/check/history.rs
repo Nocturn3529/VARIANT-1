@@ -1,6 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, Row, Statement};
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 
 fn added(row: &Row<'_>, old_nodes: &mut Option<Statement<'_>>) -> Result<()> {
     if let Some(nodes) = old_nodes {
@@ -10,8 +11,30 @@ fn added(row: &Row<'_>, old_nodes: &mut Option<Statement<'_>>) -> Result<()> {
     Ok(())
 }
 
-fn records(before: &Connection, after: &Connection, table: &str, key: &str) -> Result<u64> {
-    let query = format!("SELECT * FROM {table} ORDER BY {key} COLLATE BINARY");
+fn compare_keys(left: &Row<'_>, right: &Row<'_>, keys: &[&str]) -> Result<Ordering> {
+    for &name in keys {
+        let a = left.get_ref(name)?;
+        let b = right.get_ref(name)?;
+        let order = if name == "sequence" {
+            a.as_i64()?.cmp(&b.as_i64()?)
+        } else {
+            a.as_str()?.cmp(b.as_str()?)
+        };
+        if order != Ordering::Equal {
+            return Ok(order);
+        }
+    }
+    Ok(Ordering::Equal)
+}
+
+pub(super) fn records(
+    before: &Connection,
+    after: &Connection,
+    table: &str,
+    keys: &[&str],
+) -> Result<u64> {
+    let order = keys.join(" COLLATE BINARY, ");
+    let query = format!("SELECT * FROM {table} ORDER BY {order} COLLATE BINARY");
     let mut original = before.prepare(&query)?;
     let mut trial = after.prepare(&query)?;
     ensure!(
@@ -26,15 +49,14 @@ fn records(before: &Connection, after: &Connection, table: &str, key: &str) -> R
     let mut target = trial.query([])?;
     let mut count = 0;
     while let Some(row) = source.next()? {
-        let expected = row.get_ref(key)?.as_str()?;
         loop {
             let next = target.next()?.context("missing history record")?;
-            let found = next.get_ref(key)?.as_str()?;
-            if found < expected {
+            let order = compare_keys(next, row, keys)?;
+            if order == Ordering::Less {
                 added(next, &mut old_nodes)?;
                 continue;
             }
-            ensure!(found == expected, "missing history record");
+            ensure!(order == Ordering::Equal, "missing history record");
             for column in 0..columns {
                 ensure!(
                     row.get_ref(column)? == next.get_ref(column)?,
@@ -99,8 +121,8 @@ pub(super) fn compare(before: &Connection, after: &Connection) -> Result<Value> 
     Ok(json!({
         "branches":checked,
         "extended_branches":extended,
-        "nodes":records(before, after, "conversation_node", "node_id")?,
-        "edges":records(before, after, "conversation_edge", "edge_id")?,
-        "turns":records(before, after, "conversation_turn", "turn_id")?
+        "nodes":records(before, after, "conversation_node", &["node_id"])?,
+        "edges":records(before, after, "conversation_edge", &["edge_id"])?,
+        "turns":records(before, after, "conversation_turn", &["turn_id"])?
     }))
 }

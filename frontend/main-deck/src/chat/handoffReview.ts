@@ -1,6 +1,8 @@
 import {useSyncExternalStore} from "react";
+import {parseInputQueueSnapshot} from "../protocol/chatQueue";
 import type {ChatRuntimeActionDoneMessage, ChatRuntimeActionRejectedMessage, ChatRuntimeMessage} from "../protocol/chatEvents";
 import {detachedChatId} from "../runtime/viewIdentity";
+import {getContextForSession} from "../sessionContextStore";
 import {getSessionState} from "../state/sessionStore";
 import {getDisplayedChatState, notifyChat, sendChat} from "./stateCore";
 import {handoffStatus, setHandoffReview} from "./nativeHandoff";
@@ -9,7 +11,7 @@ import type {ChatState} from "./types";
 type Row = Record<string, unknown>;
 type Proof = Readonly<{nonce: string; release: string; version: number}>;
 type Pending = Readonly<{id: string; request: string; until: number} & (
-  {phase: "checking" | "saving"} | {phase: "review"; proof: Proof}
+  {phase: "saving"} | {phase: "checking"; revision: number} | {phase: "review"; revision: number; proof: Proof}
 )>;
 
 let pending: Pending | undefined;
@@ -17,9 +19,15 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<() => void>();
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 export const useHandoffPhase = (id: string) =>
-  useSyncExternalStore(subscribe, () => pending?.id === id ? pending.phase : undefined, () => undefined);
+  useSyncExternalStore(subscribe, () => {
+    if (pending?.id !== id) return;
+    return pending.phase === "review" && pending.proof.release === "" ? "setup" : pending.phase;
+  }, () => undefined);
 
-function proof(row: Row): Proof | undefined {
+function proof(row: Row, revision: number): Proof | undefined {
+  const queue = parseInputQueueSnapshot(row.input_queue);
+  if (!queue || queue.session_id !== row.chat_id || queue.revision !== revision
+    || queue.items.some(item => item.state !== "parked")) return;
   const handoff = row.native_handoff as Row | undefined;
   const kernel = row.kernel as Row | undefined;
   if (handoff?.required !== true || handoff.recoverable !== true || handoff.reason !== ""
@@ -34,8 +42,14 @@ function proof(row: Row): Proof | undefined {
 }
 
 export function chatIsIdle(chat: ChatState): boolean {
-  return !!chat.connected && !chat.turnActive && !chat.initialSubmission && !chat.mutationTogglePending
-    && !chat.pendingActiveInputs.length && !chat.inputQueue.action && !chat.inputQueue.snapshot?.items.length
+  const {snapshot, synced, action, refreshRequestId, continuation} = chat.inputQueue;
+  return !!chat.connected && !chat.turnActive && !chat.streaming && !chat.stopPending
+    && !chat.initialSubmission && !chat.mutationTogglePending && !chat.pendingActiveInputs.length
+    && !action && !refreshRequestId && (!continuation || continuation.finished)
+    && synced && !!snapshot && snapshot.session_id === chat.sessionId
+    && snapshot.items.every(item => item.chat_id === chat.sessionId && item.state === "parked")
+    && (!pending || pending.id !== chat.sessionId || pending.phase === "saving" || pending.revision === snapshot.revision)
+    && !getContextForSession(snapshot.session_id).settingsPending
     && chat.runtime?.busy === false && !chat.runtime.activeAdmissionId && !chat.runtime.activeRunId;
 }
 
@@ -80,9 +94,10 @@ function finish(id: string, message: string): void {
 }
 
 export function reviewHandoff(id: string): void {
-  if (pending || !canReview(id)) return;
+  const snapshot = getDisplayedChatState().inputQueue.snapshot;
+  if (pending || !snapshot || !canReview(id)) return;
   const request = crypto.randomUUID();
-  change({phase: "checking", id, request, until: Date.now() + 15000});
+  change({phase: "checking", id, request, revision: snapshot.revision, until: Date.now() + 15000});
   if (!sendChat({type: "chat:runtime:get", id, request_id: request})) {
     change();
     notifyChat("Unable to check the current tools.");
@@ -106,11 +121,12 @@ function receiveHandoff(message: ChatRuntimeMessage | ChatRuntimeActionDoneMessa
   if (!displayed(p.id)) { change(); return; }
   if (message.type !== "chat:runtime") {
     if (p.phase !== "saving" || message.request_id !== p.request || message.action !== "recover_native_handoff") return;
-    if (message.type === "chat:runtime:action:done" && message.recoveryConfirmed && Date.now() < p.until) finish(p.id, "Recovered the Python tools for this chat. Mutation writes are off.");
+    if (message.type === "chat:runtime:action:done" && message.recoveryConfirmed && Date.now() < p.until) finish(p.id, "Python tools are ready for this chat. Mutation writes are off.");
     else finish(p.id, "Recovery wasn’t confirmed. Check the current tools before trying again.");
     return;
   }
-  const fresh = message.runtime.chat_id === p.id ? proof(message.runtime) : undefined;
+  if (p.phase === "saving") return;
+  const fresh = message.runtime.chat_id === p.id ? proof(message.runtime, p.revision) : undefined;
   if (p.phase === "review") {
     if (!fresh || p.proof.nonce !== fresh.nonce || p.proof.release !== fresh.release || p.proof.version !== fresh.version) change();
   } else if (p.phase === "checking" && message.request_id === p.request) {
@@ -118,6 +134,6 @@ function receiveHandoff(message: ChatRuntimeMessage | ChatRuntimeActionDoneMessa
       change();
       if (!fresh && handoffStatus(message.runtime)==="review") notifyChat("The app could not verify the current chat for recovery.");
     }
-    else change({phase: "review", id: p.id, request: p.request, until: Date.now() + 30000, proof: fresh});
+    else change({phase: "review", id: p.id, request: p.request, revision: p.revision, until: Date.now() + 30000, proof: fresh});
   }
 }

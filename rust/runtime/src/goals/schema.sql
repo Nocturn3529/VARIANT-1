@@ -31,6 +31,11 @@ CREATE INDEX IF NOT EXISTS chat_goal_completed_run
 CREATE TABLE IF NOT EXISTS work_schema_migration(
     version INTEGER PRIMARY KEY, applied_at REAL NOT NULL, description TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS native_goal_activation(
+    chat_id TEXT PRIMARY KEY,
+    goal_id TEXT NOT NULL,
+    active_since REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS chat_goal_usage(
     usage_key TEXT PRIMARY KEY,
     chat_id TEXT NOT NULL,

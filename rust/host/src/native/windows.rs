@@ -68,6 +68,19 @@ pub(super) fn inline(listeners: &Roster, chat: &str, origin: &str) -> bool {
     })
 }
 
+pub(super) fn reads_history(listeners: &Roster, chat: &str, origin: &str) -> bool {
+    listeners
+        .get(origin)
+        .is_some_and(|socket| socket.viewed == chat)
+        && can_admit(listeners, chat, origin)
+}
+
+fn invalidate_history(sockets: &mut Roster, chat: &str) {
+    for listener in sockets.values_mut().filter(|socket| socket.viewed == chat) {
+        listener.history = None;
+    }
+}
+
 fn response(chat: &str, request: &str, window: &str, state: &str) -> Value {
     json!({"type":"chat:window:state","session_id":chat,"request_id":request,
            "window_id":window,"state":state,"ok":true})
@@ -131,6 +144,7 @@ impl Native {
             ..
         }) = sockets.remove(leaving)
         {
+            invalidate_history(&mut sockets, &chat);
             if let Some(parent) = sockets.get(&main) {
                 let mut event = response(&chat, "", leaving, "docked");
                 event["reason"] = "disconnected".into();
@@ -213,6 +227,7 @@ impl Native {
             .map_err(|_| UNAVAILABLE)?;
         let event = response(chat, request, id, state);
         sockets.get_mut(id).ok_or(STALE)?.window = next;
+        invalidate_history(&mut sockets, chat);
         self.detach_server_chat(chat);
         self.browser.clear_capture(chat);
         parent.send(event.clone());

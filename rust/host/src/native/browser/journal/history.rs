@@ -13,9 +13,8 @@ impl Journal {
     ) -> Result<Value> {
         let events = match field(args, "kind") {
             "events" => true,
-            "operations" | "downloads" => false,
-            "traces" => bail!("This browser does not support that history yet."),
-            _ => bail!("Choose events, operations or downloads for browser history."),
+            "operations" | "downloads" | "traces" => false,
+            _ => bail!("Choose events, operations, downloads or traces for browser history."),
         };
         let limit = args
             .get("limit")
@@ -37,7 +36,8 @@ impl Journal {
                         .is_some_and(|s| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit()))
             })
             .context("Invalid browser operation ID.")?;
-        let downloads = args["kind"] == "downloads";
+        let traces = args["kind"] == "traces";
+        let files = traces || args["kind"] == "downloads";
         let condition = if events {
             "e.audience=?1 AND e.seq>?2 AND (?3='' OR o.id=?3) ORDER BY e.seq LIMIT ?4"
         } else {
@@ -46,7 +46,7 @@ impl Journal {
         let db = self.db()?;
         Self::check(&db, &scope.chat)?;
         let mut stmt = db.prepare(&format!("{ROWS} WHERE {condition}"))?;
-        let sql_limit = if downloads { -1 } else { limit as i64 };
+        let sql_limit = if files { -1 } else { limit as i64 };
         let mut rows = stmt.query(params![scope.audience, after, filter, sql_limit])?;
         let mut values = Vec::new();
         while let Some(row) = rows.next()? {
@@ -55,12 +55,19 @@ impl Journal {
                 record.chat == scope.chat && record.audience == scope.audience,
                 INVALID
             );
-            if downloads {
-                let Some(manifest) = record.downloads else {
+            if files {
+                let reference = if traces {
+                    record.trace
+                } else {
+                    record.downloads
+                };
+                let Some(manifest) = reference else {
                     continue;
                 };
                 ensure!(
-                    record.state == State::Committed && record.modifying,
+                    record.state == State::Committed
+                        && record.modifying
+                        && (!traces || record.action == "stop_trace"),
                     INVALID
                 );
                 if document.is_some_and(|(target, epoch)| {

@@ -424,6 +424,18 @@ impl ArtifactStore {
         scope: &str,
         max_bytes: u64,
     ) -> Result<String> {
+        self.put_checked_file(file, media_type, kind, scope, max_bytes, None)
+    }
+
+    pub(crate) fn put_checked_file(
+        &self,
+        file: File,
+        media_type: &str,
+        kind: &str,
+        scope: &str,
+        max_bytes: u64,
+        expected: Option<(&str, u64)>,
+    ) -> Result<String> {
         self.check_target(scope)?;
         ensure!(
             file.metadata()?.len() <= max_bytes,
@@ -432,6 +444,12 @@ impl ArtifactStore {
         let staging = self.root.child(".ingest", true)?;
         let mut stage = Stage::new(&staging)?;
         let (digest, bytes) = transfer(file, stage.writer(), max_bytes, None)?;
+        if let Some((sha256, len)) = expected {
+            ensure!(
+                digest == sha256 && bytes == len,
+                "artifact does not match approval"
+            );
+        }
         let dir = self.shard(&digest, true)?;
         let publish = !Self::valid_blob(&dir, &digest, bytes)?;
         self.record(&digest, bytes, media_type, kind, scope, |_| {

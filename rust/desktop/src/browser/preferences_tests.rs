@@ -440,3 +440,88 @@ fn dismissed_or_stale_managed_review_never_grants_authority() {
         assert!(!p.confirm_managed);
     }
 }
+
+#[test]
+fn trace_opt_in_needs_both_catalog_flags_and_a_new_separate_chat_consent() {
+    let now = Instant::now();
+    let d = ready();
+    for (review, share, eligible) in [
+        (json!(1), json!(true), true),
+        (json!(2), json!(true), false),
+        (json!("1"), json!(true), false),
+        (json!(1), json!(false), false),
+        (json!(1), json!("true"), false),
+    ] {
+        let mut p = Preferences::default();
+        let req = p.refresh(&d, now).unwrap();
+        let mut cap = catalog(&req, true);
+        cap["catalog"]["managed_trace_review"] = review;
+        cap["catalog"]["trace_requires_share"] = share;
+        let read = p.receive(&d, &cap, now).unwrap();
+        p.receive(&d, &managed("selection_required", &read), now);
+        assert_eq!(p.can_arm(&d), eligible);
+        assert!(!p.allow_next_trace);
+        p.confirm_managed = true;
+        p.allow_next_trace = true;
+        p.cancel_managed();
+        assert!(!p.allow_next_trace && !p.confirm_managed);
+        p.confirm_managed = true;
+        p.allow_next_trace = true;
+        let consent = p.allow_managed(&d, now);
+        assert_eq!(consent.is_some(), eligible);
+        if !eligible {
+            continue;
+        }
+        let consent = consent.unwrap();
+        assert_eq!(
+            consent,
+            json!({"type":"browser:selection:set","scope":"chat","chat_id":"a","request_id":consent["request_id"],
+            "allow_next_trace":true,"confirmed":true,"expected_revision":1,"selection":Target::Managed.selection()})
+        );
+        assert!(p.trace.is_none() && !p.confirm_managed && !p.allow_next_trace);
+        let mut result = saved(&consent);
+        result["revision"] = json!(2);
+        result["selection"] = consent["selection"].clone();
+        result["trace"] = json!({"chat_id":"a","requires_share":true,"state":"armed","bytes":0,"sha256":"",
+            "trace_id":"1".repeat(48),"review_id":"2".repeat(48),"run_id":"","admission_id":"","remaining_ms":119999});
+        let state = p.receive(&d, &result, now).unwrap();
+        assert_eq!(state["type"], "browser:state:get");
+        assert!(p.trace.is_some());
+        assert!(!p.can_arm(&d));
+        assert!(p.select(&d, Scope::Chat, now).is_none());
+        p.sync(&d, now + Duration::from_secs(121));
+        assert!(p.trace.is_none());
+    }
+}
+
+#[test]
+fn trace_reapproval_is_explicit_even_on_an_already_approved_managed_browser() {
+    let now = Instant::now();
+    let d = ready();
+    let mut p = Preferences::default();
+    let req = p.refresh(&d, now).unwrap();
+    let mut cap = catalog(&req, true);
+    cap["catalog"]["managed_trace_review"] = json!(1);
+    cap["catalog"]["trace_requires_share"] = json!(true);
+    let read = p.receive(&d, &cap, now).unwrap();
+    p.receive(&d, &managed("ready", &read), now);
+    assert!(p.can_arm(&d) && p.reselecting() && !p.can_manage(&d));
+    p.confirm_managed = true;
+    assert!(p.allow_managed(&d, now).is_none());
+    p.allow_next_trace = true;
+    let cmd = p.allow_managed(&d, now).unwrap();
+    let mut untrusted = saved(&cmd);
+    untrusted["revision"] = 2.into();
+    untrusted["selection"] = Target::Managed.selection();
+    assert!(p.receive(&d, &untrusted, now).is_none());
+    assert!(p.trace.is_none() && !p.error.is_empty());
+    let d = turn();
+    let req = p.refresh(&d, now).unwrap();
+    cap["request_id"] = req["request_id"].clone();
+    let read = p.receive(&d, &cap, now).unwrap();
+    p.receive(&d, &managed("selection_required", &read), now);
+    assert!(!p.can_arm(&d));
+    p.confirm_managed = true;
+    p.allow_next_trace = true;
+    assert!(p.allow_managed(&d, now).is_none());
+}

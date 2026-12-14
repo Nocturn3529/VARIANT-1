@@ -1,6 +1,8 @@
 mod browser;
 pub(super) mod copy;
+mod deliveries;
 mod history;
+mod receipts;
 mod rehearsal;
 mod stores;
 
@@ -68,8 +70,10 @@ impl Entry {
 
 #[derive(Default)]
 struct Check {
+    scope: super::Scope,
     verify_upgrade: bool,
     compare_history: bool,
+    ledgers: receipts::Ledgers,
     history: Option<rusqlite::Connection>,
     entries: Vec<Entry>,
     locks: Vec<FileLock>,
@@ -133,6 +137,14 @@ impl Check {
     fn run(&mut self, path: &Path, key: Option<&Path>) -> Result<Value> {
         self.step = "profile_unavailable";
         let root = Directory::open(path, false)?;
+        let development_dirs = if self.scope == super::Scope::Development {
+            if present(&root.path.join("runtime"))? {
+                self.warnings.push("development_runtime_excluded");
+            }
+            Some(copy::development_dirs(&root)?)
+        } else {
+            None
+        };
         for (key, name) in [
             (
                 "VARIANT1_CONVERSATION_DB",
@@ -208,6 +220,7 @@ impl Check {
             ] {
                 self.retain(&dir, name)?;
             }
+            self.messaging_inventory(&dir)?;
             self.step = "configuration_unavailable";
             if let Some(settings) = self.config(&dir, "llm_config.json")? {
                 configured = true;
@@ -283,6 +296,10 @@ impl Check {
         let mut report = json!({"schema":FORMAT,"status":if self.warnings.is_empty() {"ok"}else{"review"},
             "warnings":self.warnings,"stores":self.stores,"model_settings":configured,
             "saved_model_accounts":accounts,"host_locks_verified":guarded});
+        if let Some(names) = development_dirs {
+            report["profile_scope"] = "development".into();
+            report["included_directories"] = json!(names);
+        }
         if self.verify_upgrade {
             report["verified_upgrades"] = self.stores.keys().cloned().collect::<Vec<_>>().into();
             if let Some(recovery) = &self.work_recovery {
@@ -335,9 +352,11 @@ impl Check {
                 let after = other.history.as_ref().context("missing trial history")?;
                 self.step = "history_unverified";
                 report["verified_history"] = history::compare(before, after)?;
+                self.step = "receipts_unverified";
+                report["verified_receipts"] = receipts::compare(&self.ledgers, &other.ledgers)?;
             } else {
                 self.step = "copy_unverified";
-                report["verified_copy"] = copy::verify(root, path)?;
+                report["verified_copy"] = copy::verify(root, path, self.scope)?;
             }
             self.step = "profile_changed";
             self.recheck()?;
@@ -347,12 +366,15 @@ impl Check {
     }
 }
 
-pub(super) fn command(args: &[OsString]) -> i32 {
+pub(super) fn command(args: &[OsString], scope: super::Scope) -> i32 {
     let Some((path, flags)) = args.split_first() else {
         return 2;
     };
     let (mut key, mut backup) = (None, None);
-    let mut check = Check::default();
+    let mut check = Check {
+        scope,
+        ..Check::default()
+    };
     let mut options = flags.iter();
     while let Some(flag) = options.next() {
         if flag == "--verify-upgrade" {

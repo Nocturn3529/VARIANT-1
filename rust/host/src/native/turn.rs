@@ -62,6 +62,18 @@ enum Operation {
     Command(Command),
 }
 
+fn catalog_blocker(view: &Value) -> Option<&'static str> {
+    if view["rebase_required"] != true || view["exists"] != true {
+        return None;
+    }
+    match view["rebase_hint"]["reason"].as_str() {
+        Some("legacy_catalog_changed" | "stale_mutation_overlay") => {
+            Some("catalog_repair_required")
+        }
+        _ => Some("catalog_update_required"),
+    }
+}
+
 impl Admission {
     pub fn reserve(native: &Arc<Native>, sid: &str, peer: &Peer, ticket: &str) -> Result<Self> {
         Self::reserve_for(native, sid, &peer.id, &peer.out, ticket)
@@ -227,18 +239,14 @@ impl Admission {
                 let mut system = native
                     .chat_instructions(&s, &sid, &input.text, &mut prepared.content)
                     .map_err(|error| {
-                        if let Ok(view) = native.tools.catalog_status(&sid) {
-                            if view["rebase_required"] == true && view["exists"] == true {
-                                match view["rebase_hint"]["reason"].as_str() {
-                                    Some("stale_catalog_release") => {
-                                        return anyhow::anyhow!("catalog_update_required")
-                                    }
-                                    Some("legacy_catalog_changed" | "stale_mutation_overlay") => {
-                                        return anyhow::anyhow!("catalog_repair_required")
-                                    }
-                                    _ => (),
-                                }
-                            }
+                        if let Some(reason) = native
+                            .tools
+                            .catalog_status(&sid)
+                            .ok()
+                            .as_ref()
+                            .and_then(catalog_blocker)
+                        {
+                            return anyhow::anyhow!(reason);
                         }
                         error
                     })?;
@@ -263,6 +271,9 @@ impl Admission {
     }
 
     async fn run(mut self, input: Prompt) {
+        self.native
+            .browser
+            .trace_admitted(&self.sid, &self.run, self.direct_main);
         let Start {
             head,
             route,
@@ -288,7 +299,7 @@ impl Admission {
                 let message = match code.as_str() {
                     "history_unavailable" => Some("The saved chat could not be read. Check the profile before sending another message."),
                     "transcript_commit_required" => Some("Finish saving the interrupted reply before sending another message."),
-                    "legacy_transcript_commit_required" => Some("Finish saving the interrupted reply using the previous Python host before sending another message."),
+                    "legacy_transcript_commit_required" => Some("Choose Review reply and Finish saving if available. Otherwise finish saving the reply in the previous app."),
                     "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
                     "local_attachment_required" => Some("Review the local server in Settings → Models → Existing server before sending from this window."),
                     "model_selection_required" => Some("Choose an available model for this chat before sending a message."),

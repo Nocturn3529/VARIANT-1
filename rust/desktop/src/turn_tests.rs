@@ -219,6 +219,52 @@ fn queue_uses_monotonic_revisions_and_explicit_remove_or_continue() {
 }
 
 #[test]
+fn rejected_continuation_keeps_the_ticket_and_explains_the_next_step() {
+    for (code, copy) in [
+        ("catalog_update_required", "Update catalog"),
+        ("catalog_repair_required", "Repair catalog"),
+        ("transcript_commit_required", "previous reply"),
+        (
+            "legacy_transcript_commit_required",
+            "“Review reply” then “Finish saving” if available. Otherwise, open this chat in the previous app.",
+        ),
+        ("model_selection_required", "available model"),
+        ("local_attachment_required", "Existing server"),
+        ("ticket_not_available", "Check chat history"),
+        ("private value", "queue changed"),
+    ] {
+        let mut d = controls(Value::Null);
+        d.chats.get_mut("a").unwrap().draft = "Not queued".into();
+        let snapshot = queue(4, vec![item("later", "parked")]);
+        d.ingest(snapshot.clone());
+        let cmd = d.turn_action(Action::Continue("later".into())).unwrap();
+        let failure = json!({"type":"chat:queue_result","operation":"continue","request_id":cmd["request_id"],
+          "accepted":false,"error":code,"session_id":"a","queue":null});
+        for field in ["session_id", "request_id", "operation"] {
+            let mut other = failure.clone();
+            other[field] = "other".into();
+            assert!(d.ingest(other).is_empty());
+            assert!(d.chats["a"].controls.error.is_empty());
+        }
+        let reads = d.ingest(failure.clone());
+        assert_eq!(reads.len(), 1);
+        assert_eq!(reads[0]["type"], "chat:execution:get");
+        assert!(d.ingest(observed(&reads[0], "", snapshot)).is_empty());
+        assert!(d.ingest(failure).is_empty());
+        let chat = &d.chats["a"];
+        assert!(chat.controls.error.contains(copy), "{code}");
+        assert_eq!(chat.draft, "Not queued");
+        assert!(chat.pending.is_none());
+        assert_eq!(chat.controls.items[0].ticket, "later");
+        let remove = d.turn_action(Action::Remove("later".into())).unwrap();
+        assert_eq!(remove["expected_revision"], 4);
+        assert!(d.ingest(json!({"type":"chat:queue_result","operation":"remove","request_id":remove["request_id"],
+             "accepted":false,"error":code,"session_id":"a","queue":queue(4,vec![item("later","parked")])})).is_empty());
+        assert!(d.chats["a"].controls.error.contains("queue changed"));
+    }
+}
+
+#[test]
 fn queued_input_is_delivered_once_and_session_hydration_keeps_the_active_run() {
     let mut d = active();
     let cmd = instruct(&mut d);

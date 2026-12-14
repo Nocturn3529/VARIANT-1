@@ -5,6 +5,10 @@ impl Smoke {
         if !app.deck.ready() || !app.deck.catalog_loaded {
             return;
         }
+        assert_eq!(
+            app.trial_profile,
+            env::var("VARIANT1_RUST_HOST_MODE").as_deref() == Ok("native-trial")
+        );
         let chat = app.deck.current().unwrap();
         assert!(chat.pending.is_none() && chat.lines.is_empty() && chat.draft.is_empty());
         assert!(app.deck.setting.is_none());
@@ -27,7 +31,9 @@ impl Smoke {
             }
             1 if self.output.join("setup-welcome.png").exists() => "Set up a model",
             2 if ready("Open Accounts") => {
-                assert!(app.accounts.is_none() && app.settings.local.is_none());
+                assert!(
+                    app.accounts.is_none() && app.settings.local.is_none() && app.server.is_none()
+                );
                 "Open Accounts"
             }
             3 if ready("Credential access…") => "Get started",
@@ -47,17 +53,25 @@ impl Smoke {
             {
                 "Get started"
             }
-            7 if app.settings.local.is_none() => "Open model picker",
-            8 if app.menu && !app.settings.open && ready("Model setup") => "",
-            9 if app.menu && ready("Model setup") => {
+            7 if app.settings.local.is_none() && app.server.is_none() => "Review existing server",
+            8 if app.settings.server
+                && app.server.as_ref().is_some_and(|panel| {
+                    matches!(panel.stage, crate::local_server::Stage::Unavailable)
+                }) =>
+            {
+                "Get started"
+            }
+            9 if app.server.is_none() && ready("Open model picker") => "Open model picker",
+            10 if app.menu && !app.settings.open && ready("Model setup") => "",
+            11 if app.menu && ready("Model setup") => {
                 self.snapshot(ctx, "empty-picker");
                 ""
             }
-            10 if self.output.join("empty-picker.png").exists() => "Model setup",
-            11 if app.settings.open && !app.menu && ready("Open Accounts") => "Close settings",
+            12 if self.output.join("empty-picker.png").exists() => "Model setup",
+            13 if app.settings.open && !app.menu && ready("Open Accounts") => "Close settings",
             31 if app.settings.open => "Get started",
             32 if ready("Open Accounts") && app.accounts.is_none() => "Close settings",
-            12 | 33 if !app.menu && !app.settings.open && ready("Set up a model") => {
+            14 | 33 if !app.menu && !app.settings.open && ready("Set up a model") => {
                 fs::write(self.output.join("ready"), b"no provider configured").unwrap();
                 self.step = 22;
                 return;

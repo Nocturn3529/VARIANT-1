@@ -55,6 +55,9 @@ impl Browser {
         let mut host = self.inside.lock().unwrap();
         if host.owner == peer {
             host.capture = None;
+            if host.viewed != chat {
+                host.trace = None;
+            }
             host.viewed = chat.into();
             host.choices.retain(|k, _| k == chat);
         }

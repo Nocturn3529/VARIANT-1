@@ -50,6 +50,7 @@ section("Main Deck TypeScript", () => {
 });
 
 const tests = [
+  "test-start-desktop.js",
   "test-deck-runtime.js",
   "test-peer-transport.js",
   "test-peer-ui.js",

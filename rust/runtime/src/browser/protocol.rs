@@ -1,5 +1,8 @@
 mod downloads;
 pub use downloads::BrowserDownload;
+mod trace;
+pub(super) use trace::Signal;
+pub use trace::{TraceArchive, TraceControl};
 
 use super::{field, settings, transport::Driver};
 use anyhow::{ensure, Context, Result};
@@ -233,6 +236,7 @@ pub(super) struct Wire {
     managed: bool,
     assigned: HashSet<String>,
     downloads: downloads::Downloads,
+    tracing: trace::Tracing,
 }
 
 impl Wire {
@@ -249,6 +253,7 @@ impl Wire {
             managed: selection["mode"] == "managed",
             assigned: HashSet::new(),
             downloads: Default::default(),
+            tracing: Default::default(),
         }
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
@@ -338,7 +343,7 @@ impl Wire {
         self.driver
             .send(
                 &json!({"id":self.next,"guid":id,"method":method,"params":params,
-            "metadata":{"internal":true,"apiName":method,"wallTime":time}}),
+            "metadata":{"internal":!self.user_step(method),"apiName":method,"wallTime":time}}),
             )
             .await?;
         Ok(self.next)
@@ -362,6 +367,7 @@ impl Wire {
             "__create__" => {
                 self.events.register(sender, params, self.intercept)?;
                 self.track_artifact(sender, params)?;
+                self.track_trace(params)?;
             }
             "download" if self.downloads_enabled() => self.download(sender, params).await?,
             "__dispose__" | "close" => {

@@ -9,6 +9,7 @@ mod pages;
 mod preferences;
 mod recovery;
 mod settings;
+mod trace;
 pub(super) use capture::Images;
 
 use super::{field, secret, send, ActiveRuns, Peer};
@@ -39,6 +40,7 @@ struct Host {
     pending: HashMap<String, oneshot::Sender<Value>>,
     recovery: bool,
     capture: Option<manual::Review>,
+    trace: Option<trace::Grant>,
     controls: controls::Controls,
     viewed: String,
     choices: HashMap<String, recovery::Choice>,
@@ -103,6 +105,7 @@ impl Browser {
         {
             let mut host = self.inside.lock().unwrap();
             host.pages.remove(chat);
+            host.revoke_trace(chat, None);
             host.observations.forget_chat(chat);
         }
         self.external.release(chat).await
@@ -235,6 +238,7 @@ impl Browser {
 
     pub(super) fn finish(&self, chat: &str, run: &str) {
         let mut host = self.inside.lock().unwrap();
+        host.revoke_trace(chat, Some(run));
         if host.touched.remove(run).as_deref() == Some(chat) {
             if let (Some(out), Ok(id)) = (&host.out, secret()) {
                 if out

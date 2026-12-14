@@ -1,10 +1,18 @@
 mod check;
-pub(super) fn copy_profile(args: &[std::ffi::OsString]) -> i32 {
-    check::copy::command(args)
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    #[default]
+    Profile,
+    Development,
 }
 
-pub(super) fn inspect(args: &[std::ffi::OsString]) -> i32 {
-    check::command(args)
+pub(super) fn copy_profile(args: &[std::ffi::OsString], scope: Scope) -> i32 {
+    check::copy::command(args, scope)
+}
+
+pub(super) fn inspect(args: &[std::ffi::OsString], scope: Scope) -> i32 {
+    check::command(args, scope)
 }
 
 use anyhow::{ensure, Context, Result};

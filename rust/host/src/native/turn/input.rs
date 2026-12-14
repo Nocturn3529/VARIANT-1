@@ -38,6 +38,13 @@ fn queue_error(err: &anyhow::Error) -> &'static str {
         "paused_budget_exhausted" => "paused_budget_exhausted",
         "invalid_session_budget" => "invalid_session_budget",
         "stale_queue_revision" => "stale_queue_revision",
+        "ticket_not_available" => "ticket_not_available",
+        "catalog_update_required" => "catalog_update_required",
+        "catalog_repair_required" => "catalog_repair_required",
+        "transcript_commit_required" => "transcript_commit_required",
+        "legacy_transcript_commit_required" => "legacy_transcript_commit_required",
+        "model_selection_required" => "model_selection_required",
+        "local_attachment_required" => "local_attachment_required",
         "queue_ticket_not_found" => "queue_ticket_not_found",
         "ticket_not_removable" => "ticket_not_removable",
         "ticket_not_parked" => "ticket_not_parked",
@@ -195,10 +202,26 @@ impl Native {
                 let run = guard.run.clone();
                 let host = self.clone();
                 return tokio::spawn(async move {
+                    let app = host.clone();
                     let claim = host
-                        .record(move |ledger| {
+                        .db(move |store| {
                             let _origin = origin;
-                            ledger.continue_ticket(&sid, &ticket, rev, &run.id, &run.admission)
+                            let text = app.ledger.parked_text(&sid, &ticket, rev)?;
+                            ensure!(!store.has_ticket(&sid, &ticket)?, "ticket_not_available");
+                            super::recovery::guard(&app, &store, &sid)?;
+                            if super::Command::parse(&text).is_none() {
+                                let view = app.tools.catalog_status(&sid)?;
+                                if let Some(reason) = super::catalog_blocker(&view) {
+                                    anyhow::bail!(reason)
+                                }
+                                let route = store
+                                    .model_route(&sid)?
+                                    .context("model_selection_required")?;
+                                app.catalog.pin_for_turn(&store, &sid, &route, None)?;
+                            }
+                            ensure!(!run.out.is_closed() && !*run.cancel.borrow(), "stale_run");
+                            app.ledger
+                                .continue_ticket(&sid, &ticket, rev, &run.id, &run.admission)
                         })
                         .await;
                     let key = guard.sid.clone();

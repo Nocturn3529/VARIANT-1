@@ -48,15 +48,74 @@ fn needs_setup(deck: &Deck) -> bool {
         && matches!(selection(deck), Selection::Missing | Selection::Unavailable)
 }
 
-fn setup_button(
+fn setup_row(
     ui: &mut Ui,
     manager: &mut sidebar::Manager,
     label: &'static str,
+    detail: &str,
     enabled: bool,
 ) -> bool {
-    let hit = ui.add_enabled(enabled, Button::new(label).min_size(vec2(0., 27.)));
-    manager.watch(label, &hit);
-    hit.clicked()
+    ui.add_space(6.);
+    ui.separator();
+    ui.add_space(6.);
+    let mut row = |ui: &mut Ui| {
+        let hit = ui.add_enabled(
+            enabled,
+            Button::new(label)
+                .corner_radius(3.)
+                .min_size(vec2(168., 26.)),
+        );
+        manager.watch(label, &hit);
+        ui.add(Label::new(detail).wrap());
+        hit.clicked()
+    };
+    if ui.available_width() >= 420. {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.;
+            row(ui)
+        })
+        .inner
+    } else {
+        ui.vertical(row).inner
+    }
+}
+
+fn guidance(ui: &mut Ui, deck: &Deck, detached: bool) {
+    if detached {
+        ui.label("Dock this chat to change its model or connect a server.");
+        return;
+    }
+    match selection(deck) {
+        Selection::Unknown => {
+            ui.label("Model status is unavailable for this chat.");
+        }
+        Selection::Missing => {
+            ui.label(
+                if deck.catalog_loaded && !deck.catalog.iter().any(|c| c.disabled_reason.is_none())
+                {
+                    "No models are available yet. Set up an account, a local model or a server."
+                } else {
+                    "Choose a model for this chat."
+                },
+            );
+        }
+        Selection::Unavailable => {
+            let local = deck.current().is_some_and(|chat| {
+                chat.route["mode"] == "local" || chat.route["provider"] == "local"
+            });
+            ui.label(if local {
+                "This chat’s local model is unavailable. Check the engine or review the existing server."
+            } else {
+                "This chat’s model is unavailable. Check the provider account or choose another model."
+            });
+        }
+        Selection::Selected => {
+            if let Some(chat) = deck.current() {
+                ui.weak("Selected for this chat");
+                ui.strong(chat.model_label());
+            }
+        }
+    }
 }
 
 fn guide(
@@ -65,65 +124,50 @@ fn guide(
     detached: bool,
     manager: &mut sidebar::Manager,
 ) -> Option<Action> {
-    let connected = deck.epoch > 0;
     ui.heading("Get started");
-    ui.add_space(7.);
+    ui.add_space(6.);
+    guidance(ui, deck, detached);
+    let accounts = setup_row(
+        ui,
+        manager,
+        "Open Accounts",
+        "Review Credential access → Model providers before signing in or saving a key. Restart if access changes. Other apps’ sign-ins stay separate.",
+        Page::Accounts.enabled(deck),
+    );
+    let local = setup_row(
+        ui,
+        manager,
+        "Browse local models",
+        "Use “Engine…” to check llama.cpp. To add a model, put a supported GGUF file in this profile’s models/user folder and refresh.",
+        Page::Local.enabled(deck),
+    );
+    let server = setup_row(
+        ui,
+        manager,
+        "Review existing server",
+        "View the saved address and model without contacting the server. Confirm separately to connect this chat.",
+        !detached && Page::Server.enabled(deck),
+    );
     let can_pick = !detached
         && deck.ready()
         && deck
             .current()
             .is_some_and(|c| c.pending.is_none() && c.controls_idle());
-    let choose = Frame::new()
-        .fill(Color32::from_gray(29))
-        .corner_radius(8.)
-        .inner_margin(13)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            if detached {
-                ui.label("Dock this chat to choose a model.");
-            } else {
-                match selection(deck) {
-                    Selection::Unknown => {
-                        ui.label("Model status is unavailable for this chat.");
-                    }
-                    Selection::Missing if deck.catalog_loaded && !deck.catalog.iter().any(|c| c.disabled_reason.is_none()) => {
-                        ui.label("Connect an account or load a local model, then choose a model for this chat.");
-                    }
-                    Selection::Missing => {
-                        ui.label("Choose a model for this chat.");
-                    }
-                    Selection::Unavailable => {
-                        ui.label("This chat’s model is unavailable. Check your account or choose another model.");
-                    }
-                    Selection::Selected => {
-                        if let Some(chat) = deck.current() {
-                            ui.weak("Selected for this chat");
-                            ui.strong(chat.model_label());
-                        }
-                    }
-                }
-            }
-            ui.add_space(6.);
-            setup_button(ui, manager, "Open model picker", can_pick)
-        }).inner;
-    ui.add_space(14.);
-    ui.strong("Use an account");
-    ui.label("To save a key or sign in, open Accounts and review Credential access for models. Restart the app if you change access.");
-    ui.add_space(4.);
-    let accounts = setup_button(ui, manager, "Open Accounts", connected);
-    ui.add_space(13.);
-    ui.separator();
-    ui.add_space(9.);
-    ui.strong("Run a local model");
-    ui.label("Review the local engine and installed models on this computer. Load a model, then choose it in the chat.");
-    ui.add_space(4.);
-    let local = setup_button(ui, manager, "Browse local models", connected);
-    if choose {
-        Some(Action::Choose)
-    } else if accounts {
+    let choose = setup_row(
+        ui,
+        manager,
+        "Open model picker",
+        "Choose a model for this chat. Other chats keep their settings.",
+        can_pick,
+    );
+    if accounts {
         Some(Action::Page(Page::Accounts))
     } else if local {
         Some(Action::Page(Page::Local))
+    } else if server {
+        Some(Action::Page(Page::Server))
+    } else if choose {
+        Some(Action::Choose)
     } else {
         None
     }
@@ -171,7 +215,7 @@ impl Desktop {
         guide(
             ui,
             &self.deck,
-            self.windows.contains(&self.deck.active),
+            self.pinned || self.windows.contains(&self.deck.active),
             &mut self.manager,
         )
     }
@@ -241,9 +285,45 @@ mod tests {
     }
 
     #[test]
+    fn setup_distinguishes_local_and_account_failures_without_changing_the_chat() {
+        let mut deck = current();
+        let mut data = options(&mut deck, false);
+        data["current"] = json!({});
+        deck.ingest(data);
+        let ctx = Context::default();
+        let status = |deck: &Deck| {
+            super::super::tests::render(&ctx, None, 302., |ui| {
+                guidance(ui, deck, false);
+                None
+            })
+            .0
+        };
+        assert!(
+            status(&deck)
+                .keys()
+                .any(|label| label.starts_with("No models are available"))
+        );
+        for (provider, mode, expected, unexpected) in [
+            ("garden", "cloud", "provider account", "engine"),
+            ("local", "local", "engine", "provider account"),
+        ] {
+            let chat = deck.chats.get_mut("orchard").unwrap();
+            chat.draft = "Unsent".into();
+            let route = json!({"mode":mode,"provider":provider,"model":"apple"});
+            chat.route = route.clone();
+            let labels = status(&deck);
+            assert!(labels.keys().any(|label| label.contains(expected)));
+            assert!(!labels.keys().any(|label| label.contains(unexpected)));
+            assert_eq!(deck.current().unwrap().route, route);
+            assert_eq!(deck.current().unwrap().draft, "Unsent");
+            assert!(deck.setting.is_none());
+        }
+    }
+
+    #[test]
     fn guide_only_navigates_when_clicked_and_never_selects_a_model() {
         let deck = current();
-        for width in [330., 580.] {
+        for width in [280., 330., 420., 580.] {
             let ctx = Context::default();
             let draw = |hit, detached| {
                 let mut action = None;
@@ -264,12 +344,21 @@ mod tests {
                 Some(Action::Page(Page::Local))
             ));
             assert!(matches!(
+                draw(Some(labels["Review existing server"]), false).1,
+                Some(Action::Page(Page::Server))
+            ));
+            assert!(matches!(
                 draw(Some(labels["Open model picker"]), false).1,
                 Some(Action::Choose)
             ));
             let (labels, idle) = draw(None, true);
             assert!(idle.is_none());
             assert!(draw(Some(labels["Open model picker"]), true).1.is_none());
+            assert!(
+                draw(Some(labels["Review existing server"]), true)
+                    .1
+                    .is_none()
+            );
             assert!(deck.setting.is_none());
         }
     }

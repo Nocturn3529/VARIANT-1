@@ -4,23 +4,27 @@ mod worker;
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Component, Path, PathBuf},
     process::{Command, ExitCode},
 };
 
-const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory]
+const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory | --trial-profile /absolute/copy]
 cargo native --check-profile /absolute/profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
 cargo native --copy-profile /absolute/profile /absolute/new-copy
+cargo native --check-development-profile [--verify-upgrade] [--verify-copy /absolute/copy | --verify-history /absolute/trial] [--verify-model-key KEY]
+cargo native --copy-development-profile /absolute/new-copy
 cargo native --stage /absolute/new-application --worker /absolute/variant1-worker [--managed-browser] [--desktop-driver]
 cargo native --verify-installation /absolute/application --record /absolute/staging-report.json
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
+--trial-profile opens an existing profile with scheduled and queued work paused for this launch.
 --check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
 --verify-upgrade tests the native schema migrations on temporary SQLite copies.
 --verify-history compares saved conversations after a trial and allows new turns.
 --copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.
+--check-development-profile and --copy-development-profile use this checkout's Electron development data.
 --stage builds a private release bundle using an existing frozen worker. Use a new .app path on macOS.
 --verify-installation compares a stopped bundle with a trusted staging report without running the bundle.
 --managed-browser includes the pinned Playwright and Chromium files already installed in this checkout.
@@ -30,6 +34,7 @@ Build both native components offline and start the source desktop.
 struct Args {
     check: bool,
     release: bool,
+    trial: bool,
     data: Option<PathBuf>,
 }
 
@@ -41,7 +46,8 @@ impl Args {
             match flag.to_str() {
                 Some("--check") if !result.check => result.check = true,
                 Some("--release") if !result.release => result.release = true,
-                Some("--profile-dir") if result.data.is_none() => {
+                Some("--profile-dir" | "--trial-profile") if result.data.is_none() => {
+                    result.trial = flag == "--trial-profile";
                     result.data = Some(args.next().context(USAGE)?.into())
                 }
                 _ => bail!(USAGE),
@@ -82,11 +88,39 @@ fn desktop(root: &Path, ui: &Path, host: &Path, args: &Args) -> Command {
     let mut app = Command::new(ui);
     app.current_dir(root)
         .env("VARIANT1_RUST_HOST", host)
-        .env("VARIANT1_RUST_HOST_MODE", "native")
+        .env(
+            "VARIANT1_RUST_HOST_MODE",
+            if args.trial { "native-trial" } else { "native" },
+        )
         .env_remove("VARIANT1_NATIVE_SMOKE")
         .env_remove("VARIANT1_RUST_PACKAGED");
     if let Some(dir) = &args.data {
         app.env("VARIANT1_NATIVE_DATA_DIR", dir);
+    }
+    if args.trial {
+        for name in [
+            "VARIANT1_RUST_MESSAGING",
+            "VARIANT1_RUST_MESSAGING_PLUGINS",
+            "VARIANT1_RUST_PEER_DISCOVERY",
+            "VARIANT1_RUST_PROVISION_CREDENTIALS",
+            "VARIANT1_RUST_MODEL_CREDENTIALS",
+            "VARIANT1_RUST_SERVICE_CREDENTIALS",
+            "VARIANT1_RUST_GOOGLE_OAUTH_CLIENT",
+            "VARIANT1_SECRETSTORE_KEY",
+            "VARIANT1_PROJECT_ROOT",
+            "VARIANT1_WORK_DB",
+            "VARIANT1_AGENT_SNAPSHOT_DB",
+            "VARIANT1_AGENT_SNAPSHOT_DIR",
+            "VARIANT1_CONVERSATION_DB",
+            "VARIANT1_AUTOMATIONS",
+            "VARIANT1_EXECUTION_DB",
+            "VARIANT1_CODING_DB",
+            "VARIANT1_CODING_WORKTREE_ROOT",
+            "VARIANT1_BROWSER_PROFILE_ROOT",
+            "VARIANT1_BROWSER_FABRIC_DB",
+        ] {
+            app.env_remove(name);
+        }
     }
     app
 }
@@ -96,6 +130,10 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
         bail!(USAGE)
     };
     check_profile(root, Path::new(profile))?;
+    validate_checks(root, flags)
+}
+
+fn validate_checks(root: &Path, flags: &[OsString]) -> Result<()> {
     let (mut copy, mut key, mut upgrade) = (false, false, false);
     let mut options = flags.iter();
     while let Some(flag) = options.next() {
@@ -139,6 +177,10 @@ fn validate_copy(root: &Path, args: &[OsString]) -> Result<()> {
         bail!(USAGE)
     };
     check_profile(root, Path::new(source))?;
+    validate_destination(root, destination)
+}
+
+fn validate_destination(root: &Path, destination: &OsStr) -> Result<()> {
     let copy = Path::new(destination);
     check_profile(root, copy)?;
     ensure!(
@@ -146,6 +188,30 @@ fn validate_copy(root: &Path, args: &[OsString]) -> Result<()> {
         "Choose a new profile directory that does not already exist."
     );
     Ok(())
+}
+
+fn inspection_args(root: &Path, argv: &[OsString]) -> Result<Option<Vec<OsString>>> {
+    let Some((mode, args)) = argv.split_first() else {
+        return Ok(None);
+    };
+    let mut command = vec![mode.clone()];
+    match mode.to_str() {
+        Some("--check-profile") => validate_inspection(root, args)?,
+        Some("--copy-profile") => validate_copy(root, args)?,
+        Some("--verify-installation") => validate_installation(args)?,
+        Some("--check-development-profile") => {
+            validate_checks(root, args)?;
+            command.push(root.into());
+        }
+        Some("--copy-development-profile") => {
+            let [destination] = args else { bail!(USAGE) };
+            validate_destination(root, destination)?;
+            command.push(root.into());
+        }
+        _ => return Ok(None),
+    }
+    command.extend_from_slice(args);
+    Ok(Some(command))
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -249,30 +315,27 @@ fn main() -> Result<ExitCode> {
     if argv.first().is_some_and(|flag| flag == "--stage") {
         return stage(&root, &argv[1..]);
     }
-    if argv.first().is_some_and(|flag| {
-        flag == "--check-profile" || flag == "--copy-profile" || flag == "--verify-installation"
-    }) {
-        if argv[0] == "--check-profile" {
-            validate_inspection(&root, &argv[1..])?;
-        } else if argv[0] == "--verify-installation" {
-            validate_installation(&argv[1..])?;
-        } else {
-            validate_copy(&root, &argv[1..])?;
-        }
+    if let Some(command) = inspection_args(&root, &argv)? {
         let host = build::component(&root, "host", "variant1-host", false)?;
         let mut inspect = Command::new(host);
-        inspect.args(argv);
+        inspect.args(command);
         return start(inspect);
     }
     let args = Args::parse(argv, env::var_os("VARIANT1_NATIVE_DATA_DIR"))?;
     if let Some(path) = &args.data {
         check_profile(&root, path)?;
+        ensure!(
+            !args.trial || path.is_dir(),
+            "Choose an existing trial copy."
+        );
     }
     worker::check(&root)?;
     let host = build::component(&root, "host", "variant1-host", args.release)?;
     let ui = build::component(&root, "desktop", "variant1-desktop", args.release)?;
     if args.check {
-        println!("Native source check passed. Rust desktop and host built, CPython worker imports and dependency versions verified.");
+        println!(
+            "Native source check passed. Rust desktop and host built, CPython worker imports and dependency versions verified."
+        );
         return Ok(ExitCode::SUCCESS);
     }
     start(desktop(&root, &ui, &host, &args))

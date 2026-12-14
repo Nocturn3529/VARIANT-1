@@ -29,6 +29,7 @@ const {values} = parseArgs({
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
     'managed-image': {type: 'boolean'},
+    'managed-trace': {type: 'boolean'},
     'mcp-grant': {type: 'boolean'},
     screenshots: {type: 'boolean'},
     'tab-image': {type: 'boolean'},
@@ -61,6 +62,8 @@ const {values} = parseArgs({
     'chat-windows': {type: 'boolean'},
     'details-window': {type: 'boolean'},
     'get-started': {type: 'boolean'},
+    'trial-profile': {type: 'boolean'},
+    'history-pages': {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     peers: {type: 'boolean'},
@@ -99,7 +102,8 @@ if (toolCatalog) {
   values.relaunch = true;
 }
 const managedImage = !!values['managed-image'];
-const managedBrowser = !!values['managed-browser'] || managedImage;
+const managedTrace = !!values['managed-trace'];
+const managedBrowser = !!values['managed-browser'] || managedImage || managedTrace;
 const tabImage = !!values['tab-image'];
 const browserSelection = !!values['browser-selection'] || managedBrowser;
 const browserNavigation = !!values['browser-navigation'];
@@ -109,8 +113,14 @@ if (browserHistory) values.screenshots = true;
 const browserInput = !!values['browser-input'] || pageActions || browserHistory;
 const browserStates = !!values['browser-states'];
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput || browserStates;
+const historyPages = !!values['history-pages'];
+const trialProfile = !!values['trial-profile'];
+if (trialProfile) {
+  assert.ok(!values.bundled && process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native-trial',
+    'Use the source desktop and an explicit native-trial host with --trial-profile');
+}
 const nativeService =
-  values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
+  trialProfile || values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
 const binary =
   process.env.VARIANT1_NATIVE_BINARY ||
   path.join(
@@ -876,7 +886,18 @@ db.close()
     "assert 'Fixture' in [e.metadata['name'] for e in page.observe().elements]",
     'page.mark("handoff")',
   ];
-  return [check, managedImage ? preview : cancel, check];
+  const trace = [
+    "page = browser.new_page(url='http://127.0.0.1:" + env.VARIANT1_NATIVE_MANAGED_TRACE + "/two')",
+    "owner = page.session",
+    "assert not owner.history('traces')",
+    "recording = owner.start_trace('disposable fixture')",
+    "assert recording.state == 'recording' and recording.get('artifact') is None",
+    "assert 'Fixture' in [e.metadata['name'] for e in page.observe().elements]",
+    "finished = recording.stop()",
+    "assert finished.state == 'discarded' and finished.get('artifact') is None",
+    "assert not owner.history('traces')",
+  ];
+  return [check, managedTrace ? trace : managedImage ? preview : cancel, check];
 }
 
 function workerFixture(out, env, category) {
@@ -902,6 +923,32 @@ else:
     if category == 'explore':
         (out/'python-worker').write_text(json.dumps(row))
 `, out, category], {env, cwd: root, timeout: 15000, windowsHide: true});
+}
+
+function historyFixture(out, env, verify) {
+  execFileSync(interpreter, ['-I', '-B', '-c', `
+import json,sqlite3,sys
+from contextlib import closing
+from pathlib import Path
+out=Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
+assert (out/"fixture").read_text()=="local" and not (out.parent/"backend.json").exists()
+path=(out.parent/"data"/"conversations"/"conversations.sqlite3").resolve(strict=True)
+assert path.is_relative_to(out.parent)
+sid=(out/"setup-chat").read_text()
+with closing(sqlite3.connect(path.as_uri()+"?mode=rw",uri=True)) as db,db:
+    [(cid,head)]=db.execute("SELECT conversation_id,head_node_id FROM conversation_branch WHERE runtime_chat_id=?",(sid,))
+    if sys.argv[2]=="seed":
+        assert not head and db.execute("SELECT count(*) FROM conversation_node").fetchone()==(0,)
+        db.executemany("INSERT INTO conversation_node(node_id,conversation_id,role,content_json,created_at) VALUES(?,?,?,?,?)",
+                       ((f"m{i}",cid,"assistant" if i%2 else "user",json.dumps(f"Line {i}"),i+1) for i in range(1201)))
+        db.executemany("INSERT INTO conversation_edge(edge_id,conversation_id,from_node_id,to_node_id,kind,created_at) VALUES(?,?,?,?,'continuation',?)",
+                       ((f"e{i}",cid,f"m{i-1}",f"m{i}",i+1) for i in range(1,1201)))
+        assert db.execute("UPDATE conversation_branch SET head_node_id='m1200' WHERE runtime_chat_id=?",(sid,)).rowcount==1
+    else:
+        assert head=="m1200" and db.execute("SELECT count(*) FROM conversation_node").fetchone()==(1201,)
+        assert [json.loads(r[0]) for r in db.execute("SELECT content_json FROM conversation_node ORDER BY created_at")]==[f"Line {i}" for i in range(1201)]
+`, out, verify ? 'verify' : 'seed'], {env, cwd: root, timeout: 8000, windowsHide: true});
 }
 
 function replyFixture(out, env, phase) {
@@ -1099,7 +1146,7 @@ for child in host.children():
         continue
     if len(args)>=2 and args[-1]=="--host-adapter" and os.path.realpath(args[-2])==server:
         services.append(child)
-assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE")!="native")
+assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE") not in ("native", "native-trial"))
 descendants={p.pid:p for p in host.children(recursive=True)}
 frozen=sys.argv[4]
 if sys.argv[5]:
@@ -1202,8 +1249,8 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
-  const setup = !!values['get-started'];
-  const scenario = ['get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'browser-selection']
+  const setup = !!values['get-started'] || trialProfile || historyPages;
+  const scenario = ['history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
@@ -1321,7 +1368,7 @@ async function main() {
       ? 'html:not([data-edited]) {background:#3355ee} html[data-clicked] {background:#f4c425}'
       : '';
     const style = values.screenshots || tabImage || managedImage ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
-    const form = managedImage ? '<button>Fixture</button>' : browserNavigation && request.url === '/clicked'
+    const form = managedImage || managedTrace ? '<button>Fixture</button>' : browserNavigation && request.url === '/clicked'
       ? '<button aria-label="Advance" onkeydown="if(event.key===\'Enter\')location.assign(\'/keyed\')">Advance</button>'
       : browserStates && request.url === '/other' ? stateFixture()
       : browserNavigation && request.url === '/keyed' ? keyboardFixture()
@@ -1343,10 +1390,10 @@ async function main() {
       if (spokenReplies) env.VARIANT1_NATIVE_SPEECH = '1';
       if (voiceSettings) env.VARIANT1_NATIVE_VOICE_SETTINGS = '1';
     }
-    if (managedImage) {
+    if (managedImage || managedTrace) {
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
-      env.VARIANT1_NATIVE_MANAGED_IMAGE = String(probe.address().port);
+      env[managedTrace ? 'VARIANT1_NATIVE_MANAGED_TRACE' : 'VARIANT1_NATIVE_MANAGED_IMAGE'] = String(probe.address().port);
     }
     if (values.browser || values.docking || agentBrowser) {
       assert.equal(process.platform, 'darwin', 'Native WebKit smoke requires macOS');
@@ -1397,6 +1444,7 @@ async function main() {
       }
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (historyPages) env.VARIANT1_NATIVE_HISTORY = '1';
     if (setup) env.VARIANT1_NATIVE_SETUP = '1';
     if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
     if (values['details-window']) env.VARIANT1_NATIVE_DETAILS_WINDOW = '1';
@@ -1451,7 +1499,7 @@ async function main() {
       probeName = 'agent-browser';
     } else if (browserSelection) {
       cells = await browserSelectionFixture(out, env, true);
-      probeName = managedImage ? 'managed-browser' : scenario;
+      probeName = managedImage || managedTrace ? 'managed-browser' : scenario;
     }
     const tools = values.tools || cells ? notebookProbe(cells) : null;
     if (tools) env.VARIANT1_NATIVE_TOOL_PROBE = probeName;
@@ -1651,7 +1699,14 @@ async function main() {
       assert.equal(health.instance_id, record.instance_id);
       assert.equal(health.host_runtime === 'rust', !!env.VARIANT1_RUST_HOST);
       if (env.VARIANT1_RUST_HOST) {
-        assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
+        assert.equal(health.service_runtime, nativeService ? 'native' : 'adapter');
+        if (trialProfile) {
+          assert.equal(health.work.trial_profile, true);
+          assert.equal(health.work.scheduler_running, false);
+          assert.equal(health.work.ready, false);
+        } else {
+          assert.notEqual(health.work?.trial_profile, true);
+        }
       }
       await patches?.check();
       await checkChanges?.();
@@ -1688,7 +1743,7 @@ async function main() {
         const defaults = await fs.readFile(path.join(root, 'config', 'llm_config.default.json'));
         assert.ok(defaults.equals(await fs.readFile(settingsFile)), 'Setup changed the host’s initial model settings');
         assert.deepEqual(workers, []);
-        assert.equal(await fs.readFile(ready, 'utf8'), 'no provider configured');
+        assert.equal(await fs.readFile(ready, 'utf8'), historyPages ? (restore ? 'history verified' : 'empty') : 'no provider configured');
       }
       if (existingServer) {
         assert.equal(await fs.readFile(ready, 'utf8'), 'server disconnected');
@@ -1708,6 +1763,7 @@ async function main() {
       if (values.automations)
         assert.deepEqual(automationModels, restore ? [scenarios[0].model] : [],
           'The paused schedule should run only once on explicit request with its saved model');
+      if (managedTrace) assert.deepEqual(pages, [['/two', false]], 'The trace must stay on this one disposable page');
       if (managedImage) assert.deepEqual(pages, [['/two', false]], 'Managed preview must not navigate or reload a tab');
       if (values.browser || values.docking || agentBrowser) {
         const expected = agentBrowser
@@ -1735,8 +1791,8 @@ async function main() {
         assert.ok((await fs.stat(file)).size > 4000);
         if (values.captures) await fs.copyFile(file, path.join(values.captures, 'category-review.png'));
       }
-      if (!preparing && (!restore || toolCatalog || values.continuity || values['reply-recovery']))
-        for (const name of existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
+      if (!preparing && (historyPages ? restore : !restore || toolCatalog || values.continuity || values['reply-recovery']))
+        for (const name of historyPages ? ['earlier.png', 'oldest.png', 'history-window.png'] : existingServer ? ['existing-server.png', 'server-connect.png', 'server-disconnect.png'] : checkpointRestore ? ['checkpoint.png', 'checkpoint-review.png', 'checkpoint-result.png'] : setup ? ['setup-welcome.png', 'get-started.png', 'empty-picker.png'] : restore ? (values['reply-recovery'] ? ['add-reply.png', 'save-reply.png'] : [toolCatalog ? 'tool-catalog.png' : 'recovery.png']) : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1774,6 +1830,7 @@ async function main() {
           ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
+          ...(managedTrace ? ['trace-armed.png', 'trace-review.png'] : []),
           ...(managedImage ? ['managed-tabs.png', 'managed-image.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
           ...(values.automations ? ['schedule.png', 'automations.png'] : []),
@@ -1837,6 +1894,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
     }
     if (checkpointRestore) await checkpointFixture(out, env);
     const {health, adapters, workers} = await run(false);
+    if (historyPages) historyFixture(out, env, false);
     if (values['reply-recovery']) replyFixture(out, env, 'restart');
     if (values.continuity) await unsignedPolicyFixture(out, env);
     const before = toolCatalog && await catalogFixture(out, env, null);
@@ -1851,6 +1909,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
       env.VARIANT1_NATIVE_WORKER_REVIEW = 'verify';
     }
     if (values.relaunch) await run(true);
+    if (historyPages) historyFixture(out, env, true);
     if (existingServer) assert.equal(serverLookups, 1);
     if (values['reply-recovery']) replyFixture(out, env, 'verified');
     const liveReset = toolCatalog && await catalogFixture(out, env, before);
@@ -1862,7 +1921,9 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
         adapters: adapters.length,
         chats: setup || existingServer || checkpointRestore ? 1 : 2,
         existingServer,
-        getStarted: setup,
+        getStarted: setup && !historyPages,
+        historyPages,
+        trialProfile,
         turns: checkpointRestore ? 2 : tools ? 3 : calls.length,
         workers: workers.length,
         webPages: pages.length,
@@ -1877,6 +1938,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
         browserSelection,
         managedBrowser,
         managedImage,
+        managedTrace,
         screenshots: !!values.screenshots,
         tabImage,
         manage: !!values.manage,
@@ -1926,7 +1988,7 @@ with Image.open(sys.argv[1], formats=['PNG']) as preview:
         relaunched: !!values.relaunch,
         captures:
           3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
-          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage) + (browserSelection || turns ? 2 : 0),
+          (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })
     );

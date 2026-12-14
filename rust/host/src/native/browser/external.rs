@@ -148,7 +148,11 @@ impl Browser {
             })
         };
         if !chat.is_empty() {
-            self.inside.lock().unwrap().observations.forget_chat(chat);
+            {
+                let mut host = self.inside.lock().unwrap();
+                host.revoke_trace(chat, None);
+                host.observations.forget_chat(chat);
+            }
             self.external.retire(chat).await?;
         }
         let id = chat.to_owned();

@@ -16,6 +16,7 @@ pub(super) fn failure(key: &str) -> &'static str {
         "conversations" => "conversation_upgrade_failed",
         "astb" => "session_upgrade_failed",
         "work" => "work_upgrade_failed",
+        "messaging" => "messaging_upgrade_failed",
         "snapshots" => "snapshot_upgrade_failed",
         "execution" => "execution_upgrade_failed",
         "coding" => "coding_upgrade_failed",
@@ -24,7 +25,7 @@ pub(super) fn failure(key: &str) -> &'static str {
     }
 }
 
-fn unchanged(source: &Connection, upgraded: &Connection, query: &str) -> Result<()> {
+pub(super) fn unchanged(source: &Connection, upgraded: &Connection, query: &str) -> Result<()> {
     let mut before = source.prepare(query)?;
     let mut after = upgraded.prepare(query)?;
     let count = before.column_count();
@@ -59,6 +60,32 @@ pub(super) fn verify(
     );
     let mut recovery = None;
     let queries: &[(&str, &str)] = match key {
+        "messaging" => {
+            variant1_host::gateway::migrate_schema(&mut copy)?;
+            super::deliveries::check_replies(source, &copy)?;
+            &[
+                (
+                    "messaging_ingress",
+                    "* FROM messaging_ingress ORDER BY adapter,conversation_id,message_id",
+                ),
+                (
+                    "messaging_adapter_cursor",
+                    "* FROM messaging_adapter_cursor ORDER BY adapter",
+                ),
+                (
+                    "messaging_adapter_state",
+                    "* FROM messaging_adapter_state ORDER BY adapter,key",
+                ),
+                (
+                    "messaging_native_ticket",
+                    "* FROM messaging_native_ticket ORDER BY ticket_id",
+                ),
+                (
+                    "messaging_native_delivery",
+                    "* FROM messaging_native_delivery ORDER BY delivery_id",
+                ),
+            ]
+        }
         "conversations" => {
             SessionStore::migrate_schema(&mut copy)?;
             SessionStore::verify_transcripts(&copy)?;

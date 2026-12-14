@@ -16,7 +16,7 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 
 def _leased(root):
     db = root / "data/work/work.sqlite3"
-    db.parent.mkdir(parents=True)
+    db.parent.mkdir(parents=True, exist_ok=True)
     service = WorkService.open(str(db), worker_id="fixture")
     for index, kind in enumerate(("automation.execute.v1", "fixture.running")):
         item = service.jobs.create(

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
 import psutil
 import pytest
@@ -20,7 +21,12 @@ SUFFIX = ".exe" if os.name == "nt" else ""
 
 @pytest.fixture
 def bundle(tmp_path_factory, monkeypatch):
-    root = tmp_path_factory.mktemp("relocated") / "Test 東京" / "Contents" / "Resources"
+    with TemporaryDirectory(prefix="relocated-", dir=tmp_path_factory.getbasetemp()) as stage:
+        yield _prepare_bundle(Path(stage), monkeypatch)
+
+
+def _prepare_bundle(stage, monkeypatch):
+    root = stage / "Test 東京" / "Contents" / "Resources"
     host = root / "bin" / ("variant1-host" + SUFFIX)
     host.parent.mkdir(parents=True)
     (root / "config").mkdir()

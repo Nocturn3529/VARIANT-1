@@ -88,10 +88,12 @@ async function handoff() {
   document.body.append(host);
   const root = createRoot(host);
   const nonce = "a9".repeat(16);
-  const normal = {chat_id:"A",version:3,catalog_release_id:"",kernel:{state:"absent",generation:0,pid:null},
+  const queue = {type:"chat:queue_snapshot", schema:"variant1.input-queue.v1", session_id:"A", revision:1, items:[]};
+  const release = "astb.catalog.previous.v0";
+  const normal = {chat_id:"A",version:3,catalog_release_id:release,input_queue:queue,kernel:{state:"absent",generation:0,pid:null},
     busy:false, configuration_pending:false, active_admission_id:"", active_run_id:""};
   const flagged = {...normal,native_handoff_required:true};
-  const proof = {required:true,recoverable:true,clear_nonce:nonce,catalog_release_id:"",runtime_version:3,reason:""};
+  const proof = {required:true,recoverable:true,clear_nonce:nonce,catalog_release_id:release,runtime_version:3,reason:""};
   const current = {...flagged,native_handoff:proof};
   const deliver = (message:Record<string,unknown>) => act(async()=>ingestChat(parseChatWsMessage(message)));
   const snapshot = (runtime:unknown, request_id?:unknown, id="A")=>deliver({type:"chat:runtime",id,runtime,request_id});
@@ -154,10 +156,10 @@ async function handoff() {
     const cmd=actions()[0];
     assert.notEqual(cmd.request_id,read().request_id);
     assert.deepEqual(cmd,{id:"A",type:"chat:runtime:action",request_id:cmd.request_id,action:"recover_native_handoff",
-      confirm:true, expected_native_clear_nonce:nonce, expected_release_id:"",expected_runtime_version:3});
+      confirm:true, expected_native_clear_nonce:nonce, expected_release_id:release,expected_runtime_version:3});
     const result={type:"chat:runtime:action:rejected",id:"A",action:cmd.action,request_id:cmd.request_id,error:"private"};
     await deliver({...result,request_id:"stale"});
-    assert.match(host.textContent!,/Recovering/);
+    assert.match(host.textContent!,/Applying/);
     await deliver(result);
     assert.ok(!notices.join(" ").includes("private"));
     assert.match(notices.at(-1)!,/wasn’t confirmed/);
@@ -166,7 +168,7 @@ async function handoff() {
     const action = actions()[1];
     await deliver({...result,type:"chat:runtime:action:done",request_id:action.request_id,
       outcome:{native_clear_acknowledged:true,mutation_state_discarded:true,catalog_release_id:"new",mount_revision:4,kernel_generation:3}});
-    assert.match(notices.at(-1)!,/Recovered/);
+    assert.match(notices.at(-1)!,/Python tools are ready/);
     await snapshot(normal,read().request_id);
     assert.equal(host.textContent,"");assert.equal(actions().length,2);
     await snapshot(current,await review());
@@ -197,6 +199,56 @@ async function handoff() {
     await snapshot(flagged);
     assert.equal(notices.length,count,"ignore receipts from previous connections");
     assert.equal(actions().length,3,"reconnection cannot resend decisions");
+    const ticket = {ticket_id:"parked-1",chat_id:"A",text:"private draft",delivery:"follow_up",state:"parked",
+      source:"user",client_id:"client"} as const;
+    let revision = 1;
+    const parked = () => ({...queue,revision:++revision,items:[ticket]});
+    const disabled = () => assert.ok(host.querySelector<HTMLButtonElement>("button")?.disabled);
+    for (const state of ["queued","resume_queued","selected","preparing"]) {
+      await snapshot({...flagged,input_queue:{...parked(),items:[ticket,{...ticket,ticket_id:"other",state}]}});
+      disabled();
+    }
+    const input_queue=parked();
+    const empty={...flagged,input_queue,catalog_release_id:""};
+    const verified={...empty,native_handoff:{...proof,catalog_release_id:""}};
+    await snapshot(empty);
+    const stable=getChatState().inputQueue;
+    for (const busy of [
+      {synced:false}, {refreshRequestId:"reading"},
+      {action:{operation:"continue" as const,requestId:"acting",revision,ticket}},
+      {continuation:{ticket,requestId:"acting",groupId:"pending",baseRevision:revision,started:false,finished:false}},
+    ]) {
+      await act(async()=>patchChatState({inputQueue:{...stable,...busy}}));
+      disabled();
+    }
+    await act(async()=>patchChatState({inputQueue:stable}));
+    await click("Review setup");
+    await snapshot({...verified,input_queue:{...input_queue,items:[{...ticket,state:"queued"}]}},read().request_id);
+    assert.equal(dialog(),null,"a conflicting runtime snapshot cannot approve a parked queue");
+    await click("Review setup");
+    await snapshot(verified,read().request_id);
+    assert.match(dialog()!.textContent!,/Set up Python tools/);
+    assert.match(dialog()!.textContent!,/Parked messages/);
+    assert.doesNotMatch(dialog()!.textContent!,/private draft|retires|clears the selected/);
+    assert.equal(document.activeElement?.textContent,"Cancel");
+    const changed=parked();
+    await deliver(changed);
+    assert.equal(dialog(),null,"a new queue revision cancels consent");
+    assert.equal(actions().length,3);
+    await click("Review setup");
+    await snapshot({...verified,input_queue:changed},read().request_id);
+    await click("Set up tools");
+    assert.equal(actions().length,4);
+    const setup=actions()[3];
+    assert.deepEqual(setup,{id:"A",type:"chat:runtime:action",request_id:setup.request_id,action:"recover_native_handoff",
+      confirm:true,expected_native_clear_nonce:nonce,expected_release_id:"",expected_runtime_version:3});
+    await deliver({...result,type:"chat:runtime:action:done",request_id:setup.request_id,
+      outcome:{native_clear_acknowledged:true,mutation_state_discarded:true,catalog_release_id:"current",mount_revision:1,kernel_generation:1}});
+    await snapshot({...normal,catalog_release_id:"current",input_queue:changed},read().request_id);
+    assert.equal(host.textContent,"");
+    assert.deepEqual(getChatState().inputQueue.snapshot?.items.map(i=>i.ticket_id),[ticket.ticket_id]);
+    assert.ok(!sent.some(row=>row.type==="chat"||row.type==="chat:queue:continue"||row.type==="chat:queue:remove"));
+    assert.equal(actions().length,4);
   } finally {
     await act(async()=>root.unmount());host.remove();__resetChatStoreForTests();
   }

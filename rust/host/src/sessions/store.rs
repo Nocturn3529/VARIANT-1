@@ -350,15 +350,23 @@ impl SessionStore {
         Ok(head)
     }
 
-    pub fn select_session(&self, sid: &str) -> Result<Value> {
+    pub fn session_page(
+        &self,
+        sid: &str,
+        select: bool,
+        before: Option<&super::HistoryCursor>,
+    ) -> Result<Option<super::HistoryPage>> {
         let mut writer = self.lock()?;
         let sid = trimmed(sid);
-        let current = self
-            .snapshot(&writer.db)
-            .session(sid)?
-            .context("unknown session")?;
-        writer.active = sid.to_owned();
-        Ok(current)
+        ensure!(
+            !select || before.is_none(),
+            "cannot navigate from a page request"
+        );
+        let page = self.snapshot(&writer.db).page(sid, before)?;
+        if select && page.is_some() {
+            writer.active = sid.to_owned();
+        }
+        Ok(page)
     }
 
     pub fn head(&self, sid: &str) -> Result<SessionHead> {

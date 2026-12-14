@@ -10,8 +10,13 @@ def orphaned_task_payload(h, chat_id: str = '') -> dict | None:
         return None
     try:
         from agent_engine.snapshot_utils import run_state_resume_summary
+        from chat_turn_plan import recovery_input
 
+        text = recovery_input(state, owner, getattr(h.require_runtime(), "session_runtimes", None))
+        if text is None:
+            return None
         result=run_state_resume_summary(state)
+        result["goal"] = text
         if result.get('session_id') and result['session_id']!=owner:
             return None
         result['session_id']=owner
@@ -19,6 +24,28 @@ def orphaned_task_payload(h, chat_id: str = '') -> dict | None:
     except Exception as e:
         print(f"[native_snapshot] orphan payload failed: {e}", flush=True)
         return None
+
+
+def _terminal_already_saved(sessions, sid, state) -> bool:
+    import sqlite3
+    from message_context_extents import HOST_CONTEXT_EXTENTS_REVISION, strip_recorded_host_context
+
+    verify = getattr(sessions, "contains_finished_turn", None)
+    if not callable(verify) or not state or state.get("status") != "awaiting_transcript":
+        return False
+    try:
+        output = state["output"]
+        question, answer = state["messages"][-2:]
+        return (
+            state["chat_id"] == sid and state["thread_id"] == state["run_id"]
+            and state["host_context_extents_revision"] == HOST_CONTEXT_EXTENTS_REVISION
+            and output["completion_status"] == "ok" and output["snapshot_terminal_status"] == "completed"
+            and output["transcript_committed"] is False and output["interrupted"] is False
+            and question["role"] == "user" and answer == {"role": "assistant", "content": output["reply"]}
+            and verify(sid, state["run_id"], strip_recorded_host_context(question)["content"], output["reply"])
+        )
+    except (OSError, TypeError, ValueError, KeyError, RuntimeError, sqlite3.Error):
+        return False
 
 
 def snapshot_resume_state(h, chat_id: str = ""):
@@ -83,6 +110,8 @@ def snapshot_resume_state(h, chat_id: str = ""):
         current_chat_id=scoped_chat_id,
         thread_ids=thread_ids,
     )
+    if _terminal_already_saved(sessions, scoped_chat_id, state):
+        return None, "the prior reply is already saved in this chat"
     if route_error and not is_terminal_commit_only_state(state):
         return None, route_error
     if state and scoped_chat_id:

@@ -119,8 +119,17 @@ impl Ledger {
             }
             db.execute(
                 "UPDATE astb_input_ticket SET state='parked',updated_at=?1,error='held_for_explicit_resume_after_process_restart'
-                 WHERE state='queued' AND json_extract(proof_json,'$.native_ledger')<>?2
-                 AND chat_id IN (SELECT chat_id FROM astb_chat_runtime WHERE lifecycle_state='active' AND COALESCE(tombstoned_at,0)=0)",
+                 WHERE state IN ('queued','resume_queued') AND delivery IN ('steer','follow_up')
+                 AND selected_at IS NULL AND transcript_committed_at IS NULL AND completed_at IS NULL
+                 AND run_id='' AND initial_admission_id='' AND source NOT GLOB 'peer:*'
+                 AND source NOT GLOB 'goal:*' AND client_id NOT GLOB 'peer-message:*'
+                 AND (json(proof_json)='{}' OR (json_extract(proof_json,'$.native_ledger')<>?2
+                 AND json_type(proof_json,'$.queued_for')='text'
+                 AND (SELECT count(*) FROM json_each(proof_json))=2))
+                 AND chat_id IN (SELECT chat_id FROM astb_chat_runtime WHERE lifecycle_state='active'
+                 AND COALESCE(tombstoned_at,0)=0 AND deletion_saga_state='' AND continuation_state<>'owner_tombstoned'
+                 AND creation_saga_state NOT GLOB 'worker:*' AND creation_saga_state NOT GLOB 'child:*'
+                 AND action_surface='trusted-local.v1' AND trust_profile='trusted-local.v1')",
                 params![now()?, self.instance],
             )?;
             Ok(())

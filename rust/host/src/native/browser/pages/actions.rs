@@ -150,6 +150,10 @@ impl Request<'_> {
                 "",
                 &["kind", "after_sequence", "limit", "operation_id"],
             ),
+            ("session", "start_trace") if id == self.session_id() => {
+                ("start_trace", "", &["name", "options"])
+            }
+            ("trace", "stop") => ("stop_trace", id, &[]),
             ("session", "new_page") if id == self.session_id() => ("new_page", "", &["url"]),
             ("page", "observe") => ("read", id, &["max_chars", "max_elements"]),
             ("page", "navigate") => {

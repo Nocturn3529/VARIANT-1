@@ -191,7 +191,7 @@ impl Cursor {
 }
 
 impl Request<'_> {
-    async fn cursor(&self) -> Result<tokio::sync::OwnedMutexGuard<Cursor>> {
+    pub(super) async fn cursor(&self) -> Result<tokio::sync::OwnedMutexGuard<Cursor>> {
         let gate = {
             let mut host = self.browser.inside.lock().unwrap();
             ensure!(host.epoch == self.epoch, "browser connection changed");
@@ -227,7 +227,17 @@ impl Request<'_> {
                 .as_array_mut()
                 .and_then(|items| items.iter_mut().find(|item| item["name"] == "history"))
             {
-                history["description"]="Read events, operations or downloads. Filter downloads by the initiating operation_id before acting again. Completed rows include an artifact handle.".into();
+                history["description"] = "Read events, operations, downloads or shared traces. Filter by operation_id before acting again. Completed files include artifact handles.".into();
+            }
+            if self.can_trace() {
+                methods.as_array_mut().unwrap().push(json!({
+                    "name":"start_trace",
+                    "description":"Begin one approved trace of this managed browser for this turn. Stop within two minutes with trace.stop(). A second user decision controls sharing. No source capture.",
+                    "params":[
+                        {"name":"name","type":"str","required":false,"default":"Browser trace"},
+                        {"name":"options","type":"dict","required":false,"default":null}
+                    ],"returns":"object"
+                }));
             }
         }
         self.handle(
@@ -295,6 +305,9 @@ impl Request<'_> {
         );
         if name == "history" {
             return self.history(args).await;
+        }
+        if matches!(name, "start_trace" | "stop_trace") {
+            return self.trace_operation(name, requested, args).await;
         }
         let include_html = args["include_html"] == true;
         if include_html {
