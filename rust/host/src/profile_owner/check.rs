@@ -113,6 +113,22 @@ impl Check {
         Ok(value)
     }
 
+    fn electron_startup(&mut self, dir: &Directory) {
+        match self.config(dir, "settings.json") {
+            Ok(Some(settings)) => {
+                let general = &settings["general"];
+                if general["autoStart"] == true {
+                    self.warnings.push("electron_login_preference");
+                }
+                if general["startHidden"] == true {
+                    self.warnings.push("electron_start_hidden");
+                }
+            }
+            Ok(None) => {}
+            Err(_) => self.warnings.push("review_electron_startup"),
+        }
+    }
+
     fn recipe_autostarts(&mut self, data: &Directory) -> Result<Option<usize>> {
         self.step = "inference_recipes_unavailable";
         let Some(dir) = child(data, "inference")? else {
@@ -270,6 +286,7 @@ impl Check {
             }
             self.messaging_inventory(&dir)?;
             self.step = "configuration_unavailable";
+            self.electron_startup(&dir);
             if let Some(settings) = self.config(&dir, "llm_config.json")? {
                 configured = true;
                 if settings["local"]["prewarm"] == true {

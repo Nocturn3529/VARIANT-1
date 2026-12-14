@@ -5,6 +5,42 @@ import os
 import secrets
 import socket
 import sys
+from pathlib import Path
+
+
+def _venv_parent(host: int, launcher: int, server: int) -> bool:
+    import psutil
+
+    if min(host, launcher, server) <= 1 or len({host, launcher, server}) != 3:
+        return False
+    try:
+        owner, redirector, service = (psutil.Process(pid) for pid in (host, launcher, server))
+        expected = Path(__file__).resolve().parent / ".venv" / "Scripts" / "python.exe"
+        return (
+            service.ppid() == launcher
+            and redirector.ppid() == host
+            and owner.create_time() <= redirector.create_time() <= service.create_time()
+            and os.path.samefile(redirector.exe(), expected)
+            and all(process.is_running() for process in (owner, redirector, service))
+        )
+    except (OSError, ValueError, OverflowError, psutil.Error):
+        return False
+
+
+def _matches_host(config: dict) -> bool:
+    host = config["host_pid"]
+    server = os.getpid()
+    parent = os.getppid()
+    launcher = config.get("launcher_pid", server)
+    if type(host) is not int or type(launcher) is not int or host <= 1 or host == server:
+        return False
+    if parent == host:
+        return launcher == server
+    return (
+        sys.platform == "win32"
+        and parent == launcher
+        and _venv_parent(host, launcher, server)
+    )
 
 
 def bootstrap() -> tuple[int, dict]:
@@ -12,8 +48,7 @@ def bootstrap() -> tuple[int, dict]:
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
     try:
         config = json.loads(sys.stdin.buffer.readline(16_384))
-        parent = int(config["host_pid"])
-        if parent <= 1 or os.getppid() != parent:
+        if not _matches_host(config):
             raise ValueError
         if not config["instance_id"] or config["instance_id"] != os.environ.get("VARIANT1_BACKEND_INSTANCE_ID"):
             raise ValueError

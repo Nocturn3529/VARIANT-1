@@ -28,6 +28,23 @@ impl std::fmt::Display for LegacyRestoreBlocked {
 
 impl std::error::Error for LegacyRestoreBlocked {}
 
+#[derive(Debug)]
+pub enum CheckpointMismatch {
+    Interpreter,
+    Binding,
+}
+
+impl std::fmt::Display for CheckpointMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Interpreter => "auto_restore_interpreter_mismatch",
+            Self::Binding => "auto_restore_binding_mismatch",
+        })
+    }
+}
+
+impl std::error::Error for CheckpointMismatch {}
+
 const MANIFEST: &str = "variant1.kernel-capsule.v2";
 const POINTER: &str = "variant1.kernel-capsule-pointer.v1";
 const WORKER: &str = "variant1.kernel-capsule-worker.v1";
@@ -100,14 +117,14 @@ impl RestorePlan {
                 && manifest["python"]["version"] == version
                 && manifest["platform"]["system"] == system
                 && manifest["platform"]["machine"] == machine,
-            "auto_restore_interpreter_mismatch"
+            CheckpointMismatch::Interpreter
         );
         ensure!(
             manifest["runtime_profile_id"] == self.ctx.profile_id
                 && manifest["catalog_release_id"] == self.ctx.catalog_release_id
                 && manifest["environment_digest"] == self.ctx.environment_digest
                 && manifest["workspace_digest"] == self.ctx.workspace_digest,
-            "auto_restore_binding_mismatch"
+            CheckpointMismatch::Binding
         );
         Ok(())
     }

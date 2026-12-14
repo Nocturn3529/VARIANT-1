@@ -4,12 +4,20 @@ use serde_json::Value;
 const LIMIT: usize = 32 << 20;
 
 pub(super) fn decode(msg: &Value) -> Option<Vec<u8>> {
+    bounded(msg, LIMIT)
+}
+
+pub(crate) fn decode_sample(msg: &Value) -> Option<Vec<u8>> {
+    bounded(msg, 4 << 20)
+}
+
+fn bounded(msg: &Value, limit: usize) -> Option<Vec<u8>> {
     let raw = msg["audio"].as_str()?;
-    if raw.len() > LIMIT.div_ceil(3) * 4 {
+    if raw.len() > limit.div_ceil(3) * 4 {
         return None;
     }
     let audio = STANDARD.decode(raw).ok()?;
-    if audio.len() > LIMIT {
+    if audio.len() > limit {
         return None;
     }
     match msg["mime_type"].as_str()? {
@@ -62,4 +70,4 @@ mod output {
     }
 }
 
-pub(super) use output::Sound;
+pub(crate) use output::Sound;

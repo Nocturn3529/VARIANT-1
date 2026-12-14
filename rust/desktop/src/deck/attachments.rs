@@ -80,7 +80,10 @@ impl File {
             .ok_or(INVALID)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let bytes = crate::workbench::attachment(path, MAX_BYTES as u64).map_err(|_| INVALID)?;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        let bytes = variant1_workbench_files::windows::attachment(path, MAX_BYTES as u64)
+            .map_err(|_| "Choose a regular file up to 6 MB on a local drive. Avoid links and linked folders.")?;
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let bytes = {
             use std::io::Read;
             let info = path.symlink_metadata().map_err(|_| INVALID)?;

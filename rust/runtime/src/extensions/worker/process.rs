@@ -1,3 +1,5 @@
+mod identity;
+
 use super::{contract::Invocation, Extensions, MAX_MESSAGE};
 use crate::artifacts::files::Directory;
 use crate::extensions::launch::Action;
@@ -147,7 +149,10 @@ fn run(
     if let Some(gate) = &gate {
         gate.release()?;
     }
-    let mut session = Session::default();
+    let mut session = Session {
+        source_venv: identity::source_venv(ext.packaged, ext.python.as_deref()),
+        ..Session::default()
+    };
     let result = pump(&mut session, &proc, &config["package_digest"], &rx, state);
     state.send_replace(State::Retiring);
     let _ = proc.terminate(true);
@@ -157,6 +162,7 @@ fn run(
 
 #[derive(Default)]
 struct Session {
+    source_venv: bool,
     input: Vec<u8>,
     output: VecDeque<Vec<u8>>,
     offset: usize,
@@ -211,14 +217,14 @@ impl Session {
         ensure!(frame["schema"] == SCHEMA, "invalid worker protocol");
         if !self.ready {
             ensure!(
-                frame["type"] == "ready"
-                    && frame["package_digest"] == *digest
-                    && frame["pid"] == proc.pid(),
+                frame["type"] == "ready" && frame["package_digest"] == *digest,
                 "invalid plugin handshake"
             );
+            let pid = identity::worker_pid(proc, &frame["pid"], self.source_venv)
+                .context("invalid plugin handshake")?;
             self.ready = true;
             if self.stop.is_none() {
-                state.send_replace(State::Ready(proc.pid()));
+                state.send_replace(State::Ready(pid));
             }
             return Ok(());
         }

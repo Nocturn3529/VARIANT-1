@@ -1,6 +1,8 @@
 pub mod credentials;
 #[cfg(target_os = "macos")]
 pub mod dictation;
+#[cfg(target_os = "macos")]
+pub(crate) mod sample;
 
 use crate::deck::Deck;
 use serde::Deserialize;
@@ -141,6 +143,9 @@ pub struct Playback {
 
 #[derive(Deserialize)]
 pub struct Settings {
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    sample: Option<Value>,
     pub stt: Channel,
     pub tts: Playback,
     #[serde(skip)]
@@ -212,6 +217,8 @@ impl Change {
 }
 
 enum Stage {
+    #[cfg(target_os = "macos")]
+    Sample(sample::Step),
     Loading(Option<Change>),
     Ready,
     Review(Change),
@@ -268,6 +275,10 @@ impl Panel {
     }
 
     pub fn busy(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if matches!(self.stage, Stage::Sample(_)) {
+            return true;
+        }
         matches!(self.stage, Stage::Loading(_) | Stage::Saving(_))
     }
 
@@ -336,6 +347,8 @@ impl Panel {
     fn fail(&mut self) {
         self.key = Zeroizing::default();
         self.notice = match self.stage {
+            #[cfg(target_os = "macos")]
+            Stage::Sample(_) => sample::UNAVAILABLE,
             Stage::Saving(_) | Stage::Loading(Some(_)) => UNCONFIRMED,
             Stage::Loading(None) => UNAVAILABLE,
             _ => EXPIRED,
@@ -416,6 +429,12 @@ impl Panel {
                 self.stage = Stage::Ready;
                 self.speed = settings.tts.speed;
                 self.state = Some(settings);
+                #[cfg(target_os = "macos")]
+                if deck.speech_sample
+                    && let Some(state) = self.state.as_mut()
+                {
+                    state.sample = sample::offer(state, &msg["voice"]["sample"]);
+                }
             }
             _ => self.fail(),
         }

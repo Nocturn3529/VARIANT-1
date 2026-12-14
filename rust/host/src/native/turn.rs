@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{mpsc, watch};
 use variant1_host::sessions::{ChatInput, SessionHead};
+use variant1_runtime::kernel::capsules::CheckpointMismatch;
 
 #[derive(Clone)]
 pub(super) struct Run {
@@ -409,6 +410,15 @@ impl Admission {
                         .or_else(|| {
                             error.downcast_ref::<variant1_runtime::kernel::capsules::LegacyRestoreBlocked>()
                                 .map(|_| "This Python cell did not run. The saved checkpoint needs review. Open Context → Python to check recovery options or turn off automatic restore to start empty.".to_owned())
+                        })
+                        .or_else(|| {
+                            error.downcast_ref::<CheckpointMismatch>().map(|reason| {
+                                let detail = match reason {
+                                    CheckpointMismatch::Interpreter => "The Python version or platform differs from the saved checkpoint.",
+                                    CheckpointMismatch::Binding => "The workspace, tools or runtime differ from the saved checkpoint.",
+                                };
+                                format!("This Python cell did not run. {detail} To keep the saved variables, reopen the original environment. To start empty, turn off automatic restore in Context → Python.")
+                            })
                         })
                         .unwrap_or_else(|| "The model request did not complete.".to_owned()),
                     "error",

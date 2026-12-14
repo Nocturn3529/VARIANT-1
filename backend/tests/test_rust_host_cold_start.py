@@ -125,9 +125,11 @@ def test_empty_profile_first_local_cell(tmp_path, fresh, request, monkeypatch, l
                 assert result["text"].strip() == f"first cell {layout == 'packaged'} 42"
                 current, = inventory(ws)
                 child = psutil.Process(current["pid"])
-                assert child.ppid() == host.proc.pid
                 if layout == "packaged":
+                    assert child.ppid() == host.proc.pid
                     assert Path(child.exe()).samefile(worker)
+                else:
+                    api.check_source_worker(host, child)
             host.shutdown()
             assert not child.is_running() and not host.record.exists()
         assert len(local.calls) == 2

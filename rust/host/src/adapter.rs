@@ -35,6 +35,8 @@ pub struct Adapter {
     directory: tempfile::TempDir,
     #[cfg(windows)]
     port: u16,
+    #[cfg(windows)]
+    redirected: Option<variant1_workbench_files::windows::VenvChild>,
     origin: String,
     pub key: String,
 }
@@ -81,12 +83,8 @@ impl Adapter {
         #[cfg(windows)]
         let socket: Option<PathBuf> = None;
         let http = http.build()?;
-        let mut config = serde_json::to_vec(&json!({
-            "port": port, "token": token, "host_pid": std::process::id(),
-            "private_key": key, "instance_id": instance, "socket": socket,
-        }))?;
-        config.push(b'\n');
-        let mut command = Command::new(interpreter(root)?);
+        let python = interpreter(root)?;
+        let mut command = Command::new(&python);
         command
             .arg("-u")
             .arg(root.join("backend/server.py"))
@@ -111,6 +109,12 @@ impl Adapter {
         let mut child = command
             .spawn()
             .context("starting the Python service runtime")?;
+        let launcher = child.id().context("missing Python launcher identity")?;
+        let mut config = serde_json::to_vec(&json!({
+            "port": port, "token": token, "host_pid": std::process::id(),
+            "launcher_pid": launcher, "private_key": key, "instance_id": instance, "socket": socket,
+        }))?;
+        config.push(b'\n');
         let mut input = child.stdin.take().context("missing service control pipe")?;
         input.write_all(&config).await?;
         drop(input);
@@ -122,11 +126,20 @@ impl Adapter {
         let handshake: Startup =
             serde_json::from_str(&response).context("service startup failed")?;
         ensure!(
-            Some(handshake.pid) == child.id()
-                && handshake.instance_id == instance
-                && handshake.version == version,
+            handshake.instance_id == instance && handshake.version == version,
             "unexpected service identity or version"
         );
+        #[cfg(unix)]
+        ensure!(handshake.pid == launcher, "unexpected service process");
+        #[cfg(windows)]
+        let redirected = if handshake.pid == launcher {
+            None
+        } else {
+            Some(
+                variant1_workbench_files::windows::venv_child(launcher, handshake.pid, &python)
+                    .context("unexpected service process")?,
+            )
+        };
         #[cfg(unix)]
         ensure!(handshake.port == 0, "unexpected service listener");
         #[cfg(windows)]
@@ -138,12 +151,15 @@ impl Adapter {
             directory,
             #[cfg(windows)]
             port: handshake.port,
+            #[cfg(windows)]
+            redirected,
             origin: format!("127.0.0.1:{}", handshake.port.max(1)),
         };
         loop {
             if let Some(status) = child.try_wait()? {
                 bail!("service exited during startup ({status})");
             }
+            service.check_process()?;
             if let Ok(health) = service.health().await {
                 ensure!(
                     health["instance_id"] == instance && health["version"] == version,
@@ -159,15 +175,25 @@ impl Adapter {
         Ok((service, child))
     }
 
-    pub fn request(&self, method: Method, target: &str) -> RequestBuilder {
-        self.http
+    fn check_process(&self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if self.redirected.as_ref().is_some_and(|pair| !pair.is_live()) {
+            return Err(std::io::Error::other("Python service no longer available"));
+        }
+        Ok(())
+    }
+
+    pub fn request(&self, method: Method, target: &str) -> Result<RequestBuilder> {
+        self.check_process()?;
+        Ok(self
+            .http
             .request(method, format!("http://{}{target}", self.origin))
-            .header(RUNTIME_HEADER, &self.key)
+            .header(RUNTIME_HEADER, &self.key))
     }
 
     pub async fn health(&self) -> Result<Value> {
         Ok(self
-            .request(Method::GET, "/health")
+            .request(Method::GET, "/health")?
             .timeout(Duration::from_millis(1200))
             .send()
             .await?
@@ -177,10 +203,12 @@ impl Adapter {
     }
 
     pub async fn connect(&self, target: &str) -> Result<WebSocketStream<LocalStream>, WsError> {
+        self.check_process()?;
         #[cfg(unix)]
         let stream = LocalStream::connect(self.directory.path().join("service.sock")).await?;
         #[cfg(windows)]
         let stream = LocalStream::connect((std::net::Ipv4Addr::LOCALHOST, self.port)).await?;
+        self.check_process()?;
         let mut request = format!("ws://{}{target}", self.origin).into_client_request()?;
         request
             .headers_mut()
@@ -190,12 +218,13 @@ impl Adapter {
     }
 
     pub async fn stop(&self, child: &mut Child, token: &str) -> Result<()> {
-        let _ = self
-            .request(Method::POST, "/shutdown")
-            .bearer_auth(token)
-            .timeout(Duration::from_millis(900))
-            .send()
-            .await;
+        if let Ok(shutdown) = self.request(Method::POST, "/shutdown") {
+            let _ = shutdown
+                .bearer_auth(token)
+                .timeout(Duration::from_millis(900))
+                .send()
+                .await;
+        }
         if let Ok(result) = timeout(Duration::from_secs(5), child.wait()).await {
             let status = result?;
             ensure!(status.success(), "service exited with {status}");

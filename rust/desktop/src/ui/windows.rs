@@ -252,6 +252,8 @@ impl Window {
                     kernel_release_review: false,
                     kernel_recent: false,
                     kernel_cell_review: false,
+                    #[cfg(target_os = "macos")]
+                        speech_sample: false,
                     trial_profile,
                 } if epoch == self.handoff.epoch && self.handoff.bind(id.clone()) => {
                     self.view.trial_profile = trial_profile;

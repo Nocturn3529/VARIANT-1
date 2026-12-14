@@ -9,7 +9,7 @@ import psutil
 import pytest
 
 from tests.test_rust_host import (
-    BINARY, ROOT, finish, frame, inventory, native_session, running, submit,
+    BINARY, ROOT, check_source_worker, finish, frame, inventory, native_session, running, submit,
 )
 
 
@@ -275,7 +275,7 @@ def test_native_provider_multi_round_calls_reuse_only_one_worker(tmp_path, provi
                     assert "reasoning" not in request and "messages" not in request
             worker, = inventory(ws)
             process = psutil.Process(worker["pid"])
-            assert process.ppid() == host.proc.pid
+            check_source_worker(host, process)
             for index, text in enumerate(("α", "αβ")):
                 receipt = result(provider, index)
                 assert receipt["status"] == "ok"

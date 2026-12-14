@@ -146,7 +146,7 @@ impl Config {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Record {
     pid: u32,
     ui_pid: u32,
@@ -158,9 +158,8 @@ struct Record {
 }
 
 impl Record {
-    fn belongs_to(&self, pid: u32, instance: &str, version: &str) -> bool {
-        self.pid == pid
-            && self.pid > 1
+    fn matches_launch(&self, instance: &str, version: &str) -> bool {
+        self.pid > 1
             && self.ui_pid == std::process::id()
             && self.process_started_at.is_finite()
             && self.process_started_at > 0.0
@@ -216,6 +215,10 @@ fn trial_matches(state: &serde_json::Value, requested: bool) -> bool {
 pub struct Host {
     trial: bool,
     child: Child,
+    #[cfg(all(windows, not(feature = "bundled")))]
+    python_launcher: Option<PathBuf>,
+    #[cfg(all(windows, not(feature = "bundled")))]
+    server: Option<variant1_workbench_files::windows::VenvChild>,
     instance: String,
     path: PathBuf,
     version: String,
@@ -347,6 +350,11 @@ impl Host {
         let mut host = Host {
             trial: config.trial,
             child,
+            #[cfg(all(windows, not(feature = "bundled")))]
+            python_launcher: (config.runtime == Runtime::Python && !config.is_rust())
+                .then(|| PathBuf::from(command.get_program())),
+            #[cfg(all(windows, not(feature = "bundled")))]
+            server: None,
             instance,
             path,
             version,
@@ -367,10 +375,8 @@ impl Host {
                 }
                 Err(_) => return Err("Could not check the host process during startup".into()),
             }
-            if let Some(record) = host.read_record()
-                && record.healthy(&host.agent, host.runtime, host.trial)
-            {
-                host.record = Some(record);
+            host.pin_record();
+            if host.verified().is_some() {
                 return Ok(host);
             }
             thread::sleep(Duration::from_millis(60));
@@ -380,24 +386,68 @@ impl Host {
 
     fn read_record(&self) -> Option<Record> {
         let data = handshake::read(&self.path).ok()?;
-        let record: Record = serde_json::from_slice(&data).ok()?;
-        record
-            .belongs_to(self.child.id(), &self.instance, &self.version)
-            .then_some(record)
+        serde_json::from_slice(&data).ok()
+    }
+
+    fn pin_record(&mut self) {
+        if self.record.is_some() {
+            return;
+        }
+        let Some(record) = self
+            .read_record()
+            .filter(|r| r.matches_launch(&self.instance, &self.version))
+        else {
+            return;
+        };
+        if record.pid != self.child.id() {
+            #[cfg(not(all(windows, not(feature = "bundled"))))]
+            return;
+            #[cfg(all(windows, not(feature = "bundled")))]
+            {
+                let Some(server) = self.python_launcher.as_ref().and_then(|path| {
+                    variant1_workbench_files::windows::venv_child(self.child.id(), record.pid, path)
+                }) else {
+                    return;
+                };
+                self.server = Some(server);
+            }
+        }
+        self.record = Some(record);
+    }
+
+    fn matching_record(&self) -> Option<&Record> {
+        let record = self.record.as_ref()?;
+        (self.read_record()? == *record).then_some(record)
+    }
+
+    fn removable(&self) -> bool {
+        #[cfg(all(windows, not(feature = "bundled")))]
+        if self.server.as_ref().is_some_and(|server| !server.exited()) {
+            return false;
+        }
+        self.matching_record().is_some()
     }
 
     pub fn running(&mut self) -> bool {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    fn live_record(&self) -> Option<&Record> {
+        #[cfg(all(windows, not(feature = "bundled")))]
+        if self.server.as_ref().is_some_and(|server| !server.is_live()) {
+            return None;
+        }
+        self.matching_record()
+    }
+
     fn verified(&self) -> Option<&Record> {
-        let record = self.record.as_ref()?;
-        let disk = self.read_record()?;
-        (disk.port == record.port
-            && disk.token == record.token
-            && disk.process_started_at == record.process_started_at
-            && record.healthy(&self.agent, self.runtime, self.trial))
-        .then_some(record)
+        if !self
+            .live_record()?
+            .healthy(&self.agent, self.runtime, self.trial)
+        {
+            return None;
+        }
+        self.live_record()
     }
 
     pub fn connect(&self, pinned: Option<&str>) -> Option<WebSocket<TcpStream>> {
@@ -437,9 +487,7 @@ impl Host {
 impl Drop for Host {
     fn drop(&mut self) {
         if self.running() {
-            if self.record.is_none() {
-                self.record = self.read_record();
-            }
+            self.pin_record();
             if let Some(record) = self.verified() {
                 let _ = self
                     .agent
@@ -455,7 +503,7 @@ impl Drop for Host {
                 let _ = self.child.kill();
             }
         }
-        if self.child.wait().is_ok() && self.read_record().is_some() {
+        if self.child.wait().is_ok() && self.removable() {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -538,14 +586,72 @@ mod tests {
             port: 1337,
             token: "abcde12345abcde12345".into(),
         };
-        assert!(r.belongs_to(123, "launch", "1"));
-        assert!(!r.belongs_to(124, "launch", "1"));
-        assert!(!r.belongs_to(123, "old", "1"));
-        assert!(!r.belongs_to(123, "launch", "2"));
+        assert!(r.matches_launch("launch", "1"));
+        assert!(!r.matches_launch("old", "1"));
+        assert!(!r.matches_launch("launch", "2"));
+        r.pid = 1;
+        assert!(!r.matches_launch("launch", "1"));
+        r.pid = 123;
         r.ui_pid = 1;
-        assert!(!r.belongs_to(123, "launch", "1"));
+        assert!(!r.matches_launch("launch", "1"));
         r.ui_pid = std::process::id();
         r.token.push('&');
-        assert!(!r.belongs_to(123, "launch", "1"));
+        assert!(!r.matches_launch("launch", "1"));
+    }
+
+    #[test]
+    fn only_the_pinned_server_record_can_be_reused_or_removed() {
+        use serde_json::json;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut child = Command::new(env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        let mut host = Host {
+            trial: false,
+            child,
+            #[cfg(all(windows, not(feature = "bundled")))]
+            python_launcher: None,
+            #[cfg(all(windows, not(feature = "bundled")))]
+            server: None,
+            instance: "launch".into(),
+            path: file.path().into(),
+            version: "1".into(),
+            runtime: Runtime::Native,
+            agent: ureq::Agent::new_with_defaults(),
+            record: None,
+            _lock: tempfile::tempfile().unwrap(),
+        };
+        let mut payload = json!({"pid":pid+1,"ui_pid":std::process::id(),"process_started_at":12.5,
+            "instance_id":"launch","version":"1","port":1337,"token":"a".repeat(32)});
+        let write =
+            |v: &serde_json::Value| fs::write(file.path(), serde_json::to_vec(v).unwrap()).unwrap();
+        write(&payload);
+        host.pin_record();
+        assert!(host.live_record().is_none() && !host.removable());
+        payload["pid"] = pid.into();
+        write(&payload);
+        host.pin_record();
+        assert!(host.live_record().is_some() && host.removable());
+        for (key, val) in [
+            ("pid", json!(pid + 1)),
+            ("ui_pid", json!(std::process::id() + 1)),
+            ("process_started_at", json!(12.51)),
+            ("instance_id", json!("other")),
+            ("version", json!("2")),
+            ("port", json!(1338)),
+            ("token", json!("b".repeat(32))),
+        ] {
+            let mut changed = payload.clone();
+            changed[key] = val;
+            write(&changed);
+            host.pin_record();
+            assert!(host.live_record().is_none() && !host.removable(), "{key}");
+        }
+        drop(host);
+        assert!(file.path().is_file());
     }
 }

@@ -75,28 +75,40 @@ fn inherited() -> BTreeMap<String, String> {
         .collect()
 }
 
+#[cfg(unix)]
+fn packaged_paths(base: &Path, inherited: Option<&str>) -> Vec<std::path::PathBuf> {
+    let mut paths = Vec::new();
+    if !base.as_os_str().as_encoded_bytes().contains(&b':') {
+        paths.push(base.to_owned());
+    }
+    if let Some(path) = inherited {
+        paths.extend(std::env::split_paths(path).filter(|p| !p.as_os_str().is_empty()));
+    }
+    if paths.is_empty() {
+        paths.extend(std::env::split_paths("/usr/bin:/bin"));
+    }
+    paths
+}
+
 fn worker_environment(config: &KernelConfig) -> Result<BTreeMap<String, String>> {
     let mut env = inherited();
     if let [worker] = config.command.as_slice() {
         let base = Path::new(worker)
             .parent()
             .context("missing worker directory")?;
-        let mut paths = vec![base.to_owned()];
+        #[cfg(unix)]
+        let paths = packaged_paths(base, env.get("PATH").map(String::as_str));
         #[cfg(windows)]
-        {
+        let paths = {
             let root = env
                 .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case("SystemRoot"))
                 .map_or_else(|| Path::new(r"C:\Windows"), |(_, v)| Path::new(v));
             ensure!(root.is_absolute(), "invalid Windows system root");
-            paths.push(root.join("System32"));
-            paths.push(root.to_owned());
+            let paths = [base.to_owned(), root.join("System32"), root.to_owned()];
             env.retain(|key, _| !key.eq_ignore_ascii_case("PATH"));
-        }
-        #[cfg(not(windows))]
-        if let Some(path) = env.get("PATH") {
-            paths.extend(std::env::split_paths(path));
-        }
+            paths
+        };
         let value = std::env::join_paths(paths)?
             .into_string()
             .map_err(|_| anyhow::anyhow!("invalid worker PATH"))?;
@@ -601,5 +613,21 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.reader.abort();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn packaged_path_omits_unrepresentable_directories_and_empty_components() {
+    let path = |base: &str, inherited: Option<&str>| {
+        std::env::join_paths(packaged_paths(Path::new(base), inherited)).unwrap()
+    };
+    let safe = "/App 東京/bin";
+    let moved = "/App: 東京/bin";
+    assert_eq!(path(safe, None), safe);
+    assert_eq!(path(safe, Some(":/a::/b:")), "/App 東京/bin:/a:/b");
+    assert_eq!(path(moved, Some(":/a::/b:")), "/a:/b");
+    for empty in [None, Some(""), Some("::")] {
+        assert_eq!(path(moved, empty), "/usr/bin:/bin");
     }
 }

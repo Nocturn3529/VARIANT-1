@@ -50,6 +50,13 @@ pub(super) fn parts(path: &str) -> io::Result<Vec<&str>> {
         .collect()
 }
 
+pub(super) fn attachment_path(path: &str) -> io::Result<(char, Vec<&str>)> {
+    if path.ends_with(['\\', '/']) {
+        return Err(invalid());
+    }
+    drive(path)
+}
+
 pub(super) fn drive(root: &str) -> io::Result<(char, Vec<&str>)> {
     let bytes = root.as_bytes();
     if bytes.len() < 3

@@ -224,7 +224,9 @@ async fn service(State(host): State<Arc<Host>>, request: Request) -> Response {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let target = parts.uri.path_and_query().unwrap().as_str();
-    let mut upstream = service.request(parts.method, target);
+    let Ok(mut upstream) = service.request(parts.method, target) else {
+        return error(StatusCode::BAD_GATEWAY, "service unavailable");
+    };
     for name in [
         "authorization",
         "content-type",

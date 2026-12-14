@@ -4,11 +4,10 @@ from contextlib import closing
 import json
 import sqlite3
 
-import psutil
 import pytest
 
 from tests.test_rust_host import (
-    BINARY, adapter_child, finish, frame, native_session, provider, running, submit,
+    BINARY, adapter_process, finish, frame, native_session, provider, running, submit,
 )
 from tests.test_rust_host_input import fence, send
 from tests.test_rust_host_profile_handoff import open_profile, review
@@ -30,7 +29,7 @@ def pending(profile, provider):
         for delivery, ticket in [("follow_up", "subsequent"), ("steer", "adjustment")]:
             send(ws, chat, "chat", ticket, ticket_id=ticket, delivery=delivery, text=ticket, **fence(start))
             state = frame(ws, "chat:queued", id=ticket)
-        adapter, = [child for child in psutil.Process(host.proc.pid).children() if adapter_child(child)]
+        adapter = adapter_process(host)
         adapter.kill()
         assert host.proc.wait(timeout=12) != 0
         provider.release.set()

@@ -2,10 +2,13 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod disk;
+mod launcher;
 mod names;
 mod records;
 #[cfg(windows)]
-pub use disk::{list, load};
+pub use disk::{attachment, list, load};
+#[cfg(windows)]
+pub use launcher::{venv_child, VenvChild};
 #[cfg(test)]
 mod tests;
 

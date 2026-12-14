@@ -129,6 +129,31 @@ def test_installed_host_restores_real_worker_without_checkout(tmp_path, provider
     assert state[1][1] > state[0][1] > 0
 
 
+@pytest.mark.skipif(os.name != "posix" or not WORKER, reason="requires a frozen worker on Unix")
+def test_moved_worker_path_with_colon_never_splits_into_search_directories(tmp_path, provider, monkeypatch):
+    with TemporaryDirectory(prefix="moved: ", dir=tmp_path.parent) as stage:
+        _, _, worker = _prepare_bundle(Path(stage), monkeypatch)
+        copy_package(worker)
+        monkeypatch.setenv("PATH", ":/usr/bin::/bin:")
+        with running(tmp_path, mode="native") as host:
+            with host.ws() as ws:
+                sid = native_session(ws)
+                provider.tool = {"code": (
+                    "import os, sys\nassert sys.frozen\n"
+                    "print(6 * 7, os.environ['PATH'])"
+                )}
+                submit(ws, sid, "relocated", "Run one cell")
+                finish(ws, sid, "relocated")
+                result = worker_reply(provider)
+                assert result["status"] == "ok" and result["text"].strip() == "42 /usr/bin:/bin", result
+                current, = inventory(ws)
+                child = psutil.Process(current["pid"])
+                assert Path(child.exe()).samefile(worker)
+                assert child.ppid() == host.proc.pid
+            host.shutdown()
+            assert not child.is_running() and not host.record.exists()
+
+
 def test_worker_contract_and_payload_are_checked_before_publication(tmp_path, bundle, refused):
     _, _, worker = bundle
     copy_package(worker)

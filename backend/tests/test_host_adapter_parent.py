@@ -1,0 +1,127 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import psutil
+import pytest
+
+import host_adapter
+
+
+@pytest.fixture
+def family(monkeypatch):
+    members = {
+        pid: SimpleNamespace(parent=parent, alive=True, birth=idx, name="env")
+        for idx, (pid, parent) in enumerate([(11, 7), (25, 11), (34, 25)], 1)
+    }
+    observations = []
+
+    def process(pid):
+        observations.append(pid)
+        if pid not in members:
+            raise psutil.NoSuchProcess(pid)
+        item = members[pid]
+        return SimpleNamespace(
+            ppid=lambda: item.parent, exe=lambda: item.name,
+            create_time=lambda: item.birth, is_running=lambda: item.alive,
+        )
+
+    def samefile(actual, expected):
+        assert Path(expected) == Path(host_adapter.__file__).resolve().parent / ".venv/Scripts/python.exe"
+        return actual == "env"
+
+    monkeypatch.setattr(host_adapter, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(host_adapter, "os", SimpleNamespace(
+        getpid=lambda: 34, getppid=lambda: members[34].parent, path=SimpleNamespace(samefile=samefile),
+    ))
+    monkeypatch.setattr(psutil, "Process", process)
+    return members, observations
+
+
+def test_only_a_verified_venv_parent_may_redirect_on_windows(family):
+    members, observed = family
+    assert host_adapter._matches_host({"host_pid": 11, "launcher_pid": 25})
+    assert observed == [11, 25, 34]
+    observed.clear()
+    host_adapter.sys.platform = "linux"
+    assert not host_adapter._matches_host({"host_pid": 11, "launcher_pid": 25})
+    assert not observed
+    members[34].parent = 11
+    for platform in ("darwin", "win32", "linux"):
+        host_adapter.sys.platform = platform
+        assert host_adapter._matches_host({"host_pid": 11})
+        assert host_adapter._matches_host({"host_pid": 11, "launcher_pid": 34})
+        assert not host_adapter._matches_host({"host_pid": 11, "launcher_pid": 25})
+        assert not observed
+
+
+@pytest.mark.parametrize("pid,key,value", [
+    (25, "name", "different"), (25, "parent", 32), (34, "parent", 24),
+    (11, "birth", 3), (25, "birth", 4), (34, "birth", 1),
+    (11, "alive", False), (25, "alive", False), (34, "alive", False),
+])
+def test_wrong_or_stale_process_fails_closed(family, pid, key, value):
+    members, _ = family
+    setattr(members[pid], key, value)
+    assert not host_adapter._matches_host({"host_pid": 11, "launcher_pid": 25})
+
+
+@pytest.mark.parametrize("host,launcher", [
+    (11, None), (11, "25"), (11, 25.0), (11, True), (11, 34),
+    ("11", 25), (34, 25), (0, 25), (25, 25), (101, 25),
+])
+def test_malformed_and_missing_process_identities_are_rejected(family, host, launcher):
+    assert not host_adapter._matches_host({"host_pid": host, "launcher_pid": launcher})
+
+
+def test_inaccessible_process_proof_is_rejected(family, monkeypatch):
+    def unavailable(pid):
+        raise psutil.AccessDenied(pid)
+
+    monkeypatch.setattr(psutil, "Process", unavailable)
+    assert not host_adapter._matches_host({"host_pid": 11, "launcher_pid": 25})
+
+
+def test_source_checks_follow_only_the_owned_interpreter(tmp_path, monkeypatch):
+    from tests import test_rust_host as api
+
+    backend = tmp_path / "backend"
+    script = backend / "server.py"
+    worker = backend / "kernel_runtime/worker_main.py"
+    interpreter = backend / ".venv/Scripts/python.exe"
+    for path in (interpreter, script, worker):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.touch()
+    args = ["python.exe", str(script), "--host-adapter"]
+    owner = SimpleNamespace(pid=17, is_running=lambda: True, create_time=lambda: 1)
+    launcher = SimpleNamespace(
+        pid=19, ppid=lambda: owner.pid, exe=lambda: str(interpreter), cmdline=lambda: args,
+        is_running=lambda: True, create_time=lambda: 2,
+    )
+    child = SimpleNamespace(
+        pid=21, ppid=lambda: launcher.pid, parent=lambda: launcher, exe=lambda: "python.exe",
+        is_running=lambda: True, create_time=lambda: 3, cmdline=lambda: args,
+    )
+    owner.children = lambda: [launcher]
+    launcher.children = lambda: [child]
+    host = SimpleNamespace(proc=owner)
+    monkeypatch.setattr(api, "psutil", SimpleNamespace(Process=lambda pid: {owner.pid: owner}[pid]))
+    monkeypatch.setattr(api, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(api, "ROOT", tmp_path)
+    assert api.adapter_process(host) is child
+    launcher.children = lambda: [child, child]
+    with pytest.raises(ValueError):
+        api.adapter_process(host)
+    launcher.children = lambda: [child]
+    args = ["python.exe", str(worker)]
+    api.check_source_worker(host, child)
+    for target, field, value in [
+        (child, "cmdline", lambda: ["python.exe", str(script)]),
+        (child, "ppid", lambda: owner.pid + 10),
+        (launcher, "is_running", lambda: False),
+        (launcher, "exe", lambda: str(script)),
+        (api.os, "name", "posix"),
+    ]:
+        with monkeypatch.context() as patch:
+            patch.setattr(target, field, value)
+            with pytest.raises(AssertionError):
+                api.check_source_worker(host, child)

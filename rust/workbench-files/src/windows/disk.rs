@@ -1,5 +1,5 @@
 use super::{
-    names::{drive, invalid, parts},
+    names::{attachment_path, drive, invalid, parts},
     records::{allowed, Page},
     Listing, Location, Node, BYTE_LIMIT,
 };
@@ -118,16 +118,20 @@ struct Folder {
 }
 
 impl Folder {
-    fn open(root: &Path, relative: &Path) -> io::Result<Self> {
+    fn open(root: &Path, relative: &Path, access: u32) -> io::Result<Self> {
         let (letter, mut steps) = drive(text(root)?)?;
         let root_at = steps.len();
         steps.extend(parts(text(relative)?)?);
+        Self::walk(letter, &steps, root_at, access)
+    }
+
+    fn walk(letter: char, steps: &[&str], root_at: usize, access: u32) -> io::Result<Self> {
         let mut path = local(letter)?;
         let mut pins = Vec::new();
         let mut base = None;
         for index in 0..=steps.len() {
             let last = index == steps.len();
-            let access = FILE_LIST_DIRECTORY;
+            let access = if last { access } else { 0 };
             let (file, current) = open(&path, true, access)?;
             pins.push(file);
             if index == root_at {
@@ -162,7 +166,7 @@ impl Folder {
 }
 
 pub fn list(root: &Path, relative: &Path, expected: Option<Node>) -> io::Result<Listing> {
-    let dir = Folder::open(root, relative)?;
+    let dir = Folder::open(root, relative, FILE_LIST_DIRECTORY)?;
     if expected.is_some_and(|n| n != dir.location.root) {
         return Err(changed());
     }
@@ -207,21 +211,38 @@ pub fn list(root: &Path, relative: &Path, expected: Option<Node>) -> io::Result<
 pub fn load(root: &Path, relative: &Path, expected: Location, leaf: Node) -> io::Result<Vec<u8>> {
     let components = parts(text(relative)?)?;
     let name = components.last().ok_or_else(invalid)?;
-    let dir = Folder::open(root, relative.parent().ok_or_else(invalid)?)?;
+    let dir = Folder::open(root, relative.parent().ok_or_else(invalid)?, 0)?;
     if dir.location != expected {
         return Err(changed());
     }
+    read(&dir, name, Some(leaf), BYTE_LIMIT)
+}
+
+pub fn attachment(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let (letter, mut steps) = attachment_path(text(path)?)?;
+    let name = steps.pop().ok_or_else(invalid)?;
+    let dir = Folder::walk(letter, &steps, steps.len(), 0)?;
+    read(&dir, name, None, limit)
+}
+
+fn read(dir: &Folder, name: &str, expected: Option<Node>, limit: u64) -> io::Result<Vec<u8>> {
     let path = dir.path.join(name);
     let (file, id) = open(&path, false, FILE_GENERIC_READ)?;
-    if id != leaf {
+    if expected.is_some_and(|leaf| leaf != id) {
         return Err(changed());
     }
     let before = file.metadata()?;
-    if before.len() > BYTE_LIMIT {
-        return Err(io::Error::other("Choose a text file of 512 KiB or less."));
+    if before.len() > limit {
+        return Err(io::Error::other(if expected.is_some() {
+            "Choose a text file of 512 KiB or less."
+        } else {
+            "The file exceeds the attachment size limit."
+        }));
     }
-    let mut content = Vec::with_capacity(before.len() as usize);
-    (&file).take(BYTE_LIMIT + 1).read_to_end(&mut content)?;
+    let mut content = Vec::new();
+    (&file)
+        .take(before.len().saturating_add(1))
+        .read_to_end(&mut content)?;
     dir.check()?;
     verify_path(&file, &path)?;
     let after = file.metadata()?;
@@ -229,7 +250,7 @@ pub fn load(root: &Path, relative: &Path, expected: Location, leaf: Node) -> io:
         || after.len() != before.len()
         || before.modified()? != after.modified()?
         || metadata(&file)?.nNumberOfLinks != 1
-        || node(&file)? != leaf
+        || node(&file)? != id
     {
         return Err(changed());
     }

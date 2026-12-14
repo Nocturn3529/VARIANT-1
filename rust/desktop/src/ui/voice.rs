@@ -1,4 +1,6 @@
 mod credentials;
+#[cfg(target_os = "macos")]
+mod sample;
 use super::*;
 use crate::voice::{Change, Channel, Panel, Settings};
 use std::time::Instant;
@@ -176,6 +178,10 @@ pub(super) fn draw(
     manager: &mut sidebar::Manager,
 ) -> Option<Value> {
     let now = Instant::now();
+    #[cfg(target_os = "macos")]
+    if panel.sample_step().is_some() {
+        return sample::draw(ui, deck, panel, manager, now);
+    }
     let busy = panel.busy();
     let mut refresh = false;
     ui.horizontal(|ui| {
@@ -249,6 +255,19 @@ pub(super) fn draw(
         });
         command
     } else {
+        #[cfg(target_os = "macos")]
+        if panel.sample_available(deck) {
+            let review = ui.add(
+                Button::new("Review voice sample…")
+                    .small()
+                    .corner_radius(3.),
+            );
+            manager.watch("Review voice sample", &review);
+            if review.clicked() {
+                panel.review_sample(deck, now);
+                return None;
+            }
+        }
         let mut speed = panel.speed;
         let change = edit(ui, settings, manager, &mut speed);
         panel.speed = speed;

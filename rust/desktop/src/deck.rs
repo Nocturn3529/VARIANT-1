@@ -463,6 +463,8 @@ pub struct Deck {
     pub(crate) kernel_release_review: bool,
     pub(crate) kernel_recent: bool,
     pub(crate) kernel_cell_review: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) speech_sample: bool,
     pub(crate) release_worker: Option<(String, u64, u64)>,
     client: String,
     origin: String,
@@ -570,6 +572,10 @@ impl Deck {
         self.kernel_release_review = false;
         self.kernel_recent = false;
         self.kernel_cell_review = false;
+        #[cfg(target_os = "macos")]
+        {
+            self.speech_sample = false;
+        }
         self.release_worker = None;
         self.history.clear();
         self.recovery.reset();

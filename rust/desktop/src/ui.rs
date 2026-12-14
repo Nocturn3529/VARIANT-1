@@ -296,6 +296,27 @@ impl Desktop {
             }
             return;
         }
+        #[cfg(target_os = "macos")]
+        if matches!(
+            value["type"].as_str(),
+            Some("speech:sample" | "speech:sample:cancel")
+        ) {
+            let receipt = serde_json::json!({"request_id":value["request_id"]});
+            if cfg!(feature = "smoke")
+                || self.pinned
+                || self.trial_profile
+                || !self.deck.speech_sample
+                || !self.settings.open
+                || self.settings.voice.is_none()
+                || self.windows.contains(&self.deck.active)
+                || value["session_id"] != self.deck.active
+                || self.config.runtime != Runtime::Native
+                || !Link::send(self.link.as_ref(), self.deck.epoch, value)
+            {
+                self.settings.failed(&receipt);
+            }
+            return;
+        }
         #[cfg(all(feature = "smoke", target_os = "macos"))]
         if matches!(
             value["type"].as_str(),
@@ -585,6 +606,8 @@ impl Desktop {
                     kernel_release_review,
                     kernel_recent,
                     kernel_cell_review,
+                    #[cfg(target_os = "macos")]
+                    speech_sample,
                     trial_profile,
                 } => {
                     self.trial_profile = trial_profile;
@@ -601,6 +624,10 @@ impl Desktop {
                     self.deck.kernel_release_review = kernel_release_review;
                     self.deck.kernel_recent = kernel_recent && !self.pinned && !trial_profile;
                     self.deck.kernel_cell_review = self.deck.kernel_recent && kernel_cell_review;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.deck.speech_sample = speech_sample && !self.pinned && !trial_profile;
+                    }
                     self.drop_recent();
                     self.post(Some(cmd));
                     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -646,6 +673,25 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    #[cfg(target_os = "macos")]
+                    if value["type"] == "speech:sampled" {
+                        if let Some(panel) = self.settings.voice.as_mut() {
+                            panel.sampled(&self.deck, &value, std::time::Instant::now());
+                        }
+                        for key in ["audio", "expected_revision"] {
+                            if let Some(Value::String(data)) = value.get_mut(key) {
+                                zeroize::Zeroize::zeroize(data);
+                            }
+                        }
+                        continue;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if value["type"] == "engine"
+                        && value.get("voice").is_some()
+                        && let Some(panel) = self.settings.voice.as_mut()
+                    {
+                        panel.drop_sample();
+                    }
                     #[cfg(target_os = "macos")]
                     if self.trace_response(&mut value) {
                         continue;
@@ -1041,6 +1087,17 @@ impl Desktop {
             }
             self.speech.tick(&self.deck, std::time::Instant::now());
             self.tick_dictation(ctx);
+            if let Some(panel) = self.settings.voice.as_mut()
+                && (!self.settings.open
+                    || !self.deck.speech_sample
+                    || self.pinned
+                    || self.trial_profile
+                    || self.windows.contains(&self.deck.active)
+                    || self.speech.can_stop()
+                    || self.dictation.is_some())
+            {
+                panel.drop_sample();
+            }
             if self.speech.can_stop() || self.speech.busy() {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }

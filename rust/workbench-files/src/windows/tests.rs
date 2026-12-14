@@ -1,5 +1,5 @@
 use super::{
-    names::{drive, parts, safe},
+    names::{attachment_path, drive, parts, safe},
     records::{allowed, Page},
     Node, ROW_LIMIT,
 };
@@ -143,9 +143,35 @@ fn listing_is_bounded_across_pages_and_checks_record_offsets() {
     }
 }
 
+#[test]
+fn attachment_paths_are_absolute_local_files() {
+    assert_eq!(
+        attachment_path(r"D:\Project\Notes 東京.txt").unwrap(),
+        ('D', vec!["Project", "Notes 東京.txt"])
+    );
+    assert_eq!(attachment_path("e:/a.png").unwrap(), ('E', vec!["a.png"]));
+    for path in [
+        r"C:\",
+        "C:/a/",
+        r"C:\a\",
+        r"C:\a\.",
+        r"C:\a\..\b",
+        r"C:\dir\\leaf",
+        r"C:\a:secret",
+        r"C:leaf",
+        r"\\server\share\file",
+        r"\\?\C:\dir\file",
+        r"C:\a\LPT1.txt",
+        r".\file",
+        r"C:\a.\file",
+    ] {
+        assert!(attachment_path(path).is_err(), "{path}");
+    }
+}
+
 #[cfg(windows)]
 mod desktop {
-    use super::super::{list, load};
+    use super::super::{attachment, list, load};
     use std::{fs, io, path::Path};
 
     #[test]
@@ -174,6 +200,24 @@ mod desktop {
         fs::rename(&root, temp.path().join("swapped"))?;
         fs::create_dir(&root)?;
         assert!(list(&root, Path::new(""), Some(listing.location.root)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_is_independent_of_the_editor_limit_and_rejects_aliases() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("Notes 東京.txt");
+        let content = vec![b'X'; 512 * 1024 + 1];
+        fs::write(&file, &content)?;
+        assert_eq!(attachment(&file, content.len() as u64)?, content);
+        assert!(attachment(&file, content.len() as u64 - 1).is_err());
+        assert!(attachment(temp.path(), u64::MAX).is_err());
+        let second = temp.path().join("alias.txt");
+        fs::hard_link(&file, &second)?;
+        assert!(attachment(&second, u64::MAX).is_err());
+        assert!(attachment(&file, u64::MAX).is_err());
+        fs::remove_file(second)?;
+        assert_eq!(attachment(&file, u64::MAX)?, content);
         Ok(())
     }
 

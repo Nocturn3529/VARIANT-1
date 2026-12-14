@@ -141,6 +141,36 @@ test('baseline scenarios require the actual counts and named captures for both b
   }
 });
 
+test('project file checks distinguish Windows inspection from editing and conflict review', () => {
+  const {requested} = require('./test-native-rollout');
+  assert.deepEqual(requested(true, true, true), [...requested(true, true), 'files']);
+  assert.deepEqual(requested(false, false, true), [...requested(false), 'files']);
+  for (const bundled of [true, false]) {
+    for (const abrupt of [true, false]) {
+      const shared = {...setup, bundled, exit: abrupt ? 'abrupt' : 'quit', getStarted: false,
+        chats: 2, turns: 2, files: true};
+      const windows = {...shared, filesReadOnly: true};
+      const editing = {...shared, filesReadOnly: false, captures: 5};
+      const check = (row, target) => verifyRun(row, 'files', bundled, abrupt, target);
+      const expected = ['conversation.png', 'files.png', 'models.png', 'welcome.png'];
+      assert.deepEqual(check(windows, 'windows'), expected);
+      for (const platform of ['macos', 'linux']) {
+        assert.deepEqual(check(editing, platform), ['conflict.png', ...expected]);
+        assert.throws(() => check(windows, platform));
+        assert.throws(() => check({...editing, filesReadOnly: true}, platform));
+      }
+      assert.throws(() => check(editing, 'windows'));
+      assert.throws(() => check(editing, 'unknown'));
+      for (const change of [
+        {files: false}, {filesReadOnly: undefined}, {filesReadOnly: false}, {filesReadOnly: 1},
+        {captures: 5}, {workers: 1}, {turns: 1}, {chats: 1}, {webPages: 1}, {managedBrowser: true},
+      ]) assert.throws(() => check({...windows, ...change}, 'windows'));
+    }
+  }
+  assert.throws(() => verifyRun({...setup, files: true}, 'get-started', true, false, 'macos'));
+  assert.throws(() => verifyRun({...setup, filesReadOnly: true}, 'get-started', true, false, 'windows'));
+});
+
 test('managed browser evidence is distinct for each desktop implementation', () => {
   const {requested} = require('./test-native-rollout');
   assert.equal(requested(true, true).length, 17);
@@ -180,6 +210,26 @@ function checkHandoff(dir, staged, put, digest, inspect) {
   const sha256 = digest(fs.readFileSync(handoff));
   assert.deepEqual(inspect(dir, {handoff, 'handoff-sha256': sha256}).summary.handoff,
     {sha256, production_desktop_sha256: production.desktop_sha256});
+  const startup = {'production-startup': true, 'production-sha256': production.desktop_sha256};
+  assert.throws(() => inspect(dir, startup), /Supply --handoff/);
+  assert.throws(() => inspect(dir, {handoff, ...startup}), /production launches/);
+  assert.throws(() => inspect(dir, {handoff, 'production-sha256': digest('wrong')}), /desktop digest/);
+  const starts = ['regular', 'trial'].flatMap(profile => [1, 2].map(launch => ({
+    profile, launch, exit: staged.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
+    connected: true, scheduler_running: profile === 'regular', host_released: true,
+  })));
+  put('handoff', {...report, desktop_starts: starts});
+  assert.equal(inspect(dir, {handoff, ...startup}).summary.handoff.production_starts, 4);
+  for (const invalid of [
+    [], starts.slice(0, 3), starts.toReversed(), starts.concat(starts),
+    ...[{launch: 1}, {connected: false}, {scheduler_running: true}, {host_released: false},
+        {extra: true}, {profile: 'regular'}, {exit: 'unsupported'}].map(patch =>
+      starts.with(3, {...starts[3], ...patch})),
+  ]) {
+    put('handoff', {...report, desktop_starts: invalid});
+    assert.throws(() => inspect(dir, {handoff}), /production launches/);
+  }
+  put('handoff', report);
   assert.throws(() => inspect(dir, {'handoff-sha256': sha256}), /Supply --handoff/);
   assert.throws(() => inspect(dir, {handoff, 'handoff-sha256': digest('stale')}), /digest/);
   for (const field of ['host_sha256', 'worker_sha256', 'runtime_sha256', 'worker_contract_sha256', 'platform']) {
@@ -250,6 +300,11 @@ test('a saved report is checked against its stage, ordered runs, individual reco
   assert.throws(() => inspect(dir, {sha256: digest('stale')}), /digest/);
   assert.throws(() => inspect(dir, {settings: true}), /Missing settings/);
   assert.throws(() => inspect(dir, {'managed-browser': true}), /Missing managed browser/);
+  assert.throws(() => inspect(dir, {'project-files': true}), /Missing project file/);
+  put('checks', {...report, project_files: true});
+  assert.throws(() => inspect(dir), /Incomplete run list/);
+  put('checks', {...report, project_files: 'yes'});
+  assert.throws(() => inspect(dir));
   put('checks', {...report, managed_browser: true});
   assert.throws(() => inspect(dir));
   const extended = {...staged, managed_browser_sha256: digest('pinned-browser')};

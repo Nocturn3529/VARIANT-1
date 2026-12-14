@@ -27,6 +27,9 @@ function handoffRecord(options, stage, builds) {
   assert.equal(data.schema, 'variant1.native-handoff.v1');
   assert.equal(data.desktop_check, 'conflicting_profiles_refused', 'Missing production desktop startup check');
   const desktop = data.staged.desktop_sha256;
+  if (options['production-sha256'] !== undefined) {
+    assert.equal(desktop, options['production-sha256'], 'Unexpected production desktop digest');
+  }
   const tree = data.staged.tree_sha256;
   assert.match(desktop, /^[0-9a-f]{64}$/);
   assert.match(tree, /^[0-9a-f]{64}$/);
@@ -39,7 +42,16 @@ function handoffRecord(options, stage, builds) {
     verified_receipts: {budget_charges: 2, budget_events: 2, run_settlements: 2, tool_admissions: 1, tool_outcomes: 1},
     original_unchanged: true,
   })), 'Handoff did not preserve the original profile, transcript or receipts');
-  return {sha256, production_desktop_sha256: desktop};
+  const result = {sha256, production_desktop_sha256: desktop};
+  if (data.desktop_starts !== undefined || options['production-startup']) {
+    const expected = ['regular', 'trial'].flatMap(profile => [1, 2].map(launch => ({
+      profile, launch, exit: stage.platform === 'windows' || launch === 1 ? 'abrupt' : 'quit',
+      connected: true, scheduler_running: profile === 'regular', host_released: true,
+    })));
+    assert.deepEqual(data.desktop_starts, expected, 'Missing or invalid production launches');
+    result.production_starts = expected.length;
+  }
+  return result;
 }
 
 function inspect(folder, options = {}) {
@@ -50,6 +62,8 @@ function inspect(folder, options = {}) {
   assert.equal(report.schema, 'variant1.native-rollout.v1');
   assert.ok(report.settings === undefined || report.settings === true);
   if (options.settings) assert.equal(report.settings, true, 'Missing settings checks');
+  assert.ok(report.project_files === undefined || report.project_files === true);
+  if (options['project-files']) assert.equal(report.project_files, true, 'Missing project file checks');
   assert.ok(report.managed_browser === undefined || report.managed_browser === true);
   if (options['managed-browser']) assert.equal(report.managed_browser, true, 'Missing managed browser checks');
   const fixture = fs.readFileSync(path.join(__dirname, 'test-rust-desktop.js'), 'utf8').replaceAll('\r\n', '\n');
@@ -79,8 +93,11 @@ function inspect(folder, options = {}) {
   }
   assert.ok(options.handoff !== undefined || options['handoff-sha256'] === undefined,
     'Supply --handoff with --handoff-sha256');
+  assert.ok(options.handoff !== undefined ||
+    (!options['production-startup'] && options['production-sha256'] === undefined),
+  'Supply --handoff with production checks');
   const handoff = options.handoff === undefined ? null : handoffRecord(options, stage, builds);
-  const scenarios = requested(report.settings, report.managed_browser);
+  const scenarios = requested(report.settings, report.managed_browser, report.project_files);
   assert.ok(Array.isArray(report.runs));
   assert.equal(report.runs.length, scenarios.length * 4, 'Incomplete run list');
   let index = 0;
@@ -115,8 +132,9 @@ if (require.main === module) {
     allowPositionals: true,
     options: {
       target: {type: 'string'}, settings: {type: 'boolean'}, sha256: {type: 'string'},
-      'managed-browser': {type: 'boolean'},
+      'managed-browser': {type: 'boolean'}, 'project-files': {type: 'boolean'},
       handoff: {type: 'string'}, 'handoff-sha256': {type: 'string'},
+      'production-startup': {type: 'boolean'}, 'production-sha256': {type: 'string'},
     },
   });
   assert.equal(positionals.length, 1, 'Specify one completed rollout directory');

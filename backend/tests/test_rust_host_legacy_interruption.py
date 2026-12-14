@@ -4,10 +4,9 @@ from contextlib import closing
 import json
 import sqlite3
 
-import psutil
 import pytest
 
-from tests.test_rust_host import BINARY, adapter_child, frame, native_session, provider, running, submit
+from tests.test_rust_host import BINARY, adapter_process, frame, native_session, provider, running, submit
 from tests.test_rust_host_goal_handoff import open_chat
 from tests.test_rust_host_input import send
 from tests.test_rust_host_legacy_reply import transcript
@@ -46,7 +45,7 @@ def interrupted(profile, provider):
         run = frame(ws, "start", ticket_id="held")["run_id"]
         try:
             assert provider.hold.wait(5)
-            adapter, = [p for p in psutil.Process(host.proc.pid).children() if adapter_child(p)]
+            adapter = adapter_process(host)
             adapter.kill()
             assert host.proc.wait(timeout=12) != 0
         finally:

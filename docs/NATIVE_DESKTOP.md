@@ -63,6 +63,8 @@ For a cloud reply with a public provider summary, expand **Reasoning summary** i
 
 Drop UTF-8 text files, PNGs or JPEGs into an idle chat. On macOS, you can also use **+** to choose files or paste a PNG from the clipboard. Review the filenames and remove any file by clicking its chip. Send with a prompt or send the files alone. The draft stays with its chat until you send it or quit. The app reads each file when you add it. Remove and add it again to pick up edits.
 
+On Windows, drop a regular file from a local drive. Files on network shares, links and files inside linked folders are unavailable. If needed, make a local copy in a regular folder before attaching it.
+
 The selected model receives the file contents. Check that you can share them with that provider. This flow keeps the file path local and sends the contents inline, without placing a copy in the project. Chat history shows the filenames. Normal provider and logging policies still apply.
 
 Choose up to eight files with distinct names, including up to four images of 6 MB each. Each image must fit within 16,384 pixels per side and 48 megapixels. The combined text allowance is 100,000 characters including file labels, with 512 characters reserved per image. The entire encoded message must fit within 16 MiB.
@@ -144,6 +146,8 @@ Use **Refresh list** after an update. Details are unavailable during cleanup. Th
 Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
 
 If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
+
+Automatic restore requires the same Python patch version and platform. If a mismatch blocks a cell, the cell hasn’t run. Keep the stopped profile copy and reopen it in the original environment to recover your variables. To start empty, choose **Save checkpoints** or **No checkpoints** under **Context → Python**, select **Apply settings** and submit the cell again. A later checkpoint can replace the saved one.
 
 ### Check recent Python cells
 
@@ -391,6 +395,8 @@ Open **Speech keys** to add, replace or clear a dedicated key for transcription 
 
 **Read replies aloud** starts off. Enabling it sends completed replies to the selected speech provider, which may process them remotely and charge for use. Turning it off remains available even when that provider is unavailable. Selecting a transcription provider does not capture or send audio.
 
+In a regular macOS profile, choose **Review voice sample…** in the main window when the selected voice supports it. Check the destination, voice, speed and key use. **Play sample** requests “Hello from VARIANT-1.” once. A keyed service receives its dedicated speech key and may charge for the request. The sample uses no chat text, reference audio or shared model key. **Back** declines. **Cancel sample** prevents playback but cannot recall a submitted request. **Stop playback** stops the sound on this Mac. Use **Refresh** for another review.
+
 ### Dictate a draft on macOS
 
 In the packaged native app, choose **Dictate a message** beside Send. Check which transcription provider will receive the audio, then choose **Record**. If macOS asks for access, grant it and choose **Record** again. Choose **Stop recording** when you finish. Recording stops after two minutes. Leaving the window during recording discards the clip.
@@ -477,7 +483,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
-| `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
+| `--files` | Open a file with a Unicode name in two chats sharing a disposable project. Windows checks that typing, pasting and Ctrl+S leave the file unchanged through relaunch. macOS and Linux exercise saving, line endings, conflict and quit prompts, then verify the saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--worker-review` | Use a disposable paused task across four launches. Change its Python assignment while stopped, cancel one review, confirm a fresh review and verify the saved task stays paused. Only the explicit manual run may reach the loopback provider. Requires the checkout’s Python test environment. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
@@ -568,6 +574,8 @@ node scripts/test-rust-desktop.js --tool-catalog
 ```
 
 For comparison, exercise the Python host and the Rust host with its private Python adapter. Both commands run the same desktop. Start with both host selectors unset.
+
+On Windows, a source launch can show two Python processes when the virtual environment starts a separate interpreter. The desktop checks that the server belongs to the launcher in this checkout. If that check fails, close the previous instance before trying again.
 
 ```sh
 node scripts/test-rust-desktop.js --relaunch

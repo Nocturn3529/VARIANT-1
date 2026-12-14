@@ -37,6 +37,8 @@ The choice applies to one launch. Both npm scripts accept `--profile-dir` or `--
 
 The explicit mode `adapter` has the same effect as leaving the mode unset with the Rust executable selected. A startup error or an unavailable native operation does not retry the request through another host. Packaged Electron launches ignore the development executable selector.
 
+On Windows a checkout may use the [CPython virtual environment launcher](https://github.com/python/cpython/blob/3.13/PC/venvlauncher.c) at `backend/.venv/Scripts/python.exe`. It can start a separate Python process and wait for it. In that case the source adapter verifies the host, launcher and server relationship before accepting the server's PID. It keeps both process handles and stops forwarding when either process exits. If startup cannot verify the relationship, check the checkout's virtual environment before retrying. The packaged native host runs without this adapter.
+
 The native mode requires a separate absolute `VARIANT1_DATA_DIR` when starting the executable directly. The [native desktop](NATIVE_DESKTOP.md) supplies one from its own profile configuration. The application root is the checkout with `backend/.venv`. The host opens the chat, work, kernel ledger, artifact and execution stores below the profile's `data` directory. It reads `config/llm_config.json` from that profile. The starting directory of an unbound chat is the profile directory unless an existing absolute `VARIANT1_PROJECT_ROOT` selects a project. Changing a chat's project retires its old interpreter before committing the new binding.
 
 Leave the normal app profile untouched for development. The Rust host reads and writes existing SQLite formats. Opening a store can run recovery. Never open one profile with concurrent hosts. Quit the development app before switching modes. Unset the selectors and launch normally to return to the existing server. Switching hosts ends live Python state. The chat transcript and ledger survive in their profile. An uncertain cell outcome needs inspection before any manual retry.
@@ -98,6 +100,15 @@ Startup stops before publishing a connection if a database or SQLite sidecar is 
 The upgrade check also opens the transcript of every live branch on the temporary database. It follows the parent links and reads the saved message content and metadata, including messages older than the display limit. A missing head, a link to another conversation, a cycle or an unreadable message can cause `conversation_upgrade_failed`. The report contains no message text. Keep the original profile and backup intact while investigating. A failed switch in the native host leaves the previous chat selected.
 
 ### Review what can run after startup
+
+On a stopped profile, `--check-profile` and `--copy-profile` report two saved
+Electron preferences from `config/settings.json`. The warning
+`electron_login_preference` means **Launch VARIANT-1 at login** was saved as enabled.
+`electron_start_hidden` means Electron can open without showing a window.
+If `review_electron_startup` appears, the checker could not read the preferences.
+Check the operating system’s login items separately. The commands neither
+query nor change them. Quit Electron fully before switching hosts, including
+any instance running in the background.
 
 The warning `startup_goal_pauses` means the native host will pause active chat goals when it opens this profile, including in trial mode. The count in `stores.work.active_goals` excludes cleared goals and retired chats. Checking or copying the profile leaves those goals unchanged. Review the last turn and remaining budget before choosing Resume in each chat.
 
@@ -417,6 +428,14 @@ duplicates and one cell execution. The relocated test verifies the staged
 application before and after using its host and worker. It also starts the
 production desktop with two conflicting disposable profile paths. The launcher
 must reject them before opening a window or changing either directory.
+On a machine with a graphical session, add `--production-startup` to the
+handoff command to open the relocated production desktop. The test creates
+a new temporary home and two empty profiles. It launches each profile
+twice, checks the desktop's connection to the matching Rust host and verifies
+that background scheduling runs only in the regular profile. The first
+launch ends abruptly. The second uses the normal close handler on macOS
+and Linux and a forced exit on Windows. Each time the host must stop and
+remove its port record. Leave the test windows alone until they close.
 The next test covers window interactions.
 
 ### Rehearse a release on a desktop
@@ -485,7 +504,13 @@ browser files before and after relocation. On macOS the fixture exercises
 browser selection and tool calls. On Linux and Windows it checks the
 headless-only settings, backs out of the approval screen and verifies that
 approval is still required after relaunch. This check on Linux and Windows
-does not start a browser session. Use both flags to run all 68 cases.
+does not start a browser session. With `--settings` and `--managed-browser` the runner checks 68 cases.
+
+Add `--project-files` for four more cases. The fixture opens a disposable
+project in the source and relocated apps and tests both quit and forced exit.
+On macOS and Linux it checks editing and conflict handling. On Windows it
+checks read-only browsing and confirms the file is unchanged. Use all three
+flags for 72 cases.
 
 The output contains one record and a screenshot folder per successful run.
 Only a complete run writes `checks.json`, after all requested cases, decoding and
@@ -511,14 +536,18 @@ To check a rollback report alongside these results, add
 `--handoff "/absolute/path/to/handoff.json" --handoff-sha256 "$HANDOFF_SHA256"`
 with the digest recorded on the test machine. The two reports must agree on
 the platform, application version, resources, host, worker and runtime. The
-production desktop must differ from the test launchers. Compare the reported
-production desktop hash to your build record. This also checks both handoff
+production desktop must differ from the test launchers. Add
+`--production-sha256 "$DESKTOP_SHA256"` with the production launcher's digest
+from your build record. Use `--production-startup` with the verifier to
+require all four launches in the handoff file. This also checks both handoff
 results, including the number of calls, cell executions and retained receipts.
 
 The other supported target names are `windows-x86_64` and `macos-aarch64`.
 Omit `--settings` to accept the base set of 28 cases. Add `--managed-browser`
 to require the four browser cases and a recorded browser payload digest.
-Without `--sha256` the command
+Use `--project-files` to require all four project checks for the recorded
+platform. Windows results must identify the read-only view. Editing builds
+must include the conflict screenshot. Without `--sha256` the command
 reports the digest but cannot tell whether the report and its files were
 replaced together. It checks the recorded build identities, desktop fixture,
 application version and worker source digest. It then checks the run order,
@@ -920,6 +949,7 @@ Read `tools:get` for the viewed chat. For a native catalog on the current releas
 
 - Native mode reads `action_surface.kernel` in the profile configuration at startup. This includes concurrency, worker limits, timeouts, idle and absolute lifetimes, and checkpoint defaults. The host polls the existing session control record for operator changes to `stop_new_kernels` and `freeze_mutation`. A missing or unreadable previously observed record closes both gates.
 - Inspect continuity with `session.continuity()`. A chat can opt in with `session.configure_continuity(checkpoint_enabled=True, restore_on_boot=True)`. Save a checkpoint before restarting if you need Python state restored. `session.checkpoint()` and `session.restart()` enqueue work. Waiting in the requesting cell returns a deferred receipt so the cell can finish. Inspect the job after the cell exits. The scheduler rechecks the current lease and retries only a busy response before the operation starts. A lost result never triggers an automatic repeat.
+- Automatic restore requires the same CPython version down to the patch, operating system, architecture, runtime profile, tool catalog, environment and workspace. A source environment and a frozen worker can have different Python patch versions. If this check blocks a cell, the cell has not run. Keep the stopped profile copy and reopen it in the original environment to recover the saved variables. To continue with an empty notebook instead, open **Context → Python**, turn off automatic restore and submit the cell again. Chat history remains available. A later checkpoint can replace the saved one.
 - Restore and fork operations check ownership, workspace compatibility and generation. A fork also checks the source chat. Mutation starts disabled. The UI must send an explicit idle-chat change with the current revision. A missing snapshot store with outstanding checkpoint references blocks enabling Mutation. Turning authoring off leaves installed tools available.
 - Peer inbox reads and sends are scoped to the requesting chat. Receiving a note does not start a model turn. Scheduled and manual automations and child assignments use separate headless runtimes. Children inherit a pinned route and workspace, cannot spawn grandchildren and cannot interact with a desktop. Use a fresh explicit restart to rerun a child. Manual automation requests have durable receipts so a reconnect can check the job without another send.
 - Extension installation and promotion validate the source before activation. The native scheduler owns `extension.package.native.v2` jobs. The desktop sees the existing package operation name. Let jobs finish before switching hosts because each scheduler processes its own package jobs.

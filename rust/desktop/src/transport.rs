@@ -33,6 +33,8 @@ pub enum Event {
         kernel_release_review: bool,
         kernel_recent: bool,
         kernel_cell_review: bool,
+        #[cfg(target_os = "macos")]
+        speech_sample: bool,
         trial_profile: bool,
     },
     Frame(Value),
@@ -60,7 +62,12 @@ impl Drop for Outbound {
         }
         if matches!(
             self.0["type"].as_str(),
-            Some("voice:transcribe" | "speech:credential:save")
+            Some(
+                "voice:transcribe"
+                    | "speech:credential:save"
+                    | "speech:sample"
+                    | "speech:sample:cancel"
+            )
         ) {
             for field in ["audio", "expected_revision", "key"] {
                 if let Some(Value::String(data)) = self.0.get_mut(field) {
@@ -219,6 +226,9 @@ fn setup_fields(item: &Value, review: bool) -> bool {
 
 fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
     match frame["type"].as_str()? {
+        "speech:sampled" if !cfg!(target_os = "macos") || runtime != Runtime::Native => {
+            return None;
+        }
         "external-context:result"
         | "kernel:release:reviewed"
         | "kernel:release:confirmed"
@@ -615,6 +625,12 @@ impl Link {
                                     ),
                                     trial_profile: trial_profile(config.runtime, &frame),
                                     prewarm_review: offers_prewarm(config.runtime, &frame),
+                                    #[cfg(target_os = "macos")]
+                                    speech_sample: regular_offer(
+                                        config.runtime,
+                                        &frame,
+                                        "speech_sample",
+                                    ),
                                     kernel_release_review: regular_offer(
                                         config.runtime,
                                         &frame,
@@ -824,6 +840,32 @@ mod tests {
         for runtime in [Runtime::Python, Runtime::Adapter] {
             assert!(!main_offer(runtime, &hello, "usage_summary"));
             assert!(desktop_frame(runtime, msg.clone()).is_none());
+        }
+    }
+
+    #[test]
+    fn sample_events_are_native_and_only_available_with_a_mac_player() {
+        for runtime in [Runtime::Native, Runtime::Python, Runtime::Adapter] {
+            let hello = json!({"type":"hello","ready":true,"view_role":"main","host_runtime":"rust",
+                "service_runtime":"native","trial_profile":false,"speech_sample":true});
+            let msg = json!({"type":"speech:sampled","status":"ready"});
+            assert_eq!(
+                desktop_frame(runtime, msg).is_some(),
+                cfg!(target_os = "macos") && runtime == Runtime::Native
+            );
+            assert_eq!(
+                regular_offer(runtime, &hello, "speech_sample"),
+                runtime == Runtime::Native
+            );
+            for (field, value) in [
+                ("speech_sample", json!(1)),
+                ("trial_profile", json!(true)),
+                ("view_role", json!("detached_chat")),
+            ] {
+                let mut altered = hello.clone();
+                altered[field] = value;
+                assert!(!regular_offer(runtime, &altered, "speech_sample"));
+            }
         }
     }
 

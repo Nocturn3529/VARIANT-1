@@ -1,10 +1,9 @@
 """Goal handoff runs only on temporary databases and a synthetic loopback provider."""
 
-import psutil
 import pytest
 
 from chat_goals import ChatGoalStore
-from tests.test_rust_host import BINARY, adapter_child, frame, provider, running, submit
+from tests.test_rust_host import BINARY, adapter_process, frame, provider, running, submit
 from tests.test_rust_host_goals import current
 from tests.test_rust_host_input import send
 from tests.test_rust_host_profile_handoff import review
@@ -32,7 +31,7 @@ def interrupt(profile, provider, mode):
         goal = frame(ws, "goal:accepted", session_id=sid, request_id="preserved")["result"]["goal"]
         assert goal["status"] == "active" and goal["submission_pending"]
         if mode == "adapter":
-            adapter, = [p for p in psutil.Process(host.proc.pid).children() if adapter_child(p)]
+            adapter = adapter_process(host)
             adapter.kill()
         else:
             host.proc.kill()

@@ -690,6 +690,7 @@ impl Native {
                 "usage_summary":peer.pinned.is_none(),
                 "kernel_recent":peer.pinned.is_none() && !self.trial,
                 "kernel_cell_review":peer.pinned.is_none() && !self.trial,
+                "speech_sample":peer.pinned.is_none() && !self.trial,
                 "kernel_release_review":peer.pinned.is_none() && !self.trial,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
@@ -1080,7 +1081,11 @@ impl Native {
         }
         if matches!(
             kind,
-            "speech:settings:get" | "speech:settings:set" | "speech:credential:save"
+            "speech:settings:get"
+                | "speech:settings:set"
+                | "speech:credential:save"
+                | "speech:sample"
+                | "speech:sample:cancel"
         ) || (kind == "voice:transcribe"
             && (msg.get("expected_revision").is_some() || msg.get("approved").is_some()))
         {
@@ -1093,6 +1098,10 @@ impl Native {
             let mut scope = bound
                 .then(|| self.review_scope(&peer.viewed, &peer.id))
                 .flatten();
+            let allow_sample = !self.trial && peer.pinned.is_none();
+            if !allow_sample && matches!(kind, "speech:sample" | "speech:sample:cancel") {
+                scope = None;
+            }
             let _claim = if kind == "speech:credential:save" {
                 let claim = scope
                     .as_ref()
@@ -1104,7 +1113,10 @@ impl Native {
             } else {
                 None
             };
-            return peer.speech.control(&peer.viewed, scope, msg).await;
+            return peer
+                .speech
+                .control(&peer.viewed, scope, msg, allow_sample)
+                .await;
         }
         if peer
             .speech

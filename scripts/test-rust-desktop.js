@@ -1226,23 +1226,52 @@ async function checkHost(record, env, workers, terminalPid) {
       `
 import json,os,sys,psutil
 host=psutil.Process(int(sys.argv[1]))
-assert host.ppid()==int(sys.argv[2])
+ui_pid=int(sys.argv[2])
 assert host.create_time()==float(sys.argv[3])
 rust=os.environ.get("VARIANT1_RUST_HOST")
-if rust:
-    assert os.path.samefile(host.exe(),rust)
+frozen=sys.argv[4]
+windows_source=os.name=="nt" and not frozen
+venv=os.path.abspath("backend/.venv/Scripts/python.exe")
 server=os.path.realpath("backend/server.py")
-services=[]
-for child in host.children():
+launchers=[]
+def check_redirect(owner,launcher,child):
+    assert windows_source and launcher.ppid()==owner.pid and child.ppid()==launcher.pid
+    assert os.path.samefile(launcher.exe(),venv) and not os.path.samefile(child.exe(),venv)
+    assert os.path.basename(child.exe()).lower()=="python.exe"
+    assert 0<owner.create_time()<=launcher.create_time()<=child.create_time()
+    assert owner.is_running() and launcher.is_running() and child.is_running()
+    launchers.append(launcher)
+if host.ppid()!=ui_pid:
+    assert windows_source and not rust
+    launcher=psutil.Process(host.ppid())
+    check_redirect(psutil.Process(ui_pid),launcher,host)
+    for process in (launcher,host):
+        args=process.cmdline()
+        assert len(args)>=4 and args[-2]=="--port-file" and os.path.samefile(args[-3],server)
+        assert os.path.samefile(args[-1],os.path.join(os.environ["VARIANT1_NATIVE_DATA_DIR"],"backend.json"))
+elif rust:
+    assert os.path.samefile(host.exe(),rust)
+elif windows_source:
+    assert os.path.samefile(host.exe(),venv)
+def is_adapter(child):
     try:
         args=child.cmdline()
     except psutil.NoSuchProcess:
-        continue
-    if len(args)>=2 and args[-1]=="--host-adapter" and os.path.realpath(args[-2])==server:
-        services.append(child)
+        return False
+    if len(args)<2 or args[-1]!="--host-adapter":
+        return False
+    return os.path.samefile(args[-2],server) if windows_source else os.path.realpath(args[-2])==server
+services=[child for child in host.children() if is_adapter(child)]
 assert len(services)==int(bool(rust) and os.environ.get("VARIANT1_RUST_HOST_MODE") not in ("native", "native-trial"))
+if services and windows_source:
+    launcher=services[0]
+    assert os.path.samefile(launcher.exe(),venv)
+    delegated=[child for child in launcher.children() if is_adapter(child)]
+    if delegated:
+        assert len(delegated)==1
+        check_redirect(host,launcher,delegated[0])
+        services=delegated
 descendants={p.pid:p for p in host.children(recursive=True)}
-frozen=sys.argv[4]
 if sys.argv[5]:
     terminal=descendants[int(sys.argv[5])]
     assert os.path.samefile(terminal.exe(),'/bin/cat')
@@ -1253,7 +1282,9 @@ for pid in sys.argv[6:]:
         assert os.path.samefile(worker.exe(),frozen)
     else:
         assert any(arg.endswith("worker_main.py") for arg in worker.cmdline())
-print(json.dumps([[p.pid,p.create_time()] for p in services]))
+def identities(group):
+    return [[p.pid,p.create_time()] for p in group]
+print(json.dumps(dict(adapters=identities(services),launchers=identities(launchers))))
 `,
       String(record.pid),
       String(record.ui_pid),
@@ -1354,6 +1385,13 @@ async function checkTrialConflict(home, env) {
   }
 }
 
+async function fileIdentity(file) {
+  const stat = await fs.lstat(file, {bigint: true});
+  assert.ok(stat.isFile() && stat.nlink === 1n);
+  const {dev, ino, size, mtimeNs, ctimeNs} = stat;
+  return {dev, ino, size, mtimeNs, ctimeNs};
+}
+
 async function main() {
   if (values.bundled) assert.ok(process.env.VARIANT1_NATIVE_BINARY, 'Set the absolute bundled desktop path');
   assert.ok(
@@ -1391,12 +1429,15 @@ async function main() {
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
   const existingServer = !!values['existing-server'];
+  const filesReadOnly = !!values.files && process.platform === 'win32';
+  const fileImages = filesReadOnly ? ['files.png'] : values.files ? ['files.png', 'conflict.png'] : [];
   const setup = managedOnly || !!values['get-started'] || trialProfile || historyPages || modelLibrary || modelRemoval || searchSettings || pluginReview || externalContext;
   const scenario = ['external-context', 'plugin-review', 'model-removal', 'search-settings', 'model-library', 'history-pages', 'trial-profile', 'get-started', 'recipes', 'local-models', 'existing-server', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'tab-image', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'details-window', 'changes', 'terminal', 'continuity', 'peers', 'messaging', 'checkpoint-restore', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'managed-image', 'managed-trace', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
-    else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
+    else if (values.files) assert.ok(['darwin', 'linux', 'win32'].includes(process.platform), 'Unsupported project files platform');
+    else if (values.changes || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
     else if (!setup && !existingServer && !values['chat-windows'] && !values['details-window'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !values.peers && !values.messaging && !checkpointRestore && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
@@ -1610,10 +1651,12 @@ async function main() {
     if (values.messaging) env.VARIANT1_NATIVE_MESSAGING = '1';
     if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (checkpointRestore) env.VARIANT1_NATIVE_CHECKPOINT_RESTORE = '1';
+    let originalFile;
     if (values.files) {
       const project = path.join(out, 'Field notes');
       await fs.mkdir(project);
       await fs.writeFile(path.join(project, 'Notes 東京.md'), '# Field notes\r\n\r\n', {flag: 'wx', mode: 0o640});
+      if (filesReadOnly) originalFile = await fileIdentity(path.join(project, 'Notes 東京.md'));
       env.VARIANT1_NATIVE_FILES = '1';
     }
     if (mcpGrant) {
@@ -1858,7 +1901,7 @@ async function main() {
       }
       const terminalPid = values.terminal && !restore ? Number(await fs.readFile(path.join(out, 'terminal-pid'), 'utf8')) : null;
       if (terminalPid !== null) assert.ok(Number.isSafeInteger(terminalPid) && terminalPid > 1);
-      const adapters = await checkHost(record, env, workers, terminalPid);
+      const {adapters, launchers} = await checkHost(record, env, workers, terminalPid);
       const response = await fetch('http://127.0.0.1:' + record.port + '/health', {
         redirect: 'error',
         signal: AbortSignal.timeout(3000),
@@ -1902,8 +1945,10 @@ async function main() {
       if (values.files) {
         const project = path.join(out, 'Field notes');
         assert.deepEqual(await fs.readdir(project), ['Notes 東京.md']);
-        assert.equal(await fs.readFile(path.join(project, 'Notes 東京.md'), 'utf8'),
-          '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
+        const file = path.join(project, 'Notes 東京.md');
+        if (filesReadOnly) assert.deepEqual(await fileIdentity(file), originalFile, 'Read-only file changed');
+        assert.equal(await fs.readFile(file, 'utf8'),
+          filesReadOnly ? '# Field notes\r\n\r\n' : '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
       }
       if (values.summaries) {
         for (const name of ['amber', 'indigo']) assert.ok(await exists(path.join(out, 'summary-' + name)), 'Missing live summary for ' + name);
@@ -2015,7 +2060,7 @@ async function main() {
           ...(values.docking ? ['panels.png', 'drop-guide.png', 'panels-moved.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
-          ...(values.files ? ['files.png', 'conflict.png'] : []),
+          ...fileImages,
           ...(values.peers ? ['peers.png', 'peer-history.png'] : []),
           ...(values.messaging ? ['messaging.png', 'pairing-review.png', 'policy-review.png', 'sender-rules.png'] : []),
           ...(values.continuity ? ['continuity.png'] : []),
@@ -2051,19 +2096,23 @@ async function main() {
       const [code, signal] = await Promise.race([exit, delay(18000, [], {ref: false})]);
       if (abrupt && process.platform !== 'win32') assert.equal(signal, 'SIGKILL');
       else if (!abrupt) assert.equal(code, 0);
+      const processes = [record.pid, ...launchers.map(([pid]) => pid), ...adapters.map(([pid]) => pid)];
+      const stopped = (pid) => {
+        try {
+          process.kill(pid, 0);
+          return false;
+        } catch (error) {
+          if (error.code === 'ESRCH') return true;
+          throw error;
+        }
+      };
       const stop = Date.now() + 16000;
       while (Date.now() < stop) {
-        try {
-          process.kill(record.pid, 0);
-        } catch (error) {
-          if (error.code === 'ESRCH' && !(await exists(recordFile))) break;
-          if (error.code !== 'ESRCH') throw error;
-        }
+        if (processes.every(stopped) && !(await exists(recordFile))) break;
         await delay(90);
       }
       assert.ok(!(await exists(recordFile)), 'Desktop host port record survived');
-      assert.throws(() => process.kill(record.pid, 0), {code: 'ESRCH'});
-      for (const [pid] of adapters) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
+      assert.ok(processes.every(stopped), 'Desktop host, launcher or adapter survived');
       if (terminalPid !== null) assert.throws(() => process.kill(terminalPid, 0), {code: 'ESRCH'});
       for (const pid of workers) assert.throws(() => process.kill(pid, 0), {code: 'ESRCH'});
       if (browserSelection) await browserSelectionFixture(out, env, false);
@@ -2155,6 +2204,7 @@ async function main() {
         dictation: !!values.dictation,
         mcpGrant,
         files: !!values.files,
+        filesReadOnly,
         summaries: !!values.summaries,
         recipes: !!values.recipes,
         engine: !!values.engine,
@@ -2187,7 +2237,7 @@ async function main() {
         relaunched: !!values.relaunch,
         captures: modelRemoval || managedOnly ? 2 : setup ? 4 : (voiceSettings ? (bundleBin ? 2 : 4) : 0) +
           Number(!!values['local-models']) + Number(checkpointRestore) +
-          3 + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + fileImages.length + Number(!!values['worker-review']) + (values['chat-windows'] || values['details-window'] ? 2 : 0) + (values.attachments || tabImage ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + 2 * Number(!!values.messaging) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.continuity || values.peers || values.messaging || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + 2 * Number(managedImage || managedTrace) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

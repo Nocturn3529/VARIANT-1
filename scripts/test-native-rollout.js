@@ -94,10 +94,11 @@ function invoke(program, args, env) {
   return JSON.parse(output);
 }
 
-function requested(settingsEnabled, managedBrowser) {
+function requested(settingsEnabled, managedBrowser, projectFiles) {
   const names = Object.keys(scenarios);
   if (settingsEnabled) names.push(...Object.keys(settings));
   if (managedBrowser) names.push('managed-browser');
+  if (projectFiles) names.push('files');
   return names;
 }
 
@@ -111,9 +112,20 @@ function browserChecks(platform) {
   return {images: ['managed-settings', 'managed-review']};
 }
 
+function fileChecks(platform) {
+  assert.ok(['macos', 'linux', 'windows'].includes(platform), 'Unknown project test platform');
+  const images = [...conversation, 'files'];
+  if (platform !== 'windows') images.push('conflict');
+  return {chat: true, images};
+}
+
 function verifyRun(result, scenario, bundled, abrupt, platform) {
+  const files = scenario === 'files';
+  const readOnly = files && platform === 'windows';
+  assert.equal(result.files === undefined ? false : result.files, files);
+  assert.equal(result.filesReadOnly === undefined ? false : result.filesReadOnly, readOnly);
   const browser = scenario === 'managed-browser';
-  assert.ok(browser || Object.hasOwn(scenarios, scenario) || Object.hasOwn(settings, scenario));
+  assert.ok(files || browser || Object.hasOwn(scenarios, scenario) || Object.hasOwn(settings, scenario));
   assert.equal(result.host, 'rust');
   assert.equal(result.service, 'native');
   assert.equal(result.adapters, 0);
@@ -135,7 +147,8 @@ function verifyRun(result, scenario, bundled, abrupt, platform) {
   for (const [name, {field}] of Object.entries(settings)) {
     assert.equal(result[field] ?? false, scenario === name);
   }
-  const expectedRun = browser ? browserChecks(platform) : settings[scenario] || scenarios[scenario];
+  const expectedRun = files ? fileChecks(platform)
+    : browser ? browserChecks(platform) : settings[scenario] || scenarios[scenario];
   const {images, source = [], chat, turns = chat ? 2 : 0, workers = 0} = expectedRun;
   assert.equal(result.chats, chat ? 2 : 1);
   assert.equal(result.turns, turns);
@@ -193,7 +206,7 @@ function save(file, data) {
 }
 
 function exercise(options, report, desktop, bundled) {
-  for (const scenario of requested(options.settings, options['managed-browser'])) {
+  for (const scenario of requested(options.settings, options['managed-browser'], options['project-files'])) {
     for (const abrupt of [false, true]) {
       const name = [bundled ? 'moved' : 'source', scenario, abrupt ? 'abrupt' : 'quit'].join('-');
       process.stderr.write(name + '\n');
@@ -260,6 +273,7 @@ function run(options) {
     report = {schema: 'variant1.native-rollout.v1', hashes, fixture, staged, runs: []};
     if (options.settings) report.settings = true;
     if (options['managed-browser']) report.managed_browser = true;
+    if (options['project-files']) report.project_files = true;
     exercise(options, report, source, false);
     const moved = process.platform === 'darwin'
       ? path.join(after, 'Contents', 'MacOS', desktopName) : path.join(after, desktopName);
@@ -280,6 +294,7 @@ if (require.main === module) {
   const options = Object.fromEntries([...inputs, 'out'].map(key => [key, {type: 'string'}]));
   options.settings = {type: 'boolean'};
   options['managed-browser'] = {type: 'boolean'};
+  options['project-files'] = {type: 'boolean'};
   run(parseArgs({options}).values);
 }
 

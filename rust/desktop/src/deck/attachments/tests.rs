@@ -197,6 +197,35 @@ fn serialized_limit_includes_escaped_text_and_the_ticket() {
 }
 
 #[test]
+#[cfg(windows)]
+fn windows_drop_uses_only_the_direct_bounded_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Notes 東京.txt");
+    std::fs::write(&file, b"fixture").unwrap();
+    assert_eq!(File::load(&file).unwrap().payload()["text"], "fixture");
+    let nested = dir.path().join("folder");
+    std::fs::create_dir(&nested).unwrap();
+    for invalid in [
+        nested.join("..").join("Notes 東京.txt"),
+        dir.path().join("Notes 東京.txt:stream"),
+        dir.path().join("Notes 東京.txt."),
+        dir.path().join("Notes 東京.txt "),
+    ] {
+        assert!(File::load(&invalid).is_err());
+    }
+    let linked = dir.path().join("other.txt");
+    std::fs::hard_link(&file, &linked).unwrap();
+    assert!(File::load(&file).is_err());
+    assert!(File::load(&linked).is_err());
+    std::fs::remove_file(linked).unwrap();
+    std::fs::File::create(&file)
+        .unwrap()
+        .set_len(MAX_BYTES as u64 + 1)
+        .unwrap();
+    assert!(File::load(&file).is_err());
+}
+
+#[test]
 fn selected_file_is_read_once_and_only_its_label_goes_on_the_wire() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("東京.md");

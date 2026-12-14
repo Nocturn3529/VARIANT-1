@@ -51,6 +51,8 @@ def main():
     parser.add_argument("--worker", type=executable, required=True)
     parser.add_argument("--bundled", type=executable, required=True)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--production-startup", action="store_true",
+                        help="also open the production desktop on fresh regular and trial profiles")
     options = parser.parse_args()
     if not __debug__ or not sys.flags.isolated:
         parser.error("run with the checkout Python using -IB and assertions enabled")
@@ -90,6 +92,11 @@ def main():
         ui = moved / "Contents/MacOS" if suffix else moved
         launcher = ui / ("variant1-desktop.exe" if os.name == "nt" else "variant1-desktop")
         check_launcher(home / "Launch", launcher, hashes["desktop_sha256"])
+        starts = None
+        if options.production_startup:
+            from tests.production_desktop import rehearse_desktop
+            starts = rehearse_desktop(home / "Desktop", launcher, package, staged)
+            assert verify(home, moved, record) == expected
         results = []
         for name, root in (("source", None), ("relocated", package)):
             working = home / name
@@ -99,6 +106,8 @@ def main():
         assert hashes == {name + "_sha256": digest(path) for name, path in builds.items()}
     report = {"schema": "variant1.native-handoff.v1", "staged": staged, "runs": results,
               "desktop_check": "conflicting_profiles_refused"}
+    if starts is not None:
+        report["desktop_starts"] = starts
     raw = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     if options.out:
         with options.out.open("xb") as output:

@@ -253,6 +253,29 @@ impl SpeechSession {
         recording || preview
     }
 
+    pub const SAMPLE_TEXT: &'static str = "Hello from VARIANT-1.";
+
+    pub async fn synthesize_sample(
+        &self,
+        config: &Value,
+        authority: Arc<dyn super::SpeechHost>,
+    ) -> Result<Audio> {
+        self.speech.running()?;
+        let speech = self.speech.clone().with_host(authority);
+        let mut closed = self.closed.subscribe();
+        let mut stopped = speech.shared.stopping.subscribe();
+        ensure!(
+            !*closed.borrow() && !*stopped.borrow(),
+            "Speech session closed."
+        );
+        tokio::select! {
+            biased;
+            _ = closed.changed() => Err(anyhow!("Speech session closed.")),
+            _ = stopped.changed() => Err(anyhow!("Speech service stopped.")),
+            result = speech.synthesize_snapshot(config, Self::SAMPLE_TEXT, None, "") => result,
+        }
+    }
+
     pub async fn transcribe_reviewed(
         &self,
         msg: &Value,

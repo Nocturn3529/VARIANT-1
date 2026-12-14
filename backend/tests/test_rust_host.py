@@ -144,6 +144,36 @@ def adapter_child(process):
     return len(args) >= 2 and args[-1] == "--host-adapter" and Path(args[-2]).resolve() == ROOT / "backend/server.py"
 
 
+def check_venv_chain(owner, launcher, server):
+    assert launcher.ppid() == owner.pid and server.ppid() == launcher.pid
+    assert len({owner.pid, launcher.pid, server.pid}) == 3
+    assert Path(launcher.exe()).samefile(ROOT / "backend/.venv/Scripts/python.exe")
+    assert Path(server.exe()).name.lower() == "python.exe"
+    assert owner.create_time() <= launcher.create_time() <= server.create_time()
+    assert all(p.is_running() for p in (owner, launcher, server))
+
+
+def adapter_process(host):
+    owner = psutil.Process(host.proc.pid)
+    launcher, = [child for child in owner.children() if adapter_child(child)]
+    if os.name == "nt":
+        candidates = [child for child in launcher.children() if adapter_child(child)]
+        if candidates:
+            server, = candidates
+            check_venv_chain(owner, launcher, server)
+            return server
+    return launcher
+
+
+def check_source_worker(host, worker):
+    if worker.ppid() != host.proc.pid:
+        assert os.name == "nt"
+        launcher = worker.parent()
+        check_venv_chain(psutil.Process(host.proc.pid), launcher, worker)
+        for process in (launcher, worker):
+            assert Path(process.cmdline()[-1]).samefile(ROOT / "backend/kernel_runtime/worker_main.py")
+
+
 def test_invalid_adapter_bootstrap_never_installs_a_server(tmp_path):
     result = subprocess.run(
         [sys.executable, str(ROOT / "backend/server.py"), "--host-adapter"],
@@ -192,10 +222,11 @@ def test_host_auth_identity_and_serial_dispatch(tmp_path):
             new.send('{"type":"ping"}')
             frame(new, "pong")
             children = psutil.Process(host.proc.pid).children()
-            assert len([child for child in children if adapter_child(child)]) == 1
+            server = adapter_process(host)
             host.shutdown()
         assert not host.record.exists()
         assert all(not child.is_running() for child in children)
+        assert not server.is_running()
         assert host.info["token"] not in host.log.read_text(errors="replace")
 
 
@@ -218,8 +249,7 @@ def test_host_lifetime(tmp_path, cause):
     ui = subprocess.Popen([sys.executable, "-I", "-c", "import time;time.sleep(90)"])
     try:
         with running(tmp_path, owner=ui.pid) as host:
-            adapter, = [p for p in psutil.Process(host.proc.pid).children()
-                        if adapter_child(p)]
+            adapter = adapter_process(host)
             if cause == "ui":
                 ui.terminate()
                 ui.wait(timeout=5)
@@ -495,7 +525,7 @@ print(f'fixture|{os.getpid()}|{len(values)}|{sys.implementation.name}')
             _, pid, length, runtime = reply["text"].strip().split("|")
             assert (length, runtime) == ("1", "cpython")
             process = psutil.Process(int(pid))
-            assert process.ppid() == host.proc.pid
+            check_source_worker(host, process)
             assert "VARIANT1_RUST_HOST_MODE" not in process.environ()
             assert marker.read_text() == "x"
         with host.ws() as ws:
@@ -613,7 +643,7 @@ def test_quit_during_native_cell_releases_child_and_never_replays(tmp_path, prov
             while time.monotonic() < deadline and not (tmp_path / "pid").exists():
                 time.sleep(.02)
             process = psutil.Process(int((tmp_path / "pid").read_text()))
-            assert process.ppid() == host.proc.pid
+            check_source_worker(host, process)
             host.shutdown()
         assert not process.is_running() and len(provider.calls) == 1
         assert not host.record.exists()

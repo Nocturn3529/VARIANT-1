@@ -128,6 +128,8 @@ impl Link {
                                     kernel_release_review: false,
                                     kernel_recent: false,
                                     kernel_cell_review: false,
+                                    #[cfg(target_os = "macos")]
+                                    speech_sample: false,
                                     trial_profile: trial_profile(Runtime::Native, &frame),
                                 }) {
                                     break;

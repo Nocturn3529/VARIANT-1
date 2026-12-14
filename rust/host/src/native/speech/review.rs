@@ -1,5 +1,6 @@
 mod credentials;
 mod display;
+mod sample;
 
 use super::{
     document, field, send, stamp, Digest32, Host, Session, Speech, SpeechHost, SpeechTarget,
@@ -25,12 +26,14 @@ struct Ticket {
     expires: Instant,
     settings: Digest32,
     projection: Digest32,
+    sample: Option<Value>,
 }
 
 pub(super) struct Review {
     speech: Speech,
     host: Arc<Host>,
     current: Mutex<Option<Ticket>>,
+    playing: Mutex<Option<sample::Playback>>,
 }
 
 struct Recorded {
@@ -52,11 +55,16 @@ impl Review {
             speech,
             host,
             current: Mutex::default(),
+            playing: Mutex::default(),
         }
     }
 
     pub(super) fn clear(&self) {
         self.current
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.playing
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
@@ -74,13 +82,28 @@ impl Review {
         let mut voice = display::voice(&self.speech, config)?;
         voice["credentials"] =
             credentials::listing(&voice, config, &settings, snapshot.access.as_deref());
+        if let Some(choice) = sample::offer(&voice, config, snapshot.access.as_deref()) {
+            voice["sample"] = choice;
+        }
         Ok((stamp(&settings)?, voice))
     }
 
-    fn issue(&self, chat: &str, request: &str, scope: Weak<()>) -> Result<(String, Value)> {
+    fn issue(
+        &self,
+        chat: &str,
+        request: &str,
+        scope: Weak<()>,
+        allow_sample: bool,
+    ) -> Result<(String, Value)> {
         self.clear();
         self.speech.inspect_config(|config| {
-            let (settings, voice) = self.inspect(config)?;
+            let (settings, mut voice) = self.inspect(config)?;
+            let projection = stamp(&voice)?;
+            if !allow_sample {
+                if let Some(fields) = voice.as_object_mut() {
+                    fields.remove("sample");
+                }
+            }
             let mut bytes = [0u8; 32];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!(STALE))?;
             let id: String = bytes.iter().map(|v| format!("{v:02x}")).collect();
@@ -91,7 +114,8 @@ impl Review {
                 session: chat.to_owned(),
                 expires: Instant::now() + Duration::from_secs(300),
                 settings,
-                projection: stamp(&voice)?,
+                projection,
+                sample: voice.get("sample").cloned(),
             };
             *self.current.lock().map_err(|_| anyhow::anyhow!(STALE))? = Some(ticket);
             Ok((id, voice))
@@ -99,6 +123,12 @@ impl Review {
     }
 
     fn take(&self, msg: &Value) -> Result<Ticket> {
+        let ticket = self.consume(msg)?;
+        ensure!(msg["approved"] == true, STALE);
+        Ok(ticket)
+    }
+
+    fn consume(&self, msg: &Value) -> Result<Ticket> {
         let ticket = self
             .current
             .lock()
@@ -108,9 +138,7 @@ impl Review {
             })
             .context(STALE)?;
         ensure!(
-            ticket.expires > Instant::now()
-                && msg["approved"] == true
-                && ticket.scope.strong_count() != 0,
+            ticket.expires > Instant::now() && ticket.scope.strong_count() != 0,
             STALE
         );
         Ok(ticket)
@@ -196,6 +224,7 @@ impl Session {
         viewed: &str,
         scope: Option<Weak<()>>,
         msg: &Value,
+        allow_sample: bool,
     ) -> Result<()> {
         let kind = field(msg, "type");
         let request = field(msg, "request_id");
@@ -215,6 +244,11 @@ impl Session {
             && request.len() <= 200
             && request.trim() == request
             && !request.chars().any(char::is_control);
+        if matches!(kind, "speech:sample" | "speech:sample:cancel") {
+            return self
+                .sample(msg, scope.filter(|_| valid && allow_sample))
+                .await;
+        }
         if let Some(scope) = scope.filter(|_| valid) {
             let owner = self.clone();
             let input = msg.clone();
@@ -248,6 +282,7 @@ impl Session {
                             field(&input, "session_id"),
                             field(&input, "request_id"),
                             scope,
+                            allow_sample,
                         )?))
                     } else {
                         owner.review.apply(&input)?;
@@ -291,8 +326,8 @@ mod tests {
         let service = f.available()?;
         let review = review(&service);
         let listener = Arc::new(());
-        let (old, _) = review.issue("A", "old", Arc::downgrade(&listener))?;
-        let (current, _) = review.issue("A", "current", Arc::downgrade(&listener))?;
+        let (old, _) = review.issue("A", "old", Arc::downgrade(&listener), false)?;
+        let (current, _) = review.issue("A", "current", Arc::downgrade(&listener), false)?;
         let mut msg = json!({"expected_revision":old,"approved":true,"session_id":"A"});
         assert!(review.take(&msg).is_err());
         review.current.lock().unwrap().as_mut().unwrap().expires = Instant::now();
@@ -311,7 +346,7 @@ mod tests {
         let service = f.available()?;
         let review = review(&service);
         let listener = Arc::new(());
-        let (id, _) = review.issue("A", "check", Arc::downgrade(&listener))?;
+        let (id, _) = review.issue("A", "check", Arc::downgrade(&listener), false)?;
         let (config, signer) = review.recording(&json!({"expected_revision":id,
             "session_id":"A","approved":true,"audio":"sample"}))?;
         let target = SpeechTarget::new("stt", "openai", &config)?;

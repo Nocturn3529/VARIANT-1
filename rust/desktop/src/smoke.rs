@@ -17,6 +17,8 @@ mod endpoints;
 mod external;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
+#[cfg(windows)]
+mod files_windows;
 mod foundry;
 mod frames;
 #[cfg(all(unix, not(feature = "bundled")))]
@@ -951,7 +953,7 @@ impl Smoke {
         {
             return;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if env::var("VARIANT1_NATIVE_FILES").as_deref() == Ok("1") && self.files(app, ctx) {
             return;
         }

@@ -628,8 +628,9 @@ impl SpeechPeer {
         chat: &str,
         scope: Option<Weak<()>>,
         msg: &Value,
+        allow_sample: bool,
     ) -> Result<()> {
-        self.0.control(chat, scope, msg).await
+        self.0.control(chat, scope, msg, allow_sample).await
     }
 
     pub(super) async fn dispatch(&self, viewed: &str, pinned: bool, msg: &Value) -> Result<bool> {

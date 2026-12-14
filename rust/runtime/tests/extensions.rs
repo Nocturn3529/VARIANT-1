@@ -450,6 +450,10 @@ async fn real_worker_correlates_large_responses_validates_and_replays_only_equal
     let first = host.invoke("c", &args, &context).await?;
     assert_eq!(first["result"]["text"].as_str().unwrap().len(), 120000);
     assert_eq!(first["result"]["context"], context);
+    let state = host.state();
+    assert_eq!(state["workers"].as_array().unwrap().len(), 1);
+    assert_eq!(state["workers"][0]["alive"], true);
+    assert_eq!(state["workers"][0]["pid"], first["result"]["pid"]);
     let second = host
         .invoke("c", &args, &json!({"chat_id":"c","nested_call_id":"b"}))
         .await?;
