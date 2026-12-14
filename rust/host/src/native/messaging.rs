@@ -86,6 +86,7 @@ impl Messaging {
             .credentials
             .as_ref()
             .context("messaging requires a service key")?;
+        native.watch_pairing(self.gateway.pairing_updates()?);
         if let Some(value) = plugins {
             let grants = plugin_grants(&value)?;
             let links = self
@@ -119,6 +120,87 @@ impl Messaging {
 }
 
 impl Native {
+    fn publish_messaging(&self, snapshot: &Value, except: Option<&str>) {
+        let subscribers = self.listeners.lock().unwrap();
+        for (id, listener) in subscribers.iter() {
+            if listener.messaging_updates
+                && listener.pinned.is_none()
+                && Some(id.as_str()) != except
+                && listener.out.try_send(snapshot.clone()).is_err()
+            {
+                eprintln!("[op] level=warn source=gateway event=operator_not_available");
+            }
+        }
+    }
+
+    pub(super) fn messaging_changed(&self, peer: &super::Peer, msg: &Value, replies: &[Value]) {
+        if peer.pinned.is_some() {
+            return;
+        }
+        let Some(snapshot) = replies
+            .iter()
+            .find(|row| row["type"] == "messaging:gateway")
+        else {
+            return;
+        };
+        if msg["type"] == "messaging:get" {
+            if let Some(listener) = self.listeners.lock().unwrap().get_mut(&peer.id) {
+                listener.messaging_updates = true;
+            }
+        } else if !replies
+            .iter()
+            .any(|row| row["accepted"] == false || row["type"] == "messaging:error")
+            && snapshot.get("lifecycle_error").is_none()
+            && snapshot["config_error"] == ""
+        {
+            self.publish_messaging(snapshot, Some(&peer.id));
+        }
+    }
+
+    fn watch_pairing(self: &Arc<Self>, mut pending: tokio::sync::watch::Receiver<bool>) {
+        let owner = Arc::downgrade(self);
+        let mut stop = self.stopping.subscribe();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _=stop.wait_for(|v|*v)=>return,
+                    changed=pending.changed()=>if changed.is_err(){return},
+                }
+                if !*pending.borrow_and_update() {
+                    continue;
+                }
+                let Some(native) = owner.upgrade() else {
+                    return;
+                };
+                if !native
+                    .listeners
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|p| p.messaging_updates && p.pinned.is_none())
+                {
+                    continue;
+                }
+                let replies = native
+                    .messaging
+                    .gateway
+                    .handle(&json!({"type":"messaging:get"}), false)
+                    .await;
+                let Ok(false) = pending.has_changed() else {
+                    continue;
+                };
+                if let Some(snapshot) = replies
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .filter(|row| row["type"] == "messaging:gateway" && row["config_error"] == "")
+                {
+                    native.publish_messaging(snapshot, None);
+                }
+            }
+        });
+    }
+
     pub(super) async fn interactive_chat(&self, sid: &str) -> bool {
         if self.deletions.blocked(sid) {
             return false;

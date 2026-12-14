@@ -132,6 +132,7 @@ pub struct Native {
 
 struct Listener {
     local_telemetry: bool,
+    messaging_updates: bool,
     pinned: Option<String>,
     viewed: String,
     out: mpsc::Sender<Value>,
@@ -548,6 +549,7 @@ impl Native {
             id.clone(),
             Listener {
                 local_telemetry: false,
+                messaging_updates: false,
                 pinned: pinned.clone(),
                 viewed: pinned.clone().unwrap_or_default(),
                 out: out.clone(),
@@ -865,6 +867,7 @@ impl Native {
             return Ok(());
         }
         if let Some(replies) = self.messaging.gateway.handle(msg, pinned.is_some()).await {
+            self.messaging_changed(peer, msg, &replies);
             for reply in replies {
                 send(out, reply).await?;
             }

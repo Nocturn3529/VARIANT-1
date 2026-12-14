@@ -2,6 +2,7 @@ mod pool;
 pub mod subscription;
 #[cfg(unix)]
 mod unix;
+mod verification;
 #[cfg(windows)]
 mod windows;
 

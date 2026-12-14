@@ -180,6 +180,8 @@ async fn deny_by_default_pair_scope_revoke_and_recheck_before_dispatch() -> Resu
         transport.receive(KEY, &envelope("2")).await?.status,
         "rejected"
     );
+    let state = message(&gw, json!({"type":"messaging:get"})).await;
+    assert_eq!(state[0]["pairing"]["pending"], json!([]));
     settings(
         &gw,
         "telegram",
@@ -197,6 +199,164 @@ async fn deny_by_default_pair_scope_revoke_and_recheck_before_dispatch() -> Resu
         "rejected"
     );
     assert!(transport.next_delivery(KEY).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_deny_survives_restart_and_never_approves_a_replacement() -> Result<()> {
+    let root = tempdir()?;
+    let (gw, transport) = fixture(root.path(), "telegram").await?;
+    settings(&gw, "telegram", json!({"allowed_users":[]})).await;
+    assert_eq!(
+        transport.receive(KEY, &envelope("1")).await?.status,
+        "rejected"
+    );
+    let pending = message(&gw, json!({"type":"messaging:get"})).await;
+    let request = &pending[0]["pairing"]["pending"][0]["request_id"];
+    let mut deny = json!({"type":"messaging:pairing:deny","platform":"telegram","request_id":request,"user_id":7});
+    assert_eq!(
+        gw.handle(&deny, true).await.unwrap()[0]["type"],
+        "messaging:error"
+    );
+    for (field, value) in [
+        ("user_id", json!("8")),
+        ("user_id", Value::Null),
+        ("platform", json!("discord")),
+        ("request_id", json!(" ")),
+    ] {
+        let mut wrong = deny.clone();
+        wrong[field] = value;
+        assert_eq!(message(&gw, wrong).await[0]["type"], "messaging:error");
+    }
+    let result = message(&gw, deny.clone()).await;
+    assert_eq!(result[0]["pairing"], json!({"approved":[],"pending":[]}));
+    assert!(transport.next_delivery(KEY).await?.is_none());
+    drop(transport);
+    drop(gw);
+    let reopened = Gateway::open(root.path())?;
+    assert_eq!(
+        message(&reopened, deny.clone()).await[0]["type"],
+        "messaging:error"
+    );
+    let transport = reopened.transport("telegram", KEY)?;
+    assert_eq!(
+        transport.receive(KEY, &envelope("2")).await?.status,
+        "rejected"
+    );
+    let replacement = message(&reopened, json!({"type":"messaging:get"})).await;
+    let current = &replacement[0]["pairing"]["pending"][0]["request_id"];
+    assert_ne!(current, request);
+    deny["type"] = "messaging:pairing:approve".into();
+    assert_eq!(
+        message(&reopened, deny.clone()).await[0]["type"],
+        "messaging:error"
+    );
+    deny["request_id"] = current.clone();
+    let approved = message(&reopened, deny).await;
+    assert_eq!(approved[0]["pairing"]["approved"][0]["user_id"], "7");
+    assert!(transport.next_delivery(KEY).await?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_revocation_retires_stale_ids_without_crossing_platforms() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("config/messaging.json");
+    fs::create_dir(root.path().join("config"))?;
+    let keep = json!({"platform":"discord","user_id":"7","user_name":"","conversation_id":""});
+    let mut other = keep.clone();
+    other["request_id"] = "shared".into();
+    let unrelated = json!({"platform":"telegram","user_id":"99","request_id":"other",
+        "user_name":"","conversation_id":""});
+    fs::write(
+        &path,
+        json!({"pairing":{
+            "approved":[{"platform":"telegram","user_id":7},keep],
+            "pending":[{"platform":"telegram","user_id":"7","request_id":"old"},
+                       {"platform":"telegram","user_id":7,"request_id":"shared"},
+                       {"platform":"telegram","user_id":"8","request_id":"shared"},other,unrelated]
+        }})
+        .to_string(),
+    )?;
+    let gw = Gateway::open(root.path())?;
+    let revoke = json!({"type":"messaging:pairing:revoke","platform":"telegram","user_id":"7"});
+    let result = message(&gw, revoke.clone()).await;
+    assert_eq!(
+        result[0]["pairing"],
+        json!({"approved":[keep],"pending":[other,unrelated]})
+    );
+    drop(gw);
+    let reopened = Gateway::open(root.path())?;
+    assert_eq!(
+        message(&reopened, revoke).await[0]["type"],
+        "messaging:error"
+    );
+    for (platform, request) in [
+        ("telegram", "old"),
+        ("telegram", "shared"),
+        ("discord", "shared"),
+    ] {
+        let decision =
+            json!({"type":"messaging:pairing:approve","platform":platform,"request_id":request});
+        assert_eq!(
+            message(&reopened, decision).await[0]["type"],
+            "messaging:error"
+        );
+    }
+    let deny = json!({"type":"messaging:pairing:deny","platform":"discord","request_id":"shared"});
+    let denied = message(&reopened, deny).await;
+    assert_eq!(
+        denied[0]["pairing"],
+        json!({"approved":[keep],"pending":[unrelated]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_rejects_ambiguous_or_blank_legacy_identity_without_writing() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("config/messaging.json");
+    fs::create_dir(root.path().join("config"))?;
+    let gw = Gateway::open(root.path())?;
+    let row = |id: &str, user: Value| json!({"platform":"telegram","user_id":user,"request_id":id});
+    for pending in [
+        vec![row("id", json!("7")), row("id", json!("8"))],
+        vec![row("id", json!("7")), row("other", json!(7))],
+        vec![row("id", json!(""))],
+        vec![row("id", json!(" 7"))],
+        vec![row("id", json!(true))],
+    ] {
+        let original = json!({"pairing":{"pending":pending}}).to_string();
+        fs::write(&path, &original)?;
+        for kind in ["messaging:pairing:approve", "messaging:pairing:deny"] {
+            let decision = json!({"type":kind,"platform":"telegram","request_id":"id"});
+            assert_eq!(message(&gw, decision).await[0]["type"], "messaging:error");
+            assert_eq!(fs::read_to_string(&path)?, original);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_save_failure_does_not_grant_or_consume() -> Result<()> {
+    let root = tempdir()?;
+    let path = root.path().join("config/messaging.json");
+    fs::create_dir(root.path().join("config"))?;
+    let mut original = json!({"pairing":{"pending":[{
+        "platform":"telegram","user_id":"7","request_id":"id"
+    }]},"padding":""});
+    let remaining = (4 << 20) - original.to_string().len();
+    original["padding"] = "x".repeat(remaining).into();
+    let bytes = serde_json::to_vec(&original)?;
+    fs::write(&path, &bytes)?;
+    let gw = Gateway::open(root.path())?;
+    let approve =
+        json!({"type":"messaging:pairing:approve","platform":"telegram","request_id":"id"});
+    assert_eq!(message(&gw, approve).await[0]["type"], "messaging:error");
+    assert!(fs::read(&path)? == bytes);
+    let state = message(&gw, json!({"type":"messaging:get"})).await;
+    assert_eq!(state[0]["pairing"]["pending"][0]["request_id"], "id");
+    assert_eq!(state[0]["pairing"]["approved"], json!([]));
     Ok(())
 }
 
@@ -593,5 +753,47 @@ fn route_and_ticket_validation_match_ingress_identity() -> Result<()> {
     ] {
         assert!(bad.validate().is_err());
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pairing_notifications_follow_durable_insert_without_implicitly_replaying_ingress(
+) -> Result<()> {
+    let root = tempdir()?;
+    let (gw, transport) = fixture(root.path(), "telegram").await?;
+    settings(&gw, "telegram", json!({"allowed_users":[]})).await;
+    let mut notices = gw.pairing_updates()?;
+    let msg = envelope("notify");
+    assert!(!notices.has_changed()?);
+    assert_eq!(transport.receive(KEY, &msg).await?.status, "rejected");
+    assert!(notices.has_changed()?);
+    assert!(*notices.borrow_and_update());
+    let late = gw.pairing_updates()?;
+    assert!(!late.has_changed()?);
+    let snapshot = message(&gw, json!({"type":"messaging:get"})).await;
+    let row = &snapshot[0]["pairing"]["pending"][0];
+    assert_eq!(snapshot[0]["pairing_deny_supported"], true);
+    assert_eq!(row["user_id"], "7");
+    assert_eq!(transport.receive(KEY, &msg).await?.status, "rejected");
+    assert!(!notices.has_changed()?);
+    let mut review = json!({"type":"messaging:pairing:deny","platform":"telegram",
+        "user_id":"wrong","request_id":row["request_id"]});
+    assert_eq!(
+        message(&gw, review.clone()).await[0]["type"],
+        "messaging:error"
+    );
+    assert!(!notices.has_changed()?);
+    review["user_id"] = "7".into();
+    let closed = message(&gw, review.clone()).await;
+    assert_eq!(closed[0]["pairing"], json!({"pending":[],"approved":[]}));
+    assert!(notices.has_changed()?);
+    assert!(!*notices.borrow_and_update());
+    review["type"] = "messaging:pairing:approve".into();
+    assert_eq!(message(&gw, review).await[0]["type"], "messaging:error");
+    assert!(!notices.has_changed()?);
+    assert!(!gw.pairing_updates()?.has_changed()?);
+    let admitted: u64 =
+        db(root.path())?.query_row("SELECT COUNT(*) FROM messaging_ingress", [], |r| r.get(0))?;
+    assert_eq!(admitted, 0);
     Ok(())
 }

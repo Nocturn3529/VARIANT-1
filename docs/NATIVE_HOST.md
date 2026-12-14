@@ -22,6 +22,29 @@ If the desktop and host both exit unexpectedly, reopen the native desktop with t
 
 After changing hosts, open **Context → Tools** in an affected chat. The first native turn may need **Update catalog**. Returning after changes in Python may require **Repair catalog**. Read the consequences before confirming. A rejected message stays out of the conversation and never reaches the provider. Send it again after the review. The [handoff tests](../backend/tests/test_rust_host_profile_handoff.py) exercise both directions with a disposable store, including a moved installation when the packaged worker is selected.
 
+## Inspect a stopped profile
+
+Quit both hosts. Keep a backup and use a disposable copy for migration trials. Point the host executable at the absolute path of that copy.
+
+```sh
+variant1-host --check-profile "/absolute/path/to/profile-copy"
+```
+
+The command takes existing host and kernel locks, reads the local configuration and checks the conversation, work, session and cell databases that exist. It reports counts and warnings as `variant1.profile-check.v1` JSON. It leaves the profile unchanged. It never starts a listener or worker, decrypts a key, contacts a provider or runs recovery.
+
+| Result | How to proceed |
+| --- | --- |
+| `ok` (exit 0) | The inspected files passed these checks. Verify the actual handoff and rollback separately. |
+| `review` (exit 0) | Inspect the warnings. Check ownership on legacy copies without both locks. Review credential access, unfinished work, pending replies and uncertain effects before switching hosts. |
+| `blocked` (exit 1) | Stop. A host may still own the profile, a store may need recovery, or the format may be unsupported. For a pending SQLite journal, let the original host finish recovery and shut down cleanly before making a fresh copy. Preserve all sidecar files. |
+| Exit 2 | Supply one absolute directory path. |
+
+The check covers local data under the named profile. It does not assess external storage overrides, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
+
+To check whether the old model credentials can be opened, explicitly add `--verify-model-key "/absolute/path/to/secretstore.key"` on macOS or Linux. Use the private key file from the original installation. On Windows run as the original user and add `--verify-model-key current-user` to use that account's DPAPI protection. Never supply a key value. This optional check decrypts the saved model keys, pool entries and OAuth access and refresh tokens in memory. It never copies a key, enables access or tests the account online. It does not check messaging credentials.
+
+`model_key_check` reports `verified` if every stored token opens and `no_saved_tokens` when no tokens were available to test. A missing key, unreadable token or unsafe file blocks verification. A successful check still requires a separate review of credential access.
+
 ## Exercise the host without an account
 
 Set up the [development dependencies](SETUP.md) and [Rust tools](VALIDATION.md#rust-kernel-supervisor). From the repository root, run these checks in a shell with the Rust selectors unset. The Node runner and the interoperability tests create disposable profiles. The native tests use scripted providers on loopback.

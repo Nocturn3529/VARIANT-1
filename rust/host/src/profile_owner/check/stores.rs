@@ -1,0 +1,177 @@
+use super::{child, Check, Directory, Entry};
+use anyhow::{ensure, Result};
+use rusqlite::{Connection, OpenFlags};
+use serde_json::{json, Value};
+
+type Probe = fn(&Connection) -> Result<Value>;
+
+fn scalar(db: &Connection, sql: &str) -> Result<i64> {
+    Ok(db.query_row(sql, [], |r| r.get(0))?)
+}
+
+fn require(db: &Connection, tables: &[&str]) -> Result<()> {
+    let mut probe = db.prepare(
+        "SELECT type FROM pragma_table_list WHERE schema='main' AND name=? COLLATE NOCASE",
+    )?;
+    for table in tables {
+        let kind: String = probe.query_row([table], |row| row.get(0))?;
+        ensure!(kind == "table", "unexpected schema object");
+    }
+    Ok(())
+}
+
+fn conversations(db: &Connection) -> Result<Value> {
+    require(
+        db,
+        &[
+            "conversation_schema_migration",
+            "conversation",
+            "conversation_branch",
+            "conversation_turn",
+        ],
+    )?;
+    let version = scalar(db, "SELECT max(version) FROM conversation_schema_migration")?;
+    ensure!(version == 2, "conversation schema");
+    Ok(json!({"version":version,
+        "conversations":scalar(db,"SELECT count(*) FROM conversation WHERE tombstoned_at IS NULL")?,
+        "branches":scalar(db,"SELECT count(*) FROM conversation_branch WHERE tombstoned_at IS NULL")?,
+        "turns":scalar(db,"SELECT count(*) FROM conversation_turn")?}))
+}
+
+fn work(db: &Connection) -> Result<Value> {
+    require(db, &["work_schema_migration", "work_job"])?;
+    let version = scalar(db, "SELECT max(version) FROM work_schema_migration")?;
+    ensure!(
+        version <= 6
+            && scalar(
+                db,
+                "SELECT count(*) FROM work_schema_migration WHERE version=5"
+            )? == 1,
+        "work schema"
+    );
+    Ok(json!({"version":version,
+        "jobs":scalar(db,"SELECT count(*) FROM work_job")?,
+        "unfinished":scalar(db,"SELECT count(*) FROM work_job WHERE status IN ('queued','running','leased','waiting','paused')")?,
+        "unknown_effects":scalar(db,"SELECT count(*) FROM work_job WHERE status='unknown_effect'")?}))
+}
+
+fn sessions(db: &Connection) -> Result<Value> {
+    require(
+        db,
+        &[
+            "schema_migration",
+            "astb_chat_runtime",
+            "astb_input_ticket",
+            "astb_outer_tool_call",
+        ],
+    )?;
+    let version = scalar(db, "SELECT coalesce(max(version),0) FROM schema_migration")?;
+    ensure!((0..=6).contains(&version), "interactive schema");
+    let pending = if scalar(
+        db,
+        "SELECT count(*) FROM sqlite_schema WHERE name='native_reply_checkpoint' COLLATE NOCASE",
+    )? > 0
+    {
+        require(db, &["native_reply_checkpoint"])?;
+        scalar(db, "SELECT count(*) FROM native_reply_checkpoint")?
+    } else {
+        0
+    };
+    Ok(json!({"version":version,
+        "pending_replies":pending,
+        "runtimes":scalar(db,"SELECT count(*) FROM astb_chat_runtime")?,
+        "unfinished":scalar(db,"SELECT count(*) FROM astb_input_ticket WHERE state IN ('queued','resume_queued','parked','selected','preparing','running')")?,
+        "unknown_effects":scalar(db,"SELECT count(*) FROM astb_outer_tool_call WHERE state IN ('dispatched','unknown_effect')")?}))
+}
+
+fn cells(db: &Connection) -> Result<Value> {
+    require(db, &["kernel_cell_ledger", "kernel_cell_admission"])?;
+    Ok(json!({
+        "recorded":scalar(db,"SELECT count(*) FROM kernel_cell_ledger")?,
+        "unfinished":scalar(db,"SELECT count(*) FROM kernel_cell_admission a WHERE NOT EXISTS
+              (SELECT 1 FROM kernel_cell_ledger l WHERE l.execution_id=a.execution_id)")?,
+        "unknown_effects":scalar(db,"SELECT count(*) FROM kernel_cell_ledger WHERE status='unknown_effect'")?
+    }))
+}
+
+impl Check {
+    pub(super) fn stores(&mut self, data: &Directory) -> Result<()> {
+        for (scope, key, filename, error, probe) in [
+            (
+                "conversations",
+                "conversations",
+                "conversations.sqlite3",
+                "check_conversation_store",
+                conversations as Probe,
+            ),
+            ("work", "work", "work.sqlite3", "check_work_store", work),
+            (
+                "astb",
+                "astb",
+                "astb.sqlite3",
+                "check_session_store",
+                sessions,
+            ),
+            (
+                "astb",
+                "cells",
+                "kernel-cells.sqlite3",
+                "check_cell_store",
+                cells,
+            ),
+        ] {
+            self.step = error;
+            let Some(dir) = child(data, scope)? else {
+                continue;
+            };
+            let file = Entry::read(&dir, filename)?;
+            for suffix in ["-journal", "-wal", "-shm"] {
+                let sidecar = Entry::read(&dir, &format!("{filename}{suffix}"))?;
+                if let Some(size) = sidecar.size() {
+                    ensure!(file.size().is_some(), "orphaned sqlite state");
+                    if suffix != "-shm" && size > 0 {
+                        self.step = "pending_sqlite_journal";
+                        anyhow::bail!("checkpoint required");
+                    }
+                }
+                self.entries.push(sidecar);
+            }
+            let Some(size) = file.size() else {
+                self.entries.push(file);
+                continue;
+            };
+            ensure!(size > 0, "empty store");
+            let mut url = reqwest::Url::from_file_path(&file.path)
+                .map_err(|_| anyhow::anyhow!("store path"))?;
+            url.set_query(Some("immutable=1"));
+            let db = Connection::open_with_flags(
+                url.as_str(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_URI
+                    | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            db.execute_batch(
+                "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
+            )?;
+            let valid: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            ensure!(valid == "ok", "invalid sqlite");
+            let report = probe(&db)?;
+            if report["unfinished"].as_i64().is_some_and(|n| n > 0)
+                && !self.warnings.contains(&"unfinished_work")
+            {
+                self.warnings.push("unfinished_work");
+            }
+            if report["unknown_effects"].as_i64().is_some_and(|n| n > 0)
+                && !self.warnings.contains(&"uncertain_effects")
+            {
+                self.warnings.push("uncertain_effects");
+            }
+            if report["pending_replies"].as_i64().is_some_and(|n| n > 0) {
+                self.warnings.push("pending_reply");
+            }
+            self.stores.insert(key.to_owned(), report);
+            self.entries.push(file);
+        }
+        Ok(())
+    }
+}

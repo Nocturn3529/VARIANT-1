@@ -11,7 +11,7 @@ import * as automation from "../frontend/main-deck/src/automationStore";
 import {VoiceSettings} from "../frontend/main-deck/src/VoiceSettings";
 import {setGeneralConnection,setGeneralContext, ingestGeneral} from "../frontend/main-deck/src/generalStore";
 import {CustomEndpointsPanel,LocalRuntimePanel} from "../frontend/main-deck/src/ProviderCenter";
-import {setContext, setPlatformConnection, ingest} from "../frontend/main-deck/src/store";
+import {setContext, setPlatformConnection, ingest, send as platformSend} from "../frontend/main-deck/src/store";
 import {MessagingSettings} from "../frontend/main-deck/src/MessagingSettings";
 import {AgentToolsSettings} from "../frontend/main-deck/src/AgentToolsSettings";
 import {ingestAgentTools,setAgentToolsConnection,setAgentToolsContext} from "../frontend/main-deck/src/agentToolsStore";
@@ -332,9 +332,50 @@ async function testInterruptedForms() {
   assert.match(host.textContent!,/matching endpoint settings/);assert.equal(field(host,"API Key").value,"fixture-endpoint");
   assert.equal(button(host,"Save").disabled,false);assert.deepEqual(sent.slice(before).map(row=>row.type),["cloud:custom-endpoints:list"]);
 
-  const adapter={id:"example",display_name:"Example",config:{},values:{},runtime_available:true,configured_fields:[],
+  const adapter={id:"example",display_name:"Example",
+    config:{enabled:true,allow_all:true,allowed_users:["removed-elsewhere"],allowed_conversations:["old-room"],prefix:"stale"},
+    values:{},runtime_available:true,configured_fields:[],
     fields:["one","two"].map(key=>({key,label:key,secret:true}))};
   await act(async()=>{ingest({type:"messaging:gateway",enabled:true,adapters:[adapter],pairing:{pending:[],approved:[]}});root.render(<MessagingSettings/>);});
+  const acceptAnyone=host.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="Accept anyone"]')!;
+  assert.equal(acceptAnyone.getAttribute("aria-checked"),"true");
+  before=sent.length;
+  await act(async()=>acceptAnyone.click());
+  assert.deepEqual(sent.slice(before),[{type:"messaging:set",adapter:adapter.id,config:{allow_all:false}}],
+    "a stale window must not restore a revoked sender or replace unrelated settings");
+  const sender={platform:"example",user_id:"fixture-user",user_name:"Test user",request_id:"pair-1"};
+  const pending={type:"messaging:gateway",enabled:true,adapters:[adapter],pairing_deny_supported:true,config_error:"",
+    pairing:{pending:[sender],approved:[]}};
+  const deny=()=>[...host.querySelectorAll("button")].find(node=>node.textContent==="Deny");
+  await act(async()=>{setPlatformConnection("offline");setPlatformConnection("connected");ingest(pending);});
+  assert.equal(deny(),undefined,"a broadcast alone does not authorize a decision on a new connection");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,pairing_deny_supported:false});});
+  assert.equal(deny(),undefined);
+  await act(async()=>ingest({...pending,config_error:undefined}));
+  assert.equal(deny(),undefined);
+  window.history.replaceState(null,"","/?detached_chat=detached");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest(pending);});
+  assert.equal(deny(),undefined);
+  window.history.replaceState(null,"","/");
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,config_error:"missing"});});
+  assert.equal(deny(),undefined);
+  await act(async()=>ingest(pending));
+  before=sent.length;
+  await click(host,"Deny");
+  assert.deepEqual(sent.slice(before),[{type:"messaging:pairing:deny",platform:"example",user_id:"fixture-user",request_id:"pair-1"}]);
+  assert.match(host.textContent!,/fixture-user/);
+  assert.equal(button(host,"Approve").disabled,true);
+  await act(async()=>{setPlatformConnection("offline");setPlatformConnection("connected");});
+  assert.equal(sent.length,before+1,"a lost pairing receipt never repeats a decision");
+  assert.equal(deny(),undefined);
+  await act(async()=>{platformSend({type:"messaging:get"});ingest({...pending,pairing:{pending:[{...sender,request_id:"pair-2"}],approved:[]}});});
+  await click(host,"Approve");
+  assert.deepEqual(sent.at(-1),{type:"messaging:pairing:approve",platform:"example",user_id:"fixture-user",request_id:"pair-2"});
+  await act(async()=>ingest({...pending,pairing:{pending:[],approved:[sender]}}));
+  await click(host,"Revoke");
+  assert.deepEqual(sent.at(-1),{type:"messaging:pairing:revoke",platform:"example",user_id:"fixture-user"});
+  await act(async()=>ingest({...pending,pairing:{pending:[],approved:[]}}));
+  assert.doesNotMatch(host.textContent!,/fixture-user/);
   await change(field(host,"one"),"fixture-one");await change(field(host,"two"),"fixture-two");
   await act(async()=>setPlatformConnection("offline"));before=sent.length;
   await click(host,"Save changes");assert.equal(sent.length,before);assert.match(host.textContent!,/Reconnect to save/);

@@ -155,7 +155,7 @@ impl Gateway {
                 let mut auth = Zeroizing::new([0u8; 32]);
                 getrandom::fill(&mut *auth)
                     .map_err(|_| anyhow::anyhow!("transport proof unavailable"))?;
-                let settings = {
+                {
                     let state = gateway
                         .state
                         .lock()
@@ -163,26 +163,35 @@ impl Gateway {
                     if !config::enabled(&config::load(&state.config)?, &grant.adapter) {
                         return Ok(None);
                     }
-                    Settings::load(&state, &grant.adapter, &credentials, false)?.0
-                };
+                }
                 let metadata = json!({
                     "package_id":grant.package_id,"package_digest":grant.package_digest,
                     "contribution_id":grant.contribution_id,"descriptor_digest":descriptor
                 });
                 let transport = gateway.bind(&grant.adapter, &*auth,Some(metadata))?;
-                transport.binding.health.set(STARTING);
-                {
+                let settings = {
                     let mut state = gateway
                         .state
                         .lock()
                         .map_err(|_| anyhow::anyhow!("gateway unavailable"))?;
-                    Owner::load(&mut state, &grant)?;
+                    let Ok(owner) = Owner::load(&mut state, &grant) else {
+                        super::identity::quarantine(&mut state, &grant.adapter);
+                        return Ok(None);
+                    };
+                    let candidate = Settings::load(&state, &grant.adapter, &credentials, false)
+                        .map(|(settings, _)| settings);
+                    let Some(settings) = owner.startup_settings(candidate)? else {
+                        super::identity::quarantine(&mut state, &grant.adapter);
+                        return Ok(None);
+                    };
                     let uncertain: bool = state.writer()?.db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM messaging_outbox WHERE adapter=? AND status='unknown_effect')",
                         [&grant.adapter], |row| row.get(0)
                     )?;
                     transport.binding.health.uncertain.store(uncertain,Ordering::SeqCst);
-                }
+                    settings
+                };
+                transport.binding.health.set(STARTING);
                 Ok(Some(Plugin {
                     grant,
                     descriptor,
@@ -217,7 +226,7 @@ impl Gateway {
 }
 
 impl Plugin {
-    async fn authorized(&self, reveal: bool) -> Result<Value> {
+    async fn authorized(&self, reveal: bool, owner: Option<&Owner>) -> Result<Value> {
         let (grant, descriptor, extensions) = (
             self.grant.clone(),
             self.descriptor.clone(),
@@ -233,9 +242,19 @@ impl Plugin {
         })
         .await??;
         let credentials = self.credentials.clone();
+        let expected = owner.cloned();
         let (current, args) = self
             .transport
-            .run(move |state, name| Settings::load(state, name, &credentials, reveal))
+            .run(move |state, name| {
+                if let Some(owner) = expected {
+                    ensure!(
+                        !owner.principal_id.is_empty()
+                            && Owner::load(state, &owner.grant)? == owner,
+                        "messaging owner changed"
+                    );
+                }
+                Settings::load(state, name, &credentials, reveal)
+            })
             .await?;
         ensure!(
             self.settings == current
@@ -249,9 +268,9 @@ impl Plugin {
         &self,
         arguments: Value,
         key: String,
-        poll_shutdown: Option<&mut watch::Receiver<bool>>,
+        poll: Option<(&str, &mut watch::Receiver<bool>)>,
     ) -> Result<Value> {
-        let mut args = self.authorized(true).await?;
+        let mut args = self.authorized(true, None).await?;
         args.as_object_mut()
             .unwrap()
             .extend(arguments.as_object().context("invalid operation")?.clone());
@@ -262,10 +281,13 @@ impl Plugin {
             "idempotency_key":key,"deadline_ms":self.deadline,
             "request_id":crate::sessions::id("messaging")?,
         });
-        let context = json!({"surface":"messaging","adapter":grant.adapter,"package_digest":grant.package_digest});
+        let mut context = json!({"surface":"messaging","adapter":grant.adapter,"package_digest":grant.package_digest});
+        if let Some((nonce, _)) = &poll {
+            context["poll_binding"] = json!(nonce);
+        }
         let call = self.workers.invoke_messaging("", &request, &context);
         tokio::pin!(call);
-        let receipt = if let Some(stop) = poll_shutdown {
+        let receipt = if let Some((_, stop)) = poll {
             ensure!(!*stop.borrow(), "messaging adapter stopping");
             tokio::select! {
                 biased;
@@ -293,26 +315,28 @@ impl Plugin {
                 && receipt["result"]["error"].is_null(),
             "invalid messaging plugin receipt"
         );
-        self.authorized(false).await?;
+        self.authorized(false, None).await?;
         Ok(receipt)
     }
 
     async fn poll(&self, shutdown: &mut watch::Receiver<bool>) -> Result<(Owner, bool)> {
         let grant = self.grant.clone();
-        let owner = self
+        let settings = self.settings.clone();
+        let (owner, binding, resumed) = self
             .transport
-            .run(move |state, _| Owner::load(state, &grant))
+            .run(move |state, _| Owner::begin(state, &grant, &settings))
             .await?;
         let mut receipt = self
             .invoke(
                 json!({"operation":"poll","cursor":owner.cursor}),
                 owner.key(),
-                Some(shutdown),
+                Some((&binding, shutdown)),
             )
             .await?;
         let replay = receipt["replayed"] == true;
+        ensure!(!replay || resumed, "unbound messaging poll receipt");
         let result = receipt["result"].take();
-        let revision = self.settings.revision;
+        let settings = self.settings.clone();
         let binding = self.transport.binding.clone();
         let stop = shutdown.clone();
         let current = self
@@ -325,11 +349,11 @@ impl Plugin {
                             .get(adapter)
                             .copied()
                             .unwrap_or_default()
-                            == revision
+                            == settings.revision
                         && binding.health.phase.load(Ordering::SeqCst) != STOPPING,
                     "stale messaging plugin poll"
                 );
-                owner.accept(state, &result)
+                owner.accept(state, &result, &settings)
             })
             .await?;
         Ok((current, replay))
@@ -404,11 +428,11 @@ impl Plugin {
     async fn forward(&self, owner: &Owner) -> Result<()> {
         self.transport.binding.health.set(ONLINE);
         for id in self.transport.pending(&*self.auth, 32).await? {
-            self.authorized(false).await?;
+            self.authorized(false, Some(owner)).await?;
             self.transport.route(&*self.auth, &id, &self.router).await?;
         }
         for _ in 0..32 {
-            self.authorized(false).await?;
+            self.authorized(false, Some(owner)).await?;
             let Some(delivery) = self.transport.next_delivery(&*self.auth).await? else {
                 break;
             };
@@ -428,7 +452,7 @@ impl Plugin {
     async fn monitor(&self) -> Result<()> {
         loop {
             sleep(Duration::from_millis(250)).await;
-            self.authorized(false).await?;
+            self.authorized(false, None).await?;
         }
     }
 
@@ -445,8 +469,7 @@ impl Plugin {
             let _ = self
                 .transport
                 .run(|state, name| {
-                    state.increment("errors");
-                    state.failed.insert(name.to_owned());
+                    super::identity::quarantine(state, name);
                     Ok(())
                 })
                 .await;

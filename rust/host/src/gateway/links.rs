@@ -1,4 +1,5 @@
 mod discord;
+mod identity;
 mod media;
 mod plugins;
 mod telegram;
@@ -117,6 +118,8 @@ impl Health {
 enum Endpoints {
     Provider,
     #[cfg(test)]
+    Offline,
+    #[cfg(test)]
     Loopback(std::net::SocketAddr, std::net::SocketAddr),
 }
 
@@ -124,6 +127,8 @@ impl Endpoints {
     fn http(self, provider: &str) -> String {
         match self {
             Self::Provider => provider.to_owned(),
+            #[cfg(test)]
+            Self::Offline => panic!("unexpected messaging request"),
             #[cfg(test)]
             Self::Loopback(http, _) => {
                 assert!(http.ip().is_loopback());
@@ -135,6 +140,8 @@ impl Endpoints {
     fn websocket(self, provider: &str) -> String {
         match self {
             Self::Provider => provider.to_owned(),
+            #[cfg(test)]
+            Self::Offline => panic!("unexpected messaging connection"),
             #[cfg(test)]
             Self::Loopback(_, ws) => {
                 assert!(ws.ip().is_loopback());
@@ -206,14 +213,29 @@ impl Gateway {
                 getrandom::fill(&mut *proof)
                     .map_err(|_| anyhow::anyhow!("transport proof unavailable"))?;
                 let transport = gateway.transport(name, &*proof)?;
+                let owner = if name == "telegram" {
+                    let mut state = gateway
+                        .state
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("gateway unavailable"))?;
+                    match identity::expected_bot(&mut state) {
+                        Ok(id) => id,
+                        Err(_) => {
+                            identity::quarantine(&mut state, name);
+                            return Ok(None);
+                        }
+                    }
+                } else {
+                    None
+                };
                 transport.binding.health.set(STARTING);
-                Ok(Some((token, transport, proof)))
+                Ok(Some((token, transport, proof, owner)))
             })
             .await
             .ok()
             .and_then(Result::ok)
             .context("messaging adapter setup unavailable")?;
-            if let Some((credential, transport, proof)) = resolved {
+            if let Some((credential, transport, proof, owner)) = resolved {
                 let current = self
                     .run(move |s| {
                         Ok(s.credential_revisions
@@ -234,14 +256,17 @@ impl Gateway {
                     .timeout(Duration::from_secs(30))
                     .build()
                     .map_err(|_| anyhow::anyhow!("messaging client setup unavailable"))?;
-                pending.push(Link {
-                    endpoints,
-                    client,
-                    credential,
-                    transport,
-                    proof,
-                    router: router.clone(),
-                });
+                pending.push((
+                    Link {
+                        endpoints,
+                        client,
+                        credential,
+                        transport,
+                        proof,
+                        router: router.clone(),
+                    },
+                    owner,
+                ));
             }
         }
         let authority = Arc::new(());
@@ -255,7 +280,7 @@ impl Gateway {
         let (stop, _) = watch::channel(false);
         let tasks = pending
             .into_iter()
-            .map(|link| tokio::spawn(link.run(stop.subscribe())))
+            .map(|(link, owner)| tokio::spawn(link.run(stop.subscribe(), owner)))
             .collect();
         Ok(Links {
             stop,
@@ -333,17 +358,16 @@ impl Link {
         &self.transport.binding.health
     }
 
-    async fn run(self, mut shutdown: watch::Receiver<bool>) {
+    async fn run(self, mut shutdown: watch::Receiver<bool>, owner: Option<String>) {
         tokio::select! {
             biased;
             _=shutdown.changed()=>(),
             _=self.health().stop.notified()=>(),
             _=self.disabled()=>(),
-            _=self.connect()=>{
+            _=self.connect(owner)=>{
                 self.health().set(FAILED);
                 let _=self.transport.run(|s,adapter|{
-                    s.increment("errors");
-                    s.failed.insert(adapter.to_owned());
+                    identity::quarantine(s,adapter);
                     Ok(())
                 }).await;
             },
@@ -371,7 +395,7 @@ impl Link {
         }
     }
 
-    async fn connect(&self) -> Result<()> {
+    async fn connect(&self, owner: Option<String>) -> Result<()> {
         let cfg = self.settings().await?;
         let bot = if self.telegram() {
             telegram::authenticate(self).await?
@@ -379,8 +403,16 @@ impl Link {
             discord::authenticate(self).await?
         };
         let id = bot.clone();
+        let binding = self.transport.binding.clone();
         self.transport
             .run(move |state, adapter| {
+                ensure!(
+                    binding.health.phase.load(Ordering::SeqCst) != STOPPING,
+                    "adapter stopped"
+                );
+                if adapter == "telegram" {
+                    return identity::pin_bot(state, owner, &id);
+                }
                 state.writer()?.write(|db| {
                     let previous = stored(db, adapter, "bot_user_id")?;
                     ensure!(
@@ -393,7 +425,7 @@ impl Link {
             .await?;
         tokio::select! {
             result=self.inbound(&cfg,&bot)=>result,
-            result=self.route()=>result,
+            result=self.route(&bot)=>result,
             result=self.deliver(&bot)=>result,
         }
     }
@@ -404,7 +436,7 @@ impl Link {
         }
         loop {
             let status = if self.telegram() {
-                telegram::poll(self, cfg).await
+                telegram::poll(self, cfg, bot).await
             } else {
                 discord::session(self, cfg, bot).await
             };
@@ -422,7 +454,7 @@ impl Link {
         }
     }
 
-    async fn route(&self) -> Result<()> {
+    async fn route(&self, bot: &str) -> Result<()> {
         let mut pending = FuturesUnordered::new();
         let mut running = HashSet::new();
         let mut tick = tokio::time::interval(Duration::from_millis(200));
@@ -432,6 +464,7 @@ impl Link {
                 _=tick.tick(), if pending.len()<8=>{
                     if self.health().phase.load(Ordering::SeqCst)!=ONLINE {continue;}
                     for id in self.transport.pending(&*self.proof,32).await?{
+                        self.check_bot(bot).await?;
                         let key=id.conversation_id.clone();
                         if running.insert(key.clone()) {
                             pending.push(async move{
@@ -458,6 +491,7 @@ impl Link {
                 sleep(Duration::from_millis(200)).await;
                 continue;
             }
+            self.check_bot(bot).await?;
             let Some(delivery) = self.transport.next_delivery(&*self.proof).await? else {
                 sleep(Duration::from_millis(200)).await;
                 continue;
@@ -469,6 +503,7 @@ impl Link {
                 return Ok(());
             }
             let result = if self.telegram() {
+                self.check_bot(bot).await?;
                 telegram::send(self, &delivery, bot).await
             } else {
                 discord::send(self, &delivery, bot).await

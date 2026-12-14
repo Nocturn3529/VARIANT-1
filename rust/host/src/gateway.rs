@@ -51,6 +51,7 @@ struct State {
     catalog: Vec<Value>,
     stats: Value,
     failed: HashSet<String>,
+    pending: tokio::sync::watch::Sender<bool>,
     credentials: Option<OperatorCredentials>,
     credential_revisions: HashMap<String, u64>,
     links: Vec<Weak<()>>,
@@ -122,6 +123,7 @@ impl Gateway {
             stats: json!({"received":0,"replied":0,"rejected":0,"duplicates":0,"errors":0}),
             transports: HashMap::new(),
             failed: HashSet::new(),
+            pending: tokio::sync::watch::channel(false).0,
             credentials: None,
             credential_revisions: HashMap::new(),
             links: Vec::new(),
@@ -148,6 +150,15 @@ impl Gateway {
             callback(&mut state)
         })
         .await?
+    }
+
+    pub fn pairing_updates(&self) -> Result<tokio::sync::watch::Receiver<bool>> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("gateway unavailable"))?
+            .pending
+            .subscribe())
     }
 
     pub fn transport(&self, adapter: &str, key: &[u8]) -> Result<Transport> {

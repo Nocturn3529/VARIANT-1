@@ -106,6 +106,8 @@ export type MessagingPairingUser = {
 };
 
 export type GatewayState = {
+  pairing_deny_supported?: boolean;
+  config_error?: string;
   enabled: boolean;
   adapters: GatewayAdapter[];
   stats: Record<string, number>;
@@ -173,6 +175,7 @@ export type ConfigState = {
 export type ToolsState = Record<string, unknown>;
 
 export type PlatformState = {
+  pairingReady?: boolean;
   connected: boolean;
   configLoaded?: boolean;
   config: ConfigState;

@@ -65,7 +65,7 @@ pub(super) fn message(update: &Value) -> Option<(Value, Vec<super::media::Source
     ))
 }
 
-pub(super) async fn poll(link: &Link, settings: &Value) -> Result<()> {
+pub(super) async fn poll(link: &Link, settings: &Value, bot: &str) -> Result<()> {
     let wait = settings["poll_timeout"]
         .as_i64()
         .filter(|n| *n != 0)
@@ -73,6 +73,7 @@ pub(super) async fn poll(link: &Link, settings: &Value) -> Result<()> {
         .clamp(5, 50);
     let mut offset = link.transport.cursor(&*link.proof).await?;
     loop {
+        link.check_bot(bot).await?;
         let (status, mut body) = request(
             link.client
                 .get(url(link, "getUpdates").as_str())
@@ -104,6 +105,7 @@ pub(super) async fn poll(link: &Link, settings: &Value) -> Result<()> {
             if id < offset {
                 continue;
             }
+            link.check_bot(bot).await?;
             let next = id.checked_add(1).context("invalid Telegram update")?;
             if let Some(envelope) = message(update) {
                 super::media::receive(link, envelope, Some(next)).await?;

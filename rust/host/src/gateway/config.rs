@@ -2,6 +2,7 @@ use super::{identifier, store, text, valid_adapter, State};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     fs::File,
     io::{Read, Write},
     path::Path,
@@ -312,52 +313,91 @@ pub(super) fn allowed(cfg: &Value, payload: &Value) -> bool {
         .starts_with(text(row, "prefix"))
 }
 
-pub(super) fn request_pairing(path: &Path, cfg: &mut Value, payload: &Value) -> Result<()> {
+pub(super) fn request_pairing(path: &Path, cfg: &mut Value, payload: &Value) -> Result<bool> {
     let adapter = text(payload, "adapter");
-    let user = text(payload, "user_id");
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pairing unavailable"))?;
-    let request = format!("{:016x}", u64::from_be_bytes(bytes));
+    ensure!(valid_adapter(adapter), "invalid pairing adapter");
+    let user = identifier(text(payload, "user_id"))?;
     if cfg["pairing"]["approved"]
         .as_array()
         .unwrap()
         .iter()
         .any(|r| paired(r, adapter, user))
     {
-        return Ok(());
+        return Ok(false);
     }
     let pending = cfg["pairing"]["pending"].as_array_mut().unwrap();
     if pending.iter().any(|r| paired(r, adapter, user)) {
-        return Ok(());
+        return Ok(false);
     }
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("pairing unavailable"))?;
+    let request = format!("{:016x}", u64::from_be_bytes(bytes));
+    ensure!(
+        !pending
+            .iter()
+            .any(|r| r["platform"] == adapter && r["request_id"] == request),
+        "ambiguous pairing identifier"
+    );
     pending.push(json!({"request_id":request,"platform":adapter,"user_id":user,"user_name":payload["user_name"],"conversation_id":payload["conversation_id"]}));
     pending.drain(..pending.len().saturating_sub(200));
-    save(path, cfg)
+    save(path, cfg)?;
+    Ok(true)
 }
 
-fn pairing(cfg: &mut Value, msg: &Value, approve: bool) -> Result<()> {
+fn pairing(cfg: &mut Value, msg: &Value, operation: &str) -> Result<()> {
     let name = text(msg, "platform");
-    let approved = "approved";
-    if approve {
-        let pending = cfg["pairing"]["pending"].as_array_mut().unwrap();
-        let index = pending
-            .iter()
-            .position(|r| r["platform"] == name && r["request_id"] == msg["request_id"])
-            .context("unknown pairing")?;
-        let mut row = pending.remove(index);
-        row.as_object_mut().unwrap().remove("request_id");
-        let user = scalar(&row["user_id"])?;
-        let rows = cfg["pairing"][approved].as_array_mut().unwrap();
-        if !rows.iter().any(|r| paired(r, name, &user)) {
-            rows.push(row);
-        }
-    } else {
-        let user = identifier(text(msg, "user_id"))?;
-        let rows = cfg["pairing"][approved].as_array_mut().unwrap();
+    ensure!(valid_adapter(name), "invalid pairing adapter");
+    let pairing = &mut cfg["pairing"];
+    if operation == "messaging:pairing:revoke" {
+        let user = scalar(&msg["user_id"])?;
+        let user = identifier(&user)?;
+        let rows = pairing["approved"].as_array_mut().unwrap();
         let count = rows.len();
         rows.retain(|r| !paired(r, name, user));
         ensure!(count != rows.len(), "unpaired user");
+        let pending = pairing["pending"].as_array_mut().unwrap();
+        let retired: HashSet<_> = pending
+            .iter()
+            .filter(|r| paired(r, name, user))
+            .map(|r| text(r, "request_id").to_owned())
+            .collect();
+        pending.retain(|r| r["platform"] != name || !retired.contains(text(r, "request_id")));
+        return Ok(());
     }
+    let request = identifier(text(msg, "request_id"))?;
+    let pending = pairing["pending"].as_array().unwrap();
+    let mut matches = pending
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r["platform"] == name && r["request_id"] == request);
+    let (index, row) = matches.next().context("unknown pairing")?;
+    let user = scalar(&row["user_id"])?;
+    ensure!(
+        matches.next().is_none()
+            && pending.iter().filter(|r| paired(r, name, &user)).count() == 1
+            && msg
+                .get("user_id")
+                .is_none_or(|id| scalar(id).is_ok_and(|s| s == user)),
+        "ambiguous pairing request"
+    );
+    if operation == "messaging:pairing:approve" {
+        let mut grant = row.clone();
+        grant.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "platform" | "user_id" | "user_name" | "conversation_id"
+            )
+        });
+        let approved = pairing["approved"].as_array_mut().unwrap();
+        ensure!(
+            !approved.iter().any(|r| paired(r, name, &user)),
+            "already paired"
+        );
+        approved.push(grant);
+    } else {
+        ensure!(operation == "messaging:pairing:deny", "unknown decision");
+    }
+    pairing["pending"].as_array_mut().unwrap().remove(index);
     Ok(())
 }
 
@@ -382,6 +422,15 @@ pub(super) fn public(state: &State) -> Value {
         if binding.strong_count() > 0 && !rows.iter().any(|row| row["id"] == *key) {
             rows.push(json!({"name":key,"id":key,"fields":[],"description":"Plugin-contributed messaging platform."}));
         }
+    }
+    let mut unavailable: Vec<_> = state
+        .failed
+        .iter()
+        .filter(|id| !rows.iter().any(|row| row["id"] == **id))
+        .collect();
+    unavailable.sort();
+    for key in unavailable {
+        rows.push(json!({"name":key,"id":key,"fields":[],"description":"Plugin-contributed messaging platform."}));
     }
     for row in &mut rows {
         let name = text(row, "id").to_owned();
@@ -498,7 +547,7 @@ pub(super) fn public(state: &State) -> Value {
     }
     let mut result = json!({"type":"messaging:gateway","enabled":cfg["enabled"],"config_error":error,
         "adapters":rows,"stats":state.stats,"session_count":cfg["sessions"].as_object().unwrap().len(),
-        "plugin_errors":[],"pairing":pairs});
+        "plugin_errors":[],"pairing":pairs,"pairing_deny_supported":true});
     if credential_error {
         result["credential_error"] = super::credentials::UNAVAILABLE.into();
     }
@@ -547,15 +596,17 @@ pub(super) fn handle(state: &mut State, msg: &Value) -> Result<Vec<Value>> {
             replies.extend(write_result(msg, true, ""));
             Ok(replies)
         }
-        operation @ ("messaging:pairing:approve" | "messaging:pairing:revoke") => {
-            let approve = operation == "messaging:pairing:approve";
+        operation @ ("messaging:pairing:approve"
+        | "messaging:pairing:deny"
+        | "messaging:pairing:revoke") => {
             let mut cfg = load(&state.config)?;
-            if pairing(&mut cfg, msg, approve).is_err() {
+            if pairing(&mut cfg, msg, operation).is_err() {
                 return Ok(vec![
-                    json!({"type":"messaging:error","error":if approve {"pairing request is no longer pending"}else{"approved user was not found"}}),
+                    json!({"type":"messaging:error","error":if operation == "messaging:pairing:revoke" {"approved user was not found"}else{"pairing request is no longer pending"}}),
                 ]);
             }
             save(&state.config, &cfg)?;
+            state.pending.send_replace(false);
             Ok(vec![public(state)])
         }
         _ => bail!("unsupported messaging operation"),

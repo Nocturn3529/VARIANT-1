@@ -250,8 +250,8 @@ fn authorize(
     );
     let allowed = config::allowed(&cfg, &input);
     if !allowed || (!media && text(&input, "text").is_empty()) {
-        if !allowed {
-            config::request_pairing(&state.config, &mut cfg, &input)?;
+        if !allowed && config::request_pairing(&state.config, &mut cfg, &input)? {
+            state.pending.send_replace(true);
         }
         state.increment("received");
         state.increment("rejected");

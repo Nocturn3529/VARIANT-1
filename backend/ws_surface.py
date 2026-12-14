@@ -94,20 +94,32 @@ def register(on):
             refresh=srv.gateway.restart, error_key="credential_error",
         )
 
-    @on("messaging:pairing:approve")
-    async def _messaging_pairing_approve(srv, websocket, session, msg):
-        changed = srv.gateway.approve_pairing(
-            str(msg.get("platform") or ""), str(msg.get("request_id") or ""))
+    async def _pairing(srv, websocket, msg, decide):
+        platform = msg.get("platform")
+        request = msg.get("request_id")
+        changed = False
+        if isinstance(platform, str) and isinstance(request, str):
+            if "user_id" not in msg:
+                changed = decide(platform, request)
+            elif msg["user_id"] is not None:
+                changed = decide(platform, request, user_id=msg["user_id"])
         if not changed:
             await websocket.send_json({"type": "messaging:error",
                 "error": "pairing request is no longer pending"})
             return
         await srv.hub.broadcast(srv.gateway.public_state())
 
+    @on("messaging:pairing:approve")
+    async def _messaging_pairing_approve(srv, websocket, session, msg):
+        await _pairing(srv, websocket, msg, srv.gateway.approve_pairing)
+
+    @on("messaging:pairing:deny")
+    async def _messaging_pairing_deny(srv, websocket, session, msg):
+        await _pairing(srv, websocket, msg, srv.gateway.deny_pairing)
+
     @on("messaging:pairing:revoke")
     async def _messaging_pairing_revoke(srv, websocket, session, msg):
-        changed = srv.gateway.revoke_pairing(
-            str(msg.get("platform") or ""), str(msg.get("user_id") or ""))
+        changed = srv.gateway.revoke_pairing(msg.get("platform"), msg.get("user_id"))
         if not changed:
             await websocket.send_json({"type": "messaging:error",
                 "error": "approved user was not found"})

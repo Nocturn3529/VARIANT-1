@@ -1,4 +1,5 @@
 import type { WsCommand } from "./protocol";
+import {detachedChatId} from "./runtime/viewIdentity";
 import {createModuleStore} from "./state/createModuleStore";
 import type {
   GatewayState,
@@ -20,6 +21,7 @@ export function onDefaultModelResult(listener: (message: Record<string,unknown>)
   defaultModelListeners.add(listener);
   return () => { defaultModelListeners.delete(listener); };
 }
+let gatewayRequested = false;
 const messagingWriteListeners = new Set<(message: Record<string,unknown>) => void>();
 export function onMessagingWriteResult(listener: (message: Record<string,unknown>) => void) {
   messagingWriteListeners.add(listener);
@@ -81,6 +83,7 @@ export function setPlatformConnection(status: string) {
       if (send(cancel)) unsentOAuthCancellations.delete(requestId);
     }
   } else {
+    gatewayRequested = false;
     for (const check of providerChecks.values()) clearTimeout(check.timer);
     providerChecks.clear();
     for (const provider of credentialRequests.keys()) forgetCredentialRequest(provider);
@@ -88,6 +91,7 @@ export function setPlatformConnection(status: string) {
     const waiting = oauthFlow.phase === "starting" || oauthFlow.phase === "pending";
     store.setState({
       configLoaded: false,
+      pairingReady: false,
       config: {...config, credential_revision_by_provider: {}},
       oauthFlow: waiting ? {...oauthFlow, phase: "interrupted", verificationUrl: "", userCode: "",
         error: "Sign-in was interrupted. Check the account once VARIANT-1 reconnects."} : oauthFlow,
@@ -97,7 +101,10 @@ export function setPlatformConnection(status: string) {
 
 export function send(payload: WsCommand) {
   if (payload.type.startsWith("cloud:credential:") && payload.type !== "cloud:credential:list") forgetCredentialRequest(String(payload.provider || ""));
-  return store.send(payload);
+  const sent = store.send(payload);
+  if (payload.type === "messaging:get") gatewayRequested = sent && store.getState().connected && !detachedChatId();
+  if (sent && payload.type.startsWith("messaging:pairing:")) store.setState({pairingReady: false});
+  return sent;
 }
 
 export function refreshProviderCredentials(provider: string) {
@@ -130,28 +137,11 @@ function mergeCredentialConfig(previous: PlatformState["config"], incoming: Reco
   return config;
 }
 
-export function setMessagingGatewayEnabled(enabled: boolean) {
+export function sendMessagingToggle(payload: WsCommand<"messaging:set">, preview: GatewayState | null) {
   const previous = store.getState().gateway;
-  if (previous) store.setState({gateway: {...previous, enabled}});
-  if (send({type: "messaging:set", enabled})) return true;
+  if (preview) store.setState({gateway: preview});
+  if (send(payload)) return true;
   if (previous) store.setState({gateway: previous});
-  notifyToast("Could not update messaging gateway — backend offline");
-  return false;
-}
-
-export function setMessagingAdapterEnabled(adapterId: string, enabled: boolean) {
-  const previous = store.getState().gateway;
-  const adapter = previous?.adapters.find(item => item.id === adapterId);
-  if (!previous || !adapter) return false;
-  store.setState({gateway: {
-    ...previous,
-    adapters: previous.adapters.map(item => item.id === adapterId
-      ? {...item, config: {...item.config, enabled}}
-      : item),
-  }});
-  if (send({type: "messaging:set", adapter: adapterId, config: {enabled}})) return true;
-  store.setState({gateway: previous});
-  notifyToast(`Could not update ${adapter.display_name} — backend offline`);
   return false;
 }
 
@@ -208,7 +198,7 @@ export function ingest(message: Record<string, unknown>) {
   const state = store.getState();
   if (type === "config" || type === "engine" || type === "hello") {
     const config = mergeCredentialConfig(state.config, message);
-    const gateway = (message.messaging_gateway as GatewayState | undefined) || state.gateway;
+    const gateway = state.pairingReady ? state.gateway : (message.messaging_gateway as GatewayState | undefined) || state.gateway;
     store.setState({
       config,
       configLoaded: type === "config"
@@ -226,7 +216,7 @@ export function ingest(message: Record<string, unknown>) {
     for (const listener of messagingWriteListeners) listener(message);
   } else if (type === "messaging:gateway") {
     const gateway = message as unknown as GatewayState;
-    store.setState({gateway});
+    store.setState({gateway, pairingReady: gatewayRequested && state.connected && !detachedChatId() && !gateway.config_error});
     if (gateway.credential_error) notifyToast(gateway.credential_error);
     if (gateway.lifecycle_error) notifyToast(gateway.lifecycle_error);
   } else if (type === "messaging:error") {

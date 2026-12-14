@@ -1,3 +1,8 @@
+mod check;
+pub(super) fn inspect(args: &[std::ffi::OsString]) -> i32 {
+    check::command(args)
+}
+
 use anyhow::{ensure, Context, Result};
 use std::{
     fs::{self, File, Metadata},

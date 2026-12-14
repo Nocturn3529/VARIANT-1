@@ -1,3 +1,4 @@
+mod identity;
 mod media_cases;
 
 use super::*;

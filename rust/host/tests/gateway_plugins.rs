@@ -383,7 +383,10 @@ async fn refuses_grant_drift_chat_pins_disabled_adapters_and_unbound_history() -
     old.receive_with_cursor(&proof, &inbound("old"), Some(42))
         .await?;
     drop(old);
-    assert!(f.start().await.is_err());
+    let links = f.start().await?;
+    f.wait(|row| row["running"] == false && row["connected"] == false && row["last_error"] != "")
+        .await?;
+    links.shutdown().await?;
     assert!(f.messages.lock().unwrap().is_empty());
     assert_eq!(f.cursor()?, 42);
     assert!(f.workers.operations(10)?.is_empty());
