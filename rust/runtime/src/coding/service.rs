@@ -147,12 +147,20 @@ impl CodingRuntime {
     }
 
     pub fn health(&self) -> Result<Value> {
-        let version = self.0.git.read(&self.0.managed, &["--version"]);
-        Ok(
-            json!({"status":if version.is_ok(){"ok"}else{"degraded"},"git":version.unwrap_or_default(),
-            "database":self.0.database,"managed_root":self.0.managed,"repositories":self.repositories()?.len(),
-            "worktrees":self.worktrees("",None,false)?.len()}),
-        )
+        let version = self.0.git.version(&self.0.managed);
+        let counts = self.one(
+            "SELECT (SELECT COUNT(*) FROM coding_repository) AS repositories,
+                    COUNT(*) AS worktrees, COUNT(CASE WHEN state='orphaned' THEN 1 END) AS orphaned_worktrees
+             FROM coding_worktree WHERE state<>'retired'",
+            [],
+        )?;
+        Ok(json!({
+            "status":if version.is_ok() && counts["orphaned_worktrees"] == 0 {"ok"} else {"degraded"},
+            "git_available":version.is_ok(), "git":version.unwrap_or_default(),
+            "database":self.0.database, "managed_root":self.0.managed,
+            "repositories":counts["repositories"], "worktrees":counts["worktrees"],
+            "orphaned_worktrees":counts["orphaned_worktrees"],
+        }))
     }
 
     fn cancel_checks(&self, chat: &str, message: &str) -> Result<usize> {

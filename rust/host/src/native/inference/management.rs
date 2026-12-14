@@ -1,6 +1,6 @@
 mod normalize;
 
-use super::{field, inventory, now, send, Inference, Peer};
+use super::{field, inventory, now, send, Native, Peer};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::io::Write;
@@ -91,6 +91,23 @@ pub(super) fn registered_node(profile: &Path, id: &str) -> Result<Value> {
     Ok(node.clone())
 }
 
+pub(super) fn registered_recipe(profile: &Path, id: &str) -> Result<Value> {
+    ensure!(valid(id), "invalid recipe");
+    let data = Collection::Recipes
+        .load(profile)?
+        .context("no configured recipes")?;
+    let rows = data["items"].as_array().unwrap();
+    let item = &rows[row(rows, id).context("unknown recipe")?];
+    ensure!(
+        item["runtime_id"] == "llamacpp"
+            && field(item, "node_id").is_empty()
+            && field(item, "remote_recipe_id").is_empty()
+            && !field(item, "model_path").is_empty(),
+        "unsupported recipe target"
+    );
+    Ok(item.clone())
+}
+
 fn row(items: &[Value], id: &str) -> Option<usize> {
     items.iter().position(|entry| entry["id"] == id)
 }
@@ -154,7 +171,25 @@ fn change(profile: &Path, request: &Value) -> Result<(Value, Value)> {
         }
     } else {
         let mut updated = match collection {
-            Collection::Nodes => normalize::node(&existing, input)?,
+            Collection::Nodes => {
+                let next = normalize::node(&existing, input)?;
+                if inventory::items(profile, Collection::Recipes.file())?
+                    .iter()
+                    .any(|r| r["node_id"] == id && r["autostart"] == true)
+                {
+                    ensure!(
+                        current.is_some()
+                            && next.as_object().context("invalid node")?.iter().all(
+                                |(name, value)| {
+                                    matches!(name.as_str(), "name" | "updated_at")
+                                        || existing.get(name) == Some(value)
+                                }
+                            ),
+                        "disable automatic launch before changing the node"
+                    );
+                }
+                next
+            }
             Collection::Recipes => normalize::recipe(&existing, input)?,
         };
         updated["id"] = id.clone().into();
@@ -191,16 +226,32 @@ fn change(profile: &Path, request: &Value) -> Result<(Value, Value)> {
     Ok((ack, listing))
 }
 
-impl Inference {
-    pub(super) async fn change(&self, peer: &Peer, request: &Value) -> Result<()> {
-        let writer = self.writer.clone();
-        let profile = self.profile.clone();
+impl Native {
+    pub(super) async fn change_inventory(
+        self: &Arc<Self>,
+        peer: &Peer,
+        request: &Value,
+    ) -> Result<()> {
+        let host = self.clone();
         let input = request.clone();
         let id = field(request, "request_id");
         let outcome = tokio::task::spawn_blocking(move || {
             ensure!(valid(field(&input, "request_id")), "missing request ID");
-            let _guard = writer.guard()?;
-            change(&profile, &input)
+            let _guard = host.inference.writer.guard()?;
+            if input["type"] == "inference:recipe:remove" {
+                let id = field(&input, "id");
+                ensure!(
+                    host.work
+                        .pending_recipe()?
+                        .is_none_or(|job| job["owner"]["id"] != id)
+                        && !host
+                            .inference
+                            .launches
+                            .is_active(id, host.catalog.local.status()["switching"] == true)?,
+                    "stop the recipe before removing it"
+                );
+            }
+            change(&host.inference.profile, &input)
         })
         .await?;
         let (mut ack, listing) = match outcome {
@@ -213,7 +264,11 @@ impl Inference {
         ack["request_id"] = id.into();
         send(&peer.out, ack).await?;
         if let Some(mut page) = listing {
-            self.reports.project(&mut page);
+            if page["type"] == "inference:recipes" {
+                self.project_launches(&mut page).await?;
+            } else {
+                self.inference.reports.project(&mut page);
+            }
             page["request_id"] = id.into();
             send(&peer.out, page).await?;
         }

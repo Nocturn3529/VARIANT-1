@@ -4,11 +4,51 @@ use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 use tempfile::{tempdir, TempDir};
 use tokio::time::{sleep, timeout};
 use variant1_runtime::{
-    artifacts::ArtifactStore, coding::CheckRecipe, execution::ExecutionService,
+    artifacts::ArtifactStore,
+    coding::{CheckRecipe, CodingConfig},
+    execution::ExecutionService,
     execution_store::ExecutionStore,
 };
 
 const READY: Duration = Duration::from_secs(15);
+
+#[test]
+fn coding_health_reports_missing_git_without_exposing_storage_or_error_details() -> Result<()> {
+    let root = tempdir()?;
+    let data = root.path().canonicalize()?;
+    let artifacts = Arc::new(ArtifactStore::open(data.join("cas"))?);
+    let execution = Arc::new(ExecutionService::new(
+        Arc::new(ExecutionStore::open(
+            data.join("execution.sqlite3"),
+            artifacts.clone(),
+            4096,
+        )?),
+        "coding-health",
+    )?);
+    let mut config = CodingConfig::new(&data);
+    config.git_executable = Some(data.join("missing-git"));
+    let runtime = CodingRuntime::configured(config, artifacts, execution)?;
+    let mut startup = runtime.startup()?;
+    startup["errors"] = json!([{"repository_id":"private","error":data}]);
+    let health = Health::capture(runtime.clone(), &startup);
+    assert_eq!(
+        health.status(),
+        json!({
+            "ready":false, "registered_recipes":0, "status":"degraded",
+            "snapshot":"startup", "git_available":false, "repositories":0, "worktrees":0,
+            "worktrees_reconciled":0, "checks_reconciled":0, "orphaned_worktrees":0,
+            "reconciliation_errors":1
+        })
+    );
+    runtime.register_recipe(CheckRecipe::new(
+        "private",
+        vec!["sensitive-argument".into()],
+    ))?;
+    let refreshed = health.status();
+    assert_eq!(refreshed["registered_recipes"], 1);
+    assert!(!refreshed.to_string().contains("sensitive-argument"));
+    Ok(())
+}
 
 fn scope() -> Value {
     json!({"chat_id":"chat:fixture","branch_id":"b","workspace_revision":3,"kernel_generation":2})

@@ -11,12 +11,47 @@ pub(super) fn start(work: &WorkService, coding: &CodingRuntime) -> Result<()> {
     work.register_job_handler(CODING_CHECK_JOB, 1, move |ctx| execute(ctx, coding.clone()))
 }
 
+pub(super) struct Health {
+    runtime: CodingRuntime,
+    startup: Value,
+}
+
+impl Health {
+    pub(super) fn capture(runtime: CodingRuntime, startup: &Value) -> Self {
+        let report = runtime.health().unwrap_or(Value::Null);
+        let errors = startup["errors"].as_array().map(Vec::len);
+        let ready = report["status"] == "ok" && errors == Some(0);
+        Self {
+            runtime,
+            startup: json!({
+                "snapshot":"startup",
+                "status":if ready {"ok"} else {"degraded"},
+                "git_available":report["git_available"].as_bool(),
+                "repositories":report["repositories"].as_u64(),
+                "worktrees":report["worktrees"].as_u64(),
+                "orphaned_worktrees":report["orphaned_worktrees"].as_u64(),
+                "worktrees_reconciled":startup["worktrees_reconciled"].as_u64(),
+                "checks_reconciled":startup["checks_reconciled"].as_u64(),
+                "reconciliation_errors":errors,
+            }),
+        }
+    }
+
+    fn status(&self) -> Value {
+        let mut result = self.startup.clone();
+        let recipes = self.runtime.recipes();
+        if recipes.is_err() {
+            result["status"] = "degraded".into();
+        }
+        result["ready"] = (result["status"] == "ok").into();
+        result["registered_recipes"] = recipes.map_or(0, |items| items.len()).into();
+        result
+    }
+}
+
 impl Native {
     pub fn coding_status(&self) -> Value {
-        match self.coding.recipes() {
-            Ok(recipes) => json!({"ready":true,"registered_recipes":recipes.len()}),
-            Err(_) => json!({"ready":false,"registered_recipes":0}),
-        }
+        self.coding.status()
     }
 }
 

@@ -29,7 +29,16 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             );
             &["visible"]
         }
-        "close_page" | "screenshot" => &[],
+        "close_page" => &[],
+        "screenshot" => {
+            ensure!(
+                command
+                    .get("document_epoch")
+                    .is_none_or(|n| n.as_u64().is_some_and(|v| v > 0)),
+                "Invalid capture document."
+            );
+            &["document_epoch"]
+        }
         "mark_page" => {
             ensure!(
                 matches!(field(command, "mark"), "handoff" | "deliverable"),

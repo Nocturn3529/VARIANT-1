@@ -6,10 +6,12 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use variant1_host::workspace::WorkReader;
 
+mod benchmark;
 mod doctor;
 mod hardware;
 mod http;
 mod inventory;
+mod launch;
 mod management;
 mod operations;
 mod prewarm;
@@ -24,10 +26,13 @@ pub(super) struct Inference {
     hardware: hardware::Sampler,
     writer: management::Writer,
     reports: probe::Reports,
+    launches: launch::Launches,
+    benchmarks: benchmark::Benchmarks,
 }
 
 impl Inference {
     pub(super) async fn stop(&self) {
+        self.benchmarks.stop().await;
         self.gateway.stop().await;
     }
 
@@ -40,6 +45,8 @@ impl Inference {
             hardware: hardware::Sampler::default(),
             writer: management::Writer::default(),
             reports: probe::Reports::default(),
+            launches: launch::Launches::default(),
+            benchmarks: benchmark::Benchmarks::default(),
         }
     }
 
@@ -82,7 +89,12 @@ impl Inference {
                 limit.is_null() || limit.is_i64() || field(msg, "limit").parse::<i64>().is_ok(),
                 "invalid log limit"
             );
-            return Ok(json!({"type":kind,"items":[],"available":false}));
+            let count = limit
+                .as_i64()
+                .or_else(|| field(msg, "limit").parse().ok())
+                .unwrap_or(200)
+                .clamp(1, 500);
+            return self.launches.logs(count as usize);
         }
         let permit = self.slots.clone().try_acquire_owned()?;
         let jobs = if matches!(
@@ -136,6 +148,7 @@ impl Inference {
                 page["model_usage"] = models;
             }
         }
+        self.benchmarks.project(&mut page)?;
         Ok(page)
     }
 }
@@ -194,11 +207,18 @@ impl Native {
                 "doctor:run" => doctor::run(self).await,
                 "local:prewarm:set" => return self.set_local_prewarm(peer, msg).await,
                 "inference:node:probe" => return self.probe(peer, msg).await,
+                "inference:benchmark:start" | "inference:benchmark:cancel" => {
+                    return self.benchmark(peer, msg).await
+                }
+                "inference:recipe:launch"
+                | "inference:recipe:cancel"
+                | "inference:runtime:evict"
+                | "inference:runtime:restart" => return self.launch_request(peer, msg).await,
                 "inference:recipe:save"
                 | "inference:recipe:remove"
                 | "inference:node:save"
                 | "inference:node:remove"
-                | "inference:node:recipe:import" => return self.inference.change(peer, msg).await,
+                | "inference:node:recipe:import" => return self.change_inventory(peer, msg).await,
                 "hardware:telemetry" => self.hardware_telemetry().await?,
                 "inference:telemetry" => operations::telemetry(&self.catalog.local.status())?,
                 "inference:platform:get"
@@ -229,6 +249,13 @@ impl Native {
                 _ => json!({"type":"error","error":"inference_operation_unavailable"}),
             }
         };
+        if matches!(
+            field(&reply, "type"),
+            "inference:recipes" | "inference:operations" | "inference:platform"
+        ) && self.project_launches(&mut reply).await.is_err()
+        {
+            reply = json!({"type":"error","error":"inference_operation_unavailable"});
+        }
         if reply["type"] != "inference:telemetry" && msg["request_id"].is_string() {
             reply["request_id"] = field(msg, "request_id")
                 .chars()

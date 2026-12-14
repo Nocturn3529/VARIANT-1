@@ -89,6 +89,7 @@ impl Git {
         args: &[&str],
         mutating: bool,
         limit: Duration,
+        max_bytes: usize,
     ) -> Result<BoundedResult> {
         ensure!(
             root.is_absolute() && root.is_dir(),
@@ -152,8 +153,8 @@ impl Git {
             &[],
             &Limits {
                 timeout: limit,
-                max_stdout_bytes: MAX_BYTES,
-                max_stderr_bytes: MAX_BYTES,
+                max_stdout_bytes: max_bytes,
+                max_stderr_bytes: max_bytes,
                 terminate_on_overflow: true,
             },
             || false,
@@ -165,6 +166,22 @@ impl Git {
             "Git command output exceeded the configured bound"
         );
         Ok(result)
+    }
+
+    pub(super) fn version(&self, root: &Path) -> Result<String> {
+        let result = self.command(
+            root,
+            &["--version"],
+            false,
+            self.timeout.min(Duration::from_secs(2)),
+            4096,
+        )?;
+        let value = output(&result.stdout)?;
+        ensure!(
+            result.returncode == 0 && value.starts_with("git version "),
+            "Git version unavailable"
+        );
+        Ok(value.to_owned())
     }
 
     fn run(&self, root: &Path, args: &[&str], mutating: bool) -> Result<BoundedResult> {
@@ -183,6 +200,7 @@ impl Git {
                 ],
                 false,
                 self.timeout,
+                MAX_BYTES,
             )?;
             ensure!(
                 filters.returncode == 1,
@@ -192,7 +210,7 @@ impl Git {
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .context("Git command timed out")?;
-        self.command(root, args, mutating, remaining)
+        self.command(root, args, mutating, remaining, MAX_BYTES)
     }
     pub fn checked(&self, root: &Path, args: &[&str], mutating: bool) -> Result<Vec<u8>> {
         let result = self.run(root, args, mutating)?;

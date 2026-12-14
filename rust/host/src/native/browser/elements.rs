@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 
 static METHODS: LazyLock<Value> = LazyLock::new(|| {
-    json!([
+    super::pages::options::methods(json!([
         {"name":"click","description":"Click this observed element once.","params":[],"returns":"object"},
         {"name":"fill","description":"Replace the text. Read the field again before submitting.",
             "params":[{"name":"text","type":"str","required":true}],"returns":"object"},
@@ -13,7 +13,7 @@ static METHODS: LazyLock<Value> = LazyLock::new(|| {
             "params":[{"name":"values","type":"any","required":true}],"returns":"object"},
         {"name":"keys","description":"Send a single key or chord to this element.",
             "params":[{"name":"keys","type":"str","required":true}],"returns":"object"}
-    ])
+    ]))
 });
 
 fn flag(name: &str) -> u8 {

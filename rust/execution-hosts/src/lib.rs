@@ -119,12 +119,47 @@ pub struct Process {
     limits: JobLimitReport,
 }
 
+#[derive(Debug)]
+enum SpawnError {
+    PtyUnavailable(io::Error),
+    Failed(io::Error),
+}
+
+impl From<io::Error> for SpawnError {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<SpawnError> for io::Error {
+    fn from(error: SpawnError) -> Self {
+        match error {
+            SpawnError::PtyUnavailable(source) | SpawnError::Failed(source) => source,
+        }
+    }
+}
+
 impl Process {
     pub fn spawn(spec: SpawnSpec) -> io::Result<Self> {
         Self::spawn_with_limits(spec, JobLimits::default())
     }
 
-    pub fn spawn_with_limits(mut spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
+    pub fn spawn_with_limits(spec: SpawnSpec, limits: JobLimits) -> io::Result<Self> {
+        Self::start(spec, limits).map_err(Into::into)
+    }
+
+    pub fn try_spawn_pty(spec: SpawnSpec) -> io::Result<Option<Self>> {
+        if spec.transport != Transport::Pty {
+            return Err(invalid("expected a PTY launch"));
+        }
+        match Self::start(spec, JobLimits::default()) {
+            Ok(process) => Ok(Some(process)),
+            Err(SpawnError::PtyUnavailable(_)) => Ok(None),
+            Err(SpawnError::Failed(error)) => Err(error),
+        }
+    }
+
+    fn start(mut spec: SpawnSpec, limits: JobLimits) -> Result<Self, SpawnError> {
         spec.validate()?;
         spec.env.retain(|key, _| child_variable(key));
         let applied = cfg!(windows).then_some(JobLimits {

@@ -99,7 +99,7 @@ pub struct Native {
     telemetry: usage::Telemetry,
     speech: speech::SpeechRuntime,
     messaging: messaging::Messaging,
-    coding: variant1_runtime::coding::CodingRuntime,
+    coding: coding::Health,
     store: SessionStore,
     ledger: Ledger,
     context: variant1_runtime::context::SessionContext,
@@ -283,9 +283,10 @@ impl Native {
                 kernels.artifacts()?,
                 tools.execution(),
             )?;
-            coding.startup()?;
+            let startup = coding.startup()?;
             tools.set_coding(coding.clone())?;
             coding::start(&work, &coding)?;
+            let coding = coding::Health::capture(coding, &startup);
             tools.set_mutation_allowed(policy.mutation_allowed())?;
             store.active_with_default(&catalog.new_chat_route())?;
             Ok::<_, anyhow::Error>((
@@ -345,6 +346,7 @@ impl Native {
             deletions: Default::default(),
         });
         native.register_workers()?;
+        native.register_recipe_launches()?;
         native.register_children()?;
         native.register_extension_jobs()?;
         native.recover_deletions().await?;

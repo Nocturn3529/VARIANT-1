@@ -2622,6 +2622,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "glob",
+ "hmac",
  "image",
  "libc",
  "reqwest",

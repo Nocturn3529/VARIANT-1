@@ -52,13 +52,43 @@ fn managed_config(config: &Value) -> Result<Value> {
     Ok(result)
 }
 
-fn normalized_search(config: &Value) -> Result<Value> {
-    let normalized = normalized_config(&managed_config(config)?)?;
-    let mut result = config.clone();
-    if let Some(base) = normalized["searxng"].get("base_url") {
-        result["searxng"]["base_url"] = base.clone();
+struct SearchConfig {
+    active: Value,
+    managed: Value,
+    isolated: bool,
+}
+
+impl SearchConfig {
+    fn checked(mut active: Value) -> Result<Self> {
+        let managed = managed_config(&active)?;
+        let normalized = normalized_config(&managed)?;
+        if let Some(base) = normalized["searxng"].get("base_url") {
+            active["searxng"]["base_url"] = base.clone();
+        }
+        Ok(Self {
+            active,
+            managed,
+            isolated: false,
+        })
     }
-    Ok(result)
+
+    fn read(config: &Value) -> Result<Self> {
+        match Self::checked(config.clone()) {
+            Err(_)
+                if config.get("searxng").is_some()
+                    && (config["enabled"] == false
+                        || !field(config, "provider").eq_ignore_ascii_case("searxng")) =>
+            {
+                let mut clean = config.clone();
+                clean.as_object_mut().context(FAILED)?.remove("searxng");
+                Ok(Self {
+                    isolated: true,
+                    ..Self::checked(clean)?
+                })
+            }
+            result => result,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -91,22 +121,20 @@ impl Reader {
         Ok(value)
     }
 
-    fn prepare(&self, config: &Value, stamp: Stamp) -> Result<WebSearch> {
+    fn prepare(&self, config: &SearchConfig, stamp: Stamp) -> Result<WebSearch> {
         let reader = self.clone();
         Ok(
-            WebSearch::new(&normalized_search(config)?)?.with_credentials(Arc::new(
-                move |provider| {
-                    reader.inspect(stamp, |settings, config| {
-                        credentials::lookup(
-                            settings,
-                            config,
-                            reader.key.as_deref(),
-                            provider,
-                            str::to_owned,
-                        )
-                    })
-                },
-            )),
+            WebSearch::new(&config.active)?.with_credentials(Arc::new(move |provider| {
+                reader.inspect(stamp, |settings, config| {
+                    credentials::lookup(
+                        settings,
+                        config,
+                        reader.key.as_deref(),
+                        provider,
+                        str::to_owned,
+                    )
+                })
+            })),
         )
     }
 }
@@ -136,12 +164,13 @@ impl Web {
             tools: snapshot.digest,
             credentials: document::inspect(&reader.dir, credentials::stamp)?,
         };
-        let service = reader.prepare(&snapshot.tools["web_search"], stamp)?;
+        let config = SearchConfig::read(&snapshot.tools["web_search"])?;
+        let service = reader.prepare(&config, stamp)?;
         Ok(Self {
             reader,
             control: WebSearchControl::new(service),
             stamp: Arc::new(Mutex::new(stamp)),
-            managed: ManagedSearxng::new(profile, &managed_config(&snapshot.tools["web_search"])?)?,
+            managed: ManagedSearxng::new(profile, &config.managed)?,
         })
     }
 
@@ -151,7 +180,10 @@ impl Web {
 
     pub(super) fn managed_searxng(&self) -> Result<ManagedSearxng> {
         let stamp = self.stamp.lock().ok().context(FAILED)?;
-        self.reader.inspect(*stamp, |_, _| self.searxng_handle())
+        self.reader.inspect(*stamp, |_, config| {
+            ensure!(!SearchConfig::read(config)?.isolated, FAILED);
+            self.searxng_handle()
+        })
     }
 
     pub(super) fn register(&self, registry: &mut ToolRegistry) -> Result<()> {
@@ -162,7 +194,8 @@ impl Web {
         let state = self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         let mut status = self.control.public_status();
         let result = self.reader.inspect(*state, |settings, config| {
-            config::project(&mut status, &normalized_search(config)?);
+            let search = SearchConfig::read(config)?;
+            config::project(&mut status, &search.active);
             for row in status["providers"].as_array_mut().context(FAILED)? {
                 let provider = field(row, "id");
                 let token = if credentials::destination(provider).is_some() {
@@ -177,11 +210,12 @@ impl Web {
                     Ok(None)
                 };
                 let configured = matches!(token, Ok(Some(_)));
-                let available = configured || token.is_ok() && row["keyless"] == true;
+                let available = (configured || token.is_ok() && row["keyless"] == true)
+                    && !(search.isolated && provider == "searxng");
                 row["configured"] = configured.into();
                 row["available"] = available.into();
             }
-            Ok(())
+            Ok(search.isolated)
         });
         if result.is_err() {
             if let Some(rows) = status["providers"].as_array_mut() {
@@ -190,6 +224,9 @@ impl Web {
                     row["available"] = false.into();
                 }
             }
+        } else if matches!(result, Ok(true)) {
+            status["searxng"] = json!({"autostart":false,"managed":false,"owned":false,
+                "running":false,"ready":false,"error":"Check the saved SearXNG settings in tools.json."});
         } else if let (Some(status), Value::Object(live)) = (
             status["searxng"].as_object_mut(),
             self.managed.public_status(),
@@ -237,8 +274,11 @@ impl Web {
         let disabled = WebSearch::new(&Value::Null)?;
         let (service, stamp) = match change {
             Update::Settings(msg) => {
+                let prior = snapshot.tools["web_search"]["searxng"].clone();
                 config::update(&mut snapshot.tools, &msg)?;
                 let config = &snapshot.tools["web_search"];
+                let search = SearchConfig::read(config)?;
+                ensure!(!search.isolated || prior == config["searxng"], FAILED);
                 let (data, digest) = snapshot.encode()?;
                 let next = Stamp {
                     tools: digest,
@@ -258,10 +298,10 @@ impl Web {
                             );
                         }
                     }
-                    self.reader.prepare(config, next)
+                    self.reader.prepare(&search, next)
                 })?;
                 self.managed
-                    .configure_with(&managed_config(config)?, || snapshot.save(&data))?;
+                    .configure_with(&search.managed, || snapshot.save(&data))?;
                 (service, next)
             }
             Update::Credential(provider, value) => {
@@ -280,7 +320,7 @@ impl Web {
                         credentials: credentials::stamp(settings)?,
                         ..*state
                     };
-                    let service = self.reader.prepare(config, next)?;
+                    let service = self.reader.prepare(&SearchConfig::read(config)?, next)?;
                     snapshot.unchanged()?;
                     Ok((service, next))
                 })?

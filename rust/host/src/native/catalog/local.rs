@@ -140,7 +140,9 @@ impl Catalog {
         Some(target)
     }
 
-    async fn local_writer(&self) -> Result<impl FnOnce(&str, &str) -> Result<()> + Send + 'static> {
+    pub(in crate::native) async fn local_writer(
+        &self,
+    ) -> Result<impl FnOnce(&str, &str) -> Result<()> + Send + 'static> {
         let dir = self.dir.clone();
         let writer = self.settings_writer();
         let pin = self.local_settings.clone();

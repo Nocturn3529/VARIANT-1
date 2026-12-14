@@ -13,6 +13,7 @@ from artifacts.store import ContentAddressedArtifactStore
 from extensions.packages_v2 import create_extension_package_service
 from tests.test_extension_worker_host import _executable_package
 from tests.test_rust_host import BINARY, frame, native_session, running
+from work_fabric.models import WorkConflict
 from work_fabric.service import WorkService
 
 
@@ -175,6 +176,33 @@ def test_native_package_jobs_pin_update_rollback_and_reboot(tmp_path):
             assert install(ws, chat, "next", source=second, action="update", package_id=PACKAGE) == update
             assert len(jobs(ws)) == 3 and command(ws, "get", package_id=PACKAGE)["version"] == "1.0.0"
         host.shutdown()
+
+
+def test_lost_native_rollback_receipt_cannot_queue_a_second_change_in_python(tmp_path):
+    first = skill(tmp_path / "one")
+    second = skill(tmp_path / "two", "2.0.0")
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            chat = native_session(ws)
+            install(ws, chat, "install", action="install", source=first)
+            install(ws, chat, "update", action="update", package_id=PACKAGE, source=second)
+            receipt = install(ws, chat, "rollback", action="rollback", package_id=PACKAGE)
+        host.shutdown()
+    work = WorkService.open(data_dir=str(tmp_path / "data"))
+    original = work.jobs.require(receipt["job_id"])
+    assert original.status == "succeeded" and original.kind == NATIVE_JOB
+    with pytest.raises(WorkConflict, match="already recorded"):
+        work.jobs.create(
+            JOB, owner_kind="extension", owner_id=PACKAGE, scope={"chat_id": chat},
+            input_manifest={
+                "schema": "variant1.extension-package-request.v2", "action": "rollback",
+                "package_id": PACKAGE, "version": "", "activate": True, "source": "", "chat_id": chat,
+            },
+            idempotency_key="rollback",
+        )
+    assert work.jobs.require(original.job_id) == original and len(work.jobs.list()) == 3
+    packages = create_extension_package_service(str(tmp_path / "data"))
+    assert packages.inspect(PACKAGE)["version"] == "1.0.0"
 
 
 def test_native_dev_mount_scope_snapshot_and_promotion(tmp_path):

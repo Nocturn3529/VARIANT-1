@@ -13,11 +13,13 @@ use server::Server;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::{watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
+use variant1_runtime::bridge::Cancellation;
 
 #[derive(Default)]
 struct State {
     selected: Selection,
     live: Option<Arc<Server>>,
+    owner: Option<u64>,
     sequence: u64,
     switching: Option<String>,
 }
@@ -41,6 +43,31 @@ pub struct LocalLease {
     pub profile: ChatProfile,
     _permit: OwnedSemaphorePermit,
     _engine: LocalEngine,
+}
+
+#[derive(Clone)]
+pub struct LocalInstance {
+    engine: std::sync::Weak<Inner>,
+    owner: u64,
+}
+
+impl LocalInstance {
+    pub fn status(&self) -> Option<Value> {
+        let inner = self.engine.upgrade()?;
+        let state = inner.state.lock().ok()?;
+        state
+            .live
+            .as_ref()
+            .filter(|_| state.owner == Some(self.owner))
+            .filter(|server| server.alive())
+            .map(|server| {
+                let mut status = server.status.clone();
+                status["base_url"] = server.base.clone().into();
+                status["instance_id"] = server.instance_id().into();
+                status["started_at"] = server.started_at.into();
+                status
+            })
+    }
 }
 
 struct Pending(LocalEngine, u64);
@@ -283,7 +310,11 @@ impl LocalEngine {
     }
 
     async fn stop(&self) -> Result<()> {
-        let current = self.state().live.take();
+        let current = {
+            let mut state = self.state();
+            state.owner = None;
+            state.live.take()
+        };
         if let Some(server) = current {
             server.stop().await?;
         }
@@ -327,6 +358,20 @@ impl LocalEngine {
         mmproj: &str,
         commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
     ) -> Result<()> {
+        self.select_cancellable(path, mmproj, None, Cancellation::default(), commit)
+            .await
+            .map(drop)
+    }
+
+    pub async fn select_cancellable(
+        &self,
+        path: &str,
+        mmproj: &str,
+        expected_instance: Option<String>,
+        cancel: Cancellation,
+        commit: impl FnOnce(&str, &str) -> Result<()> + Send + 'static,
+    ) -> Result<LocalInstance> {
+        ensure!(!cancel.is_cancelled(), "model launch cancelled");
         let requested = self.0.library.find(path)?.selection;
         ensure!(
             mmproj.is_empty() || key(&requested.projector) == key(mmproj),
@@ -339,18 +384,32 @@ impl LocalEngine {
             Pending(self.clone(), state.sequence)
         };
         self.invalidate_prewarm();
-        let permit = self.0.slot.clone().acquire_owned().await?;
+        let permit = tokio::select! {
+            biased;
+            _=cancel.cancelled()=>anyhow::bail!("model launch cancelled"),
+            slot=self.0.slot.clone().acquire_owned()=>slot?,
+        };
         let engine = self.clone();
         tokio::spawn(async move {
             let _permit = permit;
             let _transition = engine.0.lifecycle.lock().await;
             let options = engine.options()?;
-            let (previous, was_live) = {
+            let (previous, rollback) = {
                 let state = engine.state();
                 ensure!(state.sequence == pending.1, "model selection superseded");
+                let live = state.live.as_ref().filter(|server| server.alive());
+                if let Some(id) = expected_instance {
+                    let server = live.context("recipe no longer active")?;
+                    ensure!(
+                        server.instance_id().as_ref() == Some(&id)
+                            && state.selected == requested
+                            && requested.stamps()? == server.stamps,
+                        "recipe changed before restart"
+                    );
+                }
                 (
                     state.selected.clone(),
-                    state.live.as_ref().is_some_and(|s| s.alive()),
+                    live.map(|server| (state.owner, server.stamps.clone())),
                 )
             };
             ensure!(
@@ -364,30 +423,53 @@ impl LocalEngine {
             if options.managed {
                 options.executable()?;
             }
+            ensure!(!cancel.is_cancelled(), "model launch cancelled");
             engine.stop().await?;
             let next = async {
-                let live = engine.start(&requested).await?;
+                let live = tokio::select! {
+                    biased;
+                    _=cancel.cancelled()=>anyhow::bail!("model launch cancelled"),
+                    result=engine.start(&requested)=>result?,
+                };
                 engine.options()?;
                 let selected = requested.clone();
-                tokio::task::spawn_blocking(move || commit(&selected.path, &selected.projector))
-                    .await??;
+                tokio::task::spawn_blocking(move || {
+                    ensure!(!cancel.is_cancelled(), "model launch cancelled");
+                    commit(&selected.path, &selected.projector)
+                })
+                .await??;
                 Ok::<_, anyhow::Error>(live)
             }
             .await;
             let result = match next {
                 Ok(server) => {
+                    let instance = LocalInstance {
+                        engine: Arc::downgrade(&engine.0),
+                        owner: pending.1,
+                    };
                     let mut state = engine.state();
                     state.selected = requested;
+                    state.owner = Some(instance.owner);
                     state.live = Some(server);
-                    Ok(())
+                    Ok(instance)
                 }
                 Err(error) => {
-                    if was_live && engine.options().is_ok() {
+                    if let Some((owner, stamps)) = rollback.filter(|_| engine.options().is_ok()) {
+                        ensure!(
+                            previous.stamps()? == stamps,
+                            "previous model changed during switch"
+                        );
                         let restored = engine
                             .start(&previous)
                             .await
                             .context("previous local model could not be restored")?;
-                        engine.state().live = Some(restored);
+                        ensure!(
+                            restored.stamps == stamps,
+                            "previous model changed during recovery"
+                        );
+                        let mut state = engine.state();
+                        state.owner = owner;
+                        state.live = Some(restored);
                     }
                     Err(error)
                 }
@@ -399,9 +481,22 @@ impl LocalEngine {
     }
 
     pub async fn eject(&self) -> Result<Value> {
+        self.eject_if(None).await
+    }
+
+    pub async fn eject_if(&self, expected: Option<&LocalInstance>) -> Result<Value> {
         self.invalidate_prewarm();
         let _permit = self.0.slot.clone().acquire_owned().await?;
         let _transition = self.0.lifecycle.lock().await;
+        if let Some(instance) = expected {
+            let state = self.state();
+            ensure!(
+                instance.engine.ptr_eq(&Arc::downgrade(&self.0))
+                    && state.owner == Some(instance.owner)
+                    && state.live.as_ref().is_some_and(|server| server.alive()),
+                "local model changed"
+            );
+        }
         self.stop().await?;
         Ok(json!({"status":"ejected","model":self.current()}))
     }

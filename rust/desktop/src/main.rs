@@ -4,6 +4,7 @@ mod automations;
 #[cfg(target_os = "macos")]
 mod browser;
 mod context;
+mod continuity;
 mod deck;
 mod goals;
 mod host;

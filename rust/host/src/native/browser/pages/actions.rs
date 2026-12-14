@@ -109,7 +109,7 @@ impl Request<'_> {
                 "tabs" => &["operation"],
                 _ => bail!("unknown browser operation"),
             };
-            exact_keys(args, allowed)?;
+            super::options::parse(name, args, allowed)?;
             ensure!(
                 args.get("session_id")
                     .is_none_or(|s| s == self.session_id().as_str())
@@ -137,11 +137,16 @@ impl Request<'_> {
                 "fill" => &["text"],
                 _ => bail!("unsupported element method"),
             };
-            exact_keys(params, keys)?;
+            super::options::parse(method, params, keys)?;
             return Ok((method, self.element_tab()?, params));
         }
         let (name, target, keys): (&str, &str, &[&str]) = match (kind, method) {
             ("session", "pages") if id == self.session_id() => ("tabs", "", &[]),
+            ("session", "history") if id == self.session_id() => (
+                "history",
+                "",
+                &["kind", "after_sequence", "limit", "operation_id"],
+            ),
             ("session", "new_page") if id == self.session_id() => ("new_page", "", &["url"]),
             ("page", "observe") => ("read", id, &["max_chars", "max_elements"]),
             ("page", "navigate") => {
@@ -174,7 +179,7 @@ impl Request<'_> {
             ("page", "close" | "show" | "screenshot") => (method, id, &[]),
             _ => bail!("browser method unavailable in this chat"),
         };
-        exact_keys(params, keys)?;
+        super::options::parse(name, params, keys)?;
         Ok((name, target, params))
     }
 }

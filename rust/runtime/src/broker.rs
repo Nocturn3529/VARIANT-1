@@ -48,6 +48,10 @@ pub fn unknown_effect(message: impl Into<String>) -> anyhow::Error {
     UnknownEffect(message.into()).into()
 }
 
+pub fn is_unknown_effect(error: &anyhow::Error) -> bool {
+    error.is::<UnknownEffect>()
+}
+
 #[derive(Clone)]
 pub struct ToolCall {
     pub alias: String,
@@ -740,7 +744,7 @@ impl Grant {
             Ok(result) => result,
             Err(error) => {
                 let code = commands::error_code(&error);
-                let code = if error.is::<UnknownEffect>() {
+                let code = if is_unknown_effect(&error) {
                     "unknown_effect"
                 } else if let Some(code) = crate::goals::error_code(&error) {
                     code

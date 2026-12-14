@@ -25,12 +25,26 @@ from model_runtime.external_runtime import advertised_model_ids
 from model_runtime.remote_nodes import node_request_headers
 from model_runtime.runtime_catalog import runtime_config
 from work_fabric.jobs import JobExecutionContext, JobResult
+from work_fabric.models import JobRecord
 from work_fabric.scope import WorkScope
 
 
 _NO_WINDOW = 0x08000000 if sys.platform.startswith("win") else 0
 _RUNTIME_DEFAULT_PORT = {"vllm": 8000, "sglang": 30000, "mlx": 8080}
+_RUNTIME_IDS = frozenset({"llamacpp", "vllm", "sglang", "mlx", "openai_compatible"})
 RUNTIME_RECIPE_LAUNCH_JOB = "inference.runtime.recipe.launch.v1"
+_NATIVE_LAUNCH_JOB = "inference.runtime.recipe.launch.native.v1"
+_PENDING = ("queued", "leased", "running", "waiting")
+
+
+def _owned_launch(job: JobRecord) -> bool:
+    recipe = job.input_manifest.get("recipe")
+    return (
+        job.kind in {RUNTIME_RECIPE_LAUNCH_JOB, _NATIVE_LAUNCH_JOB}
+        and job.owner_kind == "inference_recipe" and bool(job.owner_id)
+        and job.scope == WorkScope() and isinstance(recipe, dict)
+        and recipe.get("id") == job.owner_id
+    )
 
 
 def _slug(value: str) -> str:
@@ -149,20 +163,32 @@ class RuntimeRecipeManager:
     def get(self, recipe_id: str) -> dict | None:
         return next((row for row in self.recipes if row.get("id") == recipe_id), None)
 
+    def _pending(self, kind: str) -> list[JobRecord]:
+        if self._work is None:
+            return []
+        return self._work.jobs.list(kind=kind, statuses=_PENDING, limit=2)
+
+    def _pending_launch(self) -> JobRecord | None:
+        jobs = self._pending(RUNTIME_RECIPE_LAUNCH_JOB) + self._pending(_NATIVE_LAUNCH_JOB)
+        if len(jobs) == 1 and _owned_launch(jobs[0]):
+            return jobs[0]
+        return None
+
     def list(self) -> dict:
-        self._poll_process()
+        process = self.process_status()
+        launching = process["launching_recipe_id"]
         return {
             "type": "inference:recipes",
             "active_recipe_id": self.active_recipe_id,
-            "launching_recipe_id": self.launching_recipe_id,
-            "launch_job_id": self._launch_job_id,
-            "process": self.process_status(),
+            "launching_recipe_id": launching,
+            "launch_job_id": process["launch_job_id"],
+            "process": process,
             "items": [
                 {
                     **row,
                     "status": (
-                        "starting" if row.get("id") == self.launching_recipe_id
-                        else "running" if row.get("id") == self.active_recipe_id and self.process_status().get("ready")
+                        "starting" if row.get("id") == launching
+                        else "running" if row.get("id") == self.active_recipe_id and process.get("ready")
                         else "error" if self._blocked(str(row.get("id") or ""))
                         else "stopped"
                     ),
@@ -178,7 +204,7 @@ class RuntimeRecipeManager:
         recipe_id = str(value.get("id") or "").strip()
         existing = self.get(recipe_id) if recipe_id else None
         runtime_id = str(value.get("runtime_id") or (existing or {}).get("runtime_id") or "llamacpp").strip().lower()
-        if runtime_id not in {"llamacpp", "vllm", "sglang", "mlx", "openai_compatible"}:
+        if runtime_id not in _RUNTIME_IDS:
             raise ValueError("unsupported recipe runtime")
         model = str(value.get("model") or (existing or {}).get("model") or "").strip()[:500]
         model_path = str(value.get("model_path") or (existing or {}).get("model_path") or "").strip()[:1000]
@@ -235,7 +261,7 @@ class RuntimeRecipeManager:
         return row
 
     def remove(self, recipe_id: str) -> bool:
-        if recipe_id in {self.active_recipe_id, self.launching_recipe_id}:
+        if recipe_id in {self.active_recipe_id, self.process_status()["launching_recipe_id"]}:
             raise ValueError("stop the active recipe before removing it")
         before = len(self.recipes)
         candidate = [row for row in self.recipes if row.get("id") != recipe_id]
@@ -253,16 +279,11 @@ class RuntimeRecipeManager:
             raise RuntimeError("recipe launch is temporarily blocked after repeated failures")
         if self._work is None:
             raise RuntimeError("runtime launch requires Work Fabric")
-        active = self._work.jobs.list(
-            kind=RUNTIME_RECIPE_LAUNCH_JOB,
-            statuses=("queued", "leased", "running", "waiting"),
-            limit=10,
-        )
-        if active:
+        if self._pending(RUNTIME_RECIPE_LAUNCH_JOB) or self._pending(_NATIVE_LAUNCH_JOB):
             raise RuntimeError("another recipe launch is already in progress")
+        job = self._create_launch_job(recipe)
         self.launching_recipe_id = recipe_id
         self.last_error = ""
-        job = self._create_launch_job(recipe)
         self._launch_job_id = job.job_id
         return {**self.process_status(), "job_id": job.job_id}
 
@@ -290,45 +311,53 @@ class RuntimeRecipeManager:
             available_at=available_at,
         )
 
-    async def cancel_launch(self) -> bool:
-        if self._work is None:
+    async def cancel_launch(self, *, expected_job_id: str = "") -> bool:
+        job = self._pending_launch()
+        if not job or (expected_job_id and job.job_id != expected_job_id):
             return False
-        job = self._work.jobs.get(self._launch_job_id) if self._launch_job_id else None
-        if job is None or job.terminal:
-            rows = self._work.jobs.list(
-                kind=RUNTIME_RECIPE_LAUNCH_JOB,
-                statuses=("queued", "leased", "running", "waiting"),
-                limit=1,
-            )
-            job = rows[0] if rows else None
-        if job is None:
+        if job.kind == _NATIVE_LAUNCH_JOB and not expected_job_id:
             return False
-        self._work.jobs.cancel(job.job_id, reason="cancelled by user")
-        self._work.scheduler.cancel_active(job.job_id)
+        cancelled = self._work.jobs.cancel(
+            job.job_id, reason="cancelled by user",
+            expected_revision=job.revision if job.kind == _NATIVE_LAUNCH_JOB else None,
+        )
+        if job.kind == RUNTIME_RECIPE_LAUNCH_JOB:
+            self._work.scheduler.cancel_active(job.job_id)
+        if cancelled.terminal and job.job_id == self._launch_job_id:
+            self.launching_recipe_id = ""
+            self._launch_job_id = ""
         return True
 
     async def _work_launch(self, execution: JobExecutionContext) -> JobResult:
-        recipe = dict((execution.job.input_manifest or {}).get("recipe") or {})
-        recipe_id = str(recipe.get("id") or execution.job.owner_id)
-        if not recipe_id:
-            raise RuntimeError("runtime launch job has no recipe")
-        self.launching_recipe_id = recipe_id
-        self._launch_job_id = execution.job.job_id
-        await asyncio.to_thread(execution.progress, {
-            "phase": "launching",
-            "recipe_id": recipe_id,
-        })
-        endpoint = await self._launch(recipe)
-        return JobResult(progress={
-            "phase": "ready",
-            "recipe_id": recipe_id,
-            "endpoint": endpoint,
-        })
+        job = execution.job
+        try:
+            if job.kind != RUNTIME_RECIPE_LAUNCH_JOB or not _owned_launch(job):
+                raise RuntimeError("Invalid runtime launch ownership")
+            recipe = dict(job.input_manifest["recipe"])
+            if ("schema" in job.input_manifest or not recipe.get("name")
+                    or recipe.get("runtime_id") not in _RUNTIME_IDS):
+                raise RuntimeError("Incompatible runtime launch manifest")
+            self.launching_recipe_id = job.owner_id
+            self._launch_job_id = job.job_id
+            await asyncio.to_thread(execution.progress, {
+                "phase": "launching",
+                "recipe_id": job.owner_id,
+            })
+            endpoint = await self._launch(recipe)
+            return JobResult(progress={
+                "phase": "ready",
+                "recipe_id": job.owner_id,
+                "endpoint": endpoint,
+            })
+        finally:
+            if self._launch_job_id == job.job_id:
+                self.launching_recipe_id = ""
+                self._launch_job_id = ""
 
     async def _launch(self, recipe: dict) -> str:
         recipe_id = str(recipe["id"])
-        self._event("info", f"Launching {recipe['name']}", {"recipe_id": recipe_id})
         try:
+            self._event("info", f"Launching {recipe['name']}", {"recipe_id": recipe_id})
             await self._broadcast_state()
             return await self._launch_owned(recipe)
         finally:
@@ -572,12 +601,7 @@ class RuntimeRecipeManager:
             return
         if self._work is None:
             return
-        active = self._work.jobs.list(
-            kind=RUNTIME_RECIPE_LAUNCH_JOB,
-            statuses=("queued", "leased", "running", "waiting"),
-            limit=10,
-        )
-        if active:
+        if self._pending(RUNTIME_RECIPE_LAUNCH_JOB) or self._pending(_NATIVE_LAUNCH_JOB):
             return
         failures = self._failure_status(recipe_id)["failures"]
         delay = min(8.0, float(2 ** max(0, failures - 1)))
@@ -618,6 +642,8 @@ class RuntimeRecipeManager:
         recipe_id = self.active_recipe_id
         if not recipe_id:
             raise RuntimeError("no active recipe")
+        if self._pending(_NATIVE_LAUNCH_JOB):
+            raise RuntimeError("another recipe launch is already in progress")
         await self.evict()
         return self.start_launch(recipe_id)
 
@@ -696,6 +722,8 @@ class RuntimeRecipeManager:
         self._poll_process()
         process = self.process
         recipe = self.get(self.active_recipe_id) if self.active_recipe_id else None
+        native = self._pending(_NATIVE_LAUNCH_JOB) if not self._launch_job_id else []
+        pending = native[0] if len(native) == 1 and _owned_launch(native[0]) else None
         return {
             "ready": bool(self.active_recipe_id and (process is None or process.returncode is None)),
             "pid": process.pid if process is not None else None,
@@ -706,7 +734,8 @@ class RuntimeRecipeManager:
             "endpoint": recipe.get("endpoint", "") if recipe else "",
             "started_at": self.started_at,
             "uptime_s": round(max(0.0, time.time() - self.started_at), 1) if self.started_at else 0.0,
-            "launching_recipe_id": self.launching_recipe_id,
+            "launching_recipe_id": pending.owner_id if pending else self.launching_recipe_id,
+            "launch_job_id": pending.job_id if pending else self._launch_job_id,
             "last_error": self.last_error,
         }
 

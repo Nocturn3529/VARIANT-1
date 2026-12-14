@@ -1,4 +1,5 @@
 mod automations;
+mod inference;
 mod outbox;
 mod scheduler;
 mod scoped;

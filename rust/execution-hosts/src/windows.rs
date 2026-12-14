@@ -1,4 +1,4 @@
-use crate::{invalid, JobLimits, SpawnSpec, Stream, Transport};
+use crate::{invalid, JobLimits, SpawnError, SpawnSpec, Stream, Transport};
 use std::ffi::c_void;
 use std::io;
 use std::mem::{size_of, size_of_val, transmute};
@@ -9,8 +9,9 @@ use std::thread::{self, JoinHandle};
 use windows_sys::core::{s, w};
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
 use windows_sys::Win32::Foundation::{
-    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, ERROR_NO_DATA,
-    ERROR_PIPE_NOT_CONNECTED, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    SetHandleInformation, ERROR_BROKEN_PIPE, ERROR_CALL_NOT_IMPLEMENTED, ERROR_MORE_DATA,
+    ERROR_NOT_READY, ERROR_NOT_SUPPORTED, ERROR_NO_DATA, ERROR_NO_SYSTEM_RESOURCES,
+    ERROR_PIPE_NOT_CONNECTED, E_NOTIMPL, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, COORD, HPCON};
@@ -253,11 +254,35 @@ struct Console {
     closing: Option<JoinHandle<()>>,
 }
 
+fn console_allocation(code: i32, handle: HPCON) -> Result<(), SpawnError> {
+    hresult(code).map_err(|error| {
+        let unavailable = code == E_NOTIMPL
+            || [
+                ERROR_CALL_NOT_IMPLEMENTED,
+                ERROR_NOT_SUPPORTED,
+                ERROR_NO_SYSTEM_RESOURCES,
+                ERROR_NOT_READY,
+            ]
+            .into_iter()
+            .any(|reason| code as u32 == (0x8007_0000 | reason));
+        if handle == 0 && unavailable {
+            SpawnError::PtyUnavailable(error)
+        } else {
+            SpawnError::Failed(error)
+        }
+    })?;
+    if handle == 0 {
+        return Err(io::Error::other("ConPTY returned an invalid handle").into());
+    }
+    Ok(())
+}
+
 impl Console {
-    fn new(spec: &SpawnSpec, stdin: HANDLE, stdout: HANDLE) -> io::Result<Self> {
-        let api = ConPtyApi::load().ok_or(io::ErrorKind::Unsupported)?;
+    fn new(spec: &SpawnSpec, stdin: HANDLE, stdout: HANDLE) -> Result<Self, SpawnError> {
+        let api = ConPtyApi::load()
+            .ok_or_else(|| SpawnError::PtyUnavailable(io::ErrorKind::Unsupported.into()))?;
         let mut handle = 0;
-        hresult(unsafe {
+        let code = unsafe {
             (api.create)(
                 dimensions(spec.cols, spec.rows),
                 stdin,
@@ -265,7 +290,8 @@ impl Console {
                 0,
                 &mut handle,
             )
-        })?;
+        };
+        console_allocation(code, handle)?;
         Ok(Self {
             api,
             handle,
@@ -366,7 +392,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn spawn(spec: &SpawnSpec, limits: JobLimits) -> io::Result<Self> {
+    pub(crate) fn spawn(spec: &SpawnSpec, limits: JobLimits) -> Result<Self, SpawnError> {
         let mut command = command_line(spec)?;
         let cwd = wide(&spec.cwd);
         let env = environment(spec);
@@ -469,7 +495,7 @@ impl Child {
         let thread = unsafe { OwnedHandle::from_raw_handle(info.hThread) };
         restored?;
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::last_os_error().into());
         }
         Ok(Self {
             job,
@@ -654,6 +680,32 @@ impl Child {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unallocated_unsupported_or_exhausted_consoles_are_optional() {
+        for code in [E_NOTIMPL, 0x80070032u32 as i32, 0x800705aau32 as i32] {
+            assert!(matches!(
+                console_allocation(code, 0),
+                Err(SpawnError::PtyUnavailable(_))
+            ));
+            assert!(matches!(
+                console_allocation(code, 1),
+                Err(SpawnError::Failed(_))
+            ));
+        }
+        for code in [
+            0,
+            0x80070005u32 as i32,
+            0x80070057u32 as i32,
+            0x80004005u32 as i32,
+        ] {
+            assert!(matches!(
+                console_allocation(code, 0),
+                Err(SpawnError::Failed(_))
+            ));
+        }
+        assert!(console_allocation(0, 1).is_ok());
+    }
 
     #[test]
     fn job_caps_are_opt_in_and_kill_on_close_is_always_set() -> io::Result<()> {

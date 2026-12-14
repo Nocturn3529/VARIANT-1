@@ -24,6 +24,9 @@ struct Outbound(Value);
 impl Drop for Outbound {
     fn drop(&mut self) {
         use zeroize::Zeroize;
+        if let Some(Value::String(token)) = self.0.get_mut("recovery_proof") {
+            token.zeroize();
+        }
         if let Some(values) = self
             .0
             .get_mut("credential_values")

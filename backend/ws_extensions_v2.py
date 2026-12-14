@@ -109,6 +109,9 @@ def register(on):
             selected = str(msg.get("action") or "")
             if selected not in {"install", "update", "rollback", "promote_dev_mount"}:
                 raise ValueError("unsupported package action")
+            key = msg.get("idempotency_key", "")
+            if not isinstance(key, str):
+                raise ValueError("invalid idempotency key")
             scope = _scope(session)
             work = srv.require_runtime().work
             job = work.jobs.create(
@@ -126,7 +129,7 @@ def register(on):
                     "chat_id": scope.chat_id,
                 },
                 max_attempts=1,
-                idempotency_key=str(msg.get("idempotency_key") or _request_id(msg)),
+                idempotency_key=key.strip() or _request_id(msg),
             )
             return job.to_dict()
         await _respond(websocket, msg, "package", action)

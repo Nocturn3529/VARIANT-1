@@ -18,6 +18,12 @@ Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Rel
 
 This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs. The browser and file editor use the same side panel.
 
+## Choose what Python saves
+
+Open **Context → Python** in an idle chat on the native Rust service. The context button can show the latest input percentage. **Use app defaults** follows future default changes. **No checkpoints** disables saving and automatic restore. **Save checkpoints** saves eligible variables locally when Python closes. **Save and restore** also tries to restore them the next time Python starts. Review the choice and select **Apply settings**. Existing checkpoints remain in place.
+
+If the host can’t verify the saved settings, it disables both options. When **Review reset…** is available, review the affected chat and select **Reset settings** to save both options as off. You can then choose a different setting. Changing chats, starting a turn or losing the connection cancels the review. Use **Refresh** to check again if a review expires.
+
 ## Manage a chat’s tools
 
 With the native Rust service, open **Context → Tools**. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
@@ -95,6 +101,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
+| `--continuity` | Cancel a change, save a checkpoint preference in one chat and verify the other still follows defaults. Insert a synthetic unsigned preference while the host is stopped, relaunch and check both cancellation and explicit reset. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
@@ -105,6 +112,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
 | `--browser-input` | With the native Rust service, drive real WebKit controls on local test pages in two chats. Replace plain and rich text, clear an editor, send a key chord and click a control once. Check rejection after element replacement, a page undoing an edit, invalid input, fresh observations and interaction with a hidden tab. Can be combined with `--screenshots`. |
 | `--page-actions` | Includes `--browser-input`. Test CSS waits, option selection by Unicode label and value, invalid options without input, and same-document and cross-document history in a hidden tab. Verify that a reload keeps the current tab selected. |
+| `--browser-history` | Includes `--browser-input` with the native Rust service. Request images with navigation, observation, edits and a hidden-tab click. The loopback model checks the color after each effect. Reuse a request key, reject a changed payload and verify one operation per effect in the owning chat without typed values or keys in history. |
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
@@ -121,6 +129,10 @@ node scripts/test-rust-desktop.js --questions --browser --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --agent-browser --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --browser-history --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
@@ -149,6 +161,13 @@ node scripts/test-rust-desktop.js --turns --relaunch
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --files --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --continuity --relaunch
+
+VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
+VARIANT1_RUST_HOST_MODE=native \
 node scripts/test-rust-desktop.js --patch-review --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \

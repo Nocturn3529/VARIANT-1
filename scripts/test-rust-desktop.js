@@ -23,6 +23,7 @@ const {values} = parseArgs({
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
     'page-actions': {type: 'boolean'},
+    'browser-history': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
     'mcp-grant': {type: 'boolean'},
@@ -32,6 +33,7 @@ const {values} = parseArgs({
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
     files: {type: 'boolean'},
+    continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
@@ -57,7 +59,9 @@ if (toolCatalog) {
 const managedBrowser = !!values['managed-browser'];
 const browserSelection = !!values['browser-selection'] || managedBrowser;
 const pageActions = !!values['page-actions'];
-const browserInput = !!values['browser-input'] || pageActions;
+const browserHistory = !!values['browser-history'];
+if (browserHistory) values.screenshots = true;
+const browserInput = !!values['browser-input'] || pageActions || browserHistory;
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
 const nativeService =
   values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
@@ -194,13 +198,16 @@ function inputFixture() {
           keys++;
         }
       };
-      draft.oninput = () => edits++;
+      draft.oninput = () => { edits++; document.documentElement.dataset.edited = 'yes'; };
       rejected.oninput = () => {
         attempts++;
         setTimeout(() => { rejected.value = ''; report(); }, 10);
       };
       let hidden = 0;
-      background.onclick = () => { result.textContent = 'background-' + (++hidden); };
+      background.onclick = () => {
+        result.textContent = 'background-' + (++hidden);
+        document.documentElement.dataset.clicked = 'yes';
+      };
       check.onclick = () => {
         clicks++;
         const copy = check.cloneNode(true);
@@ -213,7 +220,7 @@ function inputFixture() {
 
 function inputCases() {
   return [
-    'observed = first_tab.observe()',
+    browserHistory ? 'observed = first_tab.observe(include_screenshot=True)' : 'observed = first_tab.observe()',
     'refs = {el.metadata["name"]: el for el in observed.elements}',
     'assert {"Draft","Editor","Check","Blocked","Reverting","Private"} <= set(refs)',
     'assert "fixture-" + "private-value" not in str([i.metadata for i in observed.elements])',
@@ -221,7 +228,36 @@ function inputCases() {
     'assert all(i.metadata["tab_id"] == first_tab.tab_id for i in observed.elements)',
     'assert all(i.metadata["owner_chat_id"] == first_tab.owner_chat_id for i in observed.elements)',
     'assert all(i.metadata["document_epoch"] > 0 for i in observed.elements)',
-    'refs["Draft"].fill(\'Δ-東京 "sample" & <test>\')',
+    ...(browserHistory ? [
+      'def check_capture(blob):',
+      '    assert blob.metadata["media_type"] == "image/png" and blob.metadata["scope"] == first_tab.owner_chat_id',
+      '    assert blob.metadata["bytes"] > 100',
+      'check_capture(res.image)',
+      'check_capture(observed.image)',
+      'assert observed.snapshot["screenshot_artifact_ref"].startswith("artifact://sha256/")',
+      'key = "local-history-" + "fixture"',
+      'sample = \'Δ-東京 "sample" & <test>\'',
+      'edit = browser.fill(refs["Draft"], sample, include_screenshot=True, idempotency_key=key)',
+      'assert edit.ok and edit.operation_id == edit.result["operation_id"]',
+      'check_capture(edit.screenshot)',
+      'again = browser.fill(refs["Draft"], sample, include_screenshot=True, idempotency_key=key)',
+      'assert again["replayed"] and again["operation_id"] == edit.operation_id',
+      'try:',
+      '    browser.fill(refs["Draft"], "different", include_screenshot=True, idempotency_key=key)',
+      'except Exception as exc:',
+      '    assert "idempotency key" in str(exc)',
+      'else:',
+      '    raise AssertionError("Changed fill accepted with a reused key")',
+      'operations = res.session.history("operations", operation_id=edit.operation_id)',
+      'assert len(operations) == 1 and operations[0]["state"] == "committed"',
+      'op = operations[0]',
+      'assert op["target_id"] == first_tab.id and op["kind"] == "fill"',
+      'assert op["scope"]["chat_id"] == first_tab.owner_chat_id and op["idempotency_key"] is None',
+      'assert op["before"]["document_epoch"] == refs["Draft"].metadata["document_epoch"]',
+      'events = await res.session.history.async_("events")',
+      'assert sum(e["payload"]["operation_id"] == edit.operation_id for e in events) == 1',
+      'assert key not in str([operations, events]) and sample not in str([operations, events])',
+    ] : ['refs["Draft"].fill(\'Δ-東京 "sample" & <test>\')']),
     'await refs["Draft"].keys.async_("Shift+Enter")',
     'refs["Editor"].fill("")',
     'refs["Editor"].fill("Rich Ω")',
@@ -316,7 +352,7 @@ function historyCases(port, nonce) {
 
 function browserChecks(port, nonce) {
   const start = (path) => [
-    'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '")',
+    'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '"' + (browserHistory ? ', include_screenshot=True)' : ')'),
     'first_tab = res.session.pages()["items"][0]',
     'assert first_tab.observe().text.strip()' + (browserInput ? '.splitlines()[0]' : '') + ' == "東京 ' + path + ' ' + nonce + '"',
     'assert first_tab.owner_chat_id == session.status()["chat_id"]',
@@ -324,7 +360,7 @@ function browserChecks(port, nonce) {
     'assert first_tab.shown and first_tab.opened_by == "agent"',
     ...(browserInput ? inputCases() : []),
     ...(pageActions ? controlsCases() : []),
-    ...(values.screenshots
+    ...(values.screenshots && !browserHistory
       ? [
           'shot = browser.screenshot(tab_id=first_tab.tab_id)',
           'assert shot.image_width > 100 and shot.image_height > 100',
@@ -335,7 +371,12 @@ function browserChecks(port, nonce) {
     start('one'),
     start('other'),
     [
-      'res = browser.read(tab_id=first_tab.tab_id)',
+      ...(browserHistory ? [
+        'res = browser.read(tab_id=first_tab.tab_id, include_screenshot=True)',
+        'check_capture(res.image)',
+        'assert res.session.history("operations", operation_id=edit.operation_id) == operations',
+        'assert all(o["scope"]["chat_id"] == first_tab.owner_chat_id for o in res.session.history("operations"))',
+      ] : ['res = browser.read(tab_id=first_tab.tab_id)']),
       'assert res.text.strip()' + (browserInput ? '.splitlines()[0]' : '') + ' == "東京 one ' + nonce + '"',
       ...(browserInput ? ['assert "verified-1-0-1-0" in res.text'] : []),
       'items = res.session.pages()["items"]',
@@ -351,7 +392,7 @@ function browserChecks(port, nonce) {
       'assert len(res.session.pages()["items"]) == 3',
       nativeService ? 'assert temp.close()["closed"]' : 'temp.close()',
       'assert page.show()["shown"]',
-      ...(values.screenshots
+      ...(values.screenshots && !browserHistory
         ? [
             'first_tab.screenshot()',
             'assert not res.session.pages()["items"][0].shown',
@@ -361,7 +402,14 @@ function browserChecks(port, nonce) {
       'assert len(res.session.pages()["items"]) == 2',
       ...(browserInput ? [
         'hidden = next(e for e in res.elements if e.metadata["name"] == "Background")',
-        'hidden.click()',
+        ...(browserHistory ? [
+          'changed = hidden.click(include_screenshot=True, idempotency_key="local-hidden")',
+          'assert changed.ok',
+          'check_capture(changed.screenshot)',
+          'again = hidden.click(include_screenshot=True, idempotency_key="local-hidden")',
+          'assert again["replayed"] and again["operation_id"] == changed.operation_id',
+          'assert len(res.session.history("operations", operation_id=changed.operation_id)) == 1',
+        ] : ['hidden.click()']),
         'assert res.session.pages()["active"].tab_id == page.tab_id',
         'assert not res.session.pages()["items"][0].shown',
         'assert "background-1" in first_tab.observe().text',
@@ -397,9 +445,13 @@ im = Image.open(BytesIO(sys.stdin.buffer.read()), formats=["PNG"])
 assert 100 < im.width <= 3840 and 100 < im.height <= 2160
 rgb = im.convert("RGB").getpixel((im.width//2, im.height//2))
 channel = int(sys.argv[1])
-assert all(rgb[channel] > c + 50 for i,c in enumerate(rgb) if i != channel), rgb
+if channel == 3:
+    assert rgb[0] > 200 and rgb[1] > 145 and rgb[2] < 100, rgb
+else:
+    assert all(rgb[channel] > c + 50 for i,c in enumerate(rgb) if i != channel), rgb
 `;
-  execFileSync(interpreter, ['-I', '-B', '-c', check, turn.index === 1 ? '1' : '0'], {
+  const channel = browserHistory && turn.index === 2 ? 3 : Number(turn.index === 1);
+  execFileSync(interpreter, ['-I', '-B', '-c', check, String(channel)], {
     input: png,
     env: {PATH: process.env.PATH},
     timeout: 5000,
@@ -671,6 +723,25 @@ db.close()
   return [check, cancel, check];
 }
 
+async function unsignedPolicyFixture(out, env) {
+  await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
+import json,secrets,sys,time
+from pathlib import Path
+out=Path(sys.argv[1]).resolve(strict=True)
+assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
+assert not (out.parent / "backend.json").exists()
+first,second=json.loads((out / "owners.json").read_text())
+assert first and second and first!=second
+sys.path.insert(0,str(Path("backend").resolve(strict=True)))
+from artifacts import ContentAddressedArtifactStore
+store=ContentAddressedArtifactStore(str((out.parent / "data/astb/artifacts").resolve(strict=True)))
+store.put_json({"schema":"variant1.kernel-continuity-policy.v1","runtime_chat_id":first,
+    "revision":999,"mode":"override","checkpoint_enabled":True,"restore_on_boot":True,
+    "configured_by":{"kind":"user"},"policy_id":secrets.token_hex(16),"recorded_at":time.time()},
+    kind="kernel_continuity_policy",scope=first)
+`, out], {env, cwd: root, timeout: 10000, windowsHide: true});
+}
+
 async function catalogFixture(out, env, before) {
   const {stdout} = await promisify(execFile)(interpreter, ['-I', '-B', '-c', `
 import json,sqlite3,sys
@@ -817,11 +888,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.files) assert.ok(['darwin', 'linux'].includes(process.platform), 'Files requires macOS or Linux');
-    else if (!mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -911,7 +982,10 @@ async function main() {
     if (first) response.setHeader('Set-Cookie', 'fixture=first; Path=/; SameSite=Lax');
     response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
     const color = first ? '#ee3333' : request.url === '/other' ? '#22cc33' : '#3355ee';
-    const style = values.screenshots ? '<style>html {background:' + color + '}</style>' : '';
+    const changes = browserHistory
+      ? 'html:not([data-edited]) {background:#3355ee} html[data-clicked] {background:#f4c425}'
+      : '';
+    const style = values.screenshots ? '<style>html {background:' + color + '}' + changes + '</style>' : '';
     const form = browserInput && !next && request.url !== '/two' ? inputFixture() + (pageActions ? controlsFixture() : '') : '';
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
@@ -928,6 +1002,7 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (values.continuity) env.VARIANT1_NATIVE_CONTINUITY = '1';
     if (values.files) {
       const project = path.join(out, 'Field notes');
       await fs.mkdir(project);
@@ -1120,8 +1195,8 @@ async function main() {
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
       }
-      if (!restore || toolCatalog)
-        for (const name of restore ? ['tool-catalog.png'] : [
+      if (!restore || toolCatalog || values.continuity)
+        for (const name of restore ? [toolCatalog ? 'tool-catalog.png' : 'recovery.png'] : [
           'welcome.png',
           'models.png',
           'conversation.png',
@@ -1131,6 +1206,7 @@ async function main() {
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
+          ...(values.continuity ? ['continuity.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
@@ -1172,6 +1248,7 @@ async function main() {
       return {health, adapters, workers};
     }
     const {health, adapters, workers} = await run(false);
+    if (values.continuity) await unsignedPolicyFixture(out, env);
     const before = toolCatalog && await catalogFixture(out, env, null);
     if (values.relaunch) await run(true);
     const liveReset = toolCatalog && await catalogFixture(out, env, before);
@@ -1189,6 +1266,7 @@ async function main() {
         questions: !!values.questions,
         agentBrowser,
         browserInput,
+        browserHistory,
         pageActions,
         browserSelection,
         managedBrowser,
@@ -1205,11 +1283,12 @@ async function main() {
         spokenReplies,
         mcpGrant,
         files: !!values.files,
+        continuity: !!values.continuity,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files || values.continuity ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

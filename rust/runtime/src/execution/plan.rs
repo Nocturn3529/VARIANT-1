@@ -380,6 +380,25 @@ impl Plan {
         })
     }
 
+    pub(super) fn degrade_terminal(&mut self) -> Result<()> {
+        ensure!(
+            self.terminal.is_some() && self.spec.transport == Transport::Pty,
+            "expected a terminal PTY reservation"
+        );
+        self.spec.transport = Transport::PipeFallback;
+        for name in ["true_pty", "ansi", "cursor_motion", "resize"] {
+            self.capabilities[name] = false.into();
+        }
+        self.capabilities["foreground_interrupt"] = cfg!(unix).into();
+        self.capabilities["degraded_reason"] = if cfg!(windows) {
+            "ConPTY unavailable before launch"
+        } else {
+            "POSIX PTY unavailable before launch"
+        }
+        .into();
+        Ok(())
+    }
+
     pub(super) fn terminal(owner: &Value, args: &Value) -> Result<Self> {
         let (cols, rows) = dimensions(args, Some((120, 30)))?;
         let (profile, host_kind, argv) = resolve(args)?;

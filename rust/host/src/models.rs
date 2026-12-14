@@ -23,7 +23,7 @@ pub use budget::{AdmittedRequest, BudgetExceeded, InputSize, RequestKind, Reques
 pub use catalog::{CatalogModel, ModelCatalog};
 pub use client::{ChatClient, ChatOptions, ChatProfile, PreparedChatRequest};
 pub use discovery::{DiscoveredModels, Discovery};
-pub use local::{LocalEngine, LocalLease};
+pub use local::{LocalEngine, LocalInstance, LocalLease};
 pub use response::{read_chat_response, AssistantTurn, Endpoint, ModelEvent, ResponseError, Usage};
 use serde::Serialize;
 use serde_json::Value;

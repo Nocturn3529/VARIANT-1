@@ -9,6 +9,7 @@ pub(super) enum Tab {
     Queue,
     Goal,
     Tools,
+    Python,
 }
 
 fn button(ui: &mut Ui, manager: &mut sidebar::Manager, label: &str, enabled: bool) -> bool {
@@ -113,8 +114,10 @@ impl Desktop {
                 ("Queue", Tab::Queue),
                 ("Goal", Tab::Goal),
                 ("Tools", Tab::Tools),
+                ("Python", Tab::Python),
             ] {
-                if tab == Tab::Tools && self.config.runtime != Runtime::Native {
+                if matches!(tab, Tab::Tools | Tab::Python) && self.config.runtime != Runtime::Native
+                {
                     continue;
                 }
                 let hit = ui.selectable_label(self.inspector_tab == tab, label);
@@ -131,6 +134,9 @@ impl Desktop {
         ui.add_space(6.);
         ui.add(Label::new(RichText::new(self.deck.title()).strong()).truncate());
         ui.add_space(8.);
+        if self.inspector_tab == Tab::Python {
+            return self.continuity_panel(ui);
+        }
         if self.inspector_tab == Tab::Tools {
             return self.tools_panel(ui);
         }

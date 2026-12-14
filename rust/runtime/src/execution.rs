@@ -13,6 +13,8 @@ mod actions;
 mod bounded;
 mod input;
 mod plan;
+#[cfg(test)]
+mod pty_tests;
 mod watcher;
 use input::Input;
 use plan::Plan;
@@ -75,6 +77,8 @@ struct State {
 struct Job {
     key: Key,
     chat: String,
+    owner: Value,
+    backend: String,
     store: Arc<ExecutionStore>,
     state: Mutex<State>,
     wake: Condvar,
@@ -82,7 +86,12 @@ struct Job {
 
 impl Job {
     fn record(&self) -> Result<Value> {
-        self.store.get(self.key.kind, &self.key.id, None)
+        let current = self.store.get(self.key.kind, &self.key.id, None)?;
+        ensure!(
+            current["owner"] == self.owner && current["backend_instance_id"] == self.backend,
+            "execution reservation owner changed"
+        );
+        Ok(current)
     }
 
     fn event(&self, name: &str, payload: &Value) -> Result<()> {
@@ -209,7 +218,16 @@ impl ExecutionService {
         Ok(self.launch(plan, &cancelled)?.0)
     }
 
-    fn launch(&self, mut plan: Plan, cancelled: &impl Fn() -> bool) -> Result<(Value, bool)> {
+    fn launch(&self, plan: Plan, cancelled: &impl Fn() -> bool) -> Result<(Value, bool)> {
+        self.launch_with_pty(plan, cancelled, Process::try_spawn_pty)
+    }
+
+    fn launch_with_pty(
+        &self,
+        mut plan: Plan,
+        cancelled: &impl Fn() -> bool,
+        spawn_pty: impl FnOnce(SpawnSpec) -> std::io::Result<Option<Process>>,
+    ) -> Result<(Value, bool)> {
         ensure!(!cancelled(), "execution start was cancelled");
         let chat = plan.owner["scope"]["chat_id"]
             .as_str()
@@ -257,6 +275,8 @@ impl ExecutionService {
             let job = Arc::new(Job {
                 key: plan.key.clone(),
                 chat,
+                owner: plan.owner.clone(),
+                backend: self.backend.clone(),
                 store: self.store.clone(),
                 state: Mutex::new(State::default()),
                 wake: Condvar::new(),
@@ -264,8 +284,19 @@ impl ExecutionService {
             registry.jobs.insert(job.key.clone(), job.clone());
             job
         };
-        let start = catch_unwind(AssertUnwindSafe(|| job.activate(&mut plan, 1, cancelled)))
-            .unwrap_or_else(|_| Err(anyhow!("execution startup panicked")));
+        let start = catch_unwind(AssertUnwindSafe(|| {
+            job.activate(&mut plan, 1, cancelled, |plan| {
+                if plan.spec.transport == Transport::Pty {
+                    if let Some(child) = spawn_pty(plan.spec.clone())? {
+                        return Ok(child);
+                    }
+                    self.permit_pipe_fallback(&job, cancelled)?;
+                    plan.degrade_terminal()?;
+                }
+                Ok(Process::spawn(plan.spec.clone())?)
+            })
+        }))
+        .unwrap_or_else(|_| Err(anyhow!("execution startup panicked")));
         let record = match start {
             Ok(record) => record,
             Err(err) => {

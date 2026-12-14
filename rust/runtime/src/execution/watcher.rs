@@ -60,12 +60,46 @@ fn streams(transport: Transport) -> Vec<Pipe> {
     }
 }
 
+impl ExecutionService {
+    pub(super) fn permit_pipe_fallback(
+        &self,
+        job: &Arc<Job>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<()> {
+        let record = job.record()?;
+        let retired = self.store.chat_retired(&job.chat)?;
+        let withdrawn = cancelled();
+        let registry = lock(&self.registry);
+        let mut state = lock(&job.state);
+        if withdrawn || retired || registry.closing || registry.retired_chats.contains(&job.chat) {
+            state.stop = Some(true);
+        }
+        ensure!(state.stop.is_none(), "execution start was cancelled");
+        ensure!(
+            registry
+                .jobs
+                .get(&job.key)
+                .is_some_and(|current| Arc::ptr_eq(current, job))
+                && !state.done
+                && state.child.is_none()
+                && job.key.kind == "terminal"
+                && record["state"] == "starting"
+                && record["pid"].is_null()
+                && record["revision"] == 1
+                && record["recovery"]["dispatch_reserved"] == true,
+            "terminal reservation changed before pipe fallback"
+        );
+        Ok(())
+    }
+}
+
 impl Job {
     pub(super) fn activate(
         &self,
         plan: &mut Plan,
         attempt: u32,
         cancelled: &impl Fn() -> bool,
+        launch: impl FnOnce(&mut Plan) -> Result<Process>,
     ) -> Result<Value> {
         if cancelled() {
             lock(&self.state).stop = Some(true);
@@ -74,7 +108,7 @@ impl Job {
             lock(&self.state).stop.is_none(),
             "execution start was cancelled"
         );
-        let child = Arc::new(Process::spawn(plan.spec.clone())?);
+        let child = Arc::new(launch(plan)?);
         let pid = child.pid();
         let started = crate::identity::birth(pid).unwrap_or(0.0);
         let withdrawn = cancelled();
@@ -301,7 +335,9 @@ impl Job {
             }
             drop(state);
             attempt += 1;
-            self.activate(&mut plan, attempt, &|| false)?;
+            self.activate(&mut plan, attempt, &|| false, |plan| {
+                Ok(Process::spawn(plan.spec.clone())?)
+            })?;
         }
     }
 

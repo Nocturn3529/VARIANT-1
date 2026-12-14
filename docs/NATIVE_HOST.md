@@ -40,6 +40,7 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_execution_paths.py tests/test_rust_host_provider_recovery.py \
     tests/test_rust_host_searxng.py tests/test_rust_host_service_settings.py tests/test_rust_host_webhooks.py \
     tests/test_rust_host_usage.py tests/test_rust_host_inference.py tests/test_rust_host_recipes.py \
+    tests/test_rust_host_recipe_launch.py \
     tests/test_rust_host_http.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
@@ -158,7 +159,17 @@ The native host scans the profile’s `models/user` folder. Set `local.binary` i
 
 Use `inference:operations` in the main window to inspect saved runtime, install and benchmark records. A missing measurement stays unavailable. Reading these records does not launch an engine, run a benchmark or contact a provider.
 
-The main window can save or remove inference recipes and nodes, and import a recipe from an existing node. Send a unique `request_id` and include the last `updated_at` as `expected_updated_at` when editing a record. A node cannot be removed while a recipe names it.
+The main window can save or remove inference recipes and nodes, and import a recipe from an existing node. Send a unique `request_id` and include the last `updated_at` as `expected_updated_at` when editing a record. A node cannot be removed while a recipe names it. Automatic recipe launch remains unavailable here. Disable an existing automatic launch before changing its target. A Python host can still run a saved automatic launch on startup.
+
+For a saved `llamacpp` recipe, send `inference:recipe:launch` with its `id` and a fresh `request_id`. The host uses the managed llama-server and an installed GGUF model. Launch settings come from the local engine configuration. A saved recipe’s extra arguments and environment stay private and are ignored by this launcher. Launches for remote nodes and other runtime types are unavailable here.
+
+The initial `inference:runtime:process` reply identifies the job. Read `inference:recipes` for its current state. Repeating an identical launch request returns its original job. Use `inference:recipe:cancel` with that `job_id` to cancel pending work. A queued launch belongs to the host that created it. A pending launch on either host prevents a second launch.
+
+Use `inference:runtime:restart` or `inference:runtime:evict` with the active recipe `id` to replace or stop its server. Each restart targets the process selected at admission. A direct model switch revokes the previous recipe’s control over the process. If a switch fails or is cancelled, the engine attempts to restore the prior model and its recipe controls after checking file identities.
+
+Send `inference:benchmark:start` from the main window with a fresh `request_id` and optionally a model, endpoint, prompt and round count. Omitting the endpoint uses the selected local model. Explicit endpoints receive the prompt through their OpenAI-compatible chat API with no credentials or redirects. The default is three rounds, with a maximum of ten and a prompt limit of 2,000 characters. Use `inference:benchmark:cancel` with the job's `id` and a new request ID to stop. Read `inference:benchmarks` for progress and completed results.
+
+The host retains up to 250 benchmark reports locally and returns the latest 100. Each report identifies the endpoint and model and includes timing, throughput, token counts and a memory sample. When the endpoint omits usage, counts approximate output using nonempty streamed content fragments. Benchmark history excludes the prompt and generated output. Interrupted runs do not resume.
 
 Only `inference:node:probe` requests node diagnostics. It reads the registered model list, checks that the node and its credential are still current, then queries the management endpoints. Redirects are disabled. A service credential is bound to the configured base URL and is omitted for a separate management URL. Legacy environment-variable credentials require explicit reconfiguration. Results stay in memory and a changed registration invalidates the report.
 

@@ -103,7 +103,7 @@ def register(on):
 
     @on("inference:recipe:cancel")
     async def _cancel_recipe(srv, websocket, session, msg):
-        cancelled = await srv.runtime_recipes.cancel_launch()
+        cancelled = await srv.runtime_recipes.cancel_launch(expected_job_id=str(msg.get("job_id") or ""))
         await websocket.send_json({"type": "inference:recipe:cancelled", "cancelled": cancelled})
         await websocket.send_json(srv.runtime_recipes.list())
 

@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 mod browser_settings;
+mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod mcp;
@@ -674,6 +675,10 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_CONTINUITY").as_deref() == Ok("1") && self.continuity(app, ctx)
+        {
             return;
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]

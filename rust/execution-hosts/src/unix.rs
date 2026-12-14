@@ -1,4 +1,4 @@
-use crate::{SpawnSpec, Stream, Transport};
+use crate::{SpawnError, SpawnSpec, Stream, Transport};
 use libc::{c_char, c_int, pid_t};
 use std::collections::BTreeSet;
 use std::ffi::CString;
@@ -139,7 +139,25 @@ fn window(cols: u16, rows: u16) -> libc::winsize {
     }
 }
 
-fn terminal(command: &mut Command, spec: &SpawnSpec) -> io::Result<(File, File, Option<File>)> {
+fn pty_error(error: io::Error) -> SpawnError {
+    match error.raw_os_error() {
+        Some(
+            libc::ENODEV
+            | libc::ENXIO
+            | libc::ENOENT
+            | libc::ENOSYS
+            | libc::EOPNOTSUPP
+            | libc::ENOSPC
+            | libc::EAGAIN,
+        ) => SpawnError::PtyUnavailable(error),
+        _ => SpawnError::Failed(error),
+    }
+}
+
+fn terminal(
+    command: &mut Command,
+    spec: &SpawnSpec,
+) -> Result<(File, File, Option<File>), SpawnError> {
     let mut size = window(spec.cols, spec.rows);
     let (mut master, mut slave) = (-1, -1);
     let (master, slave) = unsafe {
@@ -149,7 +167,8 @@ fn terminal(command: &mut Command, spec: &SpawnSpec) -> io::Result<(File, File, 
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             &raw mut size,
-        ))?;
+        ))
+        .map_err(pty_error)?;
         (File::from_raw_fd(master), File::from_raw_fd(slave))
     };
     for file in [&master, &slave] {
@@ -356,7 +375,7 @@ pub(crate) struct Child {
 }
 
 impl Child {
-    pub(crate) fn spawn(spec: &SpawnSpec, _limits: crate::JobLimits) -> io::Result<Self> {
+    pub(crate) fn spawn(spec: &SpawnSpec, _limits: crate::JobLimits) -> Result<Self, SpawnError> {
         let mut command = command(spec)?;
         let (input, output, errors) = match spec.transport {
             Transport::Pty => terminal(&mut command, spec)?,
@@ -508,6 +527,31 @@ impl Drop for Child {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unavailable_pty_is_distinct_from_permissions_and_later_spawn_failures() {
+        for code in [libc::ENOENT, libc::ENOSPC, libc::ENODEV, libc::EAGAIN] {
+            let error = pty_error(io::Error::from_raw_os_error(code));
+            assert!(matches!(error, SpawnError::PtyUnavailable(_)));
+            assert_eq!(io::Error::from(error).raw_os_error(), Some(code));
+            assert!(matches!(
+                SpawnError::from(io::Error::from_raw_os_error(code)),
+                SpawnError::Failed(_)
+            ));
+        }
+        for code in [
+            libc::EPERM,
+            libc::EACCES,
+            libc::EINVAL,
+            libc::EINTR,
+            libc::EIO,
+        ] {
+            assert!(matches!(
+                pty_error(io::Error::from_raw_os_error(code)),
+                SpawnError::Failed(_)
+            ));
+        }
+    }
+
     fn script(source: &str) -> io::Result<Child> {
         let spec = SpawnSpec {
             argv: vec![source.into()],
@@ -518,7 +562,7 @@ mod tests {
             cols: 0,
             rows: 0,
         };
-        Child::spawn(&spec, crate::JobLimits::default())
+        Child::spawn(&spec, crate::JobLimits::default()).map_err(Into::into)
     }
 
     #[test]

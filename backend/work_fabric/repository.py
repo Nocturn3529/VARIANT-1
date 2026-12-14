@@ -1068,6 +1068,21 @@ class WorkRepository:
                             "job idempotency key was reused with different arguments"
                         )
                     return existing
+                if clean_owner_kind == "extension" and clean_kind == "extension.package.v2":
+                    if conn.execute(
+                        "SELECT 1 FROM work_job WHERE owner_kind=? AND owner_id=? "
+                        "AND kind='extension.package.native.v2' AND idempotency_key=?",
+                        (clean_owner_kind, clean_owner_id, clean_idem),
+                    ).fetchone():
+                        raise WorkConflict(
+                            "This extension request was already recorded. Check the original job before retrying."
+                        )
+            if clean_kind == "inference.runtime.recipe.launch.v1" and conn.execute(
+                "SELECT 1 FROM work_job WHERE kind IN (?,?) "
+                "AND status IN ('queued','leased','running','waiting') LIMIT 1",
+                (clean_kind, "inference.runtime.recipe.launch.native.v1"),
+            ).fetchone():
+                raise WorkConflict("another recipe launch is already in progress")
             conn.execute(
                 """
                 INSERT INTO work_job(

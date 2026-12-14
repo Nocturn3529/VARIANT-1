@@ -2,6 +2,7 @@ mod capture;
 mod controls;
 mod elements;
 mod external;
+mod journal;
 mod pages;
 mod preferences;
 mod recovery;
@@ -20,6 +21,7 @@ use variant1_runtime::broker::{ToolCall, ToolRegistry};
 
 #[derive(Clone)]
 pub(super) struct Browser {
+    pub(in crate::native) journal: Option<journal::Journal>,
     pub(super) external: external::External,
     pub(super) preferences: preferences::Preferences,
     runs: ActiveRuns,
@@ -59,6 +61,7 @@ struct Request<'a> {
     epoch: u64,
     generation: u64,
     binding: Option<external::Binding>,
+    selection: Value,
     controls: controls::Controls,
 }
 
@@ -76,7 +79,13 @@ impl Browser {
         if let Some(lookup) = lookup {
             runtime = runtime.with_credentials(lookup);
         }
+        let journal = journal::Journal::open(profile)
+            .map_err(|_| {
+                eprintln!("[op] level=warn source=browser event=journal_unavailable");
+            })
+            .ok();
         Ok(Self {
+            journal,
             external: external::External::new(runtime),
             preferences: preferences::Preferences::new(profile, installed)?,
             runs,
@@ -103,6 +112,10 @@ impl Browser {
     }
 
     async fn invoke(&self, call: ToolCall, cancel: Cancellation) -> Result<Value> {
+        ensure!(
+            self.journal.is_some(),
+            "Browser operation journal unavailable."
+        );
         let epoch = self.inside.lock().unwrap().epoch;
         ensure!(epoch != 0, "browser host is not connected");
         self.require_selection(&call, &cancel, epoch).await?;
@@ -127,6 +140,7 @@ impl Browser {
             host.controls.clone()
         };
         Request {
+            selection: snapshot,
             controls,
             browser: self,
             call: &call,
@@ -271,6 +285,9 @@ impl Browser {
     }
 
     pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
+        if self.journal.is_none() {
+            return Value::Null;
+        }
         let Ok((preferences, grant)) = self.binding(chat).await else {
             return Value::Null;
         };

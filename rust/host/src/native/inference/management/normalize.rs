@@ -168,6 +168,32 @@ fn options(row: &mut Value, change: &Value) -> Result<()> {
 }
 
 pub(super) fn recipe(previous: &Value, change: &Value) -> Result<Value> {
+    if boolean(change, "autostart", previous["autostart"] == true)? {
+        ensure!(
+            previous["autostart"] == true,
+            "automatic recipe launch is unavailable"
+        );
+        ensure!(
+            change
+                .as_object()
+                .context("invalid recipe")?
+                .iter()
+                .all(|(key, value)| { key == "name" || previous.get(key) == Some(value) }),
+            "disable automatic launch before editing a recipe"
+        );
+        return merged(previous, change, &[("name", 120)]);
+    }
+    if previous["autostart"] == true
+        && change["autostart"] == false
+        && change.as_object().is_some_and(|m| {
+            m.keys()
+                .all(|key| matches!(key.as_str(), "id" | "autostart"))
+        })
+    {
+        let mut row = merged(previous, change, &[])?;
+        row["autostart"] = false.into();
+        return Ok(row);
+    }
     let mut row = merged(
         previous,
         change,

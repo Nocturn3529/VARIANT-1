@@ -58,6 +58,71 @@ def disabled(tmp_path, provider):
             assert KEY.encode() not in path.read_bytes()
 
 
+@pytest.mark.parametrize("initial,expected", [
+    ({"provider": "disabled"}, "disabled"),
+    ({"provider": "variant1"}, "variant1"),
+    ({"provider": " SearXNG ", "enabled": False}, "disabled"),
+])
+def test_inactive_invalid_searxng_settings_keep_host_and_other_providers_available(
+    tmp_path, provider, disabled, initial, expected,
+):
+    path, settings = disabled
+    stale = {"container_name": "invalid private name", "managed": True, "autostart": True}
+    saved = {"web_search": {**initial, "searxng": stale}, "other": ["keep"]}
+    path.write_text(json.dumps(saved))
+    before = path.read_bytes(), settings.read_bytes()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            search = tools(ws)["web_search"]
+            assert search["provider"] == expected and row(search, "variant1")["available"]
+            assert not row(search, "searxng")["available"]
+            assert search["searxng"]["error"] and not search["searxng"]["managed"]
+            assert not search["searxng"]["autostart"] and "invalid private name" not in json.dumps(search)
+            ws.send('{"type":"searxng:status","request_id":"state"}')
+            unavailable = frame(ws, "searxng:status", request_id="state")
+            assert unavailable["error"] and not unavailable["ready"]
+            command(ws, "set", "unsafe", provider="searxng", denied=True)
+            assert (path.read_bytes(), settings.read_bytes()) == before
+            changed = command(ws, "set", "other", provider="variant1", variant1={"engines": "bing"})
+            assert changed["variant1"]["engines"] == ["bing"]
+            assert not row(changed, "searxng")["available"]
+        host.shutdown()
+    after = json.loads(path.read_bytes())
+    assert after["web_search"]["searxng"] == stale and after["other"] == ["keep"]
+    assert not provider.calls and not provider.searches
+
+
+def test_explicit_repair_of_inactive_searxng_survives_restart(tmp_path, provider, disabled):
+    path, _ = disabled
+    stale = {"base_url": "file:///private-source", "managed": False, "autostart": False}
+    path.write_text(json.dumps({"web_search": {"provider": "disabled", "searxng": stale}}))
+    repaired = provider.origin + "/instance"
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            search = tools(ws)["web_search"]
+            assert "private-source" not in json.dumps(search)
+            assert not row(search, "searxng")["available"]
+            current = command(ws, "set", "repair", searxng_base_url=repaired)
+            assert current["provider"] == "disabled" and row(current, "searxng")["available"]
+            assert current["searxng"]["base_url"] == repaired and not current["searxng"]["error"]
+            before = path.read_bytes()
+            command(ws, "set", "conflict", denied=True, searxng={
+                "base_url": "http://127.0.0.1:18001", "port": 18002,
+            })
+            assert path.read_bytes() == before and tools(ws)["web_search"] == current
+            command(ws, "set", "select", provider="searxng")
+        host.shutdown()
+    with running(tmp_path, mode="native") as host:
+        with host.ws() as ws:
+            native_session(ws)
+            current = tools(ws)["web_search"]
+            assert current["provider"] == "searxng" and current["searxng"]["base_url"] == repaired
+        host.shutdown()
+    assert not provider.calls and not provider.searches
+
+
 def test_search_is_disabled_until_selected_and_offline_edits_survive_restart(tmp_path, provider, disabled):
     path, settings = disabled
     before = settings.read_bytes()

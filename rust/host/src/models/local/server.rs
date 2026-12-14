@@ -220,10 +220,19 @@ pub(super) struct Server {
     pub base: String,
     pub status: Value,
     client: Client,
-    stamps: Vec<Stamp>,
+    pub(super) stamps: Vec<Stamp>,
+    pub(super) started_at: f64,
 }
 
 impl Server {
+    pub(super) fn instance_id(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        Some(format!(
+            "{:x}",
+            Sha256::digest(self.owner.as_ref()?.alias.as_bytes())
+        ))
+    }
+
     pub fn alive(&self) -> bool {
         self.owner
             .as_ref()
@@ -305,6 +314,9 @@ impl Server {
         };
         let mut server = Self {
             owner,
+            started_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_secs_f64(),
             base: format!("http://{address}"),
             client,
             status,

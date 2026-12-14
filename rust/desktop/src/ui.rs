@@ -2,6 +2,7 @@ mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 mod computer;
+mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod files;
 mod mcp;
@@ -95,6 +96,7 @@ pub struct Desktop {
     pub(super) tasks: crate::automations::Automations,
     pub(super) reviews: crate::review::Reviews,
     pub(super) computer: crate::review::ComputerReviews,
+    pub(super) continuity: crate::continuity::Continuity,
     pub(super) tools: crate::tool_catalog::Tools,
     #[cfg(target_os = "macos")]
     pub(super) speech: crate::speech::Speech,
@@ -150,6 +152,7 @@ impl Desktop {
             tasks: crate::automations::Automations::default(),
             reviews: Default::default(),
             computer: Default::default(),
+            continuity: Default::default(),
             tools: Default::default(),
             #[cfg(target_os = "macos")]
             speech: Default::default(),
@@ -169,12 +172,13 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
-        if value["type"] == "mcp-v2:server" {
+        if value["type"] == "mcp-v2:server" || value["type"] == "kernel:continuity:set" {
             let receipt = serde_json::json!({"request_id":value["request_id"]});
             if !self
                 .link
                 .as_ref()
                 .is_some_and(|link| link.send(self.deck.epoch, value))
+                && !self.continuity.failed(&receipt)
             {
                 self.settings.failed(&receipt);
             }
@@ -193,7 +197,8 @@ impl Desktop {
         if self.speech.failed(&value) || self.browser.preferences.failed(&value) {
             return;
         }
-        if !self.tools.failed(&value)
+        if !self.continuity.failed(&value)
+            && !self.tools.failed(&value)
             && !self.settings.failed(&value)
             && !self.tasks.failed(&value)
             && !self.reviews.failed(&mut self.deck, &value)
@@ -281,7 +286,23 @@ impl Desktop {
                         self.post(Some(register));
                     }
                 }
-                Wire::Frame(value) => {
+                Wire::Frame(mut value) => {
+                    if value["type"] == "kernel:accepted"
+                        || value["type"] == "kernel:rejected"
+                        || value["type"] == "chat:runtime"
+                    {
+                        let handled =
+                            self.continuity
+                                .receive(&self.deck, &value, std::time::Instant::now());
+                        if let Some(Value::String(token)) =
+                            value.pointer_mut("/result/policy/recovery/proof")
+                        {
+                            zeroize::Zeroize::zeroize(token);
+                        }
+                        if handled {
+                            continue;
+                        }
+                    }
                     #[cfg(target_os = "macos")]
                     if self.config.runtime == Runtime::Native {
                         if matches!(
@@ -449,6 +470,7 @@ impl Desktop {
             self.settings.mcp = None;
         }
         self.tick_tools(ctx);
+        self.tick_continuity(ctx);
         if self.computer.waiting() {
             let cmd = self
                 .computer
@@ -527,6 +549,8 @@ impl Desktop {
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.menu {
                 self.menu = self.models.back()
+            } else if self.continuity.reviewing().is_some() {
+                self.continuity.cancel();
             } else if self.tools.confirming() {
                 self.tools.cancel();
             } else if !self.deck.library.query.is_empty() {

@@ -197,7 +197,9 @@ impl Tabs {
         let visible = self.visible();
         let tab = self.items.get_mut(id).context("Missing tab.")?;
         let page = wire.page(&tab.page).context("Page closed.")?;
-        if super::controls::PAGE_ACTIONS.contains(&action) && cmd["document_epoch"] != page.epoch {
+        let check_document = super::controls::PAGE_ACTIONS.contains(&action)
+            || (action == "screenshot" && cmd.get("document_epoch").is_some());
+        if check_document && cmd["document_epoch"] != page.epoch {
             return Ok(stale());
         }
         let mut value = json!({});
@@ -273,7 +275,9 @@ impl Tabs {
         if action == "read" && row["document_epoch"] != self.items[id].epoch {
             return Ok(stale());
         }
-        if action == "wait" && row["document_epoch"] != cmd["document_epoch"] {
+        if (action == "wait" || (action == "screenshot" && check_document))
+            && row["document_epoch"] != cmd["document_epoch"]
+        {
             return Ok(stale());
         }
         value["ok"] = true.into();

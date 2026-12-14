@@ -555,20 +555,22 @@ impl Layout {
     }
 
     pub(super) fn browser_elements(&self, row: &Value) -> bool {
-        self.registered(
-            row,
-            "browser",
-            "variant1.browser.native.v3",
-            "variant1.browser.native-handler.v3",
-        )
-        .or_else(|| {
-            self.registered(
-                row,
-                "browser",
+        [
+            (
+                "variant1.browser.native.v4",
+                "variant1.browser.native-handler.v4",
+            ),
+            (
+                "variant1.browser.native.v3",
+                "variant1.browser.native-handler.v3",
+            ),
+            (
                 "variant1.browser.native.v2",
                 "variant1.browser.native-handler.v2",
-            )
-        })
+            ),
+        ]
+        .into_iter()
+        .find_map(|(schema, handler)| self.registered(row, "browser", schema, handler))
         .is_some_and(|binding| {
             binding
                 .methods
