@@ -100,6 +100,14 @@ impl Snapshot<'_> {
     }
 
     pub(super) fn session(&self, sid: &str) -> Result<Option<Value>> {
+        self.displayed_session(sid, None)
+    }
+
+    pub(super) fn displayed_session(
+        &self,
+        sid: &str,
+        span: Option<(&str, &str)>,
+    ) -> Result<Option<Value>> {
         let found = self.db.query_row(
             "SELECT b.runtime_chat_id AS id,c.title,c.created_at AS created,
                     max(c.updated_at,b.updated_at) AS updated,c.pinned,c.archived,
@@ -124,7 +132,36 @@ impl Snapshot<'_> {
         if let Some(receipt) = state.get("last_run_receipt") {
             entry["last_run_receipt"] = super::receipts::sanitize(receipt);
         }
-        let ordered = history::ordered(self.db, &cid, &head)?;
+        let ordered = if let Some((first, last)) = span {
+            ensure!(!first.is_empty() && head == last, "stale turn view");
+            let mut query = self.db.prepare(
+                "WITH RECURSIVE nodes(id, depth) AS (
+                  SELECT ?1, 0
+                  UNION ALL
+                  SELECT e.from_node_id, depth + 1 FROM nodes
+                  JOIN conversation_edge e ON e.conversation_id=?2 AND e.to_node_id=nodes.id
+                    AND e.kind='continuation'
+                  WHERE nodes.id!=?3 LIMIT 1001
+                ) SELECT id,depth FROM nodes ORDER BY depth ASC",
+            )?;
+            let mut rows = query.query(params![last, cid, first])?;
+            let mut ids = Vec::new();
+            while let Some(row) = rows.next()? {
+                ensure!(
+                    ids.len() < 1000 && row.get::<_, usize>(1)? == ids.len(),
+                    "ambiguous turn span"
+                );
+                ids.push(row.get::<_, String>(0)?);
+            }
+            ensure!(
+                ids.last().is_some_and(|value| value == first),
+                "incomplete turn span"
+            );
+            ids.reverse();
+            ids
+        } else {
+            history::ordered(self.db, &cid, &head)?
+        };
         let ids = &ordered[ordered.len().saturating_sub(1000)..];
         let mut stmt = self.db.prepare(&format!(
             "SELECT n.node_id,n.role,n.created_at,n.content_json,n.metadata_json,{DISPLAY},
@@ -231,6 +268,18 @@ impl Snapshot<'_> {
                 display::merge(&mut message);
             }
             messages.push(message);
+        }
+        if let Some((first, last)) = span {
+            ensure!(
+                messages.len() == ids.len()
+                    && messages
+                        .first()
+                        .is_some_and(|row| row["node_id"] == first && row["role"] == "user")
+                    && messages
+                        .last()
+                        .is_some_and(|row| row["node_id"] == last && row["role"] == "assistant"),
+                "incomplete turn messages"
+            );
         }
         self.attach_sent(&mut messages, runs);
         entry["messages"] = Value::Array(messages);

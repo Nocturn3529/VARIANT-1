@@ -42,6 +42,8 @@ const {values} = parseArgs({
     hermes: {type: 'boolean'},
     lmstudio: {type: 'boolean'},
     foundry: {type: 'boolean'},
+    'credential-access': {type: 'boolean'},
+    'direct-commands': {type: 'boolean'},
     changes: {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
@@ -906,11 +908,11 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', ...helpers, 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'credential-access', 'direct-commands', ...helpers, 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['credential-access'] && !values['direct-commands'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1027,6 +1029,8 @@ async function main() {
     if (values['local-models']) env.VARIANT1_NATIVE_LOCAL_MODELS = '1';
     if (helper) env.VARIANT1_NATIVE_HELPER = helper;
     if (values.foundry) env.VARIANT1_NATIVE_FOUNDRY = '1';
+    if (values['credential-access']) env.VARIANT1_NATIVE_ACCESS = '1';
+    if (values['direct-commands']) env.VARIANT1_NATIVE_COMMANDS = '1';
     if (values.accounts) {
       env.VARIANT1_NATIVE_ACCOUNTS = '1';
       if (!bundleBin) {
@@ -1105,6 +1109,11 @@ async function main() {
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
         patches?.private(body);
+        if (values['direct-commands']) {
+          calls.push(body.model);
+          assert.ok(!JSON.stringify(body).includes('discard-me'), 'A local command reached the chat provider fixture');
+          return;
+        }
         if (turns) return turns.reply(body);
         if (tools) return tools.completionFor(body);
         const message = body.messages.findLast((row) => row.role === 'user');
@@ -1127,7 +1136,7 @@ async function main() {
       await fs.writeFile(file, JSON.stringify(config), {mode: 0o600});
     }
     const settingsFile = path.join(profile.dataDir, 'config', 'llm_config.json');
-    const helperSettings = helper || values.foundry ? await fs.readFile(settingsFile) : null;
+    const helperSettings = helper || values.foundry || values['credential-access'] ? await fs.readFile(settingsFile) : null;
     const checkInference = values['local-models'] || values.recipes
       ? await require('./test-native-inference-fixture')(profile.dataDir, !!values.recipes) : null;
     if (values.runtime) {
@@ -1217,6 +1226,10 @@ async function main() {
       await checkChanges?.();
       if (checkInference) await checkInference();
       if (helperSettings) assert.ok(helperSettings.equals(await fs.readFile(settingsFile)), 'Desktop helper check changed the saved provider settings');
+      if (values['credential-access']) {
+        for (const name of ['secretstore.key', 'secretstore.issued', 'credential-access'])
+          assert.ok(!(await exists(path.join(profile.dataDir, 'private', name))), 'Unexpected change to profile credential storage');
+      }
       if (values.engine) {
         const config = JSON.parse(await fs.readFile(path.join(profile.dataDir, 'config', 'llm_config.json'), 'utf8'));
         assert.equal(config.local.binary, 'bin/llama-server');
@@ -1280,6 +1293,7 @@ async function main() {
           ...(helper ? ['helper-listed.png', 'helper-unavailable.png'] : []),
           ...(values.lmstudio ? ['helper-review.png'] : []),
           ...(values.foundry ? ['foundry-destination.png', 'foundry-key.png'] : []),
+          ...(values['credential-access'] ? ['access-review.png', 'access-saved.png'] : []),
           ...(values.changes ? ['changes.png', 'diff.png'] : []),
           ...(values.terminal ? ['terminal.png', 'process.png'] : []),
           ...(values.files ? ['files.png', 'conflict.png'] : []),
@@ -1370,6 +1384,8 @@ async function main() {
         hermes: !!values.hermes,
         lmstudio: !!values.lmstudio,
         foundry: !!values.foundry,
+        credentialAccess: !!values['credential-access'],
+        directCommands: !!values['direct-commands'],
         changes: !!values.changes,
         terminal: !!values.terminal,
         continuity: !!values.continuity,
@@ -1377,7 +1393,7 @@ async function main() {
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

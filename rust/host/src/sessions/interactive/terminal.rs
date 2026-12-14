@@ -147,10 +147,21 @@ impl Ledger {
             .as_f64()
             .filter(|s| s.is_finite() && *s > 0.)
             .unwrap_or(stamp);
-        self.transaction(true, |db| {
+        let confirmed = |db: &Connection| -> Result<Option<Value>> {
             schema::writable(db, sid)?;
-            if let Some(prior) = settlement(db, sid, run, admission)? {
-                ensure!(canonical(prior["receipt"].clone())? == payload && prior["final_reply"] == reply && prior["reply_truncated"] == truncated, "settlement_conflict");
+            let prior = settlement(db, sid, run, admission)?;
+            if let Some(record) = &prior {
+                ensure!(
+                    canonical(record["receipt"].clone())? == payload
+                        && record["final_reply"] == reply
+                        && record["reply_truncated"] == truncated,
+                    "settlement_conflict"
+                );
+            }
+            Ok(prior)
+        };
+        self.transaction(true, |db| {
+            if let Some(prior) = confirmed(db)? {
                 return Ok(prior);
             }
             self.owner(db, sid, run, admission, true)?;
@@ -184,6 +195,6 @@ impl Ledger {
             let reason = if receipt["status"] == "ok" { "turn_ok_before_input_delivery" } else { "turn_stopped_before_input_delivery" };
             self.park_pending(db, sid, reason)?;
             settlement(db, sid, run, admission)?.context("missing settlement")
-        })
+        }).or_else(|error| self.transaction(false, confirmed)?.ok_or(error))
     }
 }

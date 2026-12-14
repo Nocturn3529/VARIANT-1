@@ -1,8 +1,10 @@
+mod access;
 pub(crate) mod accounts;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod changes;
+mod commands;
 mod console;
 mod continuity;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -700,6 +702,12 @@ impl Smoke {
         if env::var("VARIANT1_NATIVE_LOCAL_MODELS").as_deref() == Ok("1")
             && self.local_models(app, ctx)
         {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_COMMANDS").as_deref() == Ok("1") && self.commands(app, ctx) {
+            return;
+        }
+        if access::enabled() && self.access(app, ctx) {
             return;
         }
         if foundry::enabled() && self.foundry(app, ctx) {

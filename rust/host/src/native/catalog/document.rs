@@ -95,7 +95,7 @@ pub(in crate::native) fn inspect<T>(
     inspect_then(dir, read_settings, Ok)
 }
 
-pub(super) fn inspect_then<T, R>(
+pub(in crate::native) fn inspect_then<T, R>(
     dir: &Path,
     read_settings: impl FnOnce(&Value) -> Result<T>,
     finish: impl FnOnce(T) -> Result<R>,

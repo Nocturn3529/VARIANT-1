@@ -1,5 +1,6 @@
 use super::{CredentialError, Result};
 use fernet::Fernet;
+use sha2::{Digest, Sha256};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::Read;
@@ -7,11 +8,19 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, Weak};
 use zeroize::Zeroizing;
 
 const UNTRUSTED: CredentialError = CredentialError::Unavailable;
 
-pub(super) struct Backend(PathBuf);
+static SELECTED: Mutex<Vec<Weak<Key>>> = Mutex::new(Vec::new());
+
+struct Key {
+    path: PathBuf,
+    binding: [u8; 32],
+}
+
+pub(super) struct Backend(Arc<Key>);
 
 fn validate_dir(handle: &File, uid: u32) -> Result<()> {
     let info = handle.metadata().map_err(|_| UNTRUSTED)?;
@@ -35,7 +44,7 @@ fn child(parent: &File, name: &OsStr, flags: libc::c_int) -> Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn load(path: &Path) -> Result<Fernet> {
+fn load(path: &Path) -> Result<(Fernet, [u8; 32])> {
     let name = path.file_name().ok_or(UNTRUSTED)?;
     let real = path
         .parent()
@@ -72,27 +81,61 @@ fn load(path: &Path) -> Result<Fernet> {
         return Err(UNTRUSTED);
     }
     let key = std::str::from_utf8(data.trim_ascii()).map_err(|_| UNTRUSTED)?;
-    Fernet::new(key).ok_or(UNTRUSTED)
+    Ok((
+        Fernet::new(key).ok_or(UNTRUSTED)?,
+        Sha256::digest(data).into(),
+    ))
 }
 
 impl Backend {
     pub(super) fn open(path: &Path) -> Result<Self> {
+        Self::select(path, false)
+    }
+
+    pub(super) fn select(path: &Path, pin: bool) -> Result<Self> {
         if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
             return Err(UNTRUSTED);
         }
-        load(path)?;
-        Ok(Self(path.to_owned()))
+        let (_, binding) = load(path)?;
+        let mut selected = SELECTED.lock().map_err(|_| UNTRUSTED)?;
+        selected.retain(|p| p.strong_count() != 0);
+        if let Some(key) = selected
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|k| k.path == path)
+        {
+            if binding != key.binding {
+                return Err(UNTRUSTED);
+            }
+            return Ok(Self(key));
+        }
+        let key = Arc::new(Key {
+            path: path.to_owned(),
+            binding,
+        });
+        if pin {
+            selected.push(Arc::downgrade(&key));
+        }
+        Ok(Self(key))
+    }
+
+    fn current(&self) -> Result<Fernet> {
+        let (key, binding) = load(&self.0.path)?;
+        if binding != self.0.binding {
+            return Err(UNTRUSTED);
+        }
+        Ok(key)
     }
 
     pub(super) fn seal(&self, bytes: &[u8]) -> Result<String> {
-        Ok(format!("fernet:{}", load(&self.0)?.encrypt(bytes)))
+        Ok(format!("fernet:{}", self.current()?.encrypt(bytes)))
     }
 
     pub(super) fn unseal(&self, token: &str) -> Result<Zeroizing<Vec<u8>>> {
         let token = token
             .strip_prefix("fernet:")
             .ok_or(CredentialError::InvalidToken)?;
-        load(&self.0)?
+        self.current()?
             .decrypt(token)
             .map(Zeroizing::new)
             .map_err(|_| CredentialError::InvalidToken)

@@ -1,12 +1,6 @@
 use super::*;
 use crate::accounts::foundry::{KEY_LIMIT, Operation, Target};
 
-fn button(ui: &mut Ui, m: &mut sidebar::Manager, name: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, Button::new(name));
-    m.watch(name, &response);
-    response.clicked()
-}
-
 fn target(ui: &mut Ui, t: &Target) {
     ui.weak("Endpoint");
     ui.add(Label::new(RichText::new(&t.base).monospace()).wrap());

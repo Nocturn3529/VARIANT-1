@@ -180,6 +180,10 @@ def test_native_busy_source_or_target_fences_even_between_cells(tmp_path, provid
         assert native_session(other) == source
         target = new_chat(ws)
         assert execute(ws, provider, source, "init", SEED) == "ready"
+        committed = frame(other, "chat:appended", session_id=source, ticket_id="init")
+        assert committed["meta"]["id"] == source
+        assert committed["assistant"]["run_id"] == committed["run_id"]
+        assert committed["user"]["ticket_id"] == "init"
         first, = inventory(ws)
         generation = first["generation"]
         manifest = command(ws, source, "capsule.create", generation=generation)

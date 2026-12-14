@@ -121,7 +121,7 @@ impl Native {
                 reply["result"] = json!({"goal":goal});
                 send(&peer.out, reply).await?;
                 if !current {
-                    self.notify(chat, updated(chat, &goal), None);
+                    self.notify_view(chat, updated(chat, &goal), None);
                 }
                 let launch = match action {
                     "submit" => goal["request_id"] == request && goal["submission_pending"] == true,
@@ -289,7 +289,7 @@ impl Admission {
                 .await?;
             if view["goal_id"] == goal {
                 self.native
-                    .notify(&self.sid, updated(&self.sid, &view), None);
+                    .notify_view(&self.sid, updated(&self.sid, &view), None);
             }
         }
         Ok(())
@@ -312,7 +312,7 @@ impl Admission {
             .await
         {
             self.native
-                .notify(&self.sid, updated(&self.sid, &view), None);
+                .notify_view(&self.sid, updated(&self.sid, &view), None);
         }
     }
 
@@ -338,7 +338,7 @@ impl Admission {
         };
         if !view.is_null() {
             self.native
-                .notify(&self.sid, updated(&self.sid, &view), None);
+                .notify_view(&self.sid, updated(&self.sid, &view), None);
         }
         Ok(view)
     }

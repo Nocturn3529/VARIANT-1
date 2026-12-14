@@ -1,0 +1,158 @@
+use super::*;
+use crate::accounts::access::{Access, Key, Mode, Scopes, Source};
+
+fn state(ui: &mut Ui, enabled: bool) {
+    if enabled {
+        ui.colored_label(GREEN, "On");
+    } else {
+        ui.weak("Off");
+    }
+}
+
+fn comparison(ui: &mut Ui, status: &Access, proposed: Option<Scopes>) {
+    let next = proposed.unwrap_or(status.saved);
+    Grid::new("credential scopes")
+        .num_columns(3)
+        .spacing([18., 6.])
+        .show(ui, |ui| {
+            ui.weak("Credentials");
+            ui.weak("Now");
+            ui.weak(if proposed.is_some() {
+                "Proposed"
+            } else {
+                "Saved"
+            });
+            ui.end_row();
+            for (name, current, future) in [
+                ("Models", status.current.models, next.models),
+                ("Services", status.current.services, next.services),
+            ] {
+                ui.label(name);
+                state(ui, current);
+                state(ui, future);
+                ui.end_row();
+            }
+        });
+}
+
+fn options(ui: &mut Ui, manager: &mut sidebar::Manager, status: &Access, next: &mut Scopes) {
+    if status.source == Source::Environment {
+        ui.label("Launch settings control access this time. To edit this profile, reopen VARIANT-1 without credential overrides.");
+        return;
+    }
+    if status.restart_required {
+        ui.colored_label(
+            PAPER,
+            "Quit and reopen VARIANT-1 to apply the saved choices.",
+        );
+    }
+    if status.review_required || status.key_state == Key::Blocked {
+        ui.label("Credential storage could not be verified. Saved access is off. Check the profile permissions and original key before enabling access.");
+        return;
+    }
+    if !status.can_grant() {
+        ui.label("This profile can’t enable additional access.");
+        return;
+    }
+    ui.strong("Allow access after relaunch");
+    let models = ui.checkbox(&mut next.models, "Model providers");
+    manager.watch("Model providers", &models);
+    let services = ui.checkbox(&mut next.services, "Connected services");
+    manager.watch("Connected services", &services);
+    ui.weak(if status.key_state == Key::Absent {
+        "Enabling access will create a key in this profile."
+    } else {
+        "VARIANT-1 will use this profile’s existing key."
+    });
+}
+
+pub(super) fn actions(
+    ui: &mut Ui,
+    panel: &mut Accounts,
+    manager: &mut sidebar::Manager,
+    now: Instant,
+) -> Option<Value> {
+    ui.strong("Credential access");
+    ui.add_space(6.);
+    match &mut panel.stage {
+        Stage::ReadingAccess { .. } => {
+            ui.weak("Checking this profile…");
+            return None;
+        }
+        Stage::SavingAccess { .. } => {
+            ui.weak("Saving your choices…");
+            return None;
+        }
+        Stage::EditAccess(edit) => {
+            comparison(ui, &edit.status, None);
+            ui.add_space(8.);
+            ui.separator();
+            options(ui, manager, &edit.status, &mut edit.next);
+            if !edit.status.can_grant() && edit.status.can_disable() {
+                edit.next = Scopes::default();
+            }
+            ui.add_space(8.);
+            let allow = edit.status.can_grant() || edit.status.can_disable();
+            let label = if !edit.status.can_grant() {
+                "Review disabling access…"
+            } else {
+                "Review changes…"
+            };
+            if allow && button(ui, manager, label, edit.mode().is_some()) {
+                panel.review_access(now);
+                return None;
+            }
+        }
+        Stage::ReviewAccess { edit, .. } => {
+            let (effect, confirm) = match edit.mode()? {
+                Mode::Create => (
+                    "Create a key in this profile for the selected credentials.",
+                    "Create key and save",
+                ),
+                Mode::UseExisting => (
+                    "Use the existing key in this profile for the selected credentials.",
+                    "Save access",
+                ),
+                Mode::Disable => (
+                    "Turn off access for both groups. The key and stored credentials will stay in this profile.",
+                    "Disable access",
+                ),
+            };
+            comparison(ui, &edit.status, Some(edit.next));
+            ui.add_space(10.);
+            ui.label(effect);
+            ui.weak(
+                "VARIANT-1 won’t replace an existing key or import a key from another location.",
+            );
+            ui.add_space(6.);
+            ui.label("Current access lasts until you quit. These choices take effect when you reopen VARIANT-1. The app won’t restart automatically.");
+            ui.add_space(10.);
+            let (back, save) = ui
+                .horizontal_wrapped(|ui| {
+                    (
+                        button(ui, manager, "Cancel", true),
+                        button(ui, manager, confirm, true),
+                    )
+                })
+                .inner;
+            if back {
+                panel.back_from_access();
+            } else if save {
+                return panel.confirm_access(now);
+            }
+            return None;
+        }
+        Stage::AccessUnavailable => {}
+        _ => return None,
+    }
+    ui.add_space(8.);
+    ui.horizontal_wrapped(|ui| {
+        if button(ui, manager, "Back to accounts", true) {
+            panel.back_from_access();
+        } else if button(ui, manager, "Refresh access", true) {
+            return panel.open_access(now);
+        }
+        None
+    })
+    .inner
+}

@@ -43,6 +43,50 @@ fn valid(lease: &Lease, expected: &str) -> bool {
 }
 
 #[test]
+fn provider_values_cannot_serve_as_profile_permissions() {
+    let root = tempdir().unwrap();
+    let store = create(root.path());
+    let binding = "a".repeat(64);
+    let text = format!("variant1.profile-access.v1:{binding}:both");
+    let token = store.seal(&text).unwrap();
+    assert!(store
+        .open_profile_access(token.encoded(), &binding)
+        .is_err());
+    assert!(store.seal(&format!("\0{text}")).is_err());
+    for (models, services) in [(true, false), (false, true), (true, true)] {
+        let choice = store
+            .seal_profile_access(&binding, models, services)
+            .unwrap();
+        assert_eq!(
+            store
+                .open_profile_access(choice.encoded(), &binding)
+                .unwrap(),
+            (models, services)
+        );
+        assert!(store.open_profile_access(choice.encoded(), "b").is_err());
+    }
+    assert!(store.seal_profile_access(&binding, false, false).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn reopened_stores_share_the_selected_key_until_the_last_user_releases_it() {
+    let root = tempdir().unwrap();
+    let initial = create(root.path());
+    let path = root.path().join("test.key");
+    let selected = CredentialStore::select(&path).unwrap();
+    let other = CredentialStore::open(&path).unwrap();
+    fs::write(&path, fernet::Fernet::generate_key()).unwrap();
+    assert!(initial.seal(MARKER).is_err());
+    assert!(selected.seal(MARKER).is_err());
+    assert!(CredentialStore::open(&path).is_err());
+    drop(selected);
+    assert!(CredentialStore::open(&path).is_err());
+    drop(other);
+    assert!(CredentialStore::open(&path).unwrap().seal(MARKER).is_ok());
+}
+
+#[test]
 fn public_metadata_and_errors_do_not_include_secrets_tokens_paths_or_labels() {
     let root = tempdir().unwrap();
     let store = create(root.path());
@@ -429,7 +473,22 @@ fn unix_key_ownership_modes_and_file_type_are_rechecked_without_creation() {
     assert!(replacement.seal(MARKER).is_ok());
     assert_eq!(
         pools.resolve_model(NAME, BASE, 5).unwrap_err(),
+        CredentialError::Unavailable
+    );
+    let reopened = CredentialPools::from_settings(
+        &json!({"cloud":{"keys":{(NAME):sealed.encoded()}}}),
+        replacement,
+    )
+    .unwrap();
+    assert_eq!(
+        reopened.resolve_model(NAME, BASE, 6).unwrap_err(),
         CredentialError::InvalidToken
+    );
+    fs::rename(&real, &key).unwrap();
+    assert!(valid(&lease(&pools, 7), MARKER));
+    assert_eq!(
+        reopened.resolve_model(NAME, BASE, 8).unwrap_err(),
+        CredentialError::Unavailable
     );
 }
 

@@ -95,6 +95,7 @@ fn registry(
 }
 
 pub struct Native {
+    access: onboarding::Access,
     desktop: Arc<variant1_desktop_control::DesktopControl>,
     computer: variant1_runtime::computer::Computer,
     inference: inference::Inference,
@@ -131,6 +132,7 @@ pub struct Native {
 
 struct Listener {
     pinned: Option<String>,
+    viewed: String,
     out: mpsc::Sender<Value>,
 }
 
@@ -187,6 +189,7 @@ impl Native {
         let reviewer = reviews.clone();
         let review_home = home.clone();
         let (
+            access,
             store,
             ledger,
             context,
@@ -206,7 +209,8 @@ impl Native {
             speech,
             telemetry,
         ) = tokio::task::spawn_blocking(move || {
-            let credentials = onboarding::prepare(&profile)?;
+            let mut credentials = onboarding::prepare(&profile)?;
+            let access = onboarding::Access::open(&profile, &mut credentials)?;
             let mut catalog =
                 Catalog::open_from(&profile, &app_root, credentials.models.as_deref())?;
             let recovery = recovery::Recovery::open(&profile, catalog.settings_writer())?;
@@ -297,6 +301,7 @@ impl Native {
             tools.set_mutation_allowed(policy.mutation_allowed())?;
             store.active_with_default(&catalog.new_chat_route())?;
             Ok::<_, anyhow::Error>((
+                access,
                 store,
                 ledger,
                 context,
@@ -320,6 +325,7 @@ impl Native {
         .await??;
         let automations = AutomationService::open(&work)?;
         let native = Arc::new(Self {
+            access,
             desktop,
             oauth: oauth::OAuth::new(packaged),
             computer,
@@ -538,6 +544,7 @@ impl Native {
             id.clone(),
             Listener {
                 pinned: pinned.clone(),
+                viewed: pinned.clone().unwrap_or_default(),
                 out: out.clone(),
             },
         );
@@ -610,9 +617,17 @@ impl Native {
         .await
     }
 
-    async fn session(&self, peer: &mut Peer, sid: &str, navigation: Option<&str>) -> Result<()> {
+    async fn session(
+        &self,
+        peer: &mut Peer,
+        sid: &str,
+        navigation: Option<settings::Navigation<'_>>,
+    ) -> Result<()> {
         let id = sid.to_owned();
         let Some(mut current) = self.db(move |s| s.get(&id)).await? else {
+            if let Some(nav) = navigation {
+                return nav.reject(peer, "session_unavailable").await;
+            }
             return send(
                 &peer.out,
                 json!({"type":"chat:session:error","session_id":sid,"error":"unknown_session"}),
@@ -631,12 +646,18 @@ impl Native {
             self.browser.navigate(&peer.id, sid);
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
-        peer.viewed = sid.to_owned();
         let mut frame = json!({"type":"chat:session","session":current});
-        if let Some(key) = navigation {
-            frame["navigation"] = json!({"request_id":key,"effective_id":sid})
+        if let Some(nav) = navigation {
+            frame["navigation"] = nav.outcome(sid)
         }
-        send(&peer.out, frame).await
+        let slot = timeout(Duration::from_secs(5), peer.out.reserve()).await??;
+        let mut listeners = self.listeners.lock().unwrap();
+        if let Some(listener) = listeners.get_mut(&peer.id) {
+            listener.viewed = sid.to_owned();
+        }
+        peer.viewed = sid.to_owned();
+        slot.send(frame);
+        Ok(())
     }
 
     async fn dispatch(self: &Arc<Self>, peer: &mut Peer, msg: &Value) -> Result<()> {
@@ -646,6 +667,9 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if matches!(kind, "credentials:access:get" | "credentials:access:set") {
+            return self.credential_access(peer, msg).await;
+        }
         if kind.starts_with("cloud:foundry:") {
             return self.foundry(peer, msg).await;
         }
@@ -732,6 +756,14 @@ impl Native {
                 .iter()
                 .any(|s| !s.is_empty() && *s != owner)
             {
+                if kind == "chat:session:switch" {
+                    return settings::Navigation {
+                        request,
+                        requested: Some(id),
+                    }
+                    .reject(peer, "detached_chat_owner_mismatch")
+                    .await;
+                }
                 return send(
                     out,
                     json!({"type":"error","error":"detached_chat_owner_mismatch"}),
@@ -896,7 +928,14 @@ impl Native {
             }
             "kernel:inventory:get" => self.inventory(peer, msg).await,
             "kernel:release" => self.release(peer, msg).await,
-            "chat:session:get" => self.session(peer, id, None).await,
+            "chat:session:get" => {
+                let viewed = if id.is_empty() {
+                    peer.viewed.clone()
+                } else {
+                    id.to_owned()
+                };
+                self.session(peer, &viewed, None).await
+            }
             "chat:session:new" | "chat:session:switch" => self.navigate(peer, msg).await,
             "chat:runtime:mutation:set" => self.change_mutation(peer, msg).await,
             "chat:runtime:action" => self.runtime_action(peer, msg).await,

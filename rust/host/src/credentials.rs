@@ -50,9 +50,50 @@ impl CredentialStore {
         Backend::open(key_file).map(Self)
     }
 
+    pub fn select(key_file: &Path) -> Result<Self> {
+        #[cfg(unix)]
+        return Backend::select(key_file, true).map(Self);
+        #[cfg(windows)]
+        Self::open(key_file)
+    }
+
     pub fn seal(&self, value: &str) -> Result<SealedToken> {
         validate_secret(value)?;
         Ok(SealedToken(Zeroizing::new(self.0.seal(value.as_bytes())?)))
+    }
+
+    pub fn seal_profile_access(
+        &self,
+        binding: &str,
+        models: bool,
+        services: bool,
+    ) -> Result<SealedToken> {
+        let flag = match (models, services) {
+            (true, true) => "both",
+            (true, false) => "models",
+            (false, true) => "services",
+            (false, false) => return Err(CredentialError::InvalidToken),
+        };
+        let record = format!("\0variant1.profile-access.v1:{binding}:{flag}");
+        Ok(SealedToken(Zeroizing::new(self.0.seal(record.as_bytes())?)))
+    }
+
+    pub fn open_profile_access(&self, token: &str, binding: &str) -> Result<(bool, bool)> {
+        if token.len() > 4096 {
+            return Err(CredentialError::InvalidToken);
+        }
+        let bytes = self.0.unseal(token)?;
+        let record = std::str::from_utf8(&bytes).map_err(|_| CredentialError::InvalidToken)?;
+        let flags = record
+            .strip_prefix("\0variant1.profile-access.v1:")
+            .and_then(|s| s.strip_prefix(binding))
+            .ok_or(CredentialError::InvalidToken)?;
+        match flags {
+            ":models" => Ok((true, false)),
+            ":services" => Ok((false, true)),
+            ":both" => Ok((true, true)),
+            _ => Err(CredentialError::InvalidToken),
+        }
     }
 
     pub(crate) fn unseal(&self, token: &str) -> Result<Zeroizing<Vec<u8>>> {

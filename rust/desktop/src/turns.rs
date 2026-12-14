@@ -421,7 +421,7 @@ impl Deck {
                 if turn.stopping
                     || turn.run.is_empty()
                     || turn.admission.is_empty()
-                    || chat.settled.contains(&turn.run)
+                    || chat.ended.contains(&turn.run)
                 {
                     return None;
                 }
@@ -557,8 +557,8 @@ impl Chat {
         } else if settled || (same_ticket && matches!(status, "settled" | "queued")) {
             self.pending = None;
             if !read.run.is_empty() {
-                self.settled.push_front(read.run);
-                self.settled.truncate(128);
+                self.ended.push_front(read.run);
+                self.ended.truncate(128);
             }
             state.bind(None);
             return Some(json!({"type":"chat:session:get","id":owner}));
@@ -739,7 +739,7 @@ impl Deck {
                 chat.controls.recover(&mut chat.draft);
             }
             "start" => {
-                if chat.settled.iter().any(|run| msg["run_id"] == *run) {
+                if chat.ended.iter().any(|run| msg["run_id"] == *run) {
                     return Some(vec![]);
                 }
                 if chat.pending.is_none() {

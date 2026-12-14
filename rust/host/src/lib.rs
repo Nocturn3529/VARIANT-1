@@ -6,5 +6,6 @@ pub mod installer;
 pub mod models;
 pub mod peers;
 pub mod sessions;
+pub mod volume;
 pub mod workspace;
 pub use file_lock::FileLock;

@@ -1,3 +1,6 @@
+pub(crate) mod access;
+#[cfg(test)]
+mod access_tests;
 pub(crate) mod foundry;
 #[cfg(test)]
 mod foundry_tests;
@@ -120,6 +123,22 @@ pub(crate) enum Stage {
         deadline: Instant,
     },
     Ready,
+    ReadingAccess {
+        id: String,
+        deadline: Instant,
+        expected: Option<access::Scopes>,
+    },
+    EditAccess(access::Selection),
+    ReviewAccess {
+        edit: access::Selection,
+        expires: Instant,
+    },
+    SavingAccess {
+        id: String,
+        deadline: Instant,
+        next: access::Scopes,
+    },
+    AccessUnavailable,
     EditFoundry(foundry::Target),
     ReviewFoundry(Box<foundry::Review>),
     SavingFoundry {
@@ -270,6 +289,15 @@ impl Accounts {
     }
 
     fn uncertain(&mut self) {
+        if matches!(
+            self.stage,
+            Stage::ReadingAccess { .. } | Stage::SavingAccess { .. }
+        ) {
+            self.stage = Stage::AccessUnavailable;
+            self.notice =
+                Some("Credential access is unconfirmed. Refresh to check the saved settings.");
+            return;
+        }
         self.foundry = None;
         self.helpers = [None; Helper::ALL.len()];
         self.refresh_models = false;
@@ -294,6 +322,8 @@ impl Accounts {
     fn request_id(&self) -> Option<&str> {
         match &self.stage {
             Stage::Checking { id, .. }
+            | Stage::ReadingAccess { id, .. }
+            | Stage::SavingAccess { id, .. }
             | Stage::SavingFoundry { id, .. }
             | Stage::CheckingHelper { id, .. }
             | Stage::Waiting { id, .. }
@@ -304,6 +334,13 @@ impl Accounts {
 
     pub fn tick(&mut self, now: Instant) -> Option<Value> {
         match &self.stage {
+            Stage::ReviewAccess { expires, .. } if now >= *expires => {
+                return Some(self.read_access(
+                    now,
+                    None,
+                    Some("Review expired. Check your choices again."),
+                ));
+            }
             Stage::ReviewFoundry(review) if now >= review.expires => {
                 return Some(self.refresh(now, Some("Foundry review expired.")));
             }
@@ -319,6 +356,8 @@ impl Accounts {
                 return self.cancel(now);
             }
             Stage::Waiting { deadline, .. }
+            | Stage::ReadingAccess { deadline, .. }
+            | Stage::SavingAccess { deadline, .. }
             | Stage::SavingFoundry { deadline, .. }
             | Stage::Checking { deadline, .. }
             | Stage::CheckingHelper { deadline, .. }
@@ -353,6 +392,37 @@ impl Accounts {
                     self.stage = Stage::Ready;
                 } else {
                     self.uncertain();
+                }
+                None
+            }
+            Stage::ReadingAccess { expected, .. } => {
+                if let Body::Access(status) = reply.body {
+                    if let Some(scopes) = expected {
+                        self.notice = Some(if *scopes == status.saved && !status.review_required {
+                            "Credential access saved."
+                        } else {
+                            "The saved settings changed. Review the current choices."
+                        });
+                    }
+                    self.stage = Stage::EditAccess(access::Selection {
+                        next: status.saved,
+                        status,
+                    });
+                } else {
+                    self.uncertain();
+                }
+                None
+            }
+            Stage::SavingAccess { next, .. } => {
+                if let Body::AccessSaved(ok) = reply.body {
+                    let expected = ok.then_some(*next);
+                    return Some(self.read_access(
+                        now,
+                        expected,
+                        (!ok).then_some(
+                            "Couldn’t save credential access. Check the profile and review again.",
+                        ),
+                    ));
                 }
                 None
             }

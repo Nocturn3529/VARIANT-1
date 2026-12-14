@@ -11,6 +11,8 @@ pub(super) struct Snapshot {
 
 pub(super) enum Body {
     Config(Box<Snapshot>),
+    Access(super::access::Access),
+    AccessSaved(bool),
     Foundry(super::foundry::Receipt),
     HelperChecked(Helper, Connection),
     Challenge(Verification),
@@ -31,6 +33,7 @@ pub(crate) struct Reply {
 pub(crate) fn intercept(frame: &Value) -> bool {
     frame["type"].as_str().is_some_and(|kind| {
         kind.starts_with("cloud:oauth:")
+            || kind.starts_with("credentials:access")
             || kind == "cloud:provider:checked"
             || kind.starts_with("cloud:foundry:")
             || kind.starts_with("cloud:credential:")
@@ -174,6 +177,21 @@ pub(crate) fn parse(mut frame: Value, now: Instant) -> Option<Reply> {
         .into_iter()
         .find(|r| frame["provider"] == r.id());
     let body = match kind {
+        "credentials:access" if frame.as_object()?.len() == 3 => Body::Access(
+            super::access::Access::parse(frame.get_mut("access")?.take())?,
+        ),
+        "credentials:access:saved"
+            if frame
+                .as_object()?
+                .keys()
+                .all(|k| matches!(k.as_str(), "type" | "request_id" | "ok" | "error")) =>
+        {
+            let ok = frame["ok"].as_bool()?;
+            if ok && frame.get("error").is_some() {
+                return None;
+            }
+            Body::AccessSaved(ok)
+        }
         "config" => Body::Config(Box::new(Snapshot {
             foundry: super::foundry::Foundry::parse(&frame),
             rows: Provider::ALL.map(|r| status(&frame, r)),

@@ -1,4 +1,7 @@
+mod commands;
 pub(super) mod goals;
+mod settlement;
+use commands::Command;
 pub(super) mod input;
 
 use super::driver::Driver;
@@ -30,6 +33,7 @@ pub(super) struct Run {
 pub(super) struct Admission {
     speech: Option<super::speech::Reply>,
     goal_launch: Value,
+    client_id: String,
     cursor: Mutex<Option<(SessionHead, String)>>,
     native: Arc<Native>,
     sid: String,
@@ -46,9 +50,14 @@ struct Prompt {
 struct Start {
     head: SessionHead,
     route: Value,
-    pin: super::catalog::RoutePin,
+    operation: Operation,
     history: Vec<Value>,
     display: String,
+}
+
+enum Operation {
+    Model(Box<super::catalog::RoutePin>),
+    Command(Command),
 }
 
 impl Admission {
@@ -92,6 +101,7 @@ impl Admission {
         Ok(Self {
             speech: None,
             goal_launch: Value::Null,
+            client_id: String::new(),
             cursor: Mutex::default(),
             native: native.clone(),
             sid: sid.into(),
@@ -101,7 +111,8 @@ impl Admission {
     }
 
     pub(super) fn event(&self, kind: &str) -> Value {
-        json!({"type":kind,"session_id":self.sid,"run_id":self.run.id,"admission_id":self.run.admission,"ticket_id":self.run.ticket})
+        let source = self.goal_launch["source"].as_str().unwrap_or("chat");
+        json!({"type":kind,"session_id":self.sid,"run_id":self.run.id,"admission_id":self.run.admission,"ticket_id":self.run.ticket,"source":source,"client_id":self.client_id})
     }
 
     pub(super) fn images(&self) -> &super::browser::Images {
@@ -113,6 +124,13 @@ impl Admission {
         let launch = self.goal_launch.clone();
         let ticket = self.run.ticket.clone();
         let run = self.run.clone();
+        let direct = if launch.is_null() {
+            Command::parse(&input.text)
+                .map(|command| Ok::<_, anyhow::Error>((command, command.display(&input)?)))
+                .transpose()?
+        } else {
+            None
+        };
         let tabs = if input
             .references
             .as_array()
@@ -140,6 +158,22 @@ impl Admission {
             .db(move |s| {
                 let head = s.head(&sid)?;
                 ensure!(!s.has_ticket(&sid, &ticket)?, "duplicate ticket");
+                if let Some((command, display)) = direct {
+                    ensure!(!*run.cancel.borrow(), "request cancelled");
+                    let user = json!({"role":"user","text":display,"ticket_id":ticket,
+                        "transcript_id":format!("turn:{}",run.id)});
+                    let head = s.append(&head, &[user])?;
+                    native
+                        .ledger
+                        .committed(&sid, &ticket, &run.id, &run.admission)?;
+                    return Ok(Start {
+                        head,
+                        route: Value::Null,
+                        operation: Operation::Command(command),
+                        history: Vec::new(),
+                        display: display.into(),
+                    });
+                }
                 let route = s
                     .model_route(&sid)?
                     .context("explicit model selection required")?;
@@ -196,7 +230,7 @@ impl Admission {
                 Ok(Start {
                     head,
                     route,
-                    pin,
+                    operation: Operation::Model(Box::new(pin)),
                     history,
                     display: prepared.display_text,
                 })
@@ -208,7 +242,7 @@ impl Admission {
         let Start {
             head,
             route,
-            pin,
+            operation,
             mut history,
             display,
         } = match self.begin(input).await {
@@ -228,6 +262,7 @@ impl Admission {
                 let mut rejected = self.event("chat:rejected");
                 let code = err.to_string();
                 let message = match code.as_str() {
+                    "command_has_attachments" => Some("Send the command without attachments or browser tabs."),
                     "attachment_preparation_failed" => Some("Could not prepare this message. Check the attachments and tab references."),
                     "catalog_update_required" => Some("This chat uses an older tool catalog. Open Context → Tools and review Update catalog before sending again."),
                     "catalog_repair_required" => Some("This chat’s saved tools need review. Open Context → Tools and review Repair catalog before sending again."),
@@ -245,8 +280,13 @@ impl Admission {
                 return;
             }
         };
+        let first = head.head_node_id.clone();
         *self.cursor.lock().unwrap() = Some((head, self.run.ticket.clone()));
-        let user_index = history.len() - 2;
+        let user_index = history.len().saturating_sub(2);
+        let direct = matches!(&operation, Operation::Command(_));
+        if direct {
+            self.speech = None;
+        }
         {
             let mut runs = self.native.active.lock().unwrap();
             let Some(active) = runs.get_mut(&self.sid).filter(|run| run.id == self.run.id) else {
@@ -260,15 +300,26 @@ impl Admission {
         let mut steps = Vec::new();
         let start = Instant::now();
         let mut totals = Totals::default();
-        let result = Driver::interactive(
-            &self.native,
-            &self.sid,
-            &self.run.id,
-            &self.run.cancel,
-            &self,
-        )
-        .generate(&pin, &route, &mut history, &mut steps, &mut totals)
-        .await;
+        let result = match &operation {
+            Operation::Command(command) => {
+                if self.boundary().await.is_ok() {
+                    Ok(command.reply(&self.native).await)
+                } else {
+                    Err(anyhow::anyhow!("command cancelled"))
+                }
+            }
+            Operation::Model(pin) => {
+                Driver::interactive(
+                    &self.native,
+                    &self.sid,
+                    &self.run.id,
+                    &self.run.cancel,
+                    &self,
+                )
+                .generate(pin, &route, &mut history, &mut steps, &mut totals)
+                .await
+            }
+        };
         self.native
             .browser
             .external
@@ -318,49 +369,49 @@ impl Admission {
                 ),
             }
         };
-        let receipt = totals.receipt(&self.run.id, status, &route, start, &steps);
+        let mut receipt = totals.receipt(&self.run.id, status, &route, start, &steps);
+        if direct {
+            receipt["routes"] = json!([]);
+            receipt["models"] = json!([]);
+            receipt["llm_calls_by_category"] = json!({});
+            receipt["tool_calls_by_name"] = json!({});
+        }
         let assistant = json!({"role":"assistant","text":text,"run_id":self.run.id,"steps":steps,
             "provider_summaries":totals.provider_summaries,"receipt":receipt});
         let Some((head, ticket)) = self.cursor.lock().unwrap().take() else {
             return;
         };
-        let saved_receipt = receipt.clone();
+        let mut provisional = receipt.clone();
+        provisional["status"] = "unknown".into();
+        provisional["settled"] = false.into();
+        provisional["settled_at"] = 0.0.into();
+        let saved_receipt = provisional.clone();
         let complete = status == "ok"
             || (status == "cancelled"
                 && !steps.is_empty()
                 && history.last().is_some_and(|item| item["role"] == "tool"));
-        let snapshot_route = (complete
-            && self.native.catalog.pinned(&pin, &route, &self.sid).is_ok())
-        .then(|| pin.projection_route());
-        let durable = self
+        let snapshot_route = match operation {
+            Operation::Model(pin)
+                if complete && self.native.catalog.pinned(&pin, &route, &self.sid).is_ok() =>
+            {
+                Some(pin.projection_route())
+            }
+            _ => None,
+        };
+        let committed = self
             .native
-            .db(move |s| {
-                let head =
-                    s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt)?;
-                if let Some(route) = snapshot_route {
-                    let mut safe = variant1_host::models::without_attachments(&history[1..]);
-                    if let Some(row) = safe.get_mut(user_index).filter(|row| row["role"] == "user")
-                    {
-                        row["content"] = Value::String(display);
-                    } else {
-                        return Ok(());
-                    }
-                    if s.checkpoint_turn(&head, &route, &safe).is_err() {
-                        eprintln!("[op] level=warn source=run event=checkpoint_unavailable");
-                    }
-                }
-                Ok(())
-            })
+            .db(move |s| s.complete_reply_with_receipt(&head, &ticket, &assistant, &saved_receipt))
             .await
-            .is_ok();
+            .ok();
+        let transcript_saved = committed.is_some();
         let sid = self.sid.clone();
         let run = self.run.clone();
         let proof = receipt.clone();
         let reply = text.clone();
-        let settled_ok = self
+        let durable = self
             .native
             .record(move |ledger| {
-                if durable
+                if transcript_saved
                     && ledger
                         .settle(&sid, &run.id, &run.admission, &proof, &reply)
                         .is_ok()
@@ -372,11 +423,48 @@ impl Admission {
             })
             .await
             .unwrap_or(false);
-        let durable = durable && settled_ok;
-        let goal = self
-            .finish_goal(&receipt, durable, text.trim().is_empty())
-            .await
-            .unwrap_or_default();
+        if !durable {
+            receipt = provisional;
+        }
+        let appended = if let Some(head) = committed {
+            let confirmed = receipt.clone();
+            self.native
+                .db(move |s| {
+                    if durable {
+                        if s.confirm_reply(&head, &confirmed).is_err() {
+                            eprintln!(
+                                "[op] level=warn source=run event=receipt_projection_unavailable"
+                            );
+                        } else if let Some(route) = snapshot_route {
+                            let mut safe =
+                                variant1_host::models::without_attachments(&history[1..]);
+                            if let Some(row) =
+                                safe.get_mut(user_index).filter(|row| row["role"] == "user")
+                            {
+                                row["content"] = Value::String(display);
+                                if s.checkpoint_turn(&head, &route, &safe).is_err() {
+                                    eprintln!(
+                                        "[op] level=warn source=run event=checkpoint_unavailable"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    s.displayed_turn(&first, &head)
+                })
+                .await
+                .map_err(|_| eprintln!("[op] level=warn source=run event=turn_view_unavailable"))
+                .ok()
+        } else {
+            None
+        };
+        let goal = if direct {
+            Value::Null
+        } else {
+            self.finish_goal(&receipt, durable, text.trim().is_empty())
+                .await
+                .unwrap_or_default()
+        };
         let mut done = self.event("done");
         if goal["completed_run_id"] == self.run.id {
             if let Ok(event) = self
@@ -396,12 +484,13 @@ impl Admission {
         done["status"] = status.into();
         done["durable"] = durable.into();
         done["cancelled"] = cancelled.into();
+        let settled = settlement::terminal(self.event("run:settled"), &receipt, durable);
         done["receipt"] = receipt;
-        let mut settled = self.event("run:settled");
-        settled["status"] = status.into();
-        settled["durable"] = durable.into();
         eprintln!("[op] level=info source=run event=task:done status={status}");
         let delivered = send(&self.out, done).await.is_ok();
+        if let Some(view) = appended {
+            self.notify_appended(view);
+        }
         let out = self.out.clone();
         let continuation =
             (durable && status == "ok" && goal["status"] == "active" && !*self.run.cancel.borrow())
@@ -413,7 +502,11 @@ impl Admission {
                     )
                 });
         drop(self);
-        eprintln!("[op] level=info source=run event=run:settled status={status}");
+        if durable {
+            eprintln!("[op] level=info source=run event=run:settled status={status}");
+        } else {
+            eprintln!("[op] level=warn source=run event=run:settlement_unknown status=unknown");
+        }
         if send(&out, settled).await.is_ok() {
             if let Some((native, sid, owner)) = continuation {
                 native.schedule_goal(&sid, &owner, &out, field(&goal, "goal_id"));
@@ -469,7 +562,14 @@ impl Native {
             )
             .await;
         }
-        if self.submit_active(peer, sid, msg, explicit).await? {
+        if Command::parse(text).is_some() {
+            if explicit || self.active.lock().unwrap().contains_key(sid) {
+                let mut denied = rejection("command_requires_idle_chat");
+                denied["type"] = "chat:queue_rejected".into();
+                denied["accepted"] = false.into();
+                return send(&peer.out, denied).await;
+            }
+        } else if self.submit_active(peer, sid, msg, explicit).await? {
             return Ok(());
         }
         let Ok(mut guard) = Admission::reserve(self, sid, peer, ticket) else {

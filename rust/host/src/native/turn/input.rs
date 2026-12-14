@@ -129,7 +129,7 @@ impl Native {
                 }
             };
             if reply["accepted"] == true {
-                self.notify(chat, reply.clone(), Some(&peer.id));
+                self.notify_view(chat, reply.clone(), Some(&peer.id));
             }
             return send(&peer.out, reply).await;
         }
@@ -246,7 +246,13 @@ impl Native {
 }
 
 impl Admission {
-    pub(super) async fn start_ticket(self, msg: Value, origin: Arc<Origin>) {
+    pub(super) async fn start_ticket(mut self, msg: Value, origin: Arc<Origin>) {
+        if let Some(client) = msg["client_id"]
+            .as_str()
+            .filter(|id| id.len() <= 256 && !id.chars().any(char::is_control))
+        {
+            self.client_id = client.to_owned();
+        }
         let run = self.run.clone();
         let chat = self.sid.clone();
         let input = Prompt {
@@ -280,7 +286,7 @@ impl Admission {
         let run = &self.run;
         if let Some(event) = run.pause.boundary(&self.sid, &run.id, &run.admission) {
             self.native
-                .notify(&self.sid, event.clone(), Some(&run.owner));
+                .notify_view(&self.sid, event.clone(), Some(&run.owner));
             send(&self.out, event).await?;
         }
         let mut cancel = run.cancel.subscribe();
@@ -364,9 +370,7 @@ impl Admission {
         frame["queue"] = queue;
         frame["queue_size"] = size.into();
         frame["state"] = "delivered".into();
-        self.native
-            .notify(&self.sid, frame.clone(), Some(&self.run.owner));
-        send(&self.out, frame).await?;
+        self.native.notify_view(&self.sid, frame, None);
         Ok(true)
     }
 }

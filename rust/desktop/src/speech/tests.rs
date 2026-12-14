@@ -86,6 +86,25 @@ fn only_once_after_durable_successful_settlement_for_the_exact_owner() {
 }
 
 #[test]
+fn unconfirmed_completion_cannot_be_followed_by_playback() {
+    let now = Instant::now();
+    let (mut s, mut d, done) = start(now);
+    event(&mut s, &mut d, done.clone(), now);
+    event(
+        &mut s,
+        &mut d,
+        json!({"type":"activity","event":"run:settlement_unknown","status":"unknown",
+        "session_id":"a","run_id":"run","admission_id":"first","ticket_id":done["ticket_id"]}),
+        now,
+    );
+    let mut late = done;
+    late["type"] = "run:settled".into();
+    event(&mut s, &mut d, late, now);
+    event(&mut s, &mut d, audio(), now);
+    assert!(!s.can_stop() && !s.playing());
+}
+
+#[test]
 fn no_sound_after_early_stop_error_non_durable_or_wrong_ticket() {
     let now = Instant::now();
     for key in [

@@ -1,4 +1,6 @@
+mod access;
 use super::catalog::document;
+pub(super) use access::Access;
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
@@ -140,35 +142,44 @@ fn has_secrets(value: &Value) -> bool {
     }
 }
 
-fn provision(root: &Path) -> Result<()> {
+fn can_provision(root: &Path, settings: &Value) -> Result<()> {
     let config = root.join("config");
+    let cloud = &settings["cloud"];
+    ensure!(
+        settings.is_object() && (cloud.is_null() || cloud.is_object()),
+        RESTORE
+    );
+    for field in ["keys", "credential_pools", "oauth"] {
+        ensure!(!has_secrets(&cloud[field]), RESTORE);
+    }
+    for name in ["messaging_credentials.json", "connector_auth.json"] {
+        ensure!(!file_exists(&config.join(name))?, RESTORE);
+    }
+    Ok(())
+}
+
+fn provision_locked(root: &Path, settings: &Value) -> Result<()> {
+    can_provision(root, settings)?;
     let dir = root.join("private");
     let target = root.join(KEY);
     let issued = dir.join("secretstore.issued");
-    document::inspect(&config, |settings| {
-        let cloud = &settings["cloud"];
-        ensure!(
-            settings.is_object() && (cloud.is_null() || cloud.is_object()),
-            RESTORE
-        );
-        for field in ["keys", "credential_pools", "oauth"] {
-            ensure!(!has_secrets(&cloud[field]), RESTORE);
-        }
-        for name in ["messaging_credentials.json", "connector_auth.json"] {
-            ensure!(!file_exists(&config.join(name))?, RESTORE);
-        }
-        directory(&dir, true, true)?;
-        ensure!(!file_exists(&issued)? && !file_exists(&target)?, RESTORE);
-        #[cfg(unix)]
-        let material = Zeroizing::new(fernet::Fernet::generate_key());
-        #[cfg(windows)]
-        let material = Zeroizing::new(String::from("VARIANT-1 DPAPI v1\n"));
-        let pending = stage(&dir, material.as_bytes(), true)?;
-        CredentialStore::open(pending.path())?;
-        ensure!(publish(&issued, stage(&dir, b"1\n", true)?, true)?, RESTORE);
-        ensure!(publish(&target, pending, true)?, RESTORE);
-        CredentialStore::open(&target)?;
-        Ok(())
+    directory(&dir, true, true)?;
+    ensure!(!file_exists(&issued)? && !file_exists(&target)?, RESTORE);
+    #[cfg(unix)]
+    let material = Zeroizing::new(fernet::Fernet::generate_key());
+    #[cfg(windows)]
+    let material = Zeroizing::new(String::from("VARIANT-1 DPAPI v1\n"));
+    let pending = stage(&dir, material.as_bytes(), true)?;
+    CredentialStore::open(pending.path())?;
+    ensure!(publish(&issued, stage(&dir, b"1\n", true)?, true)?, RESTORE);
+    ensure!(publish(&target, pending, true)?, RESTORE);
+    CredentialStore::open(&target)?;
+    Ok(())
+}
+
+fn provision(root: &Path) -> Result<()> {
+    document::inspect(&root.join("config"), |settings| {
+        provision_locked(root, settings)
     })
 }
 

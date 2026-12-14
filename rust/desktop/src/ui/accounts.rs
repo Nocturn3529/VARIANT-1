@@ -1,7 +1,14 @@
+mod access;
 mod foundry;
 use super::*;
 use crate::accounts::{Accounts, Action, Connection, Helper, Provider, Stage, Status};
 use std::time::Instant;
+
+fn button(ui: &mut Ui, m: &mut sidebar::Manager, name: &str, enabled: bool) -> bool {
+    let response = ui.add_enabled(enabled, Button::new(name));
+    m.watch(name, &response);
+    response.clicked()
+}
 
 fn status_text(status: Option<Status>) -> (&'static str, Color32) {
     match status {
@@ -82,14 +89,18 @@ fn rows(
     manager: &mut sidebar::Manager,
     now: Instant,
 ) -> Option<Value> {
-    let refresh = ui
+    let (access, refresh) = ui
         .horizontal_wrapped(|ui| {
             ui.weak("Shared by chats in this profile.");
-            let refresh = ui.button("Refresh accounts");
-            manager.watch("Refresh accounts", &refresh);
-            refresh.clicked()
+            (
+                button(ui, manager, "Credential access…", true),
+                button(ui, manager, "Refresh accounts", true),
+            )
         })
         .inner;
+    if access {
+        return panel.open_access(now);
+    }
     if refresh {
         return panel.reload(now);
     }
@@ -217,6 +228,13 @@ fn actions(
             ui.weak("Checking available models…");
         }
         Stage::Ready => return rows(ui, panel, manager, now),
+        Stage::ReadingAccess { .. }
+        | Stage::EditAccess(_)
+        | Stage::ReviewAccess { .. }
+        | Stage::SavingAccess { .. }
+        | Stage::AccessUnavailable => {
+            return access::actions(ui, panel, manager, now);
+        }
         Stage::EditFoundry(_) | Stage::ReviewFoundry(_) | Stage::SavingFoundry { .. } => {
             return foundry::actions(ui, panel, manager, now);
         }

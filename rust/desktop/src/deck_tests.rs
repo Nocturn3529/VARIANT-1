@@ -48,6 +48,121 @@ fn navigate(deck: &mut Deck, id: &str) {
 }
 
 #[test]
+fn direct_commands_submit_once_without_a_model_or_catalog() {
+    for (input, shown) in [
+        ("/system-status", "/system-status"),
+        ("/remember sample", "/remember"),
+        (
+            " /SYSTEM-status\nsample",
+            "/system-status [arguments omitted]",
+        ),
+    ] {
+        let mut deck = Deck::default();
+        deck.online(1);
+        deck.ingest(json!({"type":"chat:sessions","active_id":"a","items":[{"id":"a"}]}));
+        deck.ingest(json!({"type":"chat:session","session":{"id":"a","messages":[],"runtime":{"active_run_id":""}}}));
+        assert!(deck.ready() && deck.catalog.is_empty());
+        assert_eq!(deck.current().unwrap().model_label(), "Choose model");
+        let cmd = send(&mut deck, input);
+        assert_eq!(cmd["type"], "chat");
+        assert_eq!(cmd["text"], input);
+        assert!(cmd.get("model").is_none() && cmd.get("provider").is_none());
+        start(&mut deck, &cmd);
+        assert_eq!(
+            deck.chats["a"].pending.as_ref().unwrap().display_text(),
+            shown
+        );
+        let mut frame = json!({"type":"done","session_id":"a","admission_id":"m","ticket_id":cmd["ticket_id"],"run_id":"r","text":"Local result","durable":true,"status":"ok","receipt":{"status":"ok","settled":true}});
+        deck.ingest(frame.clone());
+        frame["type"] = "run:settled".into();
+        frame["settled"] = true.into();
+        let reads = deck.ingest(frame);
+        assert!(reads.iter().any(|v| v["type"] == "chat:session:get"));
+        assert!(reads.iter().all(|v| v["type"] != "chat"));
+        assert_eq!(deck.chats["a"].lines[0].text, shown);
+        assert_eq!(deck.chats["a"].lines[1].text, "Local result");
+        assert!(deck.current().unwrap().pending.is_none());
+        assert_eq!(deck.current().unwrap().model_label(), "Choose model");
+    }
+}
+
+#[test]
+fn unconfirmed_turn_matches_owner_before_or_after_done_and_never_resubmits() {
+    for done in [false, true] {
+        let (mut deck, _) = ready();
+        let cmd = send(&mut deck, "check");
+        start(&mut deck, &cmd);
+        let frame = json!({"type":"activity","event":"run:settlement_unknown","status":"unknown","durable":false,"text":"private","session_id":"a","admission_id":"m","ticket_id":cmd["ticket_id"],"run_id":"r"});
+        if done {
+            deck.ingest(json!({"type":"done","session_id":"a","run_id":"r","admission_id":"m","ticket_id":cmd["ticket_id"],"text":"local reply"}));
+        }
+        deck.chats.get_mut("a").unwrap().draft = "new draft".into();
+        for (key, value) in [
+            ("session_id", json!("b")),
+            ("chat_id", json!("b")),
+            ("admission_id", json!("old")),
+            ("run_id", json!("old")),
+            ("ticket_id", json!("old")),
+            ("durable", json!(true)),
+            ("settled", json!(true)),
+            ("status", json!("ok")),
+        ] {
+            let mut wrong = frame.clone();
+            wrong[key] = value;
+            assert!(deck.ingest(wrong).is_empty());
+            assert_eq!(deck.chats["a"].pending.is_none(), done);
+            assert!(deck.chats["a"].notice.is_empty());
+        }
+        navigate(&mut deck, "b");
+        let next = send(&mut deck, "second");
+        start(&mut deck, &next);
+        assert!(deck.ingest(frame.clone()).is_empty());
+        let chat = &deck.chats["a"];
+        assert!(chat.pending.is_none());
+        assert_eq!(chat.draft, "new draft");
+        assert!(chat.notice.contains("could not be confirmed"));
+        assert!(!chat.notice.contains("private"));
+        assert!(deck.chats["b"].active_turn("r", "m"));
+        assert_eq!(deck.active, "b");
+        assert!(
+            deck.ingest(json!({"type":"run:settled","session_id":"a","run_id":"r"}))
+                .is_empty()
+        );
+        navigate(&mut deck, "a");
+        send(&mut deck, "new turn");
+        assert!(deck.ingest(frame).is_empty());
+        assert_eq!(deck.chats["a"].pending.as_ref().unwrap().text, "new turn");
+        assert!(deck.chats["a"].notice.is_empty());
+    }
+}
+
+#[test]
+fn non_durable_done_is_visible_even_if_the_following_frame_is_lost() {
+    let (mut deck, _) = ready();
+    let cmd = send(&mut deck, "check");
+    start(&mut deck, &cmd);
+    let mut frame = json!({"type":"done","session_id":"a","run_id":"r","admission_id":"wrong","ticket_id":cmd["ticket_id"],"durable":false,"text":"visible result"});
+    deck.ingest(frame.clone());
+    assert!(deck.chats["a"].pending.is_some());
+    frame["admission_id"] = "m".into();
+    assert!(deck.ingest(frame).is_empty());
+    let chat = &deck.chats["a"];
+    assert!(chat.pending.is_none());
+    assert!(chat.notice.contains("could not be confirmed"));
+    assert_eq!(chat.lines[1].text, "visible result");
+    let mut stale = session("a");
+    stale["session"]["runtime"]["active_run_id"] = "r".into();
+    deck.ingest(stale);
+    assert!(deck.chats["a"].pending.is_none());
+    deck.offline();
+    deck.online(2);
+    let reads = deck.ingest(session("a"));
+    assert!(reads.iter().all(|v| v["type"] != "chat"));
+    assert!(deck.chats["a"].draft.is_empty());
+    assert!(deck.chats["a"].notice.contains("could not be confirmed"));
+}
+
+#[test]
 fn stale_navigation_and_global_session_changes_leave_the_view_alone() {
     let (mut d, _) = ready();
     d.chats.get_mut("a").unwrap().draft = "first draft".to_owned();

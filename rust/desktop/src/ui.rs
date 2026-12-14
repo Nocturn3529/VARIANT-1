@@ -1191,7 +1191,7 @@ impl Desktop {
                                 bubble(ui, line.user, &line.text, width);
                             }
                             if let Some(turn) = &chat.pending {
-                                bubble(ui, true, &turn.text, width);
+                                bubble(ui, true, turn.display_text(), width);
                                 activity(ui, &turn.steps, &mut self.manager);
                                 bubble(ui, false, &turn.reply, width);
                                 ui.horizontal(|ui| {

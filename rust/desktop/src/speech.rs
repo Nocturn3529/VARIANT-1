@@ -122,6 +122,9 @@ impl Reply {
         if !self.bound(msg) {
             return true;
         }
+        if crate::deck::settlement_unknown(msg) {
+            return false;
+        }
         let success =
             msg["ticket_id"] == self.ticket && msg["durable"] == true && msg["status"] == "ok";
         match kind {

@@ -56,6 +56,12 @@ impl WebSearchControl {
         }
     }
 
+    pub fn passive_status(&self) -> Value {
+        let service = self.0.borrow().clone();
+        json!({"provider":service.settings.provider,
+            "variant1":service.state.status(&service.settings.engines)})
+    }
+
     pub fn replace(&self, mut service: WebSearch) -> Result<()> {
         service.state = Arc::default();
         if service.settings.provider == "parallel" {

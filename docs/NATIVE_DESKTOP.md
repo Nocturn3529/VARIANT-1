@@ -6,6 +6,8 @@ The desktop crate has its own workspace and lockfile under [rust/desktop](../rus
 
 ## Control a running chat
 
+In an idle chat, send `/system-status` to check the local system without selecting a model. `/remember` is retired. The app omits arguments to either command from the chat. If the host can’t confirm that a turn was saved, check its history before sending the message again. VARIANT-1 won’t automatically repeat the turn.
+
 With the native Rust service, type above the model picker during a turn. Press Enter or click **Steer** to prioritize an instruction at the next step. **Follow up** waits for the current response. **Pause** takes effect between steps, so a running request can finish first. **Resume** continues the same turn. Use **Stop** to end it. Open **Queue** to remove a waiting instruction or explicitly continue one held after Stop. Each chat has its own queue. When delivery is uncertain, the desktop checks the original ticket with the host without submitting the text again.
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
@@ -84,6 +86,12 @@ In **Settings → Recipes**, choose **New recipe…**, give it a name and select
 After repeated failures the host can pause launches for that recipe. Wait a few minutes, then choose **Refresh**. When the pause ends, choose **Launch…** or **Restart…** to try again. You can still stop a running recipe or edit or remove an inactive one.
 
 Refresh after a lost connection or an unexpected change. The app checks status without repeating the action. Remote recipes, recipes with automatic startup enabled and recipes on older hosts are read-only.
+
+## Choose credential access for this profile
+
+Open **Settings → Accounts → Credential access** in the native main window. Compare the access in effect now with the saved choices. Select **Model providers**, **Connected services**, or both. Clear both to disable access. Select **Review changes** and check the proposed access before you save.
+
+The host can create a key for a clean profile or use its existing key. It never imports or replaces a key through this control. Disabling access keeps the key and saved credentials. Current access lasts until you quit. Reopen VARIANT-1 to apply saved changes. Launch overrides make the controls read-only. If the host can’t verify credential storage, check that the original key and profile permissions are intact.
 
 ## Connect a subscription
 
@@ -191,6 +199,8 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--lmstudio` | Intercept both keyless and approved checks. Verify cancellation, the saved key review and a passive relaunch with synthetic metadata. |
 | `--foundry` | Review an example endpoint and model, cancel a key entry, then exercise saving and removing a synthetic key. The harness intercepts all changes and verifies the profile on relaunch. |
 | `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
+| `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
+| `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |

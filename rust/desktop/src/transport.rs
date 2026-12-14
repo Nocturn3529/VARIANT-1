@@ -128,6 +128,23 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
             frame["voice"] = serde_json::json!({"tts":tts});
         }
         "tool:activity" | "model:request_manifest" => return None,
+        "activity" if crate::deck::settlement_unknown(&frame) => {
+            if runtime == Runtime::Native && frame.get("ticket_id").is_none() {
+                return None;
+            }
+            frame.as_object_mut()?.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "type"
+                        | "event"
+                        | "status"
+                        | "session_id"
+                        | "run_id"
+                        | "admission_id"
+                        | "ticket_id"
+                )
+            });
+        }
         "activity" if !matches!(frame["event"].as_str(), Some("tool:start" | "tool:result")) => {
             return None;
         }
@@ -373,6 +390,28 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn unconfirmed_receipts_keep_only_routing_and_status() {
+        let mut event = json!({"type":"activity","event":"run:settlement_unknown","status":"unknown","session_id":"a","run_id":"r","admission_id":"m","ticket_id":"t"});
+        let mut raw = event.clone();
+        raw["text"] = "not for display".into();
+        raw["durable"] = false.into();
+        assert_eq!(desktop_frame(Runtime::Native, raw), Some(event.clone()));
+        for key in [
+            "ticket_id",
+            "admission_id",
+            "run_id",
+            "session_id",
+            "status",
+        ] {
+            let mut invalid = event.clone();
+            invalid.as_object_mut().unwrap().remove(key);
+            assert!(desktop_frame(Runtime::Native, invalid).is_none());
+        }
+        event.as_object_mut().unwrap().remove("ticket_id");
+        assert_eq!(desktop_frame(Runtime::Python, event.clone()), Some(event));
+    }
+
     #[test]
     fn only_correlated_catalog_replies_reach_the_inspector() {
         let msg =

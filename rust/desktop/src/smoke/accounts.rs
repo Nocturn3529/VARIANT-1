@@ -39,6 +39,14 @@ impl Fixture {
             self.checks += 1;
             return Some(result);
         }
+        if cmd["type"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("credentials:access"))
+        {
+            let step = self.step;
+            self.step += 1;
+            return super::access::reply(cmd, step);
+        }
         if !crate::accounts::intercept(cmd) {
             return None;
         }

@@ -2645,6 +2645,8 @@ dependencies = [
  "hmac",
  "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "regex",
  "reqwest",
  "rusqlite",

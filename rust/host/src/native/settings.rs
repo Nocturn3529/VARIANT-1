@@ -13,15 +13,49 @@ fn config(route: &Value, prewarm: bool) -> Value {
         "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":field(route,"model"),"model_ready":!route.is_null()})
 }
 
+pub(super) struct Navigation<'a> {
+    pub(super) request: &'a str,
+    pub(super) requested: Option<&'a str>,
+}
+
+impl Navigation<'_> {
+    pub(super) fn outcome(&self, sid: &str) -> Value {
+        let status = match self.requested {
+            None => "created",
+            Some(id) if id == sid => "switched",
+            Some(_) => "fallback",
+        };
+        json!({"request_id":self.request,"requested_id":self.requested.unwrap_or_default(),
+               "effective_id":sid,"status":status})
+    }
+
+    pub(super) async fn reject(&self, peer: &Peer, error: &str) -> Result<()> {
+        let kind = if self.requested.is_some() {
+            "chat:switch:result"
+        } else {
+            "chat:new:result"
+        };
+        send(
+            &peer.out,
+            json!({"type":kind,"status":"rejected","error":error,
+            "request_id":self.request,"requested_id":self.requested.unwrap_or_default(),
+            "effective_id":peer.viewed}),
+        )
+        .await
+    }
+}
+
 impl Native {
     pub(super) async fn navigate(&self, peer: &mut Peer, msg: &Value) -> Result<()> {
         let kind = field(msg, "type");
         let id = field(msg, "id");
         let request = field(msg, "request_id");
         let pinned = peer.pinned.as_deref();
-        let out = &peer.out;
-
         let new = kind == "chat:session:new";
+        let nav = Navigation {
+            request,
+            requested: (!new).then_some(id),
+        };
         let key = request.to_string();
         let selected = id.to_owned();
         let default = self.catalog.new_chat_route();
@@ -38,15 +72,15 @@ impl Native {
             })
             .await;
         let Ok(next) = result else {
-            return send(
-                out,
-                json!({"type":if new {"chat:new:result"}else{"chat:switch:result"},
-                        "status":"rejected","error":"session_unavailable","request_id":request}),
-            )
-            .await;
+            return nav.reject(peer, "session_unavailable").await;
         };
         self.list(peer).await?;
-        self.session(peer, &next.session_id, Some(request)).await
+        self.session(
+            peer,
+            &next.session_id,
+            (!new || !request.is_empty()).then_some(nav),
+        )
+        .await
     }
 
     pub(super) async fn model_configuration(self: &Arc<Self>) -> Result<Value> {

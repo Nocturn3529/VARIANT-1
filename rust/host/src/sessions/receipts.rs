@@ -250,6 +250,25 @@ impl SessionStore {
         })
     }
 
+    pub fn confirm_reply(&self, head: &SessionHead, receipt: &Value) -> Result<()> {
+        let clean = sanitize(receipt);
+        ensure!(
+            clean["settled"] == true && clean["run_id"].as_str().is_some_and(|id| !id.is_empty()),
+            "missing settled run"
+        );
+        self.change_head(head, |tx| {
+            let prior = state::field(tx, head, RECEIPT)?.unwrap_or_default();
+            ensure!(
+                prior["run_id"] == clean["run_id"]
+                    && prior["settled"] == false
+                    && prior["status"] == "unknown",
+                "provisional receipt changed"
+            );
+            save(tx, head, &clean)
+        })?;
+        Ok(())
+    }
+
     pub fn get_last_run_receipt(&self, sid: &str) -> Result<Value> {
         self.read(|snapshot| {
             let owner = resolve(snapshot.db, sid)?;

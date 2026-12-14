@@ -357,6 +357,29 @@ impl SessionStore {
         self.read(|db| db.session(trimmed(sid)))
     }
 
+    pub fn displayed_turn(&self, first: &str, head: &SessionHead) -> Result<Value> {
+        self.read(|db| {
+            let mut session = db
+                .displayed_session(&head.session_id, Some((first, &head.head_node_id)))?
+                .ok_or_else(|| anyhow!("turn session unavailable"))?;
+            let messages = session["messages"].take();
+            let mut meta = json!({});
+            for name in [
+                "id",
+                "title",
+                "created_at",
+                "updated_at",
+                "archived",
+                "pinned",
+            ] {
+                if let Some(value) = session.get(name) {
+                    meta[name] = value.clone();
+                }
+            }
+            Ok(json!({"messages":messages,"meta":meta}))
+        })
+    }
+
     pub fn has_ticket(&self, sid: &str, ticket: &str) -> Result<bool> {
         let token = trimmed(ticket);
         if token.is_empty() {

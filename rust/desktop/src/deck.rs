@@ -143,6 +143,18 @@ pub struct PendingTurn {
 }
 
 impl PendingTurn {
+    pub fn display_text(&self) -> &str {
+        let mut tokens = self.text.split_whitespace();
+        let command = tokens.next().unwrap_or_default();
+        if command.eq_ignore_ascii_case("/remember") {
+            "/remember"
+        } else if command.eq_ignore_ascii_case("/system-status") && tokens.next().is_some() {
+            "/system-status [arguments omitted]"
+        } else {
+            &self.text
+        }
+    }
+
     fn accepts(&self, msg: &Value) -> bool {
         (self.ticket.is_empty()
             || msg["ticket_id"]
@@ -154,6 +166,36 @@ impl PendingTurn {
                     .as_str()
                     .is_none_or(|id| id == self.admission))
     }
+}
+
+#[derive(Default)]
+struct FinishedTurn {
+    run: String,
+    admission: String,
+    ticket: String,
+}
+
+impl FinishedTurn {
+    fn matches(&self, msg: &Value) -> bool {
+        msg["run_id"] == self.run
+            && msg.get("admission_id").is_none_or(|v| v == &self.admission)
+            && (self.ticket.is_empty() || msg.get("ticket_id").is_none_or(|v| v == &self.ticket))
+    }
+}
+
+pub fn settlement_unknown(msg: &Value) -> bool {
+    msg["type"] == "activity"
+        && msg["event"] == "run:settlement_unknown"
+        && msg["status"] == "unknown"
+        && msg.get("durable").is_none_or(|v| v == false)
+        && msg.get("settled").is_none_or(|v| v == false)
+        && msg.get("chat_id").is_none_or(|v| v == &msg["session_id"])
+        && ["session_id", "run_id", "admission_id"]
+            .iter()
+            .all(|key| msg[*key].as_str().is_some_and(|s| !s.is_empty()))
+        && msg
+            .get("ticket_id")
+            .is_none_or(|v| v.as_str().is_some_and(|s| !s.is_empty()))
 }
 
 #[derive(Default)]
@@ -169,17 +211,14 @@ pub struct Chat {
     pub goals: crate::goals::Goals,
     pub generation: Option<u64>,
     pub loaded: bool,
-    completed: String,
-    settled: VecDeque<String>,
+    completed: FinishedTurn,
+    ended: VecDeque<String>,
 }
 
 impl Chat {
     pub fn active_turn(&self, run: &str, admission: &str) -> bool {
         self.pending.as_ref().is_some_and(|t| {
-            !t.stopping
-                && t.run == run
-                && t.admission == admission
-                && !self.settled.contains(&t.run)
+            !t.stopping && t.run == run && t.admission == admission && !self.ended.contains(&t.run)
         })
     }
 
@@ -199,7 +238,7 @@ impl Chat {
         if snapshot.get("chat_id").is_some_and(|id| id != owner)
             || snapshot["active_run_id"]
                 .as_str()
-                .is_some_and(|id| self.settled.iter().any(|run| run == id))
+                .is_some_and(|id| self.ended.iter().any(|run| run == id))
         {
             return;
         }
@@ -229,6 +268,27 @@ impl Chat {
         }
     }
 
+    fn unconfirmed(&mut self, msg: &Value) {
+        let run = string(&msg["run_id"]);
+        if self.ended.contains(&run) {
+            return;
+        }
+        if let Some(turn) = &self.pending {
+            if turn.run != run || msg["admission_id"] != turn.admission || !turn.accepts(msg) {
+                return;
+            }
+            self.pending = None;
+            self.controls.bind(None);
+            self.mutation.after_turn(Instant::now());
+        } else if !self.completed.matches(msg) {
+            return;
+        }
+        self.ended.push_front(run);
+        self.ended.truncate(128);
+        self.completed = FinishedTurn::default();
+        self.notice = "This turn ended. Its saved status could not be confirmed. Check chat history before sending it again.".into();
+    }
+
     fn recover(&mut self, reason: &str) {
         if let Some(turn) = self.pending.take() {
             self.notice = reason.to_owned();
@@ -246,12 +306,12 @@ impl Chat {
     }
 
     fn hydrate(&mut self, s: &Value) {
-        let current = string(&s["runtime"]["active_run_id"]);
-        if !current.is_empty()
-            && (self.settled.contains(&current) || current == self.completed)
-            && self.loaded
-        {
-            return;
+        let mut current = string(&s["runtime"]["active_run_id"]);
+        if !current.is_empty() && (self.ended.contains(&current) || current == self.completed.run) {
+            if self.loaded {
+                return;
+            }
+            current.clear();
         }
         let lines = list(&s["messages"])
             .filter(|row| matches!(row["role"].as_str(), Some("user" | "assistant")))
@@ -292,11 +352,9 @@ impl Chat {
             if admitted {
                 turn.text.clear();
             }
-            let reconcile = !self.loaded || self.settled.contains(&turn.run);
+            let reconcile = !self.loaded || self.ended.contains(&turn.run);
             if (answered && current != turn.run)
-                || (reconcile
-                    && admitted
-                    && (current.is_empty() || self.settled.contains(&turn.run)))
+                || (reconcile && admitted && (current.is_empty() || self.ended.contains(&turn.run)))
             {
                 self.pending = None;
             } else if reconcile && !admitted && (current.is_empty() || turn.run != current) {
@@ -314,7 +372,12 @@ impl Chat {
             }
         }
         if !current.is_empty() && self.pending.is_none() {
+            let transcript = format!("turn:{current}");
             self.pending = Some(PendingTurn {
+                ticket: list(&s["messages"])
+                    .find(|m| m["role"] == "user" && m["transcript_id"] == transcript)
+                    .map(|m| string(&m["ticket_id"]))
+                    .unwrap_or_default(),
                 run: current,
                 admission: string(&s["runtime"]["active_admission_id"]),
                 ..Default::default()
@@ -867,20 +930,37 @@ impl Deck {
                 {
                     return vec![];
                 }
+                if settlement_unknown(&msg) {
+                    if self.epoch != 0 {
+                        chat.unconfirmed(&msg);
+                    }
+                    return vec![];
+                }
+                if kind == "done"
+                    && msg["durable"] == false
+                    && (msg.get("chat_id").is_some_and(|v| v != &id)
+                        || chat.pending.as_ref().is_none_or(|t| {
+                            t.admission.is_empty()
+                                || msg["admission_id"] != t.admission
+                                || (!t.ticket.is_empty() && msg["ticket_id"] != t.ticket)
+                        }))
+                {
+                    return vec![];
+                }
                 if kind == "run:settled" {
                     let run = string(&msg["run_id"]);
                     if run.is_empty()
-                        || chat.settled.contains(&run)
+                        || chat.ended.contains(&run)
                         || chat.pending.as_ref().is_some_and(|t| t.run.is_empty())
                         || (chat.pending.is_none()
-                            && !chat.completed.is_empty()
-                            && run != chat.completed)
+                            && !chat.completed.run.is_empty()
+                            && !chat.completed.matches(&msg))
                     {
                         return vec![];
                     }
-                    chat.settled.push_front(run);
-                    chat.settled.truncate(128);
-                    chat.completed.clear();
+                    chat.ended.push_front(run);
+                    chat.ended.truncate(128);
+                    chat.completed = FinishedTurn::default();
                     if id != self.active || self.switching.is_some() {
                         return vec![json!({"type":"chat:sessions"})];
                     }
@@ -907,7 +987,7 @@ impl Deck {
                         if self.epoch > 0
                             && chat.loaded
                             && chat.route["mode"] == "cloud"
-                            && !chat.settled.contains(&turn.run) =>
+                            && !chat.ended.contains(&turn.run) =>
                     {
                         turn.summary(&msg);
                     }
@@ -926,13 +1006,16 @@ impl Deck {
                         .push_str(msg["token"].as_str().unwrap_or_default()),
                     "done" if !turn.run.is_empty() && msg["run_id"] == turn.run => {
                         turn.finalize_summaries(
-                            msg["status"] == "ok" && msg["cancelled"] != true && !turn.stopping,
+                            msg["status"] == "ok"
+                                && msg["durable"] != false
+                                && msg["cancelled"] != true
+                                && !turn.stopping,
                         );
                         let reply = msg["text"].as_str().unwrap_or(&turn.reply);
                         if !turn.text.is_empty() {
                             chat.lines.push(Line {
                                 user: true,
-                                text: turn.text.clone(),
+                                text: turn.display_text().into(),
                                 steps: Vec::new(),
                             });
                         }
@@ -950,12 +1033,19 @@ impl Deck {
                                 steps: std::mem::take(&mut turn.steps),
                             });
                         }
-                        if !chat.settled.contains(&turn.run) {
-                            chat.completed = string(&msg["run_id"]);
+                        if !chat.ended.contains(&turn.run) {
+                            chat.completed = FinishedTurn {
+                                run: std::mem::take(&mut turn.run),
+                                admission: std::mem::take(&mut turn.admission),
+                                ticket: std::mem::take(&mut turn.ticket),
+                            };
                             chat.mutation.after_turn(Instant::now());
                         }
                         chat.pending = None;
                         chat.controls.bind(None);
+                        if msg["durable"] == false {
+                            chat.unconfirmed(&msg);
+                        }
                     }
                     "cancelling" if msg["accepted"] == false => {
                         turn.stopping = false;

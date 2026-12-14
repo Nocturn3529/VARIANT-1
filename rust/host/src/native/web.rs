@@ -190,6 +190,10 @@ impl Web {
         self.control.register(registry)
     }
 
+    pub(super) fn passive_status(&self) -> Value {
+        self.control.passive_status()
+    }
+
     pub(super) fn public_status(&self) -> Value {
         let state = self.stamp.lock().unwrap_or_else(|e| e.into_inner());
         let mut status = self.control.public_status();
