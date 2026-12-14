@@ -146,6 +146,14 @@ class KernelCellOutcomeSnapshot:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _CheckpointHead:
+    established: float
+    watermark: int
+    attempt: str | None
+    outcome: str | None
+
+
 class KernelCellLedgerStore:
     """SQLite-backed append-only execution ledger with monotonic cursors."""
 
@@ -354,9 +362,10 @@ class KernelCellLedgerStore:
             raise RuntimeError("invalid kernel checkpoint signature")
         return row[1]
 
-    def _policy_head(
-        self, connection: sqlite3.Connection, chat_id: str,
-    ) -> tuple[float, str | None] | None:
+    @staticmethod
+    def _continuity_authority(
+        connection: sqlite3.Connection, chat_id: str,
+    ) -> tuple[float, bool] | None:
         tables = dict(connection.execute(
             "SELECT name,type FROM sqlite_master WHERE name IN "
             "('kernel_capsule_authority','kernel_continuity_evidence','kernel_chat_tombstone')"
@@ -377,10 +386,17 @@ class KernelCellLedgerStore:
         ).fetchone()
         if row is None or not math.isfinite(row[0]) or row[0] <= 0:
             raise RuntimeError("invalid kernel continuity authority")
-        head = None
-        if "kernel_continuity_evidence" in tables:
-            head = self._native_evidence(connection, chat_id, "kernel_continuity_policy")
-        return row[0], head
+        return row[0], "kernel_continuity_evidence" in tables
+
+    def _policy_head(
+        self, connection: sqlite3.Connection, chat_id: str,
+    ) -> tuple[float, str | None] | None:
+        authority = self._continuity_authority(connection, chat_id)
+        if authority is None:
+            return None
+        established, present = authority
+        head = self._native_evidence(connection, chat_id, "kernel_continuity_policy") if present else None
+        return established, head
 
     def continuity_policy_head(self, chat_id: str) -> tuple[float, str | None] | None:
         with self._transaction() as connection:
@@ -394,6 +410,35 @@ class KernelCellLedgerStore:
                            for stream in owner._streams)):
             raise RuntimeError("stale kernel handoff owner")
 
+    @staticmethod
+    def _ensure_evidence(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS kernel_continuity_evidence("
+            "ordinal INTEGER PRIMARY KEY CHECK(ordinal>0),chat_id TEXT NOT NULL,"
+            "role TEXT NOT NULL,artifact_ref TEXT NOT NULL,mac BLOB NOT NULL CHECK(length(mac)=32),"
+            "UNIQUE(chat_id,role,artifact_ref))"
+        )
+        for operation in ("update", "delete"):
+            connection.execute(
+                f"CREATE TRIGGER IF NOT EXISTS kernel_continuity_evidence_no_{operation} "
+                f"BEFORE {operation} ON kernel_continuity_evidence BEGIN "
+                "SELECT RAISE(ABORT,'kernel continuity evidence is append-only'); END"
+            )
+
+    def _append_evidence(
+        self, connection: sqlite3.Connection, chat_id: str, role: str, reference: str,
+    ) -> None:
+        ordinal = connection.execute(
+            "SELECT COALESCE(MAX(ordinal),0)+1 FROM kernel_continuity_evidence"
+        ).fetchone()[0]
+        tag = self._native_tag(connection, ordinal, chat_id, role, reference)
+        inserted = connection.execute(
+            "INSERT INTO kernel_continuity_evidence(ordinal,chat_id,role,artifact_ref,mac) "
+            "VALUES (?,?,?,?,?)", (ordinal, chat_id, role, reference, tag),
+        )
+        if inserted.rowcount != 1 or self._native_evidence(connection, chat_id, role) != reference:
+            raise RuntimeError("kernel continuity handoff failed")
+
     def handoff_native_policy(
         self, owner: KernelStorageOwnership, instance_id: str, chat_id: str,
         expected: tuple[float, str | None], reference: str,
@@ -403,59 +448,38 @@ class KernelCellLedgerStore:
             self.require_handoff_owner(owner, instance_id)
             if expected is None or self._policy_head(connection, chat_id) != expected:
                 raise RuntimeError("kernel continuity policy changed")
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS kernel_continuity_evidence("
-                "ordinal INTEGER PRIMARY KEY CHECK(ordinal>0),chat_id TEXT NOT NULL,"
-                "role TEXT NOT NULL,artifact_ref TEXT NOT NULL,mac BLOB NOT NULL CHECK(length(mac)=32),"
-                "UNIQUE(chat_id,role,artifact_ref))"
-            )
-            for operation in ("update", "delete"):
-                connection.execute(
-                    f"CREATE TRIGGER IF NOT EXISTS kernel_continuity_evidence_no_{operation} "
-                    f"BEFORE {operation} ON kernel_continuity_evidence BEGIN "
-                    "SELECT RAISE(ABORT,'kernel continuity evidence is append-only'); END"
-                )
-            ordinal = connection.execute(
-                "SELECT COALESCE(MAX(ordinal),0)+1 FROM kernel_continuity_evidence"
-            ).fetchone()[0]
-            tag = self._native_tag(connection, ordinal, chat_id, role, reference)
-            inserted = connection.execute(
-                "INSERT INTO kernel_continuity_evidence(ordinal,chat_id,role,artifact_ref,mac) "
-                "VALUES (?,?,?,?,?)", (ordinal, chat_id, role, reference, tag),
-            )
-            if inserted.rowcount != 1 or self._native_evidence(connection, chat_id, role) != reference:
-                raise RuntimeError("kernel continuity policy handoff failed")
+            self._ensure_evidence(connection)
+            self._append_evidence(connection, chat_id, role, reference)
 
-    def checkpoint_predecessor_allowed(self, chat_id: str, reference: str) -> bool:
-        with self._transaction() as connection:
-            return (not self._native_generation(connection, chat_id)
-                    or self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome") == reference)
+    def _checkpoint_head(
+        self, connection: sqlite3.Connection, chat_id: str,
+    ) -> _CheckpointHead | None:
+        authority = self._continuity_authority(connection, chat_id)
+        floor = self._native_generation(connection, chat_id)
+        if authority is None:
+            if floor:
+                raise RuntimeError("missing kernel continuity authority")
+            return None
+        established, present = authority
+        return _CheckpointHead(
+            established, floor,
+            self._native_evidence(connection, chat_id, "kernel_checkpoint_attempt") if present else None,
+            self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome") if present else None,
+        )
 
-    def verify_native_checkpoint(self, chat_id: str, outcome: dict[str, Any]) -> None:
+    def native_checkpoint_head(self, chat_id: str) -> _CheckpointHead | None:
         with self._transaction() as connection:
-            floor = self._native_generation(connection, chat_id)
-            if not floor:
-                return
-            latest = self._native_evidence(connection, chat_id, "kernel_checkpoint_outcome")
-            if latest != outcome.get("evidence_ref") or (outcome and latest is None):
-                raise RuntimeError("unverified kernel checkpoint")
-            if outcome.get("status") != "captured":
-                return
-            if (outcome.get("runtime_chat_id") != chat_id
-                    or type(outcome.get("kernel_generation")) is not int
-                    or outcome["kernel_generation"] < max(floor, self._cell_generation(connection, chat_id))):
-                raise RuntimeError("stale kernel checkpoint")
-            attempt = self._native_evidence(connection, chat_id, "kernel_checkpoint_attempt")
-            if not attempt or attempt != outcome.get("attempt_ref"):
-                raise RuntimeError("unverified kernel checkpoint attempt")
+            return self._checkpoint_head(connection, chat_id)
 
     def handoff_native_checkpoint(
-        self, owner: dict[str, Any], chat_id: str, generation: int,
+        self, owner: KernelStorageOwnership, instance_id: str, expected: _CheckpointHead,
+        chat_id: str, generation: int,
         sequence: int, execution_id: str, attempt_ref: str, outcome_ref: str,
     ) -> None:
         with self._transaction(immediate=True) as connection:
-            floor = self._native_generation(connection, chat_id)
-            if (not 0 < floor < generation or owner["pid"] != os.getpid()
+            self.require_handoff_owner(owner, instance_id)
+            if (expected is None or self._checkpoint_head(connection, chat_id) != expected
+                    or not expected.watermark < generation
                     or self._cell_generation(connection, chat_id) != generation):
                 raise RuntimeError("stale kernel handoff")
             row = connection.execute(
@@ -465,27 +489,20 @@ class KernelCellLedgerStore:
             ).fetchone()
             if (not row or row[0] != sequence or row[1] != execution_id
                     or row[2] != generation or row[3] == "unknown_effect"
-                    or row[4] != owner["instance_id"]):
+                    or row[4] != instance_id):
                 raise RuntimeError("invalid kernel handoff cursor")
             admission = json.loads(row[5])
-            if (admission.get("storage_owner") != owner or admission.get("chat_id") != chat_id
+            if (admission.get("storage_owner") != owner.identity or admission.get("chat_id") != chat_id
                     or admission.get("execution_id") != execution_id
                     or admission.get("kernel_generation") != generation):
                 raise RuntimeError("invalid kernel handoff owner")
-            ordinal = connection.execute(
-                "SELECT COALESCE(MAX(ordinal),0) FROM kernel_continuity_evidence"
-            ).fetchone()[0]
-            for role, reference in (
-                ("kernel_checkpoint_attempt", attempt_ref),
-                ("kernel_checkpoint_outcome", outcome_ref),
+            self._ensure_evidence(connection)
+            self._append_evidence(connection, chat_id, "kernel_checkpoint_attempt", attempt_ref)
+            self._append_evidence(connection, chat_id, "kernel_checkpoint_outcome", outcome_ref)
+            if self._checkpoint_head(connection, chat_id) != _CheckpointHead(
+                expected.established, expected.watermark, attempt_ref, outcome_ref,
             ):
-                self._native_evidence(connection, chat_id, role)
-                ordinal += 1
-                tag = self._native_tag(connection, ordinal, chat_id, role, reference)
-                connection.execute(
-                    "INSERT INTO kernel_continuity_evidence(ordinal,chat_id,role,artifact_ref,mac) "
-                    "VALUES (?,?,?,?,?)", (ordinal, chat_id, role, reference, tag),
-                )
+                raise RuntimeError("incomplete kernel checkpoint handoff")
 
     def admit(self, instance_id: str, payload: dict[str, Any]) -> None:
         """Persist exact source/owner evidence before a worker can execute it."""

@@ -1,4 +1,5 @@
 mod capture;
+mod controls;
 mod elements;
 mod external;
 mod pages;
@@ -33,6 +34,7 @@ struct Host {
     out: Option<mpsc::Sender<Value>>,
     pending: HashMap<String, oneshot::Sender<Value>>,
     recovery: bool,
+    controls: controls::Controls,
     viewed: String,
     choices: HashMap<String, recovery::Choice>,
     touched: HashMap<String, String>,
@@ -57,6 +59,7 @@ struct Request<'a> {
     epoch: u64,
     generation: u64,
     binding: Option<external::Binding>,
+    controls: controls::Controls,
 }
 
 impl Browser {
@@ -116,7 +119,15 @@ impl Browser {
             binding.as_ref().map(|b| &b.nonce),
         ))?);
         let generation = (u64::from_le_bytes(stamp[..8].try_into()?) >> 12) + 1;
+        let controls = if binding.is_some() {
+            controls::Controls::external()
+        } else {
+            let host = self.inside.lock().unwrap();
+            ensure!(host.epoch == epoch, "browser connection changed");
+            host.controls.clone()
+        };
         Request {
+            controls,
             browser: self,
             call: &call,
             cancel: &cancel,
@@ -139,6 +150,9 @@ impl Browser {
             }
             return Ok(());
         }
+        let Some(controls) = controls::Controls::parse(msg.get("page_actions")) else {
+            return send(&peer.out,json!({"type":"error","request_id":msg["request_id"],"error":"invalid_browser_capabilities"})).await;
+        };
         let active = self
             .runs
             .lock()
@@ -147,6 +161,11 @@ impl Browser {
             .filter(|(_, r)| !r.ticket.is_empty() && !r.finalizing)
             .map(|(chat, run)| json!({"owner_chat_id":chat,"run_id":run.id}))
             .collect::<Vec<_>>();
+        let mut reply = json!({"type":"browser:host:registered","request_id":msg["request_id"],
+            "available":true,"active_runs":active});
+        if msg.get("page_actions").is_some() {
+            reply["page_actions"] = controls.names();
+        }
         {
             let mut host = self.inside.lock().unwrap();
             if host.owner != peer.id {
@@ -155,20 +174,18 @@ impl Browser {
                     .map_err(|_| anyhow::anyhow!("browser identity unavailable"))?;
                 *host = Host {
                     owner: peer.id.clone(),
+                    controls,
                     recovery: msg["selection_recovery"] == true,
                     viewed: peer.viewed.clone(),
                     epoch: ((u64::from_le_bytes(nonce) >> 12) + 1),
                     out: Some(peer.out.clone()),
                     ..Host::default()
                 };
+            } else if host.controls != controls {
+                reply = json!({"type":"error","request_id":msg["request_id"],"error":"browser_capabilities_changed"});
             }
         }
-        send(
-            &peer.out,
-            json!({"type":"browser:host:registered","request_id":msg["request_id"],
-            "available":true,"active_runs":active}),
-        )
-        .await
+        send(&peer.out, reply).await
     }
 
     pub(super) fn connected(&self) -> bool {
@@ -225,6 +242,10 @@ impl Browser {
                 .context("browser request requires an active chat turn")?;
             let mut host = self.inside.lock().unwrap();
             ensure!(host.epoch == epoch, "browser connection changed");
+            ensure!(
+                host.controls.accepts(field(&command, "action")),
+                "Unsupported page operation."
+            );
             ensure!(!*turn.cancel.borrow(), "browser request cancelled");
             if elements::is_input(&command) {
                 host.observations.authorize(chat, &command, revision)?;
@@ -286,7 +307,7 @@ impl Request<'_> {
         let input = elements::is_input(&command);
         let modifying = !matches!(
             field(&command, "action"),
-            "tabs" | "read" | "state" | "screenshot"
+            "tabs" | "read" | "state" | "screenshot" | "wait"
         );
         ensure!(!self.cancel.is_cancelled(), "browser request cancelled");
         if let Some(grant) = &self.binding {

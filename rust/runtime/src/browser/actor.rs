@@ -52,11 +52,45 @@ pub(super) fn validate(command: &Value) -> Result<()> {
             );
             &["max_chars", "max_elements"]
         }
+        "back" | "forward" | "reload" => &["document_epoch"],
+        "wait" => {
+            ensure!(
+                command["condition"] == "element"
+                    && super::controls::wait_command(
+                        command,
+                        command["document_epoch"].as_u64().unwrap_or_default()
+                    )?
+                    .as_object()
+                    .is_some_and(|fields| fields.iter().all(|(k, v)| command[k] == *v)),
+                "Invalid element wait."
+            );
+            &[
+                "selector",
+                "condition",
+                "state",
+                "timeout_ms",
+                "document_epoch",
+            ]
+        }
+        "select" => {
+            ensure!(
+                command["values"].is_array() && !field(command, "target").is_empty(),
+                "Invalid browser selection."
+            );
+            super::controls::selection_values(&command["values"])?;
+            &["values", "target", "document_epoch"]
+        }
         "click" => &["target", "document_epoch"],
         "fill" => &["target", "document_epoch", "text"],
         "keys" => &["target", "document_epoch", "keys"],
         _ => bail!("Unsupported browser action."),
     };
+    if super::controls::PAGE_ACTIONS.contains(&action) {
+        ensure!(
+            command["document_epoch"].as_u64().is_some_and(|n| n > 0),
+            "Missing browser document."
+        );
+    }
     let tab = !matches!(action, "tabs" | "cleanup_run");
     ensure!(
         !tab || identifier(field(command, "tab_id")),
@@ -265,11 +299,15 @@ impl Owner {
                 opening = false;
             }
             let key = match field(&work.command, "action") {
-                "new_page" | "navigate" => "navigation_timeout_s",
-                "click" | "fill" | "keys" => "click_timeout_s",
+                "new_page" | "navigate" | "back" | "forward" | "reload" => "navigation_timeout_s",
+                "click" | "fill" | "keys" | "select" => "click_timeout_s",
                 _ => "command_timeout_s",
             };
-            let deadline = Duration::from_millis(milliseconds(&self.selection, key) + 2000);
+            let deadline = Duration::from_millis(
+                milliseconds(&self.selection, key)
+                    .max(work.command["timeout_ms"].as_u64().unwrap_or_default())
+                    + 2000,
+            );
             let reply = tokio::select! {
                 biased;
                 _=self.stop.cancelled()=>None,

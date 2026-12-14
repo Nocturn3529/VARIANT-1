@@ -7,6 +7,22 @@ async function interact(request) {
   const unchanged = () => location.href === url;
   if (!unchanged()) return 'stale';
 
+  if (action === 'wait') {
+    const until = performance.now() + request.timeout_ms;
+    for (;;) {
+      if (!unchanged()) return 'stale';
+      let match;
+      try { match = document.querySelector(request.selector); } catch { return 'invalid'; }
+      const rect = match?.getBoundingClientRect();
+      const shown = !!(rect?.width && rect.height && getComputedStyle(match).visibility === 'visible');
+      const satisfied = {attached: !!match, detached: !match, visible: shown, hidden: !shown};
+      if (satisfied[request.state]) return 'matched';
+      const left = until - performance.now();
+      if (left <= 0) return 'timeout';
+      await new Promise(resolve => setTimeout(resolve, Math.min(left, 60)));
+    }
+  }
+
   const clip = (value, limit) => Array.from(String(value || '').slice(0, limit * 2)).slice(0, limit).join('');
   const compact = (value, limit = 500) => clip(value, limit).replace(/\s+/g, ' ').trim();
   const visible = (element) => {
@@ -56,6 +72,7 @@ async function interact(request) {
       const blocked = disabled(el);
       const actions = blocked ? [] : ['click', 'keys'];
       if (editable(el)) actions.push('fill');
+      if (!blocked && el instanceof HTMLSelectElement) actions.push('select');
       refs.set(ref, {el, meta, actions, href: el.getAttribute('href')});
       elements.push({ref, ...meta, disabled: blocked, actions});
     }
@@ -79,6 +96,41 @@ async function interact(request) {
   if (disabled(el) || !visible(el)) return 'unavailable';
   if (action === 'fill' && !editable(el)) return 'readonly';
   if (!target.actions.includes(action)) return 'unavailable';
+  if (action === 'select') {
+    if (!(el instanceof HTMLSelectElement) || (!el.multiple && request.values.length > 1)) return 'invalid';
+    const options = Array.from(el.options);
+    const requested = new Set(request.values);
+    const byValue = new Map(), byLabel = new Map();
+    for (const option of options) {
+      for (const [map, key] of [[byValue, option.value], [byLabel, option.label]]) {
+        if (requested.has(key)) map.set(key, map.has(key) ? null : option);
+      }
+    }
+    const chosen = new Set();
+    const encoder = new TextEncoder();
+    let bytes = 0;
+    for (const value of request.values) {
+      const option = byValue.has(value) ? byValue.get(value) : byLabel.get(value);
+      if (!option || option.matches(':disabled') || chosen.has(option)) return 'invalid';
+      const size = encoder.encode(option.value).length;
+      bytes += size;
+      if (size > 4096 || bytes > 65536 || option.value.includes('\0')) return 'invalid';
+      chosen.add(option);
+    }
+    const expected = options.filter(option => chosen.has(option));
+    const values = expected.map(option => option.value);
+    el.selectedIndex = -1;
+    for (const option of chosen) option.selected = true;
+    el.dispatchEvent(new Event('input', {bubbles: true, composed: true}));
+    if (!current()) return 'unconfirmed';
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    if (!current()) return 'unconfirmed';
+    const selected = Array.from(el.selectedOptions);
+    return selected.length === expected.length &&
+      selected.every((option, i) => option === expected[i] && option.value === values[i])
+        ? values : 'unconfirmed';
+  }
   if (action === 'click') {
     el.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
     const rect = el.getBoundingClientRect();

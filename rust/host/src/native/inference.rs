@@ -7,10 +7,13 @@ use tokio::sync::Semaphore;
 use variant1_host::workspace::WorkReader;
 
 mod doctor;
+mod hardware;
 mod http;
 mod inventory;
+mod management;
 mod operations;
 mod prewarm;
+mod probe;
 mod runtime;
 
 pub(super) struct Inference {
@@ -18,6 +21,9 @@ pub(super) struct Inference {
     work: WorkReader,
     slots: Arc<Semaphore>,
     gateway: http::Gateway,
+    hardware: hardware::Sampler,
+    writer: management::Writer,
+    reports: probe::Reports,
 }
 
 impl Inference {
@@ -31,6 +37,9 @@ impl Inference {
             work: WorkReader::from_profile(profile),
             slots: Arc::new(Semaphore::new(2)),
             gateway: http::Gateway::open(profile),
+            hardware: hardware::Sampler::default(),
+            writer: management::Writer::default(),
+            reports: probe::Reports::default(),
         }
     }
 
@@ -119,7 +128,9 @@ impl Inference {
             Ok((page, permit))
         })
         .await??;
+        self.reports.project(&mut page);
         if page["type"] == "inference:operations" {
+            self.hardware.project(&mut page);
             if let Some((cloud, models)) = telemetry.operations().await {
                 page["cloud_usage"] = cloud;
                 page["model_usage"] = models;
@@ -182,7 +193,13 @@ impl Native {
             match kind {
                 "doctor:run" => doctor::run(self).await,
                 "local:prewarm:set" => return self.set_local_prewarm(peer, msg).await,
-                "hardware:telemetry" => json!({"type":kind,"available":false}),
+                "inference:node:probe" => return self.probe(peer, msg).await,
+                "inference:recipe:save"
+                | "inference:recipe:remove"
+                | "inference:node:save"
+                | "inference:node:remove"
+                | "inference:node:recipe:import" => return self.inference.change(peer, msg).await,
+                "hardware:telemetry" => self.hardware_telemetry().await?,
                 "inference:telemetry" => operations::telemetry(&self.catalog.local.status())?,
                 "inference:platform:get"
                 | "inference:doctor"

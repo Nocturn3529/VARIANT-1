@@ -140,7 +140,19 @@ fn quoted(text: &str) -> String {
     escaped
 }
 
-fn download(directory: &Path, identity: &str) -> Option<Value> {
+pub(super) fn download_id(repo: &str, revision: &str, paths: &[String]) -> String {
+    let names = paths.iter().map(|s| quoted(s)).collect::<Vec<_>>();
+    let encoded = format!(
+        "[{}, {}, [{}]]",
+        quoted(repo),
+        quoted(revision),
+        names.join(", ")
+    );
+    let digest = format!("{:x}", Sha256::digest(encoded));
+    digest[..24].to_owned()
+}
+
+pub(super) fn download(directory: &Path, identity: &str) -> Option<Value> {
     let path = directory.join("variant1-download.json");
     let before = Stamp::file(&path).ok()?;
     if before.length > 1024 * 1024 {
@@ -183,16 +195,9 @@ fn download(directory: &Path, identity: &str) -> Option<Value> {
         {
             return None;
         }
-        names.push(quoted(name));
+        names.push(name.to_owned());
     }
-    let encoded = format!(
-        "[{}, {}, [{}]]",
-        quoted(repo),
-        quoted(revision),
-        names.join(", ")
-    );
-    let digest = format!("{:x}", Sha256::digest(encoded));
-    if identity != &digest[..24] {
+    if identity != download_id(repo, revision, &names) {
         return None;
     }
     Some(json!({"repo":repo,"revision":revision,"paths":paths,"projector":projector}))

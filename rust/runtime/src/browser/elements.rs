@@ -27,7 +27,7 @@ const OBSERVE: &str = r#"nodes => JSON.stringify({
         const name = node.getAttribute('aria-label') || node.labels?.[0]?.innerText || node.placeholder || node.getAttribute('title') || node.innerText || node.getAttribute('name') || '';
         const disabled = node.matches(':disabled') || node.getAttribute('aria-disabled') === 'true' || !node.isConnected || input_type==='file';
         const editable = !node.readOnly && (kind==='textarea' || node.isContentEditable || ['text','email','number','password','search','tel','url','date','time','month','week','datetime-local','color','range'].includes(input_type));
-        return {name:String(name).slice(0,256), role:String(role).slice(0,64), input_type, disabled, editable};
+        return {name:String(name).slice(0,256), role:String(role).slice(0,64), input_type, disabled, editable, selectable:kind === "select"};
     })
 })"#;
 
@@ -38,6 +38,7 @@ fn expression(code: &str) -> Value {
 struct Element {
     handle: String,
     editable: bool,
+    selectable: bool,
     disabled: bool,
 }
 
@@ -167,9 +168,12 @@ impl Observation {
             );
             let disabled = row["disabled"] != false;
             let editable = row["editable"] == true;
+            let selectable = row["selectable"] == true;
             self.login |= input_type == "password";
             let actions = if disabled {
                 json!([])
+            } else if selectable {
+                json!(["click", "keys", "select"])
             } else if editable {
                 json!(["click", "fill", "keys"])
             } else {
@@ -189,6 +193,7 @@ impl Observation {
                 Element {
                     handle,
                     editable,
+                    selectable,
                     disabled,
                 },
             );
@@ -227,6 +232,12 @@ impl Observation {
                     return Ok(refusal("INVALID_BROWSER_INPUT"));
                 };
                 ("fill", json!({"value":text,"timeout":timeout}))
+            }
+            "select" => {
+                if !target.selectable {
+                    return Ok(refusal("ELEMENT_NOT_INTERACTABLE"));
+                }
+                return super::controls::select(wire, page, &target.handle, command, timeout).await;
             }
             "keys" => {
                 let chord = field(command, "keys");

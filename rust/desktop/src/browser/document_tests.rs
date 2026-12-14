@@ -87,3 +87,101 @@ fn only_explicit_pre_input_rejections_are_certain() {
         }
     }
 }
+
+#[test]
+fn wait_results_are_bounded_and_do_not_disclose_selectors() {
+    let tab = Tab::default();
+    tab.document.set(24);
+    let state = json!({"tab_id":tab.meta.id,"document_epoch":24,"loading":false});
+    let cmd = json!({"action":"wait","condition":"element","tab_id":tab.meta.id,"document_epoch":24,"run_id":"run",
+        "selector":"#private","state":"visible","timeout_ms":20000});
+    for (key, value) in [
+        ("condition", json!("any")),
+        ("selector", json!("  ")),
+        ("selector", json!("\0")),
+        ("selector", json!("x".repeat(4097))),
+        ("state", json!("ready")),
+        ("timeout_ms", json!(false)),
+        ("timeout_ms", json!(-1)),
+        ("timeout_ms", json!(20001)),
+    ] {
+        let mut bad = cmd.clone();
+        bad[key] = value;
+        let refusal = validate(&tab, &bad).unwrap_err();
+        assert_eq!(refusal["phase"], "wait");
+        assert!(!refusal.to_string().contains("private"));
+    }
+    for condition in ["visible", "hidden", "detached", "attached"] {
+        let mut current = cmd.clone();
+        current["state"] = condition.into();
+        validate(&tab, &current).unwrap();
+        let report = finish(
+            &Operation::fixture(24, json!("matched")),
+            &current,
+            state.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            report,
+            json!({"ok":true,"state":state,"value":{"state":condition,"condition":"element"}})
+        );
+    }
+    for (raw, code) in [
+        ("timeout", "WAIT_TIMEOUT"),
+        ("invalid", "INVALID_WAIT_SELECTOR"),
+        ("stale", "STALE_ELEMENT_REFERENCE"),
+    ] {
+        let receipt = finish(&Operation::fixture(24, json!(raw)), &cmd, state.clone()).unwrap();
+        assert_eq!(receipt["code"], code);
+        assert!(!receipt.to_string().contains("private"));
+    }
+    assert_eq!(
+        finish(&Operation::fixture(23, json!("matched")), &cmd, state).unwrap()["ok"],
+        false
+    );
+}
+
+#[test]
+fn selection_validates_values_before_dispatch_and_needs_an_exact_receipt() {
+    let tab = Tab::default();
+    tab.document.set(19);
+    let cmd = json!({"action":"select","document_epoch":19,"run_id":"r","tab_id":tab.meta.id,"target":"b19-7","values":["red","青"]});
+    validate(&tab, &cmd).unwrap();
+    for values in [
+        json!([]),
+        json!("private"),
+        json!(["private", "private"]),
+        json!(["red", 2]),
+        json!(["a\0b"]),
+        json!(["x".repeat(4097)]),
+        json!(vec!["a"; 129]),
+    ] {
+        let mut invalid = cmd.clone();
+        invalid["values"] = values;
+        let receipt = validate(&tab, &invalid).unwrap_err();
+        assert_eq!(receipt["code"], "INVALID_SELECT_OPTION");
+        assert_eq!(receipt["phase"], "select");
+        assert!(!receipt.to_string().contains("private"));
+    }
+    let state = json!({"document_epoch":19,"tab_id":tab.meta.id,"loading":false});
+    let completed = |raw| finish(&Operation::fixture(19, raw), &cmd, state.clone()).unwrap();
+    assert_eq!(
+        completed(json!(["red", "blue"])),
+        json!({"ok":true,"state":state,"value":["red","blue"]})
+    );
+    assert_eq!(completed(json!("invalid"))["phase"], "select");
+    for data in [
+        json!("applied"),
+        json!(["red"]),
+        json!(["red", 42]),
+        json!("unconfirmed"),
+    ] {
+        let receipt = completed(data);
+        assert_eq!(receipt["ok"], false);
+        assert_eq!(receipt["phase"], "browser");
+    }
+    assert_eq!(
+        finish(&Operation::fixture(20, json!(["red", "blue"])), &cmd, state).unwrap()["ok"],
+        false
+    );
+}

@@ -140,7 +140,7 @@ impl Catalog {
         Some(target)
     }
 
-    pub(in crate::native) async fn select_local(&self, path: &str, mmproj: &str) -> Result<()> {
+    async fn local_writer(&self) -> Result<impl FnOnce(&str, &str) -> Result<()> + Send + 'static> {
         let dir = self.dir.clone();
         let writer = self.settings_writer();
         let pin = self.local_settings.clone();
@@ -160,28 +160,37 @@ impl Catalog {
             Ok::<_, anyhow::Error>((dir, writer, pin))
         })
         .await??;
+        Ok(move |model: &str, projector: &str| {
+            let _writer = writer
+                .lock()
+                .map_err(|_| anyhow::anyhow!("settings busy"))?;
+            let mut current = pin
+                .lock()
+                .map_err(|_| anyhow::anyhow!("local settings unavailable"))?;
+            *current = document::update(&dir, |settings| {
+                ensure!(*current == digest(settings)?, "local configuration changed");
+                if settings.get("local").is_none() {
+                    settings["local"] = json!({})
+                }
+                let local = settings["local"]
+                    .as_object_mut()
+                    .context("invalid local settings")?;
+                local.insert("model".into(), model.into());
+                local.insert("mmproj".into(), projector.into());
+                digest(settings)
+            })?;
+            Ok(())
+        })
+    }
+
+    pub(in crate::native) async fn select_local(&self, path: &str, mmproj: &str) -> Result<()> {
         self.local
-            .select(path, mmproj, move |model, projector| {
-                let _writer = writer
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("settings busy"))?;
-                let mut current = pin
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("local settings unavailable"))?;
-                *current = document::update(&dir, |settings| {
-                    ensure!(*current == digest(settings)?, "local configuration changed");
-                    if settings.get("local").is_none() {
-                        settings["local"] = json!({})
-                    }
-                    let local = settings["local"]
-                        .as_object_mut()
-                        .context("invalid local settings")?;
-                    local.insert("model".into(), model.into());
-                    local.insert("mmproj".into(), projector.into());
-                    digest(settings)
-                })?;
-                Ok(())
-            })
+            .select(path, mmproj, self.local_writer().await?)
             .await
+    }
+
+    pub(in crate::native) async fn delete_local(&self, id: String) -> Result<Value> {
+        let writer = self.local_writer().await?;
+        self.local.delete_download(id, move || writer("", "")).await
     }
 }

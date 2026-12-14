@@ -22,6 +22,7 @@ const {values} = parseArgs({
     browser: {type: 'boolean'},
     'agent-browser': {type: 'boolean'},
     'browser-input': {type: 'boolean'},
+    'page-actions': {type: 'boolean'},
     'browser-selection': {type: 'boolean'},
     'managed-browser': {type: 'boolean'},
     'mcp-grant': {type: 'boolean'},
@@ -30,6 +31,7 @@ const {values} = parseArgs({
     capabilities: {type: 'boolean'},
     questions: {type: 'boolean'},
     manage: {type: 'boolean'},
+    files: {type: 'boolean'},
     automations: {type: 'boolean'},
     'desktop-status': {type: 'boolean'},
     turns: {type: 'boolean'},
@@ -54,7 +56,8 @@ if (toolCatalog) {
 }
 const managedBrowser = !!values['managed-browser'];
 const browserSelection = !!values['browser-selection'] || managedBrowser;
-const browserInput = !!values['browser-input'];
+const pageActions = !!values['page-actions'];
+const browserInput = !!values['browser-input'] || pageActions;
 const agentBrowser = !!values['agent-browser'] || !!values.screenshots || browserInput;
 const nativeService =
   values.bundled || (!!process.env.VARIANT1_RUST_HOST && process.env.VARIANT1_RUST_HOST_MODE === 'native');
@@ -240,6 +243,77 @@ function inputCases() {
   ];
 }
 
+function controlsFixture() {
+  return `
+    <select id="palette" aria-label="Palette" multiple>
+      <option value="blue">Blue</option>
+      <option value="red">東京</option>
+      <option value="lime">Lime</option>
+      <option value="locked" disabled>Locked</option>
+    </select>
+    <select aria-label="Locked" disabled><option>One</option></select>
+    <output id="changed" hidden></output>
+    <button type="button" aria-label="Visit">Visit</button>
+    <script>
+      const palette = document.querySelector('#palette'), changed = document.querySelector('#changed');
+      let selections = 0, changes = 0;
+      palette.oninput = () => selections++;
+      palette.onchange = () => {
+        changed.textContent = ['options', selections, ++changes].join('-');
+        setTimeout(() => { changed.hidden = false; }, 280);
+      };
+      const visit = document.querySelector('[aria-label=Visit]');
+      visit.onclick = () => {
+        history.pushState({step: 1}, '', '#visit');
+        visit.dataset.active = 'yes';
+      };
+      onpopstate = () => { visit.dataset.active = location.hash ? 'yes' : 'no'; };
+    </script>`;
+}
+
+function controlsCases() {
+  return [
+    'assert first_tab.wait("#palette",timeout_ms=0).value == {"condition":"element","state":"visible"}',
+    'assert first_tab.wait("#changed",state="hidden").value["state"] == "hidden"',
+    'assert first_tab.wait("#changed",state="attached").value["state"] == "attached"',
+    'assert first_tab.wait("#missing",state="detached").value["state"] == "detached"',
+    'check_refusal(first_tab.wait, "[")',
+    'check_refusal(lambda: first_tab.wait("#missing",timeout_ms=10))',
+    'assert not hasattr(current_refs()["Locked"],"select")',
+    'for bad in [["red","red"],["red","東京"],["blue","locked"],["absent"]]:',
+    '    check_refusal(current_refs()["Palette"].select, bad)',
+    'assert current_refs()["Palette"].select("東京").value == ["red"]',
+    'assert (await first_tab.wait.async_("#changed")).value["state"] == "visible"',
+    'assert first_tab.select(current_refs()["Palette"],["blue","Lime"]).value == ["blue","lime"]',
+    'assert "options-2-2" in first_tab.observe().text',
+    'assert first_tab.forward().navigated is False',
+  ];
+}
+
+function historyCases(port, nonce) {
+  return [
+    'prior = current_refs()',
+    'prior["Visit"].click()',
+    'assert first_tab.wait("[data-active=yes]").value["state"] == "visible"',
+    'assert first_tab.back().navigated',
+    'assert first_tab.wait("[data-active=no]").value["state"] == "visible"',
+    'check_refusal(prior["Palette"].select, "red")',
+    'assert first_tab.navigate(action="forward").navigated',
+    'assert first_tab.wait("[data-active=yes]").value["state"] == "visible"',
+    'assert first_tab.back().navigated',
+    'assert first_tab.reload().navigated',
+    'assert first_tab.wait("#changed",state="hidden").value["state"] == "hidden"',
+    'assert "verified-1" not in first_tab.observe().text',
+    'first_tab.navigate("http://127.0.0.1:' + port + '/next")',
+    'assert first_tab.observe().text.strip() == "東京 next ' + nonce + '"',
+    'assert first_tab.back().navigated',
+    'assert first_tab.wait("#palette").value["state"] == "visible"',
+    'assert "東京 one ' + nonce + '" in first_tab.observe().text',
+    'assert not res.session.pages()["items"][0].shown',
+    'assert res.session.pages()["active"].tab_id == page.tab_id',
+  ];
+}
+
 function browserChecks(port, nonce) {
   const start = (path) => [
     'res = browser.navigate("http://127.0.0.1:' + port + '/' + path + '")',
@@ -249,6 +323,7 @@ function browserChecks(port, nonce) {
     'assert first_tab.tab_id and first_tab.storage_scope == "chat_until_quit"',
     'assert first_tab.shown and first_tab.opened_by == "agent"',
     ...(browserInput ? inputCases() : []),
+    ...(pageActions ? controlsCases() : []),
     ...(values.screenshots
       ? [
           'shot = browser.screenshot(tab_id=first_tab.tab_id)',
@@ -291,6 +366,7 @@ function browserChecks(port, nonce) {
         'assert not res.session.pages()["items"][0].shown',
         'assert "background-1" in first_tab.observe().text',
       ] : []),
+      ...(pageActions ? historyCases(port, nonce) : []),
       ...(nativeService
         ? [
             'assert res.session.pages()["current"].tab_id == page.tab_id',
@@ -741,10 +817,11 @@ async function main() {
     assert.ok(!review && !values.tools && !values.capabilities && !values.questions && !agentBrowser &&
       !values.manage && !values.catalog && !values.automations && !values.browser, 'Run --runtime or --turns separately');
   }
-  const scenario = ['desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['files', 'desktop-review', 'mcp-grant', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
-    if (!mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    if (values.files) assert.ok(['darwin', 'linux'].includes(process.platform), 'Files requires macOS or Linux');
+    else if (!mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -825,7 +902,8 @@ async function main() {
       response.writeHead(200, {'Content-Type': 'audio/wav'});
       return response.end(pcm);
     }
-    if (!['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
+    const next = pageActions && request.url === '/next';
+    if (!next && !['/one', '/two', '/other'].includes(request.url)) return response.writeHead(404).end();
     const first = request.url === '/one';
     const cookie = request.headers.cookie === 'fixture=first';
     pages.push([request.url, cookie]);
@@ -834,7 +912,7 @@ async function main() {
     response.writeHead(200, {'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store'});
     const color = first ? '#ee3333' : request.url === '/other' ? '#22cc33' : '#3355ee';
     const style = values.screenshots ? '<style>html {background:' + color + '}</style>' : '';
-    const form = browserInput && request.url !== '/two' ? inputFixture() : '';
+    const form = browserInput && !next && request.url !== '/two' ? inputFixture() + (pageActions ? controlsFixture() : '') : '';
     response.end(`<!doctype html><title>${title}</title>${style}<p>東京 ${request.url.slice(1)} ${nonce}</p>${form}`);
   });
   try {
@@ -850,6 +928,12 @@ async function main() {
       env.VARIANT1_NATIVE_WEB_PROBE = String(probe.address().port);
     }
     await fs.mkdir(out, {recursive: true});
+    if (values.files) {
+      const project = path.join(out, 'Field notes');
+      await fs.mkdir(project);
+      await fs.writeFile(path.join(project, 'Notes 東京.md'), '# Field notes\r\n\r\n', {flag: 'wx', mode: 0o640});
+      env.VARIANT1_NATIVE_FILES = '1';
+    }
     if (mcpGrant) {
       probe.listen(0, '127.0.0.1');
       await once(probe, 'listening');
@@ -1000,6 +1084,12 @@ async function main() {
         assert.equal(health.service_runtime, env.VARIANT1_RUST_HOST_MODE === 'native' ? 'native' : 'adapter');
       }
       await patches?.check();
+      if (values.files) {
+        const project = path.join(out, 'Field notes');
+        assert.deepEqual(await fs.readdir(project), ['Notes 東京.md']);
+        assert.equal(await fs.readFile(path.join(project, 'Notes 東京.md'), 'utf8'),
+          '# Field notes\r\n\r\nIndigo notebook\r\n\r\nCheck the latest release.');
+      }
       if (turns) turns.verify();
       else if (!tools)
         assert.deepEqual(
@@ -1022,6 +1112,11 @@ async function main() {
               ['/two', true],
               ['/other', false],
             ];
+        if (pageActions) {
+          expected.push(['/one', true], ['/next', true]);
+          const historyNeededNetwork = pages[expected.length]?.[0] === '/one';
+          if (historyNeededNetwork) expected.push(['/one', true]);
+        }
         if (restore) expected.push(['/two', false]);
         assert.deepEqual(pages, expected);
       }
@@ -1035,6 +1130,7 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
+          ...(values.files ? ['files.png', 'conflict.png'] : []),
           ...(browserSelection ? ['browser-settings.png', 'browser-choice.png'] : []),
           ...(managedBrowser ? ['managed-review.png'] : []),
           ...(values.manage ? ['manage.png', 'search.png'] : []),
@@ -1093,6 +1189,7 @@ async function main() {
         questions: !!values.questions,
         agentBrowser,
         browserInput,
+        pageActions,
         browserSelection,
         managedBrowser,
         screenshots: !!values.screenshots,
@@ -1107,11 +1204,12 @@ async function main() {
         liveReset,
         spokenReplies,
         mcpGrant,
+        files: !!values.files,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.manage || values.automations ? 2 : 0) +
+          3 + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.files ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

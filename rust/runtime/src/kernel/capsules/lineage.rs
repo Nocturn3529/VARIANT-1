@@ -98,7 +98,7 @@ fn generation(db: &Connection, ctx: &CapsuleContext) -> Result<()> {
     Ok(())
 }
 
-fn cursor(db: &Connection, chat: &str) -> Result<Value> {
+pub(super) fn cursor(db: &Connection, chat: &str) -> Result<Value> {
     if !has_table(db, "kernel_cell_ledger")? {
         return Ok(Value::Null);
     }

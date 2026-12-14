@@ -2,6 +2,8 @@ mod automations;
 #[cfg(target_os = "macos")]
 mod browser_settings;
 mod computer;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod files;
 mod mcp;
 mod picker;
 mod review;
@@ -80,6 +82,8 @@ pub struct Desktop {
     logo: TextureHandle,
     sidebar: bool,
     list_only: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) files: crate::workbench::Files,
     inspector: bool,
     inspector_tab: turns::Tab,
     #[cfg(target_os = "macos")]
@@ -136,6 +140,8 @@ impl Desktop {
             failure: None,
             sidebar: true,
             list_only: false,
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            files: Default::default(),
             inspector: false,
             inspector_tab: turns::Tab::default(),
             menu: false,
@@ -222,8 +228,21 @@ impl Desktop {
             false
         }
     }
+    fn files_open(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.files.open
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            false
+        }
+    }
     fn toggle_list(&mut self, width: f32, search: bool) {
-        if Columns::compact(width, self.web_open() || self.inspector) {
+        if Columns::compact(
+            width,
+            self.web_open() || self.files_open() || self.inspector,
+        ) {
             self.list_only = search || !self.list_only;
         } else {
             self.sidebar = search || !self.sidebar;
@@ -232,6 +251,8 @@ impl Desktop {
         self.focus_search = search;
     }
     fn tick(&mut self, ctx: &Context) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        self.poll_files(ctx);
         for _ in 0..256 {
             let Some(event) = self.link.as_ref().and_then(|l| l.events.try_recv().ok()) else {
                 break;
@@ -468,7 +489,15 @@ impl Desktop {
     }
     fn keyboard(&mut self, ctx: &Context, width: f32) {
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if self.confirm_quit() {
+                return;
+            }
             ctx.send_viewport_cmd(ViewportCommand::Close)
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if self.files.quitting {
+            return;
         }
         if self.computer.pending.is_some()
             || self.reviews.pending.is_some()
@@ -504,6 +533,11 @@ impl Desktop {
                 self.deck.library.query.clear()
             } else if self.list_only {
                 self.list_only = false
+            } else if self.files_open() {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                {
+                    self.files.open = false;
+                }
             } else if self.deck.current().is_some_and(|c| c.pending.is_some()) {
                 let cmd = self.deck.cancel();
                 self.post(cmd);
@@ -537,7 +571,10 @@ impl Desktop {
             "Toggle conversations",
             button(0.),
             Icon::Sidebar,
-            if Columns::compact(r.width(), self.web_open() || self.inspector) {
+            if Columns::compact(
+                r.width(),
+                self.web_open() || self.files_open() || self.inspector,
+            ) {
                 self.list_only
             } else {
                 self.sidebar
@@ -573,12 +610,36 @@ impl Desktop {
         if tool(ui, "New chat", right(1.), Icon::Plus, false).clicked() {
             self.change(None)
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let files = tool(
+                ui,
+                "Project files",
+                right(3.),
+                Icon::Folder,
+                self.files.open,
+            );
+            self.manager.watch("Project files", &files);
+            if files.clicked() {
+                self.files.open = !self.files.open;
+                self.list_only = false;
+                self.menu = false;
+                if self.files.open {
+                    self.inspector = false;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.browser.open = false;
+                    }
+                }
+            }
+        }
         #[cfg(target_os = "macos")]
         if tool(ui, "Browser", right(2.), Icon::Globe, self.browser.open).clicked() {
             self.browser.open = !self.browser.open;
             self.list_only = false;
             self.menu = false;
             if self.browser.open {
+                self.files.open = false;
                 self.inspector = false;
             }
         }
@@ -720,6 +781,10 @@ impl Desktop {
         self.list_only = false;
         self.menu = false;
         if self.inspector {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            {
+                self.files.open = false;
+            }
             #[cfg(target_os = "macos")]
             {
                 self.browser.open = false;
@@ -1294,20 +1359,32 @@ impl eframe::App for Desktop {
         let r = ui.max_rect();
         #[cfg(target_os = "macos")]
         if self.browser.prepare(&ctx, _frame, &self.deck) {
+            self.files.open = false;
             self.inspector = false;
             self.list_only = false;
         }
         self.keyboard(&ctx, r.width());
         let reviewing = self.reviews.pending.is_some() || self.computer.pending.is_some();
-        if reviewing {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let quitting = self.files.quitting;
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let quitting = false;
+        if reviewing || quitting {
             self.menu = false;
             ui.disable();
         }
         let web = self.web_open();
-        if !Columns::compact(r.width(), web || self.inspector) {
+        let files = self.files_open();
+        if !Columns::compact(r.width(), web || files || self.inspector) {
             self.list_only = false;
         }
-        let columns = Columns::fit(r.width(), self.sidebar, self.list_only, web, self.inspector);
+        let columns = Columns::fit(
+            r.width(),
+            self.sidebar,
+            self.list_only,
+            web || files,
+            self.inspector,
+        );
         let columns = if columns.chat == 0. && !self.list_only && self.browser_waiting() {
             Columns::fit(r.width(), self.sidebar, false, false, false)
         } else {
@@ -1333,7 +1410,10 @@ impl eframe::App for Desktop {
             let rect = Rect::from_min_max(mid.right_top(), foot.right_top());
             ui.painter().rect_filled(rect, 0., PANEL);
             ui.painter().vline(rect.left(), rect.y_range(), (1., EDGE));
-            if !web {
+            if files {
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
+                self.files_panel(ui, rect);
+            } else if !web {
                 self.details(ui, rect);
             }
         }
@@ -1354,6 +1434,7 @@ impl eframe::App for Desktop {
                     &self.deck.active,
                     self.deck.title(),
                     reviewing
+                        || quitting
                         || self.settings.open
                         || self.tasks.open
                         || self.menu
@@ -1367,7 +1448,11 @@ impl eframe::App for Desktop {
                 self.post(Some(reply));
             }
         }
-        if !reviewing {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if quitting && !reviewing {
+            self.quit_with_drafts(&ctx);
+        }
+        if !reviewing && !quitting {
             self.manage_chat(&ctx);
             self.automations(&ctx);
             self.preferences(&ctx);

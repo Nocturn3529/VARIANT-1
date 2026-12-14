@@ -306,7 +306,14 @@ impl<'a> Driver<'a> {
             .await?;
         }
         let (cwd, mut namespace) = match self.surface {
-            Surface::Chat(_) => self.native.workspace(self.sid).await?,
+            Surface::Chat(admission) => {
+                let (cwd, mut namespace) = self.native.workspace(self.sid).await?;
+                let goal = admission.attributed_goal();
+                if !goal.is_empty() {
+                    namespace["work_scope"]["goal_id"] = goal.into();
+                }
+                (cwd, namespace)
+            }
             Surface::Worker(spec) => (spec.cwd.clone(), spec.namespace.clone()),
         };
         namespace["host_fanout"] = self.native.policy.fanout(route).into();

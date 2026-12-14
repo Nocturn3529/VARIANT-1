@@ -55,7 +55,9 @@ impl Request<'_> {
         let args = &self.call.args;
         if self.call.alias == "browser" {
             &args["target"]
-        } else if args["handle"]["kind"] == "page" && args["method"] == "fill" {
+        } else if args["handle"]["kind"] == "page"
+            && matches!(field(args, "method"), "fill" | "select")
+        {
             &args["arguments"]["element"]
         } else {
             &args["handle"]
@@ -131,6 +133,7 @@ impl Request<'_> {
             let keys: &[&str] = match method {
                 "click" => &[],
                 "keys" => &["keys"],
+                "select" => &["values"],
                 "fill" => &["text"],
                 _ => bail!("unsupported element method"),
             };
@@ -141,7 +144,28 @@ impl Request<'_> {
             ("session", "pages") if id == self.session_id() => ("tabs", "", &[]),
             ("session", "new_page") if id == self.session_id() => ("new_page", "", &["url"]),
             ("page", "observe") => ("read", id, &["max_chars", "max_elements"]),
-            ("page", "navigate") => (method, id, &["url"]),
+            ("page", "navigate") => {
+                let action = params
+                    .get("action")
+                    .map_or(Some(""), Value::as_str)
+                    .context("Invalid page navigation.")?;
+                if action.is_empty() {
+                    (method, id, &["url", "action"])
+                } else {
+                    ensure!(
+                        matches!(action, "back" | "forward" | "reload")
+                            && params.get("url").is_none_or(|v| v == ""),
+                        "Choose a navigation action or a URL."
+                    );
+                    (action, id, &["url", "action"])
+                }
+            }
+            ("page", "wait") => (method, id, &["selector", "state", "timeout_ms"]),
+            ("page", "select") => {
+                ensure!(id == self.element_tab()?, "Select an element on this page.");
+                (method, id, &["element", "values"])
+            }
+            ("page", "back" | "forward" | "reload") => (method, id, &[]),
             ("page", "mark") => (method, id, &["kind"]),
             ("page", "fill") => {
                 ensure!(id == self.element_tab()?, "Select an element on this page.");

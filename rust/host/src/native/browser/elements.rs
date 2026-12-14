@@ -9,6 +9,8 @@ static METHODS: LazyLock<Value> = LazyLock::new(|| {
         {"name":"click","description":"Click this observed element once.","params":[],"returns":"object"},
         {"name":"fill","description":"Replace the text. Read the field again before submitting.",
             "params":[{"name":"text","type":"str","required":true}],"returns":"object"},
+        {"name":"select","description":"Choose one or more options by value or label. Read again to verify.",
+            "params":[{"name":"values","type":"any","required":true}],"returns":"object"},
         {"name":"keys","description":"Send a single key or chord to this element.",
             "params":[{"name":"keys","type":"str","required":true}],"returns":"object"}
     ])
@@ -19,6 +21,7 @@ fn flag(name: &str) -> u8 {
         "click" => 1,
         "fill" => 2,
         "keys" => 4,
+        "select" => 8,
         _ => 0,
     }
 }
@@ -36,6 +39,9 @@ pub(super) fn refusal(action: &str, result: &Value) -> Option<&'static str> {
         ("element", "ELEMENT_NOT_INTERACTABLE") => Some("The element cannot be interacted with."),
         ("element" | "fill", "FILL_NOT_EDITABLE") if action == "fill" => {
             Some("The element is not editable.")
+        }
+        ("select", "INVALID_SELECT_OPTION") if action == "select" => {
+            Some("The requested option is unavailable.")
         }
         ("element", "INVALID_BROWSER_INPUT") => Some("The browser rejected the input."),
         ("keys", "UNSUPPORTED_BROWSER_KEY") if action == "keys" => {
@@ -162,7 +168,11 @@ impl Request<'_> {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|method| item["disabled"] == false && offered.contains(&method["name"]))
+                .filter(|method| {
+                    self.controls.accepts(field(method, "name"))
+                        && item["disabled"] == false
+                        && offered.contains(&method["name"])
+                })
                 .collect();
             let flags = methods.iter().fold(0, |v, m| v | flag(field(m, "name")));
             ensure!(
@@ -222,6 +232,10 @@ impl Request<'_> {
                     .filter(|s| s.len() <= 262144 && !s.contains('\0'))
                     .context("invalid browser fill text")?
                     .into()
+            }
+            "select" => {
+                command["values"] =
+                    variant1_runtime::browser::controls::selection_values(&args["values"])?
             }
             "keys" => {
                 command["keys"] = args["keys"]

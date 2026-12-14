@@ -250,9 +250,12 @@ impl Run {
 }
 
 impl Admission {
+    pub(in crate::native) fn attributed_goal(&self) -> String {
+        field(&self.run.binding.get(), "attributed_id").to_owned()
+    }
+
     pub(in crate::native) async fn chargeable_goal(&self) -> Result<String> {
-        let binding = self.run.binding.get();
-        let goal = field(&binding, "attributed_id");
+        let goal = self.attributed_goal();
         if !goal.is_empty()
             && self
                 .native
@@ -260,7 +263,7 @@ impl Admission {
                 .await?
                 == true
         {
-            return Ok(goal.to_owned());
+            return Ok(goal);
         }
         Ok(String::new())
     }

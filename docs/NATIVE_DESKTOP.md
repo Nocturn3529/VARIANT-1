@@ -10,6 +10,14 @@ With the native Rust service, type above the model picker during a turn. Press E
 
 Use **Goal** beside the send button or in Conversation details to set an objective for an idle chat. An optional token budget is checked between requests, so the last request can exceed it. Pausing a goal holds future turns. Editing, replacing and clearing a saved goal require a separate confirmation. Clearing the goal keeps the conversation.
 
+## Edit project files
+
+On macOS and Linux, open **Project files** from the top bar. Choose a project folder for the current chat if needed. **Browse** returns to the folder listing. Open a file again to select its existing tab. Each chat keeps its own tabs and edits, even when two chats share a folder.
+
+Use **Save** or press Command-S on macOS or Ctrl-S on Linux while editing. **Reload** reads the file again when there are no unsaved edits. If the file or its folder changed on disk, the editor keeps your draft so you can copy it before reopening the file. **Hide** leaves tabs open. Closing a changed tab or quitting asks before discarding edits. Unsaved drafts live in memory and cannot survive a forced exit.
+
+This editor opens existing UTF-8 text files up to 512 KiB. It skips symbolic links and refuses hard-linked files, privileged files and binary content. Each chat and project can have up to 16 open tabs. The browser and file editor use the same side panel.
+
 ## Manage a chat’s tools
 
 With the native Rust service, open **Context → Tools**. Expand a category to see its tools and availability. **Release details** shows the saved catalog and, when different, the current release. Finish any turn and empty the queue before changing tools. Pause an active goal first.
@@ -30,6 +38,8 @@ If a saved external browser is unavailable, **Use built-in for this chat** chang
 When the host has a verified managed browser, choose **Use managed browser…** and **Allow for this chat**. The agent can use a separate browser without a visible window. Recording is off. The choice applies only to this chat. Approval expires when the host exits. A saved preference alone never starts the browser. With the optional Playwright runtime installed, `--managed-browser` checks approval, cancellation and the need to approve again on relaunch.
 
 When an agent is waiting for an unavailable browser, a prompt appears above the composer. **Use built-in** saves the choice for this chat. For a managed browser request, **Managed…** opens the same review when supported. After the host confirms the change, choose **Retry** to continue the waiting action or **Cancel** to skip it. Cancelling after a save keeps the new browser choice. Switching chats or disconnecting ends the pending request. The desktop never retries an action on its own.
+
+When paired with a host that supports page controls, the built-in browser can wait up to 20 seconds for a CSS selector in the current document. Back, Forward and Reload act on the requested tab and leave the visible tab selected. A select control accepts option values or labels from the observed page. Read the page again to refresh element references after navigation or a rejected action.
 
 ## Connect an MCP server
 
@@ -85,6 +95,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--spoken-replies` | On macOS with native services, enable speech for two chats, stop one reply, switch away from the other and disable speech. Relaunch to check the preference and confirm no replay. The loopback fixture returns silent WAV data. Test builds use an in-memory player without speaker access. Run separately. |
 | `--runtime` | In chat A, verify input drops from 62,368 to 4,354 tokens on a 1,048,576-token window. Enable Mutation after the turn. Check that chat B is still off and uses a separate 32,768-token window. With `--relaunch`, confirm the saved setting in A and switch it off. Uses a disposable profile with no tool authoring requests. Run separately from tool, browser, catalog, chat management and automation scenarios. |
 | `--turns` | With the native Rust service, pause a turn, remove one queued instruction and send a follow-up followed by a higher-priority steer. Verify their delivery order, stop a second turn and continue its held message exactly once. Run a goal to its budget, relaunch and clear the goal while preserving its transcript. Run separately from other chat scenarios. |
+| `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
 | `--patch-review` | In a disposable project, approve a replacement, a Unicode filename and an empty file deletion together. Dismiss a proposal in another chat with Escape and decline a third. Verify file contents, worker isolation and that a private marker in the diff stays out of model requests. `review.png` contains only the synthetic preview. Requires the native Rust service. |
 | `--automations` | Create and rename a paused automation, then check its empty history. With `--relaunch`, open it from the other chat, confirm one manual run against the loopback fixture, verify the saved model and result, and delete the test automation. Run separately from `--manage` and the tool scenarios. |
 | `--desktop-review` | With the driver disabled, decline three synthetic window searches across two chats using the Decline button and Escape. Check that the private reviews stay out of model requests, then relaunch. Run separately with the native Rust service. |
@@ -93,6 +104,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--browser` | macOS only. Two tabs share one chat's test cookie. A third tab belongs to the other chat and has no cookie. The test switches chats and hides and reopens the panel. |
 | `--agent-browser` | macOS only. Two CPython workers drive WebKit through the host. Check each page's owner, temporary storage, Unicode text, visibility, inventory and retention. Read a hidden tab, open another one, mark it for handoff, close a temporary tab and show the retained one. Works with the Python service and the native Rust service. |
 | `--browser-input` | With the native Rust service, drive real WebKit controls on local test pages in two chats. Replace plain and rich text, clear an editor, send a key chord and click a control once. Check rejection after element replacement, a page undoing an edit, invalid input, fresh observations and interaction with a hidden tab. Can be combined with `--screenshots`. |
+| `--page-actions` | Includes `--browser-input`. Test CSS waits, option selection by Unicode label and value, invalid options without input, and same-document and cross-document history in a hidden tab. Verify that a reload keeps the current tab selected. |
 | `--screenshots` | Includes `--agent-browser` with the native Rust service. The loopback model checks that each explicit capture produces one PNG of the requested test page. The last capture targets a hidden tab while a different tab stays selected. |
 | `--abrupt` | Terminate the test UI abruptly and verify that its owned host, adapter if present, tested workers and port record disappear. |
 | `--relaunch` | Start a second UI with the same disposable profile. Verify transcript and route restoration without new model turns. Combined with the relevant options, also verify the three tool rows, selected browser tabs and fresh website data. |
@@ -136,6 +148,7 @@ node scripts/test-rust-desktop.js --turns --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
 VARIANT1_RUST_HOST_MODE=native \
+node scripts/test-rust-desktop.js --files --relaunch
 node scripts/test-rust-desktop.js --patch-review --relaunch
 
 VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
@@ -219,7 +232,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope is text chat, chat organization, project folders, per-chat text editing on macOS and Linux, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, spoken replies on macOS and macOS browsing. Continue to use the existing desktop for provider setup, the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, voice provider setup, microphone input and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

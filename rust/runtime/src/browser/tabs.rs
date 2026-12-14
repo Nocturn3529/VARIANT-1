@@ -197,6 +197,9 @@ impl Tabs {
         let visible = self.visible();
         let tab = self.items.get_mut(id).context("Missing tab.")?;
         let page = wire.page(&tab.page).context("Page closed.")?;
+        if super::controls::PAGE_ACTIONS.contains(&action) && cmd["document_epoch"] != page.epoch {
+            return Ok(stale());
+        }
         let mut value = json!({});
         if !matches!(action, "new_page" | "navigate")
             && !settings::permitted(&page.url, self.options["allow_private_urls"] != false).await
@@ -215,6 +218,17 @@ impl Tabs {
                 )
                 .await?;
             }
+            "back" | "forward" | "reload" => {
+                tab.observed.clear(wire).await?;
+                value = super::controls::navigate(
+                    wire,
+                    &tab.page,
+                    cmd,
+                    milliseconds(&self.options, "navigation_timeout_s"),
+                )
+                .await?;
+            }
+            "wait" => value = super::controls::wait(wire, &tab.page, cmd).await?,
             "activate_page" => {
                 wire.call(&tab.page, "bringToFront", json!({})).await?;
                 self.active = id.into();
@@ -243,17 +257,23 @@ impl Tabs {
                         milliseconds(&self.options, "click_timeout_s"),
                     )
                     .await?;
-                if value["ok"] == false {
-                    return Ok(value);
-                }
             }
         }
+        if value["ok"] == false {
+            return Ok(value);
+        }
         self.refresh(wire).await?;
-        if matches!(action, "new_page" | "navigate" | "read") {
+        if matches!(
+            action,
+            "new_page" | "navigate" | "read" | "back" | "forward" | "reload"
+        ) {
             self.title(wire, id).await?;
         }
         let row = self.row(wire, id)?;
         if action == "read" && row["document_epoch"] != self.items[id].epoch {
+            return Ok(stale());
+        }
+        if action == "wait" && row["document_epoch"] != cmd["document_epoch"] {
             return Ok(stale());
         }
         value["ok"] = true.into();

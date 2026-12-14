@@ -234,6 +234,7 @@ fn read_rejects_a_changed_document_and_limits_unicode_by_character() {
             received: Instant::now(),
         },
         tab: "one".into(),
+        movement: None,
         capture: None,
         page: Some(document::Operation::fixture(
             document,
@@ -350,4 +351,41 @@ fn registration_only_advertises_recovery_with_controls_and_a_status_probe_is_pas
     assert_eq!(response["tabs"], json!([]));
     assert!(!h.browser.open && h.browser.groups["a"].tabs.is_empty());
     assert!(!h.browser.groups.contains_key("b"));
+}
+
+#[test]
+fn page_controls_require_the_original_owner_tab_and_document() {
+    let mut h = Harness::new();
+    assert_eq!(
+        h.browser.register(true)["page_actions"],
+        json!(["back", "forward", "reload", "select", "wait"])
+    );
+    h.browser
+        .receive(&json!({"type":"browser:host:registered","available":true}));
+    let opened = h.call("a", json!({"action":"new_page","tab_id":"owned"}));
+    let epoch = opened["target"]["document_epoch"].as_u64().unwrap();
+    h.call("a", json!({"action":"new_page","tab_id":"current"}));
+    h.browser.open = false;
+    for action in ["wait", "back", "forward", "reload", "select"] {
+        let mut cmd = json!({"action":action,"document_epoch":epoch,"tab_id":"owned","condition":"element","state":"visible",
+            "timeout_ms":0,"selector":"#color","target":format!("b{epoch}-1"),"values":["red"]});
+        assert_eq!(h.call("b", cmd.clone())["code"], "TAB_NOT_FOUND");
+        for (key, value) in [
+            ("document_epoch", json!(epoch + 1)),
+            ("document_epoch", json!(0)),
+            ("run_id", json!("")),
+            ("tab_id", json!("current")),
+            ("tab_id", json!("")),
+        ] {
+            let mut invalid = cmd.clone();
+            invalid[key] = value;
+            assert_eq!(h.call("a", invalid)["code"], "STALE_ELEMENT_REFERENCE");
+        }
+        cmd["target_id"] = "current".into();
+        assert_eq!(h.call("a", cmd)["code"], "TAB_NOT_FOUND");
+    }
+    let group = &h.browser.groups["a"];
+    assert_eq!(group.tabs[group.current].meta.id, "current");
+    assert_eq!(group.bound, "current");
+    assert!(!h.browser.open);
 }

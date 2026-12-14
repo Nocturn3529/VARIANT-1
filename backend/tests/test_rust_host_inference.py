@@ -45,7 +45,17 @@ def test_fresh_inspection_no_probes_or_mutation(tmp_path):
             assert all(not target["manageable"] for target in page["targets"])
             for key in ("recipes", "nodes", "benchmarks"):
                 assert page[key]["items"] == []
-            assert not ask(ws, "hardware:telemetry")["available"]
+            sample = ask(ws, "hardware:telemetry")
+            assert sample["available"] and sample["ram_total_mb"] > 0
+            assert sample["memory"]["available_mb"] == sample["ram_available_mb"]
+            assert sample["cpu"]["utilization_pct"] is None
+            assert sample["process_scope"] == "host_kernels_and_managed_model"
+            assert sample["variant1_process_count"] == 1
+            assert sample["variant1_processes"][0]["name"] == "Host"
+            observed = ask(ws, "inference:operations")
+            assert observed["hardware_available"]
+            assert observed["hardware_series"][-1]["ts"] == sample["ts"]
+            assert observed["resource_peaks"]["variant1_rss_mb"] == sample["variant1_rss_mb"]
             live = ask(ws, "inference:telemetry")
             assert not live["available"] and not live["engine_ready"]
             assert live["runtime_id"] == "llamacpp" and live["status"] == "idle"
@@ -56,8 +66,11 @@ def test_fresh_inspection_no_probes_or_mutation(tmp_path):
             assert doctor["targets"] == page["targets"]
             assert ask(ws, "inference:doctor", "error", runtime_id=PRIVATE)["error"] == "handler_failed:inference:doctor"
             assert ask(ws, "inference:logs", "error", limit=[])["error"] == "handler_failed:inference:logs"
-            for action in ("install", "install:cancel", "recipe:save", "recipe:start", "node:probe",
-                           "node:save", "runtime:stop", "benchmark:start", "benchmark:cancel"):
+            for action in ("recipe:save", "node:save"):
+                result = ask(ws, "inference:" + action, "error", endpoint=PRIVATE, id=PRIVATE)
+                assert result["error"] == "inference_change_rejected"
+            for action in ("install", "install:cancel", "recipe:start", "node:probe",
+                           "runtime:stop", "benchmark:start", "benchmark:cancel"):
                 result = ask(ws, "inference:" + action, "error", endpoint=PRIVATE, id=PRIVATE)
                 assert result["error"] == "inference_operation_unavailable"
             with host.ws(f"&view_role=detached_chat&view_chat_id={session}") as detached:

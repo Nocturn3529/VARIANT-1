@@ -10,6 +10,7 @@ import psutil
 import pytest
 
 from tests.test_rust_host import BINARY, ROOT, finish, frame, native_session, running, submit
+from model_runtime.model_download import download_id, read_manifest
 
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -119,6 +120,60 @@ def test_local_model_admission_and_persistence(tmp_path, simulator):
         assert finish(ws, other, "three") == "local reply"
         assert local(ws, "get", "verify")["runtime"]["model"] == paths["second"]
     assert_gone(directory)
+
+
+def test_owned_download_history_recovery_and_guarded_deletion(tmp_path, simulator):
+    directory, paths, config = configure(tmp_path, simulator)
+    repo, revision, files = "test/owned", "1" * 40, ["Δ/model.gguf", "projector/mmproj.gguf"]
+    identity = download_id(repo, revision, files)
+    install = tmp_path / "models/user/huggingface" / identity
+    for name in files:
+        target = install / name
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"GGUFtest")
+    manifest = {"repo": repo, "revision": revision, "paths": files, "projector": files[-1]}
+    (install / "variant1-download.json").write_text(json.dumps(manifest))
+    history = tmp_path / "models/download-jobs.json"
+    previous = dict(manifest, target=identity, id="download_" + "a" * 32, status="running",
+                    phase="publishing", request_id="previous", requested_revision="main", total_bytes=16)
+    interrupted = dict(previous, target="f" * 24, id="download_" + "b" * 32, request_id="other")
+    history.write_text(json.dumps({"revision": 5, "jobs": [previous, interrupted]}))
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        state = local(ws, "get", "all")
+        assert [job["status"] for job in state["jobs"]] == ["done", "interrupted"]
+        assert state["revision"] == 6 and state["jobs"][0]["done_bytes"] == 16
+        assert {"search", "files", "download", "cancel", "delete"} <= set(state["supported_actions"])
+        record, = (row for row in state["installed"] if row["managed_download"])
+        assert record["source"] == read_manifest(install, identity)
+        assert record["mmproj"] == str((install / files[-1]).resolve())
+        original = next(row for row in state["installed"] if row["path"] == paths["first"])
+        local(ws, "delete", "manual", model_id=original["id"], ok=False)
+        local(ws, "files", "unsafe", repo="../unsafe", ok=False)
+        local(ws, "download", "unsafe-path", repo=repo, paths=["../file.gguf"], ok=False)
+        assert local(ws, "cancel", "missing", job_id="inactive") == {"cancelled": False}
+        with host.ws(f"&view_role=detached_chat&view_chat_id={sid}") as detached:
+            assert native_session(detached) == sid
+            local(detached, "delete", "detached", model_id=record["id"], ok=False)
+        assert not (directory / "starts").exists()
+        local(ws, "activate", "choose", model_id=record["id"])
+        local(ws, "delete", "busy", model_id=record["id"], ok=False)
+        local(ws, "eject", "stop")
+        other = install / "unrelated"
+        other.write_text("user file")
+        local(ws, "delete", "extra", model_id=record["id"], ok=False)
+        assert other.read_text() == "user file" and read_manifest(install, identity) == manifest
+        other.unlink()
+        assert local(ws, "delete", "confirmed", model_id=record["id"]) == {"deleted": record["id"]}
+        assert not install.exists()
+        local_settings = json.loads(config.read_text())["local"]
+        assert (local_settings["model"], local_settings["mmproj"]) == ("", "")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        state = local(ws, "get", "restored")
+        assert all(not row["managed_download"] for row in state["installed"])
+        assert [job["status"] for job in state["jobs"]] == ["done", "interrupted"]
+        assert len(state["installed"]) == 4
 
 
 def test_cancelling_local_model_start_stops_the_loading_process(tmp_path, simulator):

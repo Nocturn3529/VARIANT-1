@@ -179,7 +179,8 @@ class KernelContinuityCoordinator:
         }
         try:
             try:
-                self.manager.cell_ledger.verify_native_checkpoint(chat_id, checkpoint)
+                if not self._trusted_checkpoint(chat_id, checkpoint, automatic=True):
+                    raise RuntimeError("unverified kernel checkpoint")
             except Exception as exc:
                 raise KernelCapsuleError(
                     "auto_restore_native_checkpoint_unverified",
@@ -559,6 +560,37 @@ class KernelContinuityCoordinator:
         ):
             raise ValueError(f"Latest {kind} does not match its write")
 
+    def _trusted_checkpoint(
+        self, chat_id: str, outcome: dict[str, Any], *, automatic: bool = False,
+    ) -> bool:
+        ledger = self.manager.cell_ledger
+        head = ledger.native_checkpoint_head(chat_id)
+        if head is None:
+            return True
+        if not outcome:
+            return head.attempt is None and head.outcome is None
+        captured = outcome.get("status") == "captured"
+        if not head.watermark and head.attempt is None and head.outcome is None:
+            records = [("kernel_checkpoint_outcome", "evidence_ref")]
+            if captured:
+                records.append(("kernel_checkpoint_attempt", "attempt_ref"))
+            for kind, field in records:
+                reference = outcome.get(field)
+                if not reference:
+                    return False
+                item = self.manager.artifact_store.stat(reference, scope=chat_id, verify=True)
+                if (item.kind != kind or item.media_type != "application/json"
+                        or not 0 < item.created_at <= head.established):
+                    return False
+        elif (not head.outcome or outcome.get("evidence_ref") != head.outcome
+              or captured and (not head.attempt or outcome.get("attempt_ref") != head.attempt)):
+            return False
+        if automatic and captured:
+            return (outcome.get("runtime_chat_id") == chat_id
+                    and type(outcome.get("kernel_generation")) is int
+                    and outcome["kernel_generation"] >= ledger.generation_floor(chat_id))
+        return True
+
     @staticmethod
     def _recoverable_checkpoint(outcome: dict[str, Any] | None) -> dict[str, Any] | None:
         if not outcome:
@@ -591,9 +623,7 @@ class KernelContinuityCoordinator:
         current.pop("persistence", None)
         try:
             prior = self.durable_checkpoint_outcome(chat_id)
-            if prior and not self.manager.cell_ledger.checkpoint_predecessor_allowed(
-                chat_id, str(prior.get("evidence_ref") or ""),
-            ):
+            if prior and not self._trusted_checkpoint(chat_id, prior):
                 prior = None
             previous = self._recoverable_checkpoint(prior)
             if previous:
@@ -2160,7 +2190,8 @@ class KernelContinuityCoordinator:
     ) -> None:
         manager = self.manager
         chat_id = lease.chat_id
-        if not manager.cell_ledger.native_generation(chat_id):
+        head = manager.cell_ledger.native_checkpoint_head(chat_id)
+        if head is None:
             return
         owner = manager._storage_owner
         manager.cell_ledger.require_handoff_owner(owner, manager.instance_id)
@@ -2177,21 +2208,30 @@ class KernelContinuityCoordinator:
         self._load_capsule_manifest(
             runtime_chat_id=chat_id, capsule_ref=manifest.artifact_ref, verify_values=True,
         )
-        for kind, field in (
-            ("kernel_checkpoint_attempt", "attempt_ref"),
-            ("kernel_checkpoint_outcome", "evidence_ref"),
+        intent = {
+            "schema": "variant1.kernel-checkpoint-attempt.v1",
+            "runtime_chat_id": chat_id,
+            "kernel_generation": lease.generation,
+            "boundary": outcome.get("boundary"),
+            "capsule_ref": manifest.artifact_ref,
+            "previous_recoverable": outcome.get("previous_recoverable"),
+        }
+        result = dict(outcome)
+        outcome_ref = result.pop("evidence_ref")
+        for kind, ref, expected in (
+            ("kernel_checkpoint_attempt", outcome["attempt_ref"], intent),
+            ("kernel_checkpoint_outcome", outcome_ref, result),
         ):
-            ref = outcome[field]
             receipt = self._read_small_scoped_json(chat_id, ref, expected_kind=kind)
-            if (ref != "artifact://sha256/" + canonical_digest(receipt)
-                    or receipt.get("runtime_chat_id") != chat_id
-                    or receipt.get("kernel_generation") != lease.generation
-                    or receipt.get("capsule_ref") != manifest.artifact_ref
-                    or receipt.get("boundary") != outcome.get("boundary")):
+            recorded = receipt.get("recorded_at")
+            if (self._latest_scoped_artifact_ref(chat_id, kind=kind) != ref
+                    or ref != "artifact://sha256/" + canonical_digest(receipt)
+                    or type(recorded) not in (int, float) or not math.isfinite(recorded) or recorded <= 0
+                    or receipt != {**expected, "recorded_at": recorded}):
                 raise RuntimeError("invalid kernel handoff receipt")
         manager.cell_ledger.handoff_native_checkpoint(
-            dict(owner.identity), chat_id, lease.generation, manifest.cell_sequence,
-            manifest.cell_execution_id, outcome["attempt_ref"], outcome["evidence_ref"],
+            owner, manager.instance_id, head, chat_id, lease.generation, manifest.cell_sequence,
+            manifest.cell_execution_id, outcome["attempt_ref"], outcome_ref,
         )
 
     async def _checkpoint_lease(

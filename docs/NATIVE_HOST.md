@@ -39,7 +39,8 @@ VARIANT1_RUST_HOST="$PWD/target/release/variant1-host" \
     tests/test_rust_host_browser_settings.py tests/test_rust_host_child_inspection.py \
     tests/test_rust_host_execution_paths.py tests/test_rust_host_provider_recovery.py \
     tests/test_rust_host_searxng.py tests/test_rust_host_service_settings.py tests/test_rust_host_webhooks.py \
-    tests/test_rust_host_usage.py tests/test_rust_host_inference.py tests/test_rust_host_http.py \
+    tests/test_rust_host_usage.py tests/test_rust_host_inference.py tests/test_rust_host_recipes.py \
+    tests/test_rust_host_http.py \
     tests/test_native_host_providers.py tests/test_inference_gateway_lifecycle.py -q
 ```
 
@@ -145,11 +146,21 @@ The native executable can run the following operations without opening the liste
 
 ### Local inference
 
+The main window can use `local-models:search`, `files`, `download`, `cancel` and `delete` with a request ID. Discovery contacts Hugging Face only on request. A configured Models credential is sent to the catalog origin only. The host resolves a branch to a commit, checks all GGUF parts and the optional projector, then stages the files under the profile. It verifies size, header and any supplied SHA-256 before publishing a complete directory without overwriting an existing one.
+
+Use `local-models:get` to recover a transfer after reconnecting. Reusing the same request ID and selection returns the retained job. Changed selections require a new ID. After restart a verified complete publication counts as done and unfinished work stays interrupted. Eject a running model before deletion. Only an owned download with a matching manifest and no unexpected files can be removed through this interface.
+
+`hardware:telemetry` samples CPU and memory on demand. It includes the Rust host, live Python workers and the managed local model process. It omits unrelated applications. CPU use requires two samples. The operations view keeps up to 180 samples in memory. Device temperatures, power draw and GPU statistics are unavailable.
+
 The native host scans the profile’s `models/user` folder. Set `local.binary` in `config/llm_config.json` to a trusted llama-server executable and qualify the model in `action_surface.support_matrix`. Changing a session to another installed model can start the server. The host verifies its model identity before accepting a reply, preserves other chats’ pinned routes and rolls back a failed switch. Eject stops a managed server and its children. An externally managed server with `autostart` disabled must report the configured model path on loopback. Its lifetime stays with its operator.
 
 `model:options`, `capabilities:get` and the local inventory are passive. The native implementation does not download, install or upgrade engines. The tests cover simulated startup, failure, cancellation, stale handles, a child left behind after the leader exits, and restart. Real inference still needs validation.
 
 Use `inference:operations` in the main window to inspect saved runtime, install and benchmark records. A missing measurement stays unavailable. Reading these records does not launch an engine, run a benchmark or contact a provider.
+
+The main window can save or remove inference recipes and nodes, and import a recipe from an existing node. Send a unique `request_id` and include the last `updated_at` as `expected_updated_at` when editing a record. A node cannot be removed while a recipe names it.
+
+Only `inference:node:probe` requests node diagnostics. It reads the registered model list, checks that the node and its credential are still current, then queries the management endpoints. Redirects are disabled. A service credential is bound to the configured base URL and is omitted for a separate management URL. Legacy environment-variable credentials require explicit reconfiguration. Results stay in memory and a changed registration invalidates the report.
 
 The local HTTP routes require the host bearer token. Read `/status`, `/v1/status`, `/recipes` or `/runtime/targets` for passive inspection. Fetching `/v1/models` can start the selected model. Send a JSON object of at most 64 MiB to `/v1/chat/completions`, `/v1/tokenize` or `/tokenize`. Chat accepts the selected file name, `default`, `variant1-local` or an omitted model. Each request leases the same local engine used by chat. A streamed reply holds the lease until completion or disconnect. `POST /evict` waits for that lease. The host sends its own request to the verified local endpoint, strips caller credentials and cookies, and disables redirects and retries. Request history records timing and counts without prompts or replies. Recipe launch and live GPU sampling remain unavailable.
 

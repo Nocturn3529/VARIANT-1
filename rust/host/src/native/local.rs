@@ -25,11 +25,20 @@ impl Native {
         let engine = self.catalog.local.clone();
         match op {
             "list" => tokio::task::spawn_blocking(move || engine.models()).await?,
-            "get" => {
-                let installed = tokio::task::spawn_blocking(move || engine.installed()).await??;
-                Ok(
-                    json!({"installed":installed,"jobs":[],"runtime":self.catalog.local.status(),"supported_actions":["activate","eject"]}),
-                )
+            "get" => tokio::task::spawn_blocking(move || engine.library_snapshot()).await?,
+            "search" | "files" | "download" => {
+                let host = self.clone();
+                let token = tokio::task::spawn_blocking(move || {
+                    super::service_settings::model_hub_token(&host.integrations.search)
+                })
+                .await??;
+                engine.hub_request(op, msg, token).await
+            }
+            "cancel" => engine.cancel_download(field(msg, "job_id")).await,
+            "delete" => {
+                self.catalog
+                    .delete_local(field(msg, "model_id").to_owned())
+                    .await
             }
             "activate" | "set" => {
                 let id = field(msg, "model_id").to_owned();

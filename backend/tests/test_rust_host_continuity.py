@@ -257,3 +257,118 @@ def test_native_automatic_checkpoint_recovery_never_reruns_original_cell(tmp_pat
         assert restored["kernel_generation"] > first["generation"]
         assert (tmp_path / "single-effect").read_text() == "x"
         assert len(provider.calls) == 4
+
+
+def unsigned_settings(profile, chat):
+    from artifacts import ContentAddressedArtifactStore
+
+    store = ContentAddressedArtifactStore(str(profile / "data/astb/artifacts"))
+    store.put_json({
+        "schema": "variant1.kernel-continuity-policy.v1", "policy_id": secrets.token_hex(16),
+        "runtime_chat_id": chat, "mode": "override", "revision": 999,
+        "checkpoint_enabled": True, "restore_on_boot": True,
+        "configured_by": {"kind": "user"}, "recorded_at": time.time(),
+    }, kind="kernel_continuity_policy", scope=chat)
+
+
+def reset_fields(policy):
+    review = policy["recovery"]
+    assert review["reason"] == "continuity_policy_unverified_change"
+    assert 0 < review["expires_at_ms"] - time.time() * 1000 <= 120_000
+    return {"recovery_proof": review["proof"], "expected_revision": review["expected_revision"],
+            "generation": review["generation"], "checkpoint_enabled": False, "restore_on_boot": False}
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_native_recovery_resets_only_reviewed_unsigned_settings(tmp_path, signed):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        chat = native_session(ws)
+        prior = command(ws, chat, "continuity.get")["policy"]
+        if signed:
+            prior = command(ws, chat, "continuity.set", restore_on_boot=True, expected_revision=0)["policy"]
+    unsigned_settings(tmp_path, chat)
+
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == chat
+        value = command(ws, chat, "continuity.get")["policy"]
+        assert value["override"]["mode"] == "unavailable"
+        assert value["override"]["evidence_ref"] == (prior["override"] or {}).get("evidence_ref")
+        assert not value["effective"]["checkpoint_enabled"] and not value["effective"]["restore_on_boot"]
+        args = reset_fields(value)
+        assert args["generation"] == 0 and args["expected_revision"] == int(signed)
+        for fields in ({"inherit_defaults": True}, {"checkpoint_enabled": True},
+                       {"expected_revision": int(signed), "checkpoint_enabled": False}):
+            command(ws, chat, "continuity.set", rejects="continuity_policy_stale", **fields)
+        for key in args.keys() - {"recovery_proof"}:
+            command(ws, chat, "continuity.set", rejects="continuity_policy_invalid",
+                    **{k: v for k, v in args.items() if k != key})
+        for fields in ({"checkpoint_enabled": True}, {"restore_on_boot": True}, {"inherit_defaults": False}):
+            command(ws, chat, "continuity.set", rejects="continuity_policy_invalid", **(args | fields))
+        for fields in ({"expected_revision": 999}, {"recovery_proof": args["recovery_proof"][:-1]},
+                       {"recovery_proof": "0." + args["recovery_proof"].split(".")[1]}):
+            command(ws, chat, "continuity.set", rejects="continuity_policy_stale", **(args | fields))
+        with host.ws(f"&view_role=detached_chat&view_chat_id={chat}") as detached:
+            frame(detached, "hello")
+            assert "recovery" not in command(detached, chat, "continuity.get")["policy"]
+            command(detached, chat, "continuity.set", rejects="invalid_chat_scope", **args)
+        with host.ws() as second:
+            assert native_session(second) == chat
+            command(second, chat, "continuity.set", rejects="continuity_policy_stale", **args)
+            new_chat(second)
+            assert "recovery" not in command(second, chat, "continuity.get")["policy"]
+            command(second, chat, "continuity.set", rejects="invalid_chat_scope", **args)
+        reset = command(ws, chat, "continuity.set", **args)["policy"]
+        assert "recovery" not in reset and "proof" not in json.dumps(reset)
+        assert reset["source"] == "chat_override"
+        assert not reset["effective"]["checkpoint_enabled"] and not reset["effective"]["restore_on_boot"]
+        assert reset["override"]["revision"] == int(signed) + 1
+        command(ws, chat, "continuity.set", rejects="continuity_policy_stale", **args)
+        assert not inventory(ws)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        native_session(ws)
+        assert command(ws, chat, "continuity.get")["policy"] == reset
+        next_policy = command(ws, chat, "continuity.set", checkpoint_enabled=True,
+                              expected_revision=reset["override"]["revision"])["policy"]
+        assert next_policy["effective"]["checkpoint_enabled"] is True
+        assert next_policy["effective"]["restore_on_boot"] is False
+        assert not inventory(ws)
+
+
+def test_native_recovery_is_hidden_from_workers_and_fenced_by_cell_activity(tmp_path, provider):
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        command(ws, sid, "continuity.set", checkpoint_enabled=True, expected_revision=0)
+    unsigned_settings(tmp_path, sid)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        cold = reset_fields(command(ws, sid, "continuity.get")["policy"])
+        provider.tool = {"category": "build", "code": """
+first = session.continuity()["policy"]
+assert "recovery" not in first
+assert first["override"]["reason"] == "continuity_policy_unverified_change"
+try:
+    session.configure_continuity(checkpoint_enabled=True)
+except Exception:
+    pass
+else:
+    raise AssertionError("worker replaced unverified options without an operator")
+assert session.continuity()["policy"] == first
+print("blocked")
+"""}
+        submit(ws, sid, "inspect", "inspect")
+        finish(ws, sid, "inspect")
+        result = worker_reply(provider)
+        assert result["status"] == "ok" and result["text"].strip() == "blocked", result
+        command(ws, sid, "continuity.set", rejects="kernel_generation_changed", **cold)
+        old = reset_fields(command(ws, sid, "continuity.get")["policy"])
+        live, = inventory(ws)
+        assert live["generation"] == old["generation"] > 0
+        assert execute(ws, provider, sid, "other", "stamp=42; print(stamp)") == "42"
+        command(ws, sid, "continuity.set", rejects="continuity_policy_stale", **old)
+        current = reset_fields(command(ws, sid, "continuity.get")["policy"])
+        reset = command(ws, sid, "continuity.set", **current)
+        assert reset["policy"]["override"]["revision"] == 2
+        assert reset["latest_checkpoint"] is None
+        assert execute(ws, provider, sid, "after", "print(stamp)") == "42"
+        same, = inventory(ws)
+        assert (same["pid"], same["generation"]) == (live["pid"], live["generation"])

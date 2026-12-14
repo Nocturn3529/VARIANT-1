@@ -106,6 +106,32 @@ fn fixed_status(settings: &Value, key: &Path, service: &str, provider: &str) -> 
     )
 }
 
+pub(super) fn models(settings: &Value, key: &Path) -> Result<Option<String>> {
+    fixed_credential(settings, key, "models", "huggingface", str::to_owned)
+}
+
+pub(super) fn node(settings: &Value, key: &Path, id: &str, base: &str) -> Result<Option<String>> {
+    let provider = service_key("node", id)?;
+    let option = &settings["cloud"]["provider_options"][&provider];
+    if option.is_null() {
+        return Ok(None);
+    }
+    ensure!(
+        option.is_object()
+            && option["enabled"] != false
+            && option["base_url"]
+                .as_str()
+                .is_some_and(|url| url.trim_end_matches('/') == base),
+        FAILED
+    );
+    let pools = CredentialPools::from_settings(settings, CredentialStore::open(key)?)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let lease = pools
+        .resolve_service("node", id, base, None, now)?
+        .context(FAILED)?;
+    Ok(Some(lease.with_secret_for(base, str::to_owned)?))
+}
+
 pub(super) fn browser(
     settings: &Value,
     key: &Path,

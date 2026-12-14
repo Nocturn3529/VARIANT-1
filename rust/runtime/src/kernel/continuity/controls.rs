@@ -39,10 +39,81 @@ impl KernelManager {
         Ok(status)
     }
 
+    pub fn continuity_for_review(&self, chat: &str, owner: &str) -> Result<Value> {
+        let mut status = self.continuity_status(chat)?;
+        if status["policy"]["override"]["reason"] != "continuity_policy_unverified_change" {
+            return Ok(status);
+        }
+        let kernel = self.status(chat)?;
+        if matches!(kernel["state"].as_str(), Some("absent" | "ready"))
+            && kernel["queued_cells"].as_u64().unwrap_or_default() == 0
+        {
+            let ledger = self.ledger()?;
+            ledger.check_open(chat)?;
+            let generation = kernel["generation"]
+                .as_u64()
+                .context("stale kernel generation")?;
+            if let Some(review) =
+                ledger
+                    .capsules()?
+                    .policy_review(chat, owner, generation, &status["policy"])?
+            {
+                status["policy"]["recovery"] = review;
+            }
+        }
+        Ok(status)
+    }
+
     pub fn configure_continuity(&self, chat: &str, options: &Value) -> Result<Value> {
+        self.configure_continuity_checked(chat, options, None)
+    }
+
+    pub fn configure_continuity_checked(
+        &self,
+        chat: &str,
+        options: &Value,
+        revision: Option<u64>,
+    ) -> Result<Value> {
         let ledger = self.ledger()?;
         ledger.check_open(chat)?;
-        ledger.capsules()?.configure(chat, options)
+        ledger
+            .capsules()?
+            .configure_checked(chat, options, revision)
+    }
+
+    pub fn reset_unverified_continuity(
+        &self,
+        chat: &str,
+        owner: &str,
+        generation: u64,
+        revision: u64,
+        proof: &str,
+    ) -> Result<Value> {
+        let registry = self.registry()?;
+        let ledger = registry.ledger.as_ref().context("kernel storage closed")?;
+        ledger.check_open(chat)?;
+        let session = registry.sessions.get(chat);
+        let worker = session
+            .map(|s| {
+                ensure!(
+                    !s.tombstone.is_cancelled()
+                        && s.waiters.load(std::sync::atomic::Ordering::Acquire) == 0,
+                    "kernel_busy"
+                );
+                s.worker
+                    .try_lock()
+                    .map_err(|_| anyhow::anyhow!("kernel_busy"))
+            })
+            .transpose()?;
+        let live = worker
+            .as_deref()
+            .and_then(Option::as_ref)
+            .is_some_and(Worker::live);
+        let actual = session.filter(|_| live).map_or(0, |s| s.generation);
+        ensure!(generation == actual, "stale kernel generation");
+        ledger
+            .capsules()?
+            .reset_unverified(chat, owner, generation, revision, proof)
     }
 
     pub fn inspect_capsule(&self, target: &KernelTarget, reference: &str) -> Result<Value> {

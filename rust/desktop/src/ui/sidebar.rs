@@ -375,7 +375,13 @@ impl Desktop {
             }
         }
         let enabled = self.deck.epoch > 0 && !edit.busy() && !picking;
-        let folder_hint = if busy {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let files_locked = self.files.locked(id);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let files_locked = false;
+        let folder_hint = if files_locked {
+            "Finish saving or discard file edits before changing folders."
+        } else if busy {
             "Finish the current turn before changing folders."
         } else {
             "Changing folders can restart this chat’s Python session and clear variables in memory."
@@ -466,7 +472,7 @@ impl Desktop {
                                 ui.label(RichText::new(folder_hint).size(12.).color(MUTED));
                                 ui.horizontal(|ui| {
                                     let apply = ui.add_enabled(
-                                        !busy,
+                                        !busy && !files_locked,
                                         Button::new(if edit.root.is_empty() {
                                             "Remove folder"
                                         } else {
@@ -494,11 +500,18 @@ impl Desktop {
                             ui.horizontal(|ui| {
                                 let pin =
                                     ui.button(if edit.original.pinned { "Unpin" } else { "Pin" });
-                                let archive = ui.button(if edit.original.archived {
-                                    "Restore"
-                                } else {
-                                    "Archive"
-                                });
+                                let archive = ui
+                                    .add_enabled(
+                                        !files_locked,
+                                        Button::new(if edit.original.archived {
+                                            "Restore"
+                                        } else {
+                                            "Archive"
+                                        }),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Finish saving or discard file edits before archiving.",
+                                    );
                                 #[cfg(feature = "smoke")]
                                 {
                                     self.manager.targets.insert("Pin".into(), pin.rect.center());

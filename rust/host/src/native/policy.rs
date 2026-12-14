@@ -63,11 +63,18 @@ fn configure(cfg: &mut KernelConfig, settings: &Value, packaged: bool) -> Result
         "worker_rich_message_bytes",
         cfg.worker_rich_message_bytes,
     )?;
-    cfg.profile = option(
-        settings,
-        "runtime_profile",
-        std::mem::take(&mut cfg.profile),
-    )?;
+    if let Some(value) = settings.get("runtime_profile") {
+        cfg.profile = match value {
+            Value::Null => "core.v1".to_owned(),
+            Value::String(name) if name.is_empty() => "core.v1".to_owned(),
+            Value::String(name) => name.trim().to_ascii_lowercase(),
+            _ => anyhow::bail!("invalid kernel runtime_profile"),
+        };
+        ensure!(
+            matches!(cfg.profile.as_str(), "core.v1" | "data.v1"),
+            "unknown kernel runtime profile"
+        );
+    }
     let limit = &mut cfg.job_limits;
     limit.max_processes = option(settings, "max_processes", limit.max_processes)?;
     limit.process_memory_bytes =
@@ -312,4 +319,36 @@ impl Native {
         });
         *self.policy.timer.lock().unwrap() = Some(task);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_profiles_are_canonical_before_resolving_the_worker_and_digest() -> Result<()> {
+    let executable = std::env::current_exe()?;
+    let mut cfg = KernelConfig::packaged(&executable, Path::new("fixture"), "owner")?;
+    for installed in [true, false] {
+        for (settings, expected) in [
+            (json!({"runtime_profile":"\tData.V1  "}), "data.v1"),
+            (json!({}), "data.v1"),
+            (json!({"runtime_profile":"CORE.V1"}), "core.v1"),
+            (json!({"runtime_profile":"data.v1"}), "data.v1"),
+            (json!({"runtime_profile":""}), "core.v1"),
+            (json!({"runtime_profile":null}), "core.v1"),
+        ] {
+            configure(&mut cfg, &settings, installed)?;
+            assert_eq!(cfg.profile, expected);
+        }
+        for value in [
+            json!(" "),
+            json!("core"),
+            json!("data.v2"),
+            json!("../custom"),
+            json!(false),
+            json!(0),
+            json!({}),
+        ] {
+            assert!(configure(&mut cfg, &json!({"runtime_profile":value}), installed).is_err());
+        }
+    }
+    Ok(())
 }

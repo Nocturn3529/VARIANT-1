@@ -11,6 +11,8 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 
 #[path = "document.rs"]
 mod document;
+#[path = "history.rs"]
+mod history;
 #[path = "snapshot.rs"]
 mod snapshot;
 
@@ -134,6 +136,7 @@ impl Tab {
 #[derive(Default)]
 struct PendingPage {
     tab: String,
+    movement: Option<history::Movement>,
     navigated: bool,
     show: bool,
 }
@@ -151,14 +154,22 @@ impl Group {
         if action == "tabs" {
             return Ok(PendingPage::default());
         }
-        if document::input(action) {
+        if document::input(action) || matches!(action, "wait" | "back" | "forward" | "reload") {
             if field(command, "tab_id").is_empty() || requested != command["tab_id"] {
                 return Err(document::stale());
             }
             let index = self.resolve(requested).ok_or_else(missing)?;
-            document::validate(&self.tabs[index], command)?;
+            let tab = &self.tabs[index];
+            document::validate(tab, command)?;
+            let movement = if matches!(action, "back" | "forward" | "reload") {
+                history::Movement::start(tab, action)?
+            } else {
+                None
+            };
             return Ok(PendingPage {
                 tab: requested.into(),
+                navigated: movement.is_some(),
+                movement,
                 ..Default::default()
             });
         }
@@ -259,6 +270,7 @@ impl Group {
         Ok(PendingPage {
             tab: tab.meta.id.clone(),
             navigated,
+            movement: None,
             show,
         })
     }
@@ -320,6 +332,7 @@ struct Job {
     tab: String,
     page: Option<document::Operation>,
     capture: Option<snapshot::Capture>,
+    movement: Option<history::Movement>,
     navigated: bool,
 }
 
@@ -338,7 +351,8 @@ impl Browser {
         self.disconnect();
         let key = Uuid::new_v4().to_string();
         self.bridge.registering = Some(key.clone());
-        let mut command = json!({"type":"browser:host:register","request_id":key});
+        let mut command = json!({"type":"browser:host:register","request_id":key,
+            "page_actions":["back","forward","reload","select","wait"]});
         if recovery {
             command["selection_recovery"] = true.into();
         }
@@ -502,6 +516,7 @@ impl Browser {
                         tab: page.tab,
                         page: None,
                         capture: None,
+                        movement: page.movement,
                         navigated: page.navigated,
                     });
                 }
@@ -556,6 +571,13 @@ impl Job {
             return Some(missing());
         };
         let tab = &mut group.tabs[index];
+        if let Some(movement) = &self.movement {
+            match movement.ready(tab, command["document_epoch"].as_u64()?) {
+                Ok(false) => return None,
+                Err(receipt) => return Some(receipt),
+                Ok(true) => {}
+            }
+        }
         if matches!(
             action,
             "new_page" | "navigate" | "open" | "read" | "screenshot"
@@ -566,9 +588,14 @@ impl Job {
         }
         if let Some(view) = &tab.view
             && let Ok(url) = view.url()
-            && permitted(&url)
-            && tab.loaded != url
+            && (permitted(&url) || url == "about:blank")
+            && tab.address_for_host() != url
         {
+            let url = if url == "about:blank" {
+                String::new()
+            } else {
+                url
+            };
             tab.loaded = url.clone();
             tab.address = url;
             group.dirty = true;
@@ -585,7 +612,13 @@ impl Job {
                 json!({"ok":true,"state":target,"navigated":self.navigated,"already_current":!self.navigated})
             }
             "screenshot" => return snapshot::poll(&mut self.capture, tab, command, target, ctx),
-            "read" | "keys" | "fill" | "click" => {
+            "back" | "forward" | "reload" => {
+                if !self.navigated && document::validate(tab, command).is_err() {
+                    return Some(document::stale());
+                }
+                json!({"ok":true,"state":target,"navigated":self.navigated})
+            }
+            "read" | "keys" | "fill" | "click" | "select" | "wait" => {
                 return document::poll(&mut self.page, tab, command, target, ctx);
             }
             "state" => json!({"ok":true,"state":target,"tabs":group.rows(owner)}),

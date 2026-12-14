@@ -1,8 +1,13 @@
 """The native host with temporary storage, a loopback provider and real CPython."""
 
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+
 import pytest
 
-from tests.test_rust_host import BINARY, frame, native_session, provider, running, worker_reply
+from tests.test_rust_host import BINARY, finish, frame, native_session, provider, running, submit, worker_reply
 from tests.test_rust_host_input import send
 
 pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host executable")
@@ -11,6 +16,46 @@ pytestmark = pytest.mark.skipif(not BINARY, reason="requires the Rust host execu
 def current(ws, sid):
     send(ws, sid, "goal:current:get", "get")
     return frame(ws, "goal:current", request_id="get", session_id=sid)["result"]["goal"]
+
+
+def test_cell_execution_is_attributed_to_each_admitted_goal(tmp_path, provider):
+    command = (
+        "import sys\n"
+        "result = tools.run_command(argv=[sys.executable, '-c', 'print(17)'], "
+        "idempotency_key='same-key', timeout=10)\n"
+        "print('command complete')\n"
+    )
+    provider.tool = {"category": "build", "code": command + "session.update_goal(status='complete')"}
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        owners = []
+        for request in ("first", "second"):
+            send(ws, sid, "goal:submit", request, objective=request)
+            goal = frame(ws, "goal:accepted", request_id=request)["result"]["goal"]
+            owners.append(("goal", goal["goal_id"]))
+            turn = frame(ws, "start", session_id=sid)
+            frame(ws, "run:settled", run_id=turn["run_id"], durable=True)
+            assert "command complete" in worker_reply(provider)["text"]
+            stored = current(ws, sid)
+            assert stored["status"] == "complete"
+            send(ws, sid, "goal:control", "clear-" + request, action="clear",
+                 goal_id=goal["goal_id"], expected_version=stored["version"])
+            frame(ws, "goal:accepted", request_id="clear-" + request)
+        assert owners[0] != owners[1]
+        provider.tool = {"category": "build", "code": command}
+        submit(ws, sid, "ordinary", "unattributed")
+        finish(ws, sid, "ordinary")
+        owners.append(("chat", sid))
+        with closing(sqlite3.connect(tmp_path / "data/execution/execution.sqlite3")) as db:
+            rows = db.execute("SELECT process_id,owner_kind,owner_id,scope_json FROM execution_process").fetchall()
+        assert len(rows) == 3
+        assert {(kind, owner) for _, kind, owner, _ in rows} == set(owners)
+        for pid, kind, owner, scope_json in rows:
+            scope = json.loads(scope_json)
+            assert scope["chat_id"] == sid
+            assert scope.get("goal_id", "") == (owner if kind == "goal" else "")
+            identity = "\0".join(("process", kind, owner, "same-key")).encode()
+            assert pid == "proc_" + hashlib.sha256(identity).hexdigest()
 
 
 def test_goal_continuation_admits_once_after_settlement(tmp_path, provider):

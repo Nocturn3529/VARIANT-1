@@ -107,7 +107,7 @@ pub(super) fn select(row: &Value, strings: &[&str], numbers: &[&str]) -> Value {
     visible
 }
 
-fn endpoint(text: &str) -> &str {
+pub(super) fn endpoint(text: &str) -> &str {
     if reqwest::Url::parse(text).is_ok_and(|url| {
         matches!(url.scheme(), "http" | "https")
             && url.has_host()

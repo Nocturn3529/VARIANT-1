@@ -1,0 +1,289 @@
+mod disk;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use crate::deck::Summary;
+use disk::{Listing, Location, Node, Snapshot};
+use std::{
+    collections::HashMap,
+    io::{self, Error},
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, TryRecvError, channel},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Owner {
+    chat: String,
+    root: PathBuf,
+}
+
+impl Owner {
+    pub fn from_chat(item: &Summary) -> Option<Self> {
+        (!item.archived && !item.id.is_empty() && Path::new(&item.root).is_absolute()).then(|| {
+            Self {
+                chat: item.id.clone(),
+                root: PathBuf::from(&item.root),
+            }
+        })
+    }
+}
+
+pub(crate) struct Tab {
+    pub id: Uuid,
+    pub path: PathBuf,
+    pub draft: String,
+    saved: Snapshot,
+}
+
+impl Tab {
+    pub fn dirty(&self) -> bool {
+        self.draft != self.saved.text.body
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Workspace {
+    pub listing: Option<Listing>,
+    pub tabs: Vec<Tab>,
+    pub active: Option<usize>,
+    pub confirming: bool,
+    pub error: Option<String>,
+}
+
+pub(crate) enum Action {
+    Refresh,
+    Up,
+    Open(usize),
+    Select(Option<usize>),
+    Reload,
+    Save,
+    Close,
+    Discard,
+    Keep,
+}
+
+enum Task {
+    List(PathBuf, Option<Node>),
+    Open(PathBuf, Location),
+    Save(PathBuf, Box<Snapshot>, String),
+}
+
+enum Done {
+    List(Listing),
+    File(PathBuf, Snapshot),
+    Saved(PathBuf, Snapshot),
+}
+
+impl Task {
+    fn run(self, root: &Path) -> io::Result<Done> {
+        match self {
+            Self::List(path, pin) => disk::list(root, &path, pin).map(Done::List),
+            Self::Open(path, location) => {
+                let snapshot = disk::load(root, &path, location)?;
+                Ok(Done::File(path, snapshot))
+            }
+            Self::Save(path, snapshot, draft) => {
+                let saved = disk::save(root, &path, &snapshot, &draft)?;
+                Ok(Done::Saved(path, saved))
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub fn current(&self) -> Option<&Tab> {
+        self.tabs.get(self.active?)
+    }
+
+    fn request(&mut self, action: Action) -> Option<Task> {
+        self.error = None;
+        let confirmed = std::mem::take(&mut self.confirming);
+        match action {
+            Action::Refresh => {
+                let path = self
+                    .listing
+                    .as_ref()
+                    .map(|s| s.path.clone())
+                    .unwrap_or_default();
+                return Some(Task::List(path, None));
+            }
+            Action::Up => {
+                let listing = self.listing.as_ref()?;
+                return Some(Task::List(
+                    listing.path.parent()?.to_owned(),
+                    Some(listing.location.root),
+                ));
+            }
+            Action::Open(index) => {
+                let listing = self.listing.as_ref()?;
+                let entry = listing.entries.get(index)?;
+                let path = listing.path.join(&entry.name);
+                if entry.folder {
+                    return Some(Task::List(path, Some(listing.location.root)));
+                }
+                if let Some(tab) = self.tabs.iter().position(|t| t.path == path) {
+                    self.active = Some(tab);
+                } else if self.tabs.len() >= 16 {
+                    self.error = Some("Close a tab before opening more files in this chat.".into());
+                } else {
+                    return Some(Task::Open(path, listing.location));
+                }
+            }
+            Action::Select(index) => self.active = index.filter(|&i| i < self.tabs.len()),
+            Action::Reload => {
+                let tab = self.current()?;
+                if !tab.dirty() {
+                    return Some(Task::Open(tab.path.clone(), tab.saved.location));
+                }
+            }
+            Action::Save => {
+                let tab = self.current()?;
+                if tab.dirty() {
+                    return Some(Task::Save(
+                        tab.path.clone(),
+                        Box::new(tab.saved.clone()),
+                        tab.draft.clone(),
+                    ));
+                }
+            }
+            Action::Close | Action::Discard => {
+                let index = self.active?;
+                if self.tabs[index].dirty() && !(confirmed && matches!(action, Action::Discard)) {
+                    self.confirming = true;
+                } else {
+                    self.tabs.remove(index);
+                    self.active = self.tabs.len().checked_sub(1).map(|last| last.min(index));
+                }
+            }
+            Action::Keep => (),
+        }
+        None
+    }
+
+    fn complete(&mut self, result: io::Result<Done>) {
+        match result {
+            Ok(Done::List(listing)) => {
+                self.listing = Some(listing);
+                self.active = None;
+            }
+            Ok(Done::Saved(path, saved)) => {
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
+                    tab.draft.clone_from(&saved.text.body);
+                    tab.saved = saved;
+                }
+            }
+            Ok(Done::File(path, saved)) => {
+                let index = self
+                    .tabs
+                    .iter()
+                    .position(|t| t.path == path)
+                    .unwrap_or(self.tabs.len());
+                let tab = Tab {
+                    path,
+                    draft: saved.text.body.clone(),
+                    saved,
+                    id: Uuid::new_v4(),
+                };
+                if index < self.tabs.len() {
+                    self.tabs[index] = tab;
+                } else {
+                    self.tabs.push(tab);
+                }
+                self.active = Some(index);
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+}
+
+struct Pending {
+    owner: Owner,
+    rx: Receiver<io::Result<Done>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Files {
+    pub open: bool,
+    pub quitting: bool,
+    pub allow_close: bool,
+    workspaces: HashMap<Owner, Workspace>,
+    pending: Option<Pending>,
+}
+
+impl Files {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn dirty_count(&self) -> usize {
+        self.workspaces
+            .values()
+            .flat_map(|w| &w.tabs)
+            .filter(|t| t.dirty())
+            .count()
+    }
+
+    pub fn locked(&self, chat: &str) -> bool {
+        self.pending.as_ref().is_some_and(|p| p.owner.chat == chat)
+            || self
+                .workspaces
+                .iter()
+                .any(|(o, w)| o.chat == chat && w.tabs.iter().any(Tab::dirty))
+    }
+
+    pub fn workspace(&mut self, owner: &Owner) -> &mut Workspace {
+        if !self.busy()
+            && self
+                .workspaces
+                .get(owner)
+                .is_none_or(|w| w.listing.is_none() && w.error.is_none())
+        {
+            self.start(owner, Action::Refresh);
+        }
+        self.workspaces.entry(owner.clone()).or_default()
+    }
+
+    pub fn start(&mut self, owner: &Owner, action: Action) {
+        if self.busy() {
+            return;
+        }
+        let state = self.workspaces.entry(owner.clone()).or_default();
+        let Some(task) = state.request(action) else {
+            return;
+        };
+        let root = owner.root.clone();
+        let (tx, rx) = channel();
+        match std::thread::Builder::new()
+            .name("project-file".into())
+            .spawn(move || {
+                let _ = tx.send(task.run(&root));
+            }) {
+            Ok(_) => {
+                self.pending = Some(Pending {
+                    owner: owner.clone(),
+                    rx,
+                })
+            }
+            Err(error) => state.complete(Err(error)),
+        }
+    }
+
+    pub fn poll(&mut self) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
+        let done = match pending.rx.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(Error::other(
+                "The file operation stopped. Check the file on disk.",
+            )),
+        };
+        if let Some(state) = self.workspaces.get_mut(&pending.owner) {
+            state.complete(done);
+        }
+        self.pending = None;
+    }
+}

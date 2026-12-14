@@ -1,3 +1,4 @@
+mod hub;
 mod library;
 mod options;
 mod prewarm;
@@ -24,6 +25,7 @@ struct State {
 struct Inner {
     options: Option<Options>,
     library: Library,
+    downloads: Arc<hub::Downloads>,
     state: Mutex<State>,
     slot: Arc<Semaphore>,
     lifecycle: AsyncMutex<()>,
@@ -70,6 +72,9 @@ impl LocalEngine {
         let selected = library.configured(model, projector).unwrap_or_default();
         Ok(Self(Arc::new(Inner {
             options,
+            downloads: Arc::new(hub::Downloads::new(
+                library.root.parent().unwrap().to_owned(),
+            )),
             library,
             state: Mutex::new(State {
                 selected,
@@ -404,8 +409,10 @@ impl LocalEngine {
     pub async fn shutdown(&self) -> Result<()> {
         self.0.slot.close();
         self.0.shutdown.send_replace(true);
+        let downloads = self.0.downloads.shutdown().await;
         let _transition = self.0.lifecycle.lock().await;
         let _probe = self.0.probe.lock().await;
-        self.stop().await
+        self.stop().await?;
+        downloads
     }
 }

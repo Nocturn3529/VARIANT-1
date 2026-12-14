@@ -3,6 +3,7 @@ use hmac::{Hmac, Mac};
 use rusqlite::{params, OptionalExtension};
 
 mod legacy;
+mod recovery;
 
 const POLICY: &str = "kernel_continuity_policy";
 const ATTEMPT: &str = "kernel_checkpoint_attempt";
@@ -351,6 +352,7 @@ impl CapsuleStore<'_> {
         chat: &str,
         role: &str,
         document: &Value,
+        prior_policy: Option<&str>,
     ) -> Result<Value> {
         crate::kernel::tombstone::guard_capsule(db, chat)?;
         let mut durable = document.clone();
@@ -366,8 +368,10 @@ impl CapsuleStore<'_> {
             "continuity_evidence_mismatch"
         );
         if role == POLICY {
+            let records = self.artifacts.list_scope(chat, 2, POLICY)?;
             ensure!(
-                self.latest_policy_ref(chat)?.as_deref() == Some(&reference),
+                records.first().is_some_and(|r| r.artifact_ref == reference)
+                    && records.get(1).map(|r| r.artifact_ref.as_str()) == prior_policy,
                 "continuity_policy_conflict"
             );
         }
@@ -440,15 +444,19 @@ impl CapsuleStore<'_> {
             .map(|item| item.artifact_ref))
     }
 
-    fn policy_document(&self, db: &Connection, chat: &str) -> Result<Option<Value>> {
+    fn policy_document(
+        &self,
+        db: &Connection,
+        chat: &str,
+        latest: Option<&str>,
+    ) -> Result<Option<Value>> {
         let record = self.evidence(db, chat, POLICY, None)?;
-        let latest = self.latest_policy_ref(chat)?;
         let mut blocked = unavailable(chat, POLICY, record.as_ref().map(|r| r.reference.as_str()));
         if let Some(record) = record {
             let Ok(policy) = self.read_evidence(chat, POLICY, &record) else {
                 return Ok(Some(blocked));
             };
-            if latest.as_deref() == Some(&record.reference) {
+            if latest == Some(&record.reference) {
                 return Ok(Some(policy));
             }
             blocked["revision"] = policy["revision"].clone();
@@ -461,7 +469,8 @@ impl CapsuleStore<'_> {
 
     fn state(&self, db: &Connection, chat: &str) -> Value {
         let doc = self
-            .policy_document(db, chat)
+            .latest_policy_ref(chat)
+            .and_then(|latest| self.policy_document(db, chat, latest.as_deref()))
             .unwrap_or_else(|_| Some(unavailable(chat, POLICY, None)));
         self.policy_state(chat, doc)
     }
@@ -473,6 +482,10 @@ impl CapsuleStore<'_> {
     }
 
     pub fn configure(&self, chat: &str, options: &Value) -> Result<Value> {
+        self.edit_policy(chat, options, recovery::Edit::Local)
+    }
+
+    fn edit_policy(&self, chat: &str, options: &Value, edit: recovery::Edit<'_>) -> Result<Value> {
         scope(chat)?;
         ensure!(options.is_object(), "continuity_policy_invalid");
         let inherit = options
@@ -504,7 +517,12 @@ impl CapsuleStore<'_> {
         );
         let state = {
             let db = self.continuity_db()?;
-            let current = self.policy_state(chat, self.policy_document(&db, chat)?);
+            let latest = self.latest_policy_ref(chat)?;
+            let doc = self
+                .policy_document(&db, chat, latest.as_deref())
+                .context("continuity_policy_stale")?;
+            let current = self.policy_state(chat, doc);
+            edit.verify(&db, chat, &current, latest.as_deref())?;
             let revision = current["override"]["revision"]
                 .as_u64()
                 .unwrap_or_default()
@@ -528,7 +546,7 @@ impl CapsuleStore<'_> {
                 "restore_on_boot":restore_on_boot,"configured_by":actor});
             check_policy(&doc)?;
             let written = self
-                .store_evidence(&db, chat, POLICY, &doc)
+                .store_evidence(&db, chat, POLICY, &doc, latest.as_deref())
                 .context("continuity_policy_persistence_failed")?;
             self.policy_state(chat, Some(written))
         };
@@ -649,7 +667,7 @@ impl CapsuleStore<'_> {
         if current["status"] == "captured" {
             let attempt = json!({"schema":schema(ATTEMPT),"runtime_chat_id":chat,"kernel_generation":generation,
                 "boundary":current["boundary"],"capsule_ref":current["capsule_ref"],"previous_recoverable":previous});
-            match self.store_evidence(&db, chat, ATTEMPT, &attempt) {
+            match self.store_evidence(&db, chat, ATTEMPT, &attempt, None) {
                 Ok(intent) => current["attempt_ref"] = intent["evidence_ref"].clone(),
                 Err(_) => {
                     current["status"] = "failed".into();
@@ -659,7 +677,7 @@ impl CapsuleStore<'_> {
                 }
             }
         }
-        match self.store_evidence(&db, chat, CHECKPOINT, &current) {
+        match self.store_evidence(&db, chat, CHECKPOINT, &current, None) {
             Ok(result) => Ok(result),
             Err(_) => {
                 if current["status"] == "captured" {
@@ -698,7 +716,7 @@ impl CapsuleStore<'_> {
                 "auto_restore_generation_fence"
             );
         }
-        match self.store_evidence(&db, chat, AUTO, &current) {
+        match self.store_evidence(&db, chat, AUTO, &current, None) {
             Ok(result) => Ok(result),
             Err(_) => {
                 current["persistence"] =

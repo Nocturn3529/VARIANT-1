@@ -1,6 +1,7 @@
 mod actor;
 mod cloud;
 mod connect;
+pub mod controls;
 mod core;
 mod elements;
 mod legacy;

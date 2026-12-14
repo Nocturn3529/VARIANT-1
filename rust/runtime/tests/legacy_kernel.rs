@@ -132,12 +132,14 @@ async def execute():
             assert manager.cell_ledger.generation_floor("chat")==12
             assert manager.cell_ledger.generation_floor("other")==20
             return
-        if mode in {"seed","interactive","rebased","real-host"}:
+        if mode in {"seed","interactive","rebased","real-host","handoff-ignored","handoff-proof"}:
             registry.ensure_runtime("other")
             registry.advance_kernel_generation("other",generation_floor=12)
             registry.advance_kernel_generation("chat",generation_floor=4)
             manager.configure_continuity("chat",checkpoint_enabled=True,restore_on_boot=True,configured_by={"actor":"seed"})
             code="value = {'x':41}\nwith open('marker','a') as marker: marker.write('x')\nprint(value['x'])"
+        elif mode=="python-next":
+            code="assert value['x']==41\nvalue['x']+=1\nprint(value['x'])"
         elif mode=="reject":
             from kernel_runtime.manager import KernelAutoRestoreError
             try:
@@ -155,6 +157,36 @@ async def execute():
             code="assert value['x']==42\nvalue['x'] = 43\nprint(value['x'])"
         result=await manager.execute(chat_id="chat",run_id="run-"+mode,outer_tool_call_id="call-"+mode,code=code,workspace_roots=(str(root),))
         assert result.ok,result.to_dict()
+        if mode in {"handoff-ignored","handoff-proof"}:
+            ledger=manager.cell_ledger
+            if mode=="handoff-proof":
+                sign=ledger.handoff_native_checkpoint
+                def prove(owner,instance,head,chat,generation,sequence,execution,attempt,outcome):
+                    from dataclasses import replace
+                    assert head.watermark==0
+                    for args in (
+                        (instance+"-old",head,chat,generation,sequence,execution),
+                        (instance,replace(head,established=0),chat,generation,sequence,execution),
+                        (instance,head,"other",generation,sequence,execution),
+                        (instance,head,chat,generation+1,sequence,execution),
+                        (instance,head,chat,generation,sequence+1,execution),
+                        (instance,head,chat,generation,sequence,execution+"-old"),
+                    ):
+                        try:
+                            sign(owner,*args,attempt,outcome)
+                        except RuntimeError:
+                            pass
+                        else:
+                            raise AssertionError("stale handoff accepted")
+                    sign(owner,instance,head,chat,generation,sequence,execution,attempt,outcome)
+                ledger.handoff_native_checkpoint=prove
+            checkpoint=await manager.checkpoint("chat",reason="handoff-check")
+            assert checkpoint["status"]=="captured",checkpoint
+            if mode=="handoff-proof":
+                assert "native_handoff" not in checkpoint,checkpoint
+                ledger.handoff_native_checkpoint=sign
+            else:
+                assert checkpoint["native_handoff"]["status"]=="failed",checkpoint
         info={"history":manager.execution_history("chat",labels=True),"profile":runtime_profile().to_dict(),"record":repo.get_runtime("chat").to_dict()}
         (root/(mode+".json")).write_text(json.dumps(info),encoding="utf8")
     finally:
@@ -405,6 +437,135 @@ async fn refused_or_interrupted_policy_handoffs_cannot_enable_restore_or_replace
     assert_eq!(
         manager.continuity_status("other")?["policy"],
         repaired["other"]
+    );
+    manager.shutdown().await
+}
+
+#[tokio::test]
+async fn another_chats_authority_accepts_proven_python_checkpoints_before_native_boot() -> Result<()>
+{
+    for seed_before_native in [false, true] {
+        let Some(f) = Fixture::new()? else {
+            return Ok(());
+        };
+        if seed_before_native {
+            f.run_python("seed")?;
+        }
+        let manager = f.open()?;
+        assert!(manager.continuity_status("other")?["latest_checkpoint"].is_null());
+        manager.shutdown().await?;
+        if !seed_before_native {
+            f.run_python("handoff-proof")?;
+        }
+        let previous = f.run_python("python-next")?;
+        assert_eq!(previous["record"]["kernel_generation"], 7);
+        let db = Connection::open(f.astb.join("kernel-cells.sqlite3"))?;
+        let count = |sql| db.query_row(sql, [], |r| r.get::<_, u64>(0));
+        assert_eq!(
+            count("SELECT count(*) FROM kernel_generation_watermark")?,
+            0
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM kernel_continuity_evidence WHERE chat_id='other'")?,
+            0
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM kernel_continuity_evidence WHERE chat_id='chat'
+            AND role IN ('kernel_checkpoint_attempt','kernel_checkpoint_outcome')"
+            )?,
+            if seed_before_native { 2 } else { 6 }
+        );
+        drop(db);
+        let manager = f.open()?;
+        let continuity = manager.continuity_status("chat")?;
+        let latest = &continuity["latest_checkpoint"];
+        assert_eq!(latest["status"], "captured", "{continuity}");
+        assert_eq!(latest["kernel_generation"], 7);
+        assert_eq!(latest["previous_recoverable"]["kernel_generation"], 6);
+        assert!(continuity["legacy_recovery"].is_null());
+        assert_eq!(
+            manager.history("chat", 0, 100, None, true)?,
+            previous["history"]
+        );
+        let cell = run(&manager, f.cell(8, "restored", "print(value['x'])")).await?;
+        assert_eq!(cell.text.trim(), "42");
+        assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+        manager.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn dropped_handoff_member_rolls_back_the_pair_and_requires_manual_recovery() -> Result<()> {
+    for role in ["kernel_checkpoint_attempt", "kernel_checkpoint_outcome"] {
+        let Some(f) = Fixture::new()? else {
+            return Ok(());
+        };
+        let manager = f.open()?;
+        manager.continuity_status("other")?;
+        manager.shutdown().await?;
+        let path = f.astb.join("kernel-cells.sqlite3");
+        Connection::open(&path)?.execute_batch(&format!(
+            "CREATE TRIGGER drop_one BEFORE INSERT ON kernel_continuity_evidence
+             WHEN NEW.role='{role}' BEGIN SELECT RAISE(IGNORE); END;"
+        ))?;
+        f.run_python("handoff-ignored")?;
+        let db = Connection::open(&path)?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM kernel_continuity_evidence
+            WHERE role IN ('kernel_checkpoint_attempt','kernel_checkpoint_outcome')",
+                [],
+                |r| r.get::<_, u64>(0)
+            )?,
+            0
+        );
+        db.execute_batch("DROP TRIGGER drop_one;")?;
+        drop(db);
+        let manager = f.open()?;
+        let status = manager.continuity_status("chat")?;
+        assert!(status["latest_checkpoint"].is_null());
+        assert_eq!(
+            status["legacy_recovery"]["reason"],
+            "legacy_checkpoint_handoff_missing"
+        );
+        assert_eq!(
+            status["legacy_recovery"]["recovery_candidate"]["kernel_generation"],
+            6
+        );
+        manager.shutdown().await?;
+        f.run_python("reject")?;
+        assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn python_checks_the_signed_head_before_the_chats_first_native_boot() -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    let manager = f.open()?;
+    manager.continuity_status("other")?;
+    manager.shutdown().await?;
+    f.run_python("seed")?;
+    let manager = f.open()?;
+    let signed = manager.continuity_status("chat")?["latest_checkpoint"].clone();
+    assert_eq!(signed["status"], "captured");
+    let mut unsigned = signed.clone();
+    unsigned.as_object_mut().unwrap().remove("evidence_ref");
+    unsigned["boundary"] = "unsigned".into();
+    manager
+        .artifacts()?
+        .put_json(&unsigned, "kernel_checkpoint_outcome", "chat")?;
+    manager.shutdown().await?;
+    f.run_python("reject")?;
+    assert_eq!(fs::read(f.root.join("marker"))?, b"x");
+    let manager = f.open()?;
+    assert_eq!(
+        manager.continuity_status("chat")?["latest_checkpoint"]["evidence_ref"],
+        signed["evidence_ref"]
     );
     manager.shutdown().await
 }

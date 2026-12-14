@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 use variant1_execution_hosts::{Process, SpawnSpec, Stream, Transport};
@@ -179,6 +179,7 @@ async fn receive_loop(
     sender: &mpsc::Sender<Result<Value>>,
     diagnostics: &Mutex<Vec<u8>>,
     monitor: &Monitor,
+    wake: &Notify,
 ) -> Result<()> {
     let mut buffer = vec![0; 65536];
     let mut frame = Vec::new();
@@ -224,8 +225,10 @@ async fn receive_loop(
             }
         }
         if !activity {
-            sleep(Duration::from_millis(delay)).await;
-            delay = (delay * 2).min(10);
+            tokio::select! {
+                _ = wake.notified() => delay = 1,
+                _ = sleep(Duration::from_millis(delay)) => delay = (delay * 2).min(10),
+            }
         } else {
             delay = 1;
             tokio::task::yield_now().await;
@@ -244,6 +247,7 @@ pub(super) struct Worker {
     events: mpsc::Receiver<Result<Value>>,
     diagnostics: Arc<Mutex<Vec<u8>>>,
     reader: JoinHandle<()>,
+    wake: Arc<Notify>,
     dispatch: Arc<Dispatch>,
     pub bridge: BridgeServer,
     pub pid: u32,
@@ -385,8 +389,10 @@ impl Worker {
         let monitor = Monitor::new(&child, req)?;
         let observer = monitor.clone();
         let pipe = child.clone();
+        let wake = Arc::new(Notify::new());
+        let signal = wake.clone();
         let reader = tokio::spawn(async move {
-            if let Err(error) = receive_loop(&pipe, &sender, &log, &observer).await {
+            if let Err(error) = receive_loop(&pipe, &sender, &log, &observer, &signal).await {
                 let _ = sender.send(Err(error)).await;
             }
         });
@@ -408,6 +414,7 @@ impl Worker {
             child,
             events,
             reader,
+            wake,
             dispatch,
             bridge,
             pid,
@@ -504,6 +511,7 @@ impl Worker {
                 Err(e) => return Err(e.into()),
             }
         }
+        self.wake.notify_one();
         Ok(())
     }
 

@@ -85,13 +85,12 @@ impl Smoke {
         true
     }
 
-    pub(super) fn patch_review(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
+    pub(super) fn assign_project(&mut self, app: &mut Desktop, root: PathBuf) -> bool {
         if matches!(self.step, 4 | 9) && !app.menu && app.deck.ready() {
             use crate::library::{Action, Edit};
             let Some(item) = app.deck.sessions.iter().find(|s| s.id == app.deck.active) else {
                 return true;
             };
-            let root = self.review_root();
             if let Some(edit) = &app.deck.library.edit {
                 assert!(
                     edit.error.is_empty(),
@@ -112,6 +111,12 @@ impl Smoke {
                 }
                 return true;
             }
+        }
+        false
+    }
+    pub(super) fn patch_review(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
+        if self.assign_project(app, self.review_root()) {
+            return true;
         }
         let Some(p) = app.reviews.pending.as_ref() else {
             if self.step == 25

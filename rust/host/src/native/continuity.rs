@@ -4,6 +4,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::task::spawn_blocking;
 
+struct Owner {
+    id: String,
+    out: tokio::sync::mpsc::Sender<Value>,
+}
+
 struct Command {
     operation: &'static str,
     chat: String,
@@ -13,6 +18,8 @@ struct Command {
     reference: String,
     reason: String,
     policy: Value,
+    owner: Option<Owner>,
+    recovery_proof: Option<String>,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -64,6 +71,7 @@ impl Command {
                 "restore_on_boot",
                 "inherit_defaults",
                 "expected_revision",
+                "recovery_proof",
             ],
             "checkpoint" => &["reason"],
             "capsule.inspect" => &["capsule_ref"],
@@ -140,8 +148,32 @@ impl Command {
                 policy[key] = value.clone();
             }
         }
+        let owner = (peer.pinned.is_none() && peer.viewed == chat).then(|| Owner {
+            id: peer.id.clone(),
+            out: peer.out.clone(),
+        });
+        let recovery_proof = if let Some(raw) = msg.get("recovery_proof") {
+            ensure!(owner.is_some(), "invalid_chat_scope");
+            let proof = raw
+                .as_str()
+                .filter(|s| valid_id(s) && s.len() <= 64)
+                .context("continuity_policy_invalid")?;
+            ensure!(
+                expected_revision.is_some()
+                    && generation.is_some()
+                    && policy["checkpoint_enabled"] == false
+                    && policy["restore_on_boot"] == false
+                    && msg.get("inherit_defaults").is_none(),
+                "continuity_policy_invalid"
+            );
+            Some(proof.to_owned())
+        } else {
+            None
+        };
         Ok(Self {
             operation,
+            owner,
+            recovery_proof,
             chat: chat.to_owned(),
             target,
             generation,
@@ -258,25 +290,34 @@ impl Native {
         let chat = command.chat;
         ensure!(!*self.stopping.borrow(), "kernel_control_interrupted");
         if command.operation == "continuity.get" {
-            return spawn_blocking(move || manager.continuity_status(&chat)).await?;
+            return spawn_blocking(move || match command.owner {
+                Some(owner) => manager.continuity_for_review(&chat, &owner.id),
+                None => manager.continuity_status(&chat),
+            })
+            .await?;
         }
         fence(&manager.status(&chat)?, command.generation)?;
         match command.operation {
             "continuity.set" => {
                 spawn_blocking(move || {
-                    if let Some(expected) = command.expected_revision {
-                        let status = manager.continuity_status(&chat)?;
-                        let current = &status["policy"]["override"];
-                        ensure!(
-                            if current.is_null() {
-                                expected == 0
-                            } else {
-                                current["revision"].as_u64() == Some(expected)
-                            },
-                            "continuity_policy_stale"
+                    if let Some(proof) = command.recovery_proof {
+                        let owner = command.owner.context("invalid_chat_scope")?;
+                        ensure!(!owner.out.is_closed(), "kernel_control_interrupted");
+                        return manager.reset_unverified_continuity(
+                            &chat,
+                            &owner.id,
+                            command.generation.context("invalid_generation")?,
+                            command
+                                .expected_revision
+                                .context("continuity_policy_invalid")?,
+                            &proof,
                         );
                     }
-                    manager.configure_continuity(&chat, &command.policy)
+                    manager.configure_continuity_checked(
+                        &chat,
+                        &command.policy,
+                        command.expected_revision,
+                    )
                 })
                 .await?
             }
@@ -380,6 +421,7 @@ impl Native {
                 if matches!(
                     code,
                     "capsule_restore_unknown_effect"
+                        | "continuity_policy_persistence_failed"
                         | "kernel_control_interrupted"
                         | "capsule_grant_failed"
                 ) {

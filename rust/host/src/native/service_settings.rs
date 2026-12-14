@@ -221,6 +221,18 @@ impl Native {
     }
 }
 
+pub(super) fn model_hub_token(web: &super::web::Web) -> Result<Option<String>> {
+    let (directory, key) = web.service_storage();
+    let Some(key) = key else { return Ok(None) };
+    document::inspect(directory, |settings| records::models(settings, key))
+}
+
+pub(super) fn node_token(web: &super::web::Web, id: &str, base: &str) -> Result<Option<String>> {
+    let (directory, key) = web.service_storage();
+    let Some(key) = key else { return Ok(None) };
+    document::inspect(directory, |settings| records::node(settings, key, id, base))
+}
+
 pub(super) fn browser_lookup(
     web: &super::web::Web,
 ) -> Option<variant1_runtime::browser::CredentialLookup> {

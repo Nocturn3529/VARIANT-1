@@ -4419,6 +4419,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-web-kit",
  "resvg",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
@@ -4427,8 +4428,18 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "variant1-workbench-files",
  "wry",
  "zeroize",
+]
+
+[[package]]
+name = "variant1-workbench-files"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

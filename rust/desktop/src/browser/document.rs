@@ -68,7 +68,7 @@ impl Operation {
 }
 
 pub(super) fn input(action: &str) -> bool {
-    matches!(action, "click" | "keys" | "fill")
+    matches!(action, "click" | "keys" | "fill" | "select")
 }
 
 fn refusal(code: &str) -> Value {
@@ -80,6 +80,7 @@ fn refusal(code: &str) -> Value {
         ),
         "ELEMENT_NOT_INTERACTABLE" => ("element", "The element is unavailable for interaction."),
         "FILL_NOT_EDITABLE" => ("element", "The selected element is not editable."),
+        "INVALID_SELECT_OPTION" => ("select", "The option is unavailable or ambiguous."),
         "INVALID_BROWSER_INPUT" => ("element", "The browser input is invalid."),
         _ => return uncertain("input"),
     };
@@ -92,7 +93,7 @@ pub(super) fn stale() -> Value {
 
 fn uncertain(action: &str) -> Value {
     match action {
-        "read" => failure("GUEST_NOT_READY", "Could not inspect this web page."),
+        "read" | "wait" => failure("GUEST_NOT_READY", "Could not inspect this web page."),
         "fill" => failure(
             "FILL_UNCONFIRMED",
             "The edit could not be verified. Check the field before continuing.",
@@ -188,18 +189,61 @@ fn key(chord: &str) -> Option<Value> {
     Some(key)
 }
 
+fn valid_options(values: &Value, unique: bool) -> bool {
+    let Some(options) = values
+        .as_array()
+        .filter(|arr| (1..=128).contains(&arr.len()))
+    else {
+        return false;
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0;
+    options.iter().all(|item| {
+        let Some(s) = item.as_str() else { return false };
+        total += s.len();
+        total <= 65536 && s.len() <= 4096 && !s.contains('\0') && (!unique || seen.insert(s))
+    })
+}
+
+fn wait_failure(code: &str) -> Value {
+    let text = if code == "WAIT_TIMEOUT" {
+        "The page condition was not met before the deadline."
+    } else {
+        "Invalid page wait condition."
+    };
+    json!({"ok":false,"phase":"wait","code":code,"error":text})
+}
+
 pub(super) fn validate(tab: &Tab, command: &Value) -> Result<(), Value> {
     let epoch = tab.document.get();
+    let action = field(command, "action");
     if tab.loading.get()
+        || epoch == 0
         || field(command, "tab_id") != tab.meta.id
         || command["document_epoch"] != epoch
-        || !valid_ref(field(command, "target"), epoch)
+        || (input(action) && !valid_ref(field(command, "target"), epoch))
         || field(command, "run_id").is_empty()
     {
         return Err(stale());
     }
-    match field(command, "action") {
-        "click" => Ok(()),
+    match action {
+        "click" | "back" | "forward" | "reload" => Ok(()),
+        "wait"
+            if command["condition"] == "element"
+                && matches!(
+                    field(command, "state"),
+                    "visible" | "hidden" | "attached" | "detached"
+                )
+                && command["timeout_ms"].as_u64().is_some_and(|n| n <= 20000)
+                && command["selector"].as_str().is_some_and(|s| {
+                    !s.trim().is_empty() && s.len() <= 4096 && !s.contains('\0')
+                }) =>
+        {
+            Ok(())
+        }
+        "wait" => Err(wait_failure("INVALID_WAIT_SELECTOR")),
+        "select" if valid_options(&command["values"], true) => Ok(()),
+        "select" => Err(refusal("INVALID_SELECT_OPTION")),
         "fill"
             if command["text"]
                 .as_str()
@@ -280,8 +324,26 @@ fn finish(op: &Operation, command: &Value, target: Value) -> Option<Value> {
     if action == "read" {
         return observation(raw, command, target).or_else(|| Some(uncertain(action)));
     }
+    if action == "wait" {
+        return Some(match raw.as_str() {
+            Some("matched") => {
+                json!({"ok":true,"state":target,"value":{"condition":"element","state":command["state"]}})
+            }
+            Some("timeout") => wait_failure("WAIT_TIMEOUT"),
+            Some("invalid") => wait_failure("INVALID_WAIT_SELECTOR"),
+            Some("stale") => stale(),
+            _ => uncertain(action),
+        });
+    }
+    if action == "select"
+        && valid_options(&raw, false)
+        && raw.as_array().map(Vec::len) == command["values"].as_array().map(Vec::len)
+    {
+        return Some(json!({"ok":true,"state":target,"value":raw}));
+    }
     Some(match raw.as_str() {
-        Some("applied") => json!({"ok":true,"state":target}),
+        Some("invalid") if action == "select" => refusal("INVALID_SELECT_OPTION"),
+        Some("applied") if input(action) && action != "select" => json!({"ok":true,"state":target}),
         Some("stale") => stale(),
         Some("unavailable") => refusal("ELEMENT_NOT_INTERACTABLE"),
         Some("readonly") if action == "fill" => refusal("FILL_NOT_EDITABLE"),
@@ -301,13 +363,13 @@ pub(super) fn poll(
     }
     let action = field(command, "action");
     let epoch = tab.document.get();
-    if input(action)
+    if (input(action) || action == "wait")
         && let Err(reason) = validate(tab, command)
     {
         return Some(reason);
     }
     let Some(view) = &tab.view else {
-        return Some(if input(action) {
+        return Some(if input(action) || action == "wait" {
             stale()
         } else if tab.loaded.is_empty() {
             json!({"ok":true,"text":"","title":"","url":"about:blank","elements":[],"state":target})
@@ -325,10 +387,17 @@ pub(super) fn poll(
             failure("STALE_DOCUMENT", "The page changed during the read.")
         });
     }
-    let request = json!({"action":action,"epoch":epoch,"url":target["url"],
+    let mut request = json!({"action":action,"epoch":epoch,"url":target["url"],
         "ref":field(command,"target"),"text":if action=="fill"{field(command,"text")}else{""},
         "keys":key(field(command,"keys")),"maxChars":limit(command,"max_chars",200000,200000),
         "maxElements":limit(command,"max_elements",250,1000)});
+    if action == "select" {
+        request["values"] = command["values"].clone();
+    } else if action == "wait" {
+        for key in ["selector", "state", "timeout_ms"] {
+            request[key] = command[key].clone();
+        }
+    }
     *pending = Some(Operation::start(view, request, epoch, ctx));
     None
 }

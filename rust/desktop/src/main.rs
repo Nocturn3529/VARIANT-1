@@ -20,6 +20,8 @@ mod tool_catalog;
 mod transport;
 mod ui;
 mod widgets;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod workbench;
 
 use eframe::egui;
 

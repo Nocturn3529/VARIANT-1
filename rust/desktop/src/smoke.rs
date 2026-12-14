@@ -1,5 +1,7 @@
 #[cfg(target_os = "macos")]
 mod browser_settings;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod files;
 mod mcp;
 mod review;
 #[cfg(target_os = "macos")]
@@ -672,6 +674,10 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if env::var("VARIANT1_NATIVE_FILES").as_deref() == Ok("1") && self.files(app, ctx) {
             return;
         }
         if let Some(port) = self.mcp_port

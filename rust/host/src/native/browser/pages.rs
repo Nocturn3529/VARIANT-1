@@ -188,7 +188,7 @@ impl Request<'_> {
         meta["adapter_kind"] = self.kind().into();
         meta["session_id"] = self.session_id().into();
         meta["session"] = session.clone();
-        self.handle("page", tab_id(row), meta, &PAGE)
+        self.handle("page", tab_id(row), meta, &self.page_methods(&PAGE, row))
     }
 
     fn inventory(&self, rows: &[Value]) -> Value {
@@ -201,6 +201,10 @@ impl Request<'_> {
 
     pub(super) async fn execute(&self) -> Result<Value> {
         let (name, requested, args) = self.operation()?;
+        ensure!(
+            self.controls.accepts(name),
+            "This browser does not support that action."
+        );
         let follow_read = (name == "navigate" && self.call.alias == "browser")
             .then(|| actions::read_command(args))
             .transpose()?;
@@ -238,7 +242,8 @@ impl Request<'_> {
             }
             "read" => actions::read_command(args)?,
             "screenshot" => json!({"action":"screenshot"}),
-            "click" | "fill" | "keys" => self.element_input(name, &id, args, &rows)?,
+            "back" | "forward" | "reload" | "wait" => self.page_command(name, &id, args, &rows)?,
+            "click" | "fill" | "keys" | "select" => self.element_input(name, &id, args, &rows)?,
             "show" => json!({"action":"activate_page","visible":true}),
             "mark" => {
                 let kind = field(args, "kind");
@@ -252,9 +257,9 @@ impl Request<'_> {
             _ => bail!("unknown browser operation"),
         };
         command["tab_id"] = json!(id);
-        let modifying = !matches!(name, "read" | "screenshot");
+        let modifying = !matches!(name, "read" | "screenshot" | "wait");
         let result = self.command(command).await;
-        if matches!(name, "close" | "navigate")
+        if matches!(name, "close" | "navigate" | "back" | "forward" | "reload")
             || (modifying
                 && result
                     .as_ref()
@@ -297,9 +302,10 @@ impl Request<'_> {
                 json!({"ok":true,"action":name,"closed":true,"tab_id":id,"owner_chat_id":self.call.chat_id}),
             );
         }
-        let input = matches!(name, "click" | "fill" | "keys");
+        let input = matches!(name, "click" | "fill" | "keys" | "select" | "wait");
+        let history = matches!(name, "back" | "forward" | "reload");
         let confirmed = |value: &Value| -> Result<Value> {
-            let raw = if input {
+            let raw = if input || history {
                 &value["state"]
             } else {
                 value.get("target").unwrap_or(&value["state"])
@@ -309,13 +315,20 @@ impl Request<'_> {
                 tab_id(&target) == id,
                 "browser target changed during the operation"
             );
-            if (input || matches!(name, "read" | "screenshot"))
+            ensure!(
+                !history
+                    || target["document_epoch"]
+                        .as_u64()
+                        .is_some_and(|epoch| epoch != 0),
+                "Missing browser history document."
+            );
+            if (input || history || matches!(name, "read" | "screenshot"))
                 && value.get("target").is_some()
                 && value.get("state").is_some()
             {
                 let other = row(
                     &self.call.chat_id,
-                    if input {
+                    if input || history {
                         &value["target"]
                     } else {
                         &value["state"]
@@ -329,7 +342,7 @@ impl Request<'_> {
             Ok(target)
         };
         let mut row = confirmed(&result)?;
-        if input {
+        if input || (history && result["navigated"] == false) {
             ensure!(
                 rows.iter()
                     .any(|prior| tab_id(prior) == id
@@ -403,6 +416,7 @@ impl Request<'_> {
         }
         view["action"] = name.into();
         snapshot::project(self, name, &mut view)?;
+        self.project_control(name, args, &result, &mut view)?;
         Ok(view)
     }
 }
