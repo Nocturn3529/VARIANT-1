@@ -227,6 +227,31 @@ def test_pending_and_uncertain_evidence_not_replayed(tmp_path):
     assert report["stores"]["cells"] == {"recorded": 1, "unfinished": 1, "unknown_effects": 1}
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_pending_receipt_requires_exact_charge_identity(tmp_path, mixed):
+    store = database(tmp_path)
+    populate(store, """
+        CREATE TABLE schema_migration(version INTEGER);
+        INSERT INTO schema_migration VALUES (6);
+        CREATE TABLE astb_chat_runtime(chat_id TEXT);
+        CREATE TABLE astb_input_ticket(state TEXT);
+        CREATE TABLE astb_outer_tool_call(state TEXT);
+        CREATE TABLE native_reply_checkpoint(chat_id TEXT, run_id TEXT, admission_id TEXT);
+        CREATE TABLE astb_run_settlement(chat_id TEXT, run_id TEXT, admission_id TEXT);
+        INSERT INTO native_reply_checkpoint VALUES ('a','private-sentinel','first');
+        INSERT INTO astb_run_settlement VALUES ('a','private-sentinel','first'),
+            ('b','another','other'),('a','another','second'),('b','private-sentinel','second');
+    """)
+    if mixed:
+        populate(store, "INSERT INTO native_reply_checkpoint VALUES ('b','another','second')")
+    report = check(tmp_path)
+    assert report["status"] == "review"
+    assert report["stores"]["astb"]["pending_replies"] == 1 + int(mixed)
+    assert report["stores"]["astb"]["pending_receipt_confirmations"] == 1
+    assert "pending_receipt_confirmation" in report["warnings"]
+    assert ("pending_reply" in report["warnings"]) is mixed
+
+
 @pytest.mark.parametrize("case", ["newer", "view", "empty", "damaged", "wal", "journal", "orphan"])
 def test_unsupported_or_dirty_database_stops_inspection(tmp_path, case):
     path = database(tmp_path, "work", "work")

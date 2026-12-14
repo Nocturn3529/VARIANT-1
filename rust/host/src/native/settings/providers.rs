@@ -325,7 +325,13 @@ fn desktop_row(
 }
 
 pub(super) fn snapshot(catalog: &Catalog, main: bool, personal: bool) -> Value {
-    let current = || config(&catalog.default_route(), catalog.local.prewarm());
+    let current = || {
+        config(
+            &catalog.default_route(),
+            catalog.local.prewarm(),
+            catalog.local.status(),
+        )
+    };
     if !main {
         return current();
     }

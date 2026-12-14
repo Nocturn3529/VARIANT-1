@@ -373,6 +373,19 @@ def test_prewarm_managed_cloud_lifecycle_without_a_chat_request(tmp_path, simula
     assert len((directory / "starts").read_text().splitlines()) == 1
 
 
+def assert_local_readiness(host, expected):
+    assert host.call("GET", "/health").json()["engine_ready"] is expected
+    with host.ws() as observer:
+        hello = frame(observer, "hello")
+        config = ask(observer, "config:get", "config")
+        assert hello["mode"] == config["mode"] == "local"
+        assert config["local"]["ready"] is expected
+        assert hello["model_ready"] is expected
+        assert config["model_ready"] is expected
+        assert hello["engine_ready"] is expected
+        assert config["engine_ready"] is expected
+
+
 def test_saved_prewarm_eject_stays_stopped_and_model_pin_survives(tmp_path, simulator):
     directory, paths, config = warm_profile(tmp_path, simulator, mode="local", enabled=True)
     with running(tmp_path, mode="native") as host:
@@ -388,12 +401,28 @@ def test_saved_prewarm_eject_stays_stopped_and_model_pin_survives(tmp_path, simu
             assert json.loads(config.read_bytes())["local"]["model"] == paths["second"]
             toggle(ws, True)
             local(ws, "eject", "explicit-eject")
+            assert_local_readiness(host, False)
             assert not ask(ws, "config:get", "config")["local"]["ready"]
             ask(ws, "doctor:run", "doctor:result")
             assert not ask(ws, "inference:telemetry")["engine_ready"]
             assert not local(ws, "get", "after")["runtime"]["ready"]
         host.shutdown()
     assert len((directory / "starts").read_text().splitlines()) == 2
+    assert_gone(directory)
+
+
+def test_selected_model_only_reports_ready_after_engine_admission(tmp_path, simulator):
+    directory, _, _ = warm_profile(tmp_path, simulator, mode="local")
+    with running(tmp_path, mode="native") as host:
+        assert_local_readiness(host, False)
+        assert not (directory / "starts").exists()
+        with host.ws() as ws:
+            native_session(ws)
+            toggle(ws, True)
+            wait_ready(ws, True)
+            assert_local_readiness(host, True)
+        host.shutdown()
+    assert len((directory / "starts").read_text().splitlines()) == 1
     assert_gone(directory)
 
 

@@ -150,18 +150,18 @@ impl ExecutionStore {
             let mut changed = Vec::new();
             for id in ids {
                 let fenced = self.write(|db| {
-                    let prior = kind.get(db, &id)?;
-                    if prior["backend_instance_id"] == backend || !matches!(prior["state"].as_str(), Some("starting" | "running" | "healthy" | "restarting" | "terminating")) {
+                    let Some(prior) = kind.stale(db, &id, backend)? else {
                         return Ok(false);
-                    }
+                    };
                     let pid = u32::try_from(prior["pid"].as_u64().unwrap_or(0))?;
                     let started = prior["pid_started_at"].as_f64().unwrap_or(0.0);
-                    let observation = probe(pid, started);
+                    let unsupported = prior["recipe_status"] == "unsupported_health_check";
+                    let observation = if unsupported { Value::Null } else { probe(pid, started) };
                     let mut recovery = prior["recovery"].clone();
                     if matches!(prior["state"].as_str(), Some("starting" | "restarting")) {
                         recovery["dispatch_unconfirmed"] = true.into();
                     }
-                    let unresolved = unresolved_tree(&recovery, &prior["health"]);
+                    let unresolved = unsupported || unresolved_tree(&recovery, &prior["health"]);
                     let seen = identity(pid, started, &observation);
                     let uncertain = unresolved || seen == Identity::Unverified;
                     let terminated = !unresolved && prior["health"]["leader_alive"] != false

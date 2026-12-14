@@ -617,6 +617,177 @@ fn stored_health_checks_are_revalidated_without_rewriting_or_relaunching() -> Re
 }
 
 #[test]
+fn python_health_metadata_survives_fencing_and_scoped_history_without_replay() -> Result<()> {
+    let rt = Runtime::open()?;
+    let store = rt.service.store();
+    let db = rusqlite::Connection::open(rt.root.path().join("execution.sqlite3"))?;
+    let mut prior = owner();
+    prior["scope"]["worktree_id"] = "previous-worktree".into();
+    let recipe = json!({"argv":["fixture-only"],"cwd":rt.root.path()});
+    let neighbor = store.reserve_process("neighbor", &owner(), &recipe, "rust-host")?;
+    let other = json!({"kind":"chat","id":"other","scope":{"chat_id":"other"}});
+    store.reserve_process("private", &other, &recipe, "rust-host")?;
+    let mut originals = Vec::new();
+    for (id, state, ignored, check) in [
+        (
+            "pending",
+            "starting",
+            "port",
+            json!({"kind":"process","port":1}),
+        ),
+        ("default", "exited", "statuses", json!({"statuses":[204]})),
+        (
+            "tcp",
+            "failed",
+            "statuses",
+            json!({"kind":"tcp","port":5,"statuses":[200]}),
+        ),
+        (
+            "http",
+            "terminated",
+            "host",
+            json!({"kind":"http","url":"https://unused.invalid/","host":"unused"}),
+        ),
+    ] {
+        let saved = store.reserve_process(id, &prior, &recipe, "python")?;
+        let mut legacy = saved.record["recipe"].clone();
+        legacy["health_check"] = check;
+        let bytes = serde_json::to_string_pretty(&legacy)?;
+        assert_eq!(
+            db.execute(
+                "UPDATE execution_process SET state=?,recipe_json=? WHERE process_id=?",
+                rusqlite::params![state, bytes, id],
+            )?,
+            1
+        );
+        originals.push((id, ignored, legacy, bytes));
+    }
+    assert!(store.get("process", "pending", None).is_err());
+    let reconcile = || {
+        store.reconcile_stale_backends_with(
+            "rust-host",
+            |pid, _| json!({"pid":pid,"exists":false}),
+            |_, _| panic!("no owned process"),
+        )
+    };
+    assert_eq!(reconcile()?["processes"], json!(["pending"]));
+    assert_eq!(reconcile()?["processes"], json!([]));
+    let fenced = store.get_for_chat("process", "pending", "chat")?;
+    assert_eq!(fenced["state"], "unknown_effect");
+    assert_eq!(fenced["recovery"]["status"], "ownership_unconfirmed");
+    assert_eq!(fenced["recovery"]["automatic_restart_suppressed"], true);
+    assert!(store.has_live_worktree_owner_with("previous-worktree", |_, _| panic!())?);
+    assert_eq!(store.get("process", "neighbor", None)?, neighbor.record);
+    let records = store.list_for_chat("process", "chat", 10)?;
+    assert_eq!(records.len(), originals.len() + 1);
+    assert!(!records.iter().any(|row| row["id"] == "private"));
+    for (id, ignored, mut legacy, bytes) in originals {
+        assert_eq!(store.get_for_chat("process", id, "chat")?["recipe"], legacy);
+        assert!(store.get_for_chat("process", id, "other").is_err());
+        assert!(store
+            .reserve_process(id, &prior, &legacy, "rust-host")
+            .is_err());
+        legacy["health_check"]
+            .as_object_mut()
+            .unwrap()
+            .remove(ignored);
+        assert!(store
+            .reserve_process(id, &prior, &legacy, "rust-host")
+            .is_err());
+        let retained: String = db.query_row(
+            "SELECT recipe_json FROM execution_process WHERE process_id=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, bytes);
+    }
+    rt.service.shutdown()
+}
+
+#[test]
+fn python_health_metadata_cannot_mask_invalid_active_options_or_current_launches() -> Result<()> {
+    let rt = Runtime::open()?;
+    let store = rt.service.store();
+    let db = rusqlite::Connection::open(rt.root.path().join("execution.sqlite3"))?;
+    let mut recipe = json!({"argv":["fixture-only"],"cwd":rt.root.path()});
+    store.reserve_process("p", &owner(), &recipe, "python")?;
+    let reconcile = || {
+        store.reconcile_stale_backends_with(
+            "rust-host",
+            |_, _| panic!("invalid or current recipe must not be probed"),
+            |_, _| panic!("no owned process"),
+        )
+    };
+    for check in [
+        json!({"kind":"tcp","port":0,"statuses":[200]}),
+        json!({"kind":"http","url":"https://unused.invalid/","statuses":503,"port":1}),
+        json!({"kind":"other","port":1}),
+    ] {
+        recipe["health_check"] = check;
+        db.execute(
+            "UPDATE execution_process SET recipe_json=?,state='starting' WHERE process_id='p'",
+            [recipe.to_string()],
+        )?;
+        assert!(store.get("process", "p", None).is_err());
+        assert_eq!(reconcile()?["processes"], json!(["p"]));
+        let records = store.list_for_chat("process", "chat", 10)?;
+        assert_eq!(records.len(), 1);
+        let isolated = &records[0];
+        assert_eq!(isolated["state"], "unknown_effect");
+        assert_eq!(isolated["recipe_status"], "unsupported_health_check");
+        assert!(isolated["recipe"].is_null());
+        assert_eq!(isolated["recovery"]["controllable"], false);
+        assert_eq!(isolated["recovery"]["automatic_restart_suppressed"], true);
+        assert!(store.get("process", "p", None).is_err());
+        assert!(store
+            .reserve_process("p", &owner(), &recipe, "rust-host")
+            .is_err());
+        assert_eq!(reconcile()?["processes"], json!([]));
+        let retained: String = db.query_row(
+            "SELECT recipe_json FROM execution_process WHERE process_id='p'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(retained, recipe.to_string());
+        db.execute(
+            "UPDATE execution_process SET state='exited' WHERE process_id='p'",
+            [],
+        )?;
+        assert!(store.get("process", "p", None).is_err());
+    }
+    let neighbor = store.reserve_process(
+        "neighbor",
+        &owner(),
+        &json!({"argv":["other"],"cwd":rt.root.path()}),
+        "rust-host",
+    )?;
+    let rows = store.list_for_chat("process", "chat", 10)?;
+    assert_eq!(rows.len(), 2);
+    assert!(rows.contains(&neighbor.record));
+    assert!(store.list_for_chat("process", "other", 10)?.is_empty());
+    assert!(store
+        .reserve_process(
+            "p",
+            &owner(),
+            &json!({"argv":["fixture-only"],"cwd":rt.root.path()}),
+            "rust-host"
+        )
+        .is_err());
+    recipe["health_check"] = json!({"kind":"process","port":1});
+    db.execute(
+        "UPDATE execution_process SET recipe_json=?,state='starting',backend_instance_id='rust-host' WHERE process_id='p'",
+        [recipe.to_string()],
+    )?;
+    assert_eq!(reconcile()?["processes"], json!([]));
+    assert!(store.get("process", "p", None).is_err());
+    assert!(store
+        .reserve_process("new", &owner(), &recipe, "rust-host")
+        .is_err());
+    assert!(store.get("process", "new", None).is_err());
+    rt.service.shutdown()
+}
+
+#[test]
 fn limits_admit_only_fresh_capacity_and_always_check_replay_identity() -> Result<()> {
     let rt = Runtime::limited(AdmissionLimits {
         total: Some(2),

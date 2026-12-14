@@ -89,6 +89,14 @@ fn usage(raw: &Value, direct: bool) -> Value {
     out
 }
 
+pub(super) fn provisional(receipt: &Value) -> Value {
+    let mut prior = receipt.clone();
+    prior["status"] = "unknown".into();
+    prior["settled"] = false.into();
+    prior["settled_at"] = 0.0.into();
+    prior
+}
+
 pub(super) fn sanitize(raw: &Value) -> Value {
     if !raw.is_object() {
         return json!({});
@@ -259,9 +267,7 @@ impl SessionStore {
         self.change_head(head, |tx| {
             let prior = state::field(tx, head, RECEIPT)?.unwrap_or_default();
             ensure!(
-                prior["run_id"] == clean["run_id"]
-                    && prior["settled"] == false
-                    && prior["status"] == "unknown",
+                prior == sanitize(&provisional(receipt)),
                 "provisional receipt changed"
             );
             save(tx, head, &clean)

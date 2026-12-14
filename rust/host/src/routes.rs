@@ -265,6 +265,8 @@ struct Credentials {
     view_role: String,
     #[serde(default)]
     view_chat_id: String,
+    #[serde(default)]
+    view_handoff: Option<String>,
 }
 
 async fn websocket(
@@ -276,13 +278,19 @@ async fn websocket(
         return StatusCode::FORBIDDEN.into_response();
     };
     let role = query.view_role.trim().to_ascii_lowercase();
+    let handoff = query.view_handoff.is_some();
     if !same(query.token.as_bytes(), host.token.as_bytes())
         || !matches!(role.as_str(), "" | "main" | "detached_chat")
         || (role == "detached_chat" && query.view_chat_id.trim().is_empty())
+        || handoff
+            && (query.view_role != "detached_chat"
+                || query.view_handoff.as_deref() != Some("1")
+                || query.view_chat_id.trim() != query.view_chat_id)
     {
         return StatusCode::FORBIDDEN.into_response();
     }
     let service = match &host.runtime {
+        Runtime::Attached { .. } if handoff => return StatusCode::FORBIDDEN.into_response(),
         Runtime::Attached { service, .. } => service,
         Runtime::Native(native) => {
             let native = native.clone();
@@ -294,7 +302,7 @@ async fn websocket(
             }
             return upgrade
                 .max_message_size(MAX_MESSAGE)
-                .on_upgrade(move |client| native.connect(client, host, pinned));
+                .on_upgrade(move |client| native.connect(client, host, pinned, handoff));
         }
     };
     let target = uri.path_and_query().unwrap().as_str();

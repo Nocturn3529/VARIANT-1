@@ -23,6 +23,7 @@ const LIMIT: Duration = Duration::from_secs(25);
 const TICK: Duration = Duration::from_millis(30);
 const SENTINEL: &str = "original-private-tab";
 const OWNED: &str = "session-created-tab";
+const POPUP: &str = "unassigned-external-popup";
 
 async fn respond(mut socket: TcpStream) -> Result<()> {
     let mut buf = [0; 8192];
@@ -42,10 +43,16 @@ async fn respond(mut socket: TcpStream) -> Result<()> {
             "Set-Cookie: v1_context=fixture; Path=/; HttpOnly; SameSite=Lax\r\n",
         ),
         Some("/owned") if shared => (OWNED, ""),
+        Some("/popup") => (POPUP, ""),
         _ => ("new-or-wrong-context", ""),
     };
     let dialog = if title == OWNED {
-        r#"<script>if (!confirm("Test page only")) document.title = "dialog-dismissed"</script>"#
+        r#"<script>
+        if (!confirm("Test page only")) document.title = "dialog-dismissed";
+        let child;
+        </script>
+        <button onclick="child=window.open('/popup')">Open</button>
+        <button onclick="child.close()">Close</button>"#
     } else {
         ""
     };
@@ -203,6 +210,15 @@ async fn endpoint(chrome: &Process) -> Result<u16> {
 }
 
 async fn targets(client: &Client, port: u16, with_owned: bool) -> Result<String> {
+    inventory(client, port, with_owned, false).await
+}
+
+async fn inventory(
+    client: &Client,
+    port: u16,
+    with_owned: bool,
+    with_popup: bool,
+) -> Result<String> {
     loop {
         let response = client
             .get(format!("http://127.0.0.1:{port}/json/list"))
@@ -218,8 +234,9 @@ async fn targets(client: &Client, port: u16, with_owned: bool) -> Result<String>
             .context("CDP response was incomplete")?;
         let rows: Vec<Value> = serde_json::from_slice(&bytes)?;
         let pages: Vec<_> = rows.iter().filter(|r| r["type"] == "page").collect();
-        if pages.len() == 1 + usize::from(with_owned)
+        if pages.len() == 1 + usize::from(with_owned) + usize::from(with_popup)
             && (!with_owned || pages.iter().any(|r| r["title"] == OWNED))
+            && (!with_popup || pages.iter().any(|r| r["title"] == POPUP))
         {
             if let Some(id) = pages
                 .iter()
@@ -246,6 +263,32 @@ async fn call(
         runtime.execute(command, options.clone(), Cancellation::default()),
     )
     .await?
+}
+
+async fn click(runtime: &BrowserRuntime, selection: &Value, name: &str) -> Result<()> {
+    let read = call(
+        runtime,
+        "first",
+        selection,
+        json!({"action":"read","tab_id":"url:fixture"}),
+    )
+    .await?;
+    let button = read["elements"]
+        .as_array()
+        .context("Missing elements")?
+        .iter()
+        .find(|row| row["name"] == name)
+        .context("Missing fixture button")?;
+    let reply = call(
+        runtime,
+        "first",
+        selection,
+        json!({"action":"click","tab_id":"url:fixture",
+        "target":button["ref"],"document_epoch":read["state"]["document_epoch"]}),
+    )
+    .await?;
+    ensure!(reply["ok"] == true, "Fixture button could not be activated");
+    Ok(())
 }
 
 fn private(value: &str, port: u16) -> Result<()> {
@@ -323,6 +366,19 @@ async fn exercise(runtime: &BrowserRuntime, chrome: &Process, origin: &str) -> R
         "Alias bypassed the endpoint lease"
     );
     runtime.release("second").await?;
+    click(runtime, &selection, "Open").await?;
+    ensure!(
+        timeout(LIMIT, inventory(&client, port, true, true)).await?? == original,
+        "Synthetic popup did not open"
+    );
+    let source = call(
+        runtime,
+        "first",
+        &selection,
+        json!({"action":"read","tab_id":"url:fixture"}),
+    )
+    .await?;
+    ensure!(source["ok"] == true);
     let tabs = call(runtime, "first", &selection, json!({"action":"tabs"})).await?;
     let rows = tabs["tabs"]
         .as_array()
@@ -334,8 +390,15 @@ async fn exercise(runtime: &BrowserRuntime, chrome: &Process, origin: &str) -> R
             && rows[0]["storage_scope"] == "attached"
             && rows[0]["url"] == open["url"]
             && !tabs.to_string().contains(SENTINEL)
-            && !tabs.to_string().contains("/sentinel"),
+            && !tabs.to_string().contains("/sentinel")
+            && !tabs.to_string().contains(POPUP)
+            && !tabs.to_string().contains("/popup"),
         "Runtime included an external tab"
+    );
+    click(runtime, &selection, "Close").await?;
+    ensure!(
+        timeout(LIMIT, targets(&client, port, true)).await?? == original,
+        "External popup was not closed by its opener"
     );
     runtime.release("first").await?;
     ensure!(
@@ -343,12 +406,26 @@ async fn exercise(runtime: &BrowserRuntime, chrome: &Process, origin: &str) -> R
             && timeout(LIMIT, targets(&client, port, false)).await?? == original,
         "Detach changed the existing browser or failed to remove an owned page"
     );
-    let reopened = call(runtime, "second", &selection, open).await?;
+    let reopened = call(runtime, "second", &selection, open.clone()).await?;
     ensure!(reopened["ok"] == true, "Released endpoint remained locked");
     ensure!(
         timeout(LIMIT, targets(&client, port, true)).await?? == original,
         "Reattach changed the original target"
     );
+    let cleaned = call(
+        runtime,
+        "second",
+        &selection,
+        json!({"action":"cleanup_run"}),
+    )
+    .await?;
+    ensure!(
+        cleaned["tabs"] == json!([])
+            && timeout(LIMIT, targets(&client, port, false)).await?? == original,
+        "CDP run cleanup unexpectedly retained a temporary tab"
+    );
+    let restart = call(runtime, "second", &selection, open).await?;
+    ensure!(restart["ok"] == true);
     runtime.shutdown().await?;
     ensure!(
         chrome.try_wait()?.is_none()

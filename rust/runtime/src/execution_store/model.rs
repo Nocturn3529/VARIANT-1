@@ -21,6 +21,13 @@ pub(super) enum Kind {
     Process,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Direct,
+    Inventory,
+    Recovery,
+}
+
 impl Kind {
     pub(super) fn parse(name: &str) -> Result<Self> {
         match name {
@@ -78,20 +85,46 @@ impl Kind {
     }
 
     pub(super) fn find(self, db: &Connection, id: &str) -> Result<Option<Value>> {
+        self.fetch(db, id, Purpose::Direct)
+    }
+
+    fn fetch(self, db: &Connection, id: &str, purpose: Purpose) -> Result<Option<Value>> {
         let mut stmt = db.prepare_cached(&format!(
             "SELECT * FROM {} WHERE {}=?",
             self.table(),
             self.key()
         ))?;
         let mut rows = stmt.query([id])?;
-        rows.next()?.map(|r| self.record(r)).transpose()
+        rows.next()?.map(|r| self.decode(r, purpose)).transpose()
     }
 
     pub(super) fn get(self, db: &Connection, id: &str) -> Result<Value> {
         self.find(db, id)?.with_context(|| self.missing(id))
     }
 
-    pub(super) fn record(self, row: &Row<'_>) -> Result<Value> {
+    pub(super) fn stale(self, db: &Connection, id: &str, backend: &str) -> Result<Option<Value>> {
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT * FROM {} WHERE {}=? AND state IN {} AND backend_instance_id!=?",
+            self.table(),
+            self.key(),
+            self.live_states()
+        ))?;
+        let mut rows = stmt.query([id, backend])?;
+        rows.next()?
+            .map(|row| self.decode(row, Purpose::Recovery))
+            .transpose()
+    }
+
+    pub(super) fn history(self, db: &Connection, id: &str) -> Result<Value> {
+        self.fetch(db, id, Purpose::Inventory)?
+            .with_context(|| self.missing(id))
+    }
+
+    pub(super) fn inventory(self, row: &Row<'_>) -> Result<Value> {
+        self.decode(row, Purpose::Inventory)
+    }
+
+    fn decode(self, row: &Row<'_>, purpose: Purpose) -> Result<Value> {
         let state: String = row.get("state")?;
         self.check_state(&state)?;
         let scope = object(row, "scope_json")?;
@@ -130,7 +163,30 @@ impl Kind {
                 result["attachments"] = row.get::<_, i64>("attachments")?.into();
             }
             Self::Process => {
-                result["recipe"] = normalize_recipe(&object(row, "recipe_json")?)?;
+                let historical = purpose == Purpose::Recovery
+                    || matches!(
+                        state.as_str(),
+                        "exited" | "terminated" | "failed" | "unknown_effect"
+                    );
+                let mut raw = object(row, "recipe_json")?;
+                match recipe(&raw, historical) {
+                    Ok(value) => result["recipe"] = value,
+                    Err(error)
+                        if historical
+                            && purpose != Purpose::Direct
+                            && raw["health_check"].is_object() =>
+                    {
+                        raw["health_check"] = Value::Null;
+                        if normalize_recipe(&raw).is_err() {
+                            return Err(error);
+                        }
+                        result["recipe"] = Value::Null;
+                        result["recipe_status"] = "unsupported_health_check".into();
+                        result["recovery"]["controllable"] = false.into();
+                        result["recovery"]["automatic_restart_suppressed"] = true.into();
+                    }
+                    Err(error) => return Err(error),
+                }
                 result["attempt"] = row.get::<_, i64>("attempt")?.into();
                 result["health"] = object(row, "health_json")?;
             }
@@ -227,7 +283,7 @@ fn health_integer(value: &Value, min: u64, max: u64, name: &str) -> Result<u64> 
         .with_context(|| format!("invalid health check {name}"))
 }
 
-fn normalize_health_check(raw: &Value) -> Result<Value> {
+fn normalize_health_check(raw: &Value, historical: bool) -> Result<Value> {
     if raw.is_null() {
         return Ok(json!({}));
     }
@@ -248,14 +304,16 @@ fn normalize_health_check(raw: &Value) -> Result<Value> {
         matches!(kind.as_str(), "process" | "tcp" | "http"),
         "unsupported health check kind"
     );
-    ensure!(
-        kind == "http" || !(check.contains_key("statuses") || check.contains_key("url")),
-        "HTTP health check options require kind http"
-    );
-    ensure!(
-        kind == "tcp" || !(check.contains_key("port") || check.contains_key("host")),
-        "TCP health check options require kind tcp"
-    );
+    if !historical {
+        ensure!(
+            kind == "http" || !(check.contains_key("statuses") || check.contains_key("url")),
+            "HTTP health check options require kind http"
+        );
+        ensure!(
+            kind == "tcp" || !(check.contains_key("port") || check.contains_key("host")),
+            "TCP health check options require kind tcp"
+        );
+    }
     if kind == "tcp" {
         let port = check
             .get_mut("port")
@@ -312,6 +370,10 @@ fn normalize_health_check(raw: &Value) -> Result<Value> {
 }
 
 pub fn normalize_recipe(raw: &Value) -> Result<Value> {
+    recipe(raw, false)
+}
+
+fn recipe(raw: &Value, historical: bool) -> Result<Value> {
     let argv = if let Some(s) = raw["argv"].as_str() {
         json!([s])
     } else {
@@ -372,7 +434,7 @@ pub fn normalize_recipe(raw: &Value) -> Result<Value> {
             environment[key] = value.into();
         }
     }
-    let check = normalize_health_check(&raw["health_check"])?;
+    let check = normalize_health_check(&raw["health_check"], historical)?;
     let shell = if raw["shell"].is_null() {
         false
     } else {

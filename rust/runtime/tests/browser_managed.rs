@@ -23,7 +23,7 @@ document.getElementById('b').onclick=()=>{
 };
 </script>"#;
 
-async fn page() -> Result<String> {
+async fn page(html: &'static str) -> Result<String> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}/page", server.local_addr()?);
     tokio::spawn(async move {
@@ -31,7 +31,7 @@ async fn page() -> Result<String> {
             tokio::spawn(async move {
                 let mut request = [0; 4096];
                 if stream.read(&mut request).await.is_ok() {
-                    let payload=format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",HTML.len(),HTML);
+                    let payload=format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",html.len(),html);
                     let _ = stream.write_all(payload.as_bytes()).await;
                 }
             });
@@ -111,6 +111,9 @@ async fn passive_catalog_and_rejections_never_start_or_rebind_a_profile() -> Res
     );
     for body in [
         json!({"action":"connect"}),
+        json!({"action":"read","max_elements":1001}),
+        json!({"action":"read","max_elements":-1}),
+        json!({"action":"read","max_elements":"1000"}),
         json!({"action":"navigate","url":"about:blank"}),
         json!({"action":"new_page","url":"file:///profile"}),
         json!({"action":"new_page","url":"about:blank","mode":"cdp"}),
@@ -328,6 +331,122 @@ async fn work(rt: &BrowserRuntime, url: &str) -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg"]
+async fn managed_reads_filter_before_limiting_and_retire_large_observations() -> Result<()> {
+    const MANY: &str = r#"<!doctype html><meta charset=utf-8><title>Controls</title>
+        <p id=result>Waiting</p><div role=heading>Heading</div>
+        <button hidden>Hidden</button><button style="opacity:0">Transparent</button>
+        <span role=button style="display:block;width:0">Empty</span>
+        <div inert><button>Inert</button></div><input type=hidden>
+        <details><summary>Details</summary></details>
+        <script>
+        for (let i=1; i<=1100; i++) {
+            const node=document.createElement('button');
+            node.textContent='Row '+i;
+            node.onclick=()=>document.getElementById('result').textContent='Clicked '+i;
+            document.body.append(node);
+        }
+        </script>"#;
+    let app = PathBuf::from(
+        std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+            .context("Explicit local driver required")?,
+    );
+    let tmp = tempfile::tempdir()?;
+    let rt = runtime(&app, tmp.path())?;
+    let url = page(MANY).await?;
+    let result = async {
+        call(&rt, "a", json!({"action":"new_page","url":url})).await?;
+        let mut prior = Value::Null;
+        for limit in [257, 1000, 1000, 1000, 1000, 1000] {
+            let view = call(&rt, "a", json!({"action":"read","max_elements":limit,"max_chars":7})).await?;
+            assert_eq!(view["text"], "Waiting");
+            let rows = view["elements"].as_array().context("Missing elements")?;
+            assert_eq!(rows.len(), limit);
+            assert_eq!(rows[0]["name"], "Details");
+            assert_eq!(rows[0]["role"], "button");
+            assert_eq!(rows[limit - 1]["name"], format!("Row {}", limit - 1));
+            let target = &rows[limit - 1]["ref"];
+            assert_ne!(target, &prior["target"]);
+            prior = json!({"action":"click","target":target,"document_epoch":view["state"]["document_epoch"]});
+        }
+        call(&rt, "a", prior.clone()).await?;
+        let empty = call(&rt, "a", json!({"action":"read","max_elements":0})).await?;
+        assert!(empty["text"].as_str().unwrap().starts_with("Clicked 999"));
+        assert_eq!(empty["elements"], json!([]));
+        let stale = rt.execute(command("a", prior), choice(), Cancellation::default()).await?;
+        assert_eq!(stale["code"], "STALE_ELEMENT_REFERENCE");
+        Ok::<_, anyhow::Error>(())
+    }.await;
+    rt.shutdown().await?;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg"]
+async fn managed_html_exports_only_opted_in_structure_and_rendered_ranges() -> Result<()> {
+    const DOCUMENT: &str = r#"<!doctype html><meta charset=utf-8><title>Fixture</title>
+        <main role="main"><h1>Fixtures 🌱</h1>
+        <table data-secret="private"><tr><td colspan=2>First</td></tr></table>
+        <a href="/private?token=private" onclick="alert('private')">Link</a>
+        <p hidden>private-hidden</p><span style="opacity:0">private-hidden</span>
+        <template>private-template</template><!-- private-comment -->
+        <input type="hidden" value="private-hidden">
+        <form><input type=password value="private-password"><textarea>private-value</textarea></form>
+        <script>const privateVariable='private-script'</script></main>"#;
+    let app = PathBuf::from(
+        std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
+            .context("Explicit local driver required")?,
+    );
+    let tmp = tempfile::tempdir()?;
+    let rt = runtime(&app, tmp.path())?;
+    let url = page(DOCUMENT).await?;
+    let result = html_read(&rt, &url).await;
+    rt.shutdown().await?;
+    result
+}
+
+async fn html_read(rt: &BrowserRuntime, url: &str) -> Result<()> {
+    call(rt, "a", json!({"action":"new_page","url":url})).await?;
+    let plain = call(rt, "a", json!({"action":"read"})).await?;
+    assert!(plain.get("html_structure").is_none());
+    for limit in [8, 200000] {
+        let view = call(
+            rt,
+            "a",
+            json!({"action":"read","max_elements":0,
+            "include_html":true,"max_chars":limit}),
+        )
+        .await?;
+        assert_eq!(view["elements"], json!([]));
+        let source = view["text"]
+            .as_str()
+            .unwrap()
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let structure = &view["html_structure"];
+        let rows = structure.as_array().context("Missing page structure")?;
+        assert!(!structure.to_string().contains("private"));
+        assert!(rows.contains(&json!(["main", "main", 1, 1])));
+        assert!(rows.contains(&json!(["td", "", 2, 1])));
+        let mut fragments = Vec::new();
+        for parts in rows.iter().filter_map(Value::as_array) {
+            if let [start, end] = parts.as_slice() {
+                let start = start.as_u64().unwrap() as usize;
+                let end = end.as_u64().unwrap() as usize;
+                fragments.push(String::from_utf16(&source[start..end])?);
+            }
+        }
+        let expected = if limit == 8 {
+            vec!["Fixtures"]
+        } else {
+            vec!["Fixtures 🌱", "First", "Link"]
+        };
+        assert_eq!(fragments, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "Requires VARIANT1_TEST_PLAYWRIGHT_ROOT and pinned local Chromium with ffmpeg"]
 async fn managed_profiles_actions_and_recordings_are_chat_scoped() -> Result<()> {
     let app = PathBuf::from(
         std::env::var_os("VARIANT1_TEST_PLAYWRIGHT_ROOT")
@@ -360,7 +479,7 @@ async fn exercise(app: &Path, installed: bool) -> Result<()> {
             .contains(&json!("managed")),
         "Missing local Chromium"
     );
-    let url = page().await?;
+    let url = page(HTML).await?;
     let result = work(&rt, &url).await;
     let close = rt.shutdown().await;
     result?;

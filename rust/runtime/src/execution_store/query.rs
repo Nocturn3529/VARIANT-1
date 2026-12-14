@@ -149,7 +149,7 @@ impl ExecutionStore {
             let mut rows = stmt.query(params_from_iter(args))?;
             let mut records = Vec::new();
             while let Some(row) = rows.next()? {
-                let record = kind.record(row)?;
+                let record = kind.inventory(row)?;
                 access.assert(&record)?;
                 records.push(record);
             }

@@ -9,6 +9,7 @@ const LIFETIME: Duration = Duration::from_secs(120);
 pub enum Phase {
     Transcript,
     Settlement,
+    Confirmation,
 }
 
 struct Task {
@@ -67,6 +68,7 @@ impl Task {
         let phase = match frame["status"].as_str()? {
             "awaiting_transcript" => Phase::Transcript,
             "awaiting_settlement" => Phase::Settlement,
+            "awaiting_confirmation" => Phase::Confirmation,
             _ => return None,
         };
         Some(Self {
@@ -147,6 +149,10 @@ impl Recovery {
             State::Checking { .. } => Status::Checking,
             State::Saving { .. } => Status::Saving,
         })
+    }
+
+    pub fn confirmation_only(&self) -> bool {
+        matches!(&self.state, State::Offered(task) | State::Saving {task,..} | State::Review {task,..} if task.phase == Phase::Confirmation)
     }
 
     pub fn waiting(&self) -> bool {
@@ -345,14 +351,19 @@ impl Deck {
                     && msg["settled"] == true
                     && msg.get("error").is_none()
                 {
+                    chat.notice = if task.phase == Phase::Confirmation {
+                        "Completion status refreshed."
+                    } else {
+                        "Reply saved."
+                    }
+                    .into();
                     *state = State::Idle;
-                    chat.notice = "Reply saved.".into();
                     return vec![
                         json!({"type":"chat:session:get","id":owner}),
                         json!({"type":"chat:sessions"}),
                     ];
                 }
-                chat.notice = "The save wasn’t confirmed. Checking this chat again.".into();
+                chat.notice = "Checking the reply’s status again.".into();
                 return vec![self.recovery.read(owner, None, now)];
             }
             _ => {}

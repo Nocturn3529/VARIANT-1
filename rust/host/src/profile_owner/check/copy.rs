@@ -11,6 +11,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+mod create;
+pub(in crate::profile_owner) use create::command;
+
 #[derive(PartialEq, Eq)]
 struct Stamp {
     directory: bool,

@@ -294,7 +294,7 @@ impl Browser {
         ))
     }
 
-    pub(super) async fn tabs_for_input(&self, chat: &str, run: &str) -> Value {
+    pub(super) async fn tabs_for_input(&self, chat: &str, run: &str, scope: &Value) -> Value {
         if self.journal.is_none() {
             return Value::Null;
         }
@@ -306,7 +306,12 @@ impl Browser {
             return self
                 .external
                 .runtime
-                .execute(command, grant.selection, Cancellation::default())
+                .execute_scoped(
+                    command,
+                    grant.selection,
+                    scope.clone(),
+                    Cancellation::default(),
+                )
                 .await
                 .unwrap_or(Value::Null);
         }

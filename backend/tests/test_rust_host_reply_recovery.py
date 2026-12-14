@@ -18,13 +18,19 @@ FIELDS = ("session_id", "task_id", "ticket_id", "admission_id", "checkpoint_id")
 
 @contextmanager
 def interrupted_host(root, phase):
-    if phase == "awaiting_transcript":
+    if phase in ("awaiting_transcript", "awaiting_confirmation"):
         with running(root, mode="native") as setup:
             setup.shutdown()
         with closing(sqlite3.connect(root / TRANSCRIPT)) as db:
-            db.execute("""CREATE TRIGGER fixture_loss BEFORE INSERT ON conversation_node
-                WHEN NEW.role='assistant' AND json_type(NEW.metadata_json,'$.receipt')='object'
-                BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+            if phase == "awaiting_transcript":
+                db.execute("""CREATE TRIGGER fixture_loss BEFORE INSERT ON conversation_node
+                    WHEN NEW.role='assistant' AND json_type(NEW.metadata_json,'$.receipt')='object'
+                    BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+            else:
+                db.execute("""CREATE TRIGGER fixture_loss BEFORE UPDATE OF state_json ON conversation_session_state
+                    WHEN json_extract(OLD.state_json,'$.last_run_receipt.settled')=0
+                     AND json_extract(NEW.state_json,'$.last_run_receipt.settled')=1
+                    BEGIN SELECT RAISE(ABORT,'fixture'); END""")
         try:
             with running(root, mode="native") as host:
                 yield host
@@ -32,6 +38,7 @@ def interrupted_host(root, phase):
             with closing(sqlite3.connect(root / TRANSCRIPT)) as db:
                 db.execute("DROP TRIGGER fixture_loss")
     else:
+        assert phase == "awaiting_settlement"
         with running(root, mode="native") as host, closing(sqlite3.connect(root / LEDGER)) as db:
             db.execute("""CREATE TRIGGER fixture_loss BEFORE INSERT ON astb_run_settlement
                          BEGIN SELECT RAISE(ABORT,'fixture'); END""")
@@ -41,12 +48,16 @@ def interrupted_host(root, phase):
                 db.execute("DROP TRIGGER fixture_loss")
 
 
-def interrupt(ws, sid, ticket="one"):
+def interrupt(ws, sid, ticket="one", *, settled=False):
     submit(ws, sid, ticket, "perform once")
     start = frame(ws, "start", session_id=sid, ticket_id=ticket)
-    done = frame(ws, "done", run_id=start["run_id"], durable=False)
-    assert done["receipt"]["status"] == "unknown"
-    frame(ws, "activity", run_id=start["run_id"], event="run:settlement_unknown")
+    done = frame(ws, "done", run_id=start["run_id"], durable=settled)
+    if settled:
+        assert done["receipt"]["status"] == "ok"
+        frame(ws, "run:settled", run_id=start["run_id"])
+    else:
+        assert done["receipt"]["status"] == "unknown"
+        frame(ws, "activity", run_id=start["run_id"], event="run:settlement_unknown")
     return start
 
 
@@ -63,7 +74,7 @@ def resume(ws, task, req, expected="chat:rejected", **changes):
     return frame(ws, expected, **{k: message[k] for k in (*FIELDS, "request_id", "client_id")})
 
 
-@pytest.mark.parametrize("phase", ["awaiting_transcript", "awaiting_settlement"])
+@pytest.mark.parametrize("phase", ["awaiting_transcript", "awaiting_settlement", "awaiting_confirmation"])
 def test_restore_original_answer_after_restart_without_provider_or_effect_replay(tmp_path, provider, phase):
     effect = tmp_path / "count"
     provider.tool = {"category": "build", "code": f"""
@@ -74,12 +85,14 @@ with Path({str(effect)!r}).open("a") as out:
     with interrupted_host(tmp_path, phase) as host:
         with host.ws() as ws:
             sid = native_session(ws)
-            start = interrupt(ws, sid)
+            settled = phase == "awaiting_confirmation"
+            start = interrupt(ws, sid, settled=settled)
             before = read_task(ws, sid)
             assert before and before["task_id"] == start["run_id"] and before["status"] == phase, before
             assert len(provider.calls) == 2 and effect.read_text() == "1"
             submit(ws, sid, "one", "perform once")
-            assert frame(ws, "chat:execution", ticket_id="one")["submission"]["status"] == "unknown"
+            report = frame(ws, "chat:execution", ticket_id="one")["submission"]
+            assert report["status"] == ("settled" if settled else "unknown")
             submit(ws, sid, "other", "do not overwrite")
             frame(ws, "chat:rejected", ticket_id="other", error="transcript_commit_required")
         host.shutdown()
@@ -139,11 +152,28 @@ def test_recovery_retry_requires_fresh_review_of_the_new_boundary(tmp_path, prov
         updated = read_task(ws, sid)
         assert updated["status"] == "awaiting_settlement"
         assert updated["task_id"] == task["task_id"] and updated["checkpoint_id"] != task["checkpoint_id"]
-    with running(tmp_path, mode="native") as host, host.ws() as ws:
+    with interrupted_host(tmp_path, "awaiting_confirmation") as host, host.ws() as ws:
         assert native_session(ws) == sid
         retry = read_task(ws, sid)
-        assert resume(ws, retry, "finish", "chat:recovered")["settled"] is True
+        assert retry["status"] == "awaiting_settlement"
+        assert resume(ws, retry, "settle")["error"] == "recovery_failed"
+        assert resume(ws, retry, "consumed")["error"] == "resume_unavailable"
+        final = read_task(ws, sid)
+        assert final["status"] == "awaiting_confirmation"
+        assert final["task_id"] == retry["task_id"] and final["checkpoint_id"] != retry["checkpoint_id"]
+    with closing(sqlite3.connect(tmp_path / LEDGER)) as db:
+        tables = ("astb_input_ticket", "astb_budget_charge", "astb_budget_event", "astb_run_settlement")
+        prior = {name: db.execute(f"SELECT * FROM {name}").fetchall() for name in tables}
+        assert all(len(rows) == 1 for rows in prior.values())
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        confirm = read_task(ws, sid)
+        assert resume(ws, final, "expired")["error"] == "resume_unavailable"
+        assert resume(ws, confirm, "finish", "chat:recovered")["settled"] is True
         assert len(provider.calls) == 1
+    with closing(sqlite3.connect(tmp_path / LEDGER)) as db:
+        assert all(db.execute(f"SELECT * FROM {table}").fetchall() == rows for table, rows in prior.items())
+        assert db.execute("SELECT count(*) FROM native_reply_checkpoint").fetchone() == (0,)
     with closing(sqlite3.connect(tmp_path / TRANSCRIPT)) as db:
         assert db.execute("SELECT count(*) FROM conversation_node WHERE role='assistant'").fetchone() == (1,)
 
@@ -219,3 +249,56 @@ def test_pending_follow_up_survives_python_startup_before_native_recovery(tmp_pa
         assert frame(ws, "chat:execution", ticket_id="root")["submission"]["status"] == "settled"
         assert len(provider.calls) == 2
     assert registry.repository.native_reply_owner(sid) is None
+
+
+@pytest.mark.parametrize("table, change", [
+    ("astb_run_settlement", "final_reply='unrelated reply'"),
+    ("astb_run_settlement", "receipt_json=json_set(receipt_json,'$.llm_calls',71)"),
+    ("astb_budget_charge", "usage_json='{}'"),
+    ("astb_input_ticket", "error='changed'"),
+])
+def test_confirmation_rechecks_settlement_without_recreating_or_recharging(tmp_path, provider, table, change):
+    with interrupted_host(tmp_path, "awaiting_confirmation") as host, host.ws() as ws:
+        sid = native_session(ws)
+        turn = interrupt(ws, sid, settled=True)
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        task = read_task(ws, sid)
+        assert task["status"] == "awaiting_confirmation"
+        with closing(sqlite3.connect(tmp_path / LEDGER)) as db, db:
+            assert db.execute(f"UPDATE {table} SET {change} WHERE run_id=?", (turn["run_id"],)).rowcount == 1
+        assert resume(ws, task, "confirm")["error"] == "recovery_failed"
+        assert read_task(ws, sid, "after") is None
+        ws.send(json.dumps({"type": "chat:session:get", "id": sid}))
+        view = frame(ws, "chat:session")["session"]
+        assert view["last_run_receipt"]["status"] == "unknown"
+        assert [m["text"] for m in view["messages"]] == ["perform once", "Answer from test-A"]
+    assert len(provider.calls) == 1
+    with closing(sqlite3.connect(tmp_path / LEDGER)) as db:
+        for name in ("astb_run_settlement", "astb_budget_charge", "astb_budget_event", "native_reply_checkpoint"):
+            assert db.execute(f"SELECT count(*) FROM {name} WHERE chat_id=?", (sid,)).fetchone() == (1,)
+
+
+def test_projection_committed_before_cleanup_does_not_offer_another_confirmation(tmp_path, provider):
+    from tests.test_rust_host import finish
+
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        sid = native_session(ws)
+        with closing(sqlite3.connect(tmp_path / LEDGER)) as db:
+            db.execute("""CREATE TRIGGER fixture_loss BEFORE DELETE ON native_reply_checkpoint
+                          BEGIN SELECT RAISE(ABORT,'fixture'); END""")
+            submit(ws, sid, "one", "perform once")
+            finish(ws, sid, "one")
+            assert db.execute("SELECT count(*) FROM native_reply_checkpoint").fetchone() == (1,)
+            db.execute("DROP TRIGGER fixture_loss")
+    with running(tmp_path, mode="native") as host, host.ws() as ws:
+        assert native_session(ws) == sid
+        assert read_task(ws, sid) is None
+        submit(ws, sid, "one", "perform once")
+        assert frame(ws, "chat:execution", ticket_id="one")["submission"]["status"] == "settled"
+        assert len(provider.calls) == 1
+        submit(ws, sid, "two", "ordinary continuation")
+        finish(ws, sid, "two")
+    with closing(sqlite3.connect(tmp_path / LEDGER)) as db:
+        assert db.execute("SELECT count(*) FROM native_reply_checkpoint").fetchone() == (0,)
+    assert len(provider.calls) == 2

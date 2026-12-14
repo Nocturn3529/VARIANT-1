@@ -12,9 +12,11 @@ use std::{
 
 const USAGE: &str = "cargo native [--check] [--release] [--profile-dir /absolute/directory]
 cargo native --check-profile /absolute/profile [--verify-copy /absolute/copy] [--verify-model-key KEY]
+cargo native --copy-profile /absolute/profile /absolute/new-copy
 Build both native components offline and start the source desktop.
 --check verifies the source worker and both builds without opening a window or profile.
---check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.";
+--check-profile builds only the host and inspects a stopped profile. KEY is a private key file path or current-user on Windows.
+--copy-profile creates a separate, verified copy of a stopped profile, including private settings. The destination must be new.";
 
 #[derive(Default, Debug)]
 struct Args {
@@ -105,6 +107,20 @@ fn validate_inspection(root: &Path, args: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+fn validate_copy(root: &Path, args: &[OsString]) -> Result<()> {
+    let [source, destination] = args else {
+        bail!(USAGE)
+    };
+    check_profile(root, Path::new(source))?;
+    let copy = Path::new(destination);
+    check_profile(root, copy)?;
+    ensure!(
+        matches!(copy.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
+        "Choose a new profile directory that does not already exist."
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 fn start(mut app: Command) -> Result<ExitCode> {
     use std::os::unix::process::CommandExt;
@@ -133,8 +149,15 @@ fn main() -> Result<ExitCode> {
         .join("../..")
         .canonicalize()
         .context("Cannot locate checkout")?;
-    if argv.first().is_some_and(|flag| flag == "--check-profile") {
-        validate_inspection(&root, &argv[1..])?;
+    if argv
+        .first()
+        .is_some_and(|flag| flag == "--check-profile" || flag == "--copy-profile")
+    {
+        if argv[0] == "--check-profile" {
+            validate_inspection(&root, &argv[1..])?;
+        } else {
+            validate_copy(&root, &argv[1..])?;
+        }
         let host = build::component(&root, "host", "variant1-host", false)?;
         let mut inspect = Command::new(host);
         inspect.args(argv);

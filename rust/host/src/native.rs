@@ -40,6 +40,7 @@ mod tool_catalog;
 mod turn;
 mod usage;
 mod web;
+mod windows;
 mod workers;
 
 use super::{secret, Host};
@@ -131,6 +132,8 @@ pub struct Native {
 }
 
 struct Listener {
+    window: windows::Window,
+    submitting: Option<String>,
     local_telemetry: bool,
     messaging_updates: bool,
     pinned: Option<String>,
@@ -151,6 +154,19 @@ struct Peer {
 
 fn field<'a>(msg: &'a Value, key: &str) -> &'a str {
     msg[key].as_str().unwrap_or_default().trim()
+}
+
+fn model_ready(route: &Value, local: &Value) -> bool {
+    match field(route, "mode") {
+        "local" => {
+            local["ready"] == true
+                && local["switching"] != true
+                && !field(route, "model").is_empty()
+                && route["model"] == local["model"]
+        }
+        "cloud" => true,
+        _ => false,
+    }
 }
 
 async fn send(out: &mpsc::Sender<Value>, value: Value) -> Result<()> {
@@ -531,6 +547,7 @@ impl Native {
         client: WebSocket,
         host: Arc<Host>,
         pinned: Option<String>,
+        handoff: bool,
     ) {
         let Ok(origin) = turn::input::Origin::open(&self.ledger) else {
             return;
@@ -548,10 +565,16 @@ impl Native {
         self.listeners.lock().unwrap().insert(
             id.clone(),
             Listener {
+                window: windows::Window::new(handoff),
+                submitting: None,
                 local_telemetry: false,
                 messaging_updates: false,
                 pinned: pinned.clone(),
-                viewed: pinned.clone().unwrap_or_default(),
+                viewed: if handoff {
+                    String::new()
+                } else {
+                    pinned.clone().unwrap_or_default()
+                },
                 out: out.clone(),
             },
         );
@@ -575,9 +598,12 @@ impl Native {
         };
         let reader = async {
             let default = self.catalog.default_route();
+            let local = self.catalog.local.status();
             send(&peer.out,json!({"type":"hello","ready":true,"version":host.version,"mode":default["mode"],"submission_origin":peer.id,
-                "provider":default["provider"],"cloud_model":default["model"],"model_ready":!default.is_null(),
+                "provider":default["provider"],"cloud_model":default["model"],"model_ready":model_ready(&default,&local),
+                "engine_ready":local["ready"]==true,
                 "view_role":if peer.pinned.is_some() {"detached_chat"} else {"main"},
+                "chat_windows":true,"view_handoff":handoff,
                 "view_chat_id":peer.viewed,"session_context":true,"host_runtime":"rust","service_runtime":"native"})).await?;
             while let Some(Ok(message)) = source.next().await {
                 let text = match message {
@@ -598,7 +624,7 @@ impl Native {
             _=writer=>{},
             _=stop.wait_for(|v|*v)=>{},
         }
-        self.listeners.lock().unwrap().remove(&peer.id);
+        self.drop_window(&peer.id);
         let owned = self.owns_desktop(&peer);
         self.oauth.disconnect(&peer.id);
         self.reviews.disconnect(&peer.id);
@@ -654,8 +680,7 @@ impl Native {
             peer.speech.cancel_transcription(&peer.viewed).await;
         }
         let notice = self.reply_notice(peer, sid).await;
-        let mut frame = json!({"type":"chat:session","session":current,
-            "inline_attachments":peer.pinned.is_none()});
+        let mut frame = json!({"type":"chat:session","session":current});
         if let Some(nav) = navigation {
             frame["navigation"] = nav.outcome(sid)
         }
@@ -665,6 +690,7 @@ impl Native {
             if let Some(listener) = listeners.get_mut(&peer.id) {
                 listener.viewed = sid.to_owned();
             }
+            frame["inline_attachments"] = windows::inline(&listeners, sid, &peer.id).into();
             peer.viewed = sid.to_owned();
             slot.send(frame);
         }
@@ -681,6 +707,17 @@ impl Native {
         let id = field(msg, "id");
         let pinned = peer.pinned.as_deref();
         let out = &peer.out;
+        if kind.starts_with("chat:window:") {
+            return self.window_control(peer, msg).await;
+        }
+        if !self.window_allows(peer, kind) {
+            return send(
+                out,
+                json!({"type":"error","error":"window_not_owner",
+                "session_id":peer.viewed,"request_id":request}),
+            )
+            .await;
+        }
         if kind == "chat:recovery:get" {
             return self.recovery_status(peer, msg).await;
         }
@@ -802,6 +839,14 @@ impl Native {
             return self.browser_settings(peer, msg).await;
         }
         if kind == "chat:session:delete" {
+            let Some(_access) = self.claim_window(id, &peer.id) else {
+                return send(
+                    out,
+                    json!({"type":"chat:session:error","operation":kind,
+                    "error":"window_not_owner","session_id":id,"request_id":request}),
+                )
+                .await;
+            };
             return self.delete_session(peer, msg).await;
         }
         if self.deletions.blocked(&peer.viewed)
@@ -858,6 +903,22 @@ impl Native {
                 | "chat:pause"
                 | "chat:resume"
         ) {
+            if !matches!(kind, "chat:execution:get" | "chat:queue:get") {
+                let chat = if sid.is_empty() {
+                    peer.viewed.as_str()
+                } else {
+                    sid
+                };
+                let Some(_access) = self.claim_window(chat, &peer.id) else {
+                    return send(
+                        out,
+                        json!({"type":"error","error":"window_not_owner",
+                        "session_id":chat,"request_id":request}),
+                    )
+                    .await;
+                };
+                return self.input_control(peer, msg).await;
+            }
             return self.input_control(peer, msg).await;
         }
         if matches!(kind, "speech:settings:get" | "speech:settings:set")
@@ -991,6 +1052,14 @@ impl Native {
             }
             "chat" => self.submit(peer, msg).await,
             "cancel" => {
+                let Some(_access) = self.claim_window(sid, &peer.id) else {
+                    return send(
+                        out,
+                        json!({"type":"cancelling","accepted":false,
+                        "error":"window_not_owner","session_id":sid,"request_id":request}),
+                    )
+                    .await;
+                };
                 let (accepted, pending) = self.cancel(sid, msg, out);
                 peer.speech.stop_reply(sid, msg);
                 if accepted {

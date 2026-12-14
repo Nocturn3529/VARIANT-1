@@ -122,6 +122,9 @@ impl ExecutionStore {
             change.event_type
         };
         event(db, kind, id, &name, revision, &payload, at)?;
+        if state == "unknown_effect" && prior["recipe_status"] == "unsupported_health_check" {
+            return kind.history(db, id);
+        }
         kind.get(db, id)
     }
 

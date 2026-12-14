@@ -12,8 +12,10 @@ use std::{
 };
 use tungstenite::Message;
 
+mod window;
+
 pub enum Event {
-    Online(u64, String),
+    Online(u64, String, bool),
     Frame(Value),
     Account(crate::accounts::Reply),
     Offline,
@@ -74,6 +76,7 @@ impl Drop for Outbound {
 
 pub struct Link {
     pub events: Receiver<Event>,
+    open: Option<SyncSender<window::Open>>,
     out: SyncSender<(u64, Outbound)>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -189,8 +192,13 @@ fn desktop_frame(runtime: Runtime, mut frame: Value) -> Option<Value> {
 }
 
 impl Link {
+    #[cfg(feature = "smoke")]
+    pub(crate) fn interrupt(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
     pub fn launch(config: Config, ctx: egui::Context) -> Self {
         let (tx, events) = mpsc::sync_channel(128);
+        let (open, requests) = mpsc::sync_channel::<window::Open>(4);
         let (out, commands) = mpsc::sync_channel::<(u64, Outbound)>(32);
         let stop = Arc::new(AtomicBool::new(false));
         let quitting = stop.clone();
@@ -220,7 +228,7 @@ impl Link {
                     ));
                     break;
                 }
-                let Some(mut socket) = host.connect() else {
+                let Some(mut socket) = host.connect(None) else {
                     misses += 1;
                     if misses > 8 {
                         notify(Event::Failed(
@@ -233,12 +241,20 @@ impl Link {
                 };
                 epoch += 1;
                 let mut authenticated = false;
+                let mut chat_windows = false;
                 let connected_at = Instant::now();
                 'connected: while !quitting.load(Ordering::Acquire) {
                     if !host.running()
                         || (!authenticated && connected_at.elapsed() > Duration::from_secs(5))
                     {
                         break;
+                    }
+                    if let Ok(request) = requests.try_recv()
+                        && authenticated
+                        && chat_windows
+                        && request.epoch == epoch
+                    {
+                        request.connect(&host);
                     }
                     for (generation, value) in commands.try_iter().take(16) {
                         if generation != epoch || !authenticated {
@@ -274,7 +290,9 @@ impl Link {
                                 misses = 0;
                                 let origin =
                                     frame["submission_origin"].as_str().unwrap_or_default();
-                                if !notify(Event::Online(epoch, origin.to_owned())) {
+                                chat_windows =
+                                    config.runtime == Runtime::Native && window::supports(&frame);
+                                if !notify(Event::Online(epoch, origin.to_owned(), chat_windows)) {
                                     return;
                                 }
                             } else if let Some(event) = incoming(config.runtime, frame)
@@ -304,6 +322,7 @@ impl Link {
             }
         });
         Self {
+            open: Some(open),
             events,
             out,
             stop,

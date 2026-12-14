@@ -51,8 +51,10 @@ const {values} = parseArgs({
     'credential-access': {type: 'boolean'},
     'direct-commands': {type: 'boolean'},
     'reply-recovery': {type: 'boolean'},
+    'reply-confirmation': {type: 'boolean'},
     changes: {type: 'boolean'},
     docking: {type: 'boolean'},
+    'chat-windows': {type: 'boolean'},
     terminal: {type: 'boolean'},
     continuity: {type: 'boolean'},
     automations: {type: 'boolean'},
@@ -69,6 +71,11 @@ const {values} = parseArgs({
     captures: {type: 'string'},
   },
 });
+const replyConfirmation = !!values['reply-confirmation'];
+if (replyConfirmation) {
+  values['reply-recovery'] = true;
+  delete values['reply-confirmation'];
+}
 const mcpGrant = !!values['mcp-grant'];
 const voiceSettings = !!values['voice-settings'];
 const spokenReplies = !!values['spoken-replies'];
@@ -770,6 +777,7 @@ out=Path(sys.argv[1]).resolve(strict=True)
 assert out.parent.name=="VariantData" and out.parent.parent.name.startswith("variant1-e2e-")
 assert (out/"fixture").read_text()=="local"
 phase=sys.argv[2]
+confirmation=sys.argv[3]=="confirmation"
 assert (out.parent/"backend.json").exists()==(phase=="settlement")
 def store(file):
     path=(out.parent/"data"/file).resolve(strict=True)
@@ -779,6 +787,11 @@ with store("astb/astb.sqlite3") as ledger, store("conversations/conversations.sq
     if phase=="settlement":
         ledger.execute("CREATE TRIGGER fixture_loss BEFORE INSERT ON astb_run_settlement BEGIN SELECT RAISE(ABORT,'fixture'); END")
     elif phase=="prepare":
+        if confirmation:
+            transcript.execute("""CREATE TRIGGER fixture_confirmation BEFORE UPDATE OF state_json ON conversation_session_state
+                WHEN json_extract(OLD.state_json,'$.last_run_receipt.settled')=0
+                 AND json_extract(NEW.state_json,'$.last_run_receipt.settled')=1
+                BEGIN SELECT RAISE(ABORT,'fixture'); END""")
         transcript.execute("CREATE TRIGGER fixture_loss BEFORE INSERT ON conversation_node WHEN NEW.role='assistant' AND NEW.content_text LIKE '%indigo%' BEGIN SELECT RAISE(ABORT,'fixture'); END")
     else:
         owners=json.loads((out/"owners.json").read_text())
@@ -786,9 +799,15 @@ with store("astb/astb.sqlite3") as ledger, store("conversations/conversations.sq
         receipt=out/"recovery-runs.json"
         if phase=="restart":
             transcript.execute("DROP TRIGGER fixture_loss")
-            ledger.execute("DROP TRIGGER fixture_loss")
+            if confirmation:
+                transcript.execute("DROP TRIGGER fixture_confirmation")
+            else:
+                ledger.execute("DROP TRIGGER fixture_loss")
             rows=dict(ledger.execute("SELECT chat_id,run_id FROM native_reply_checkpoint"))
             assert set(rows)==set(owners) and len(set(rows.values()))==2
+            if confirmation:
+                for table in ("astb_run_settlement","astb_budget_charge"):
+                    assert ledger.execute("SELECT count(*) FROM "+table+" WHERE run_id=?",(rows[owners[0]],)).fetchone()==(1,)
             receipt.write_text(json.dumps(rows))
         else:
             assert phase=="verified"
@@ -796,7 +815,7 @@ with store("astb/astb.sqlite3") as ledger, store("conversations/conversations.sq
             for run in json.loads(receipt.read_text()).values():
                 for table in ("astb_run_settlement","astb_budget_charge"):
                     assert ledger.execute("SELECT count(*) FROM "+table+" WHERE run_id=?",(run,)).fetchone()==(1,)
-`, out, phase], {env, cwd: root, timeout: 8000, windowsHide: true});
+`, out, phase, replyConfirmation ? 'confirmation' : 'settlement'], {env, cwd: root, timeout: 8000, windowsHide: true});
 }
 
 async function unsignedPolicyFixture(out, env) {
@@ -978,12 +997,12 @@ async function main() {
   }
   const helpers = ['ollama', 'hermes', 'lmstudio'];
   const helper = helpers.find((name) => values[name]);
-  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
+  const scenario = ['recipes', 'local-models', 'engine', 'summaries', 'accounts', 'foundry', 'provider-keys', 'custom-endpoints', 'workspace-account', 'google-account', 'attachments', 'credential-access', 'direct-commands', 'reply-recovery', ...helpers, 'docking', 'chat-windows', 'changes', 'terminal', 'continuity', 'files', 'desktop-review', 'mcp-grant', 'dictation', 'voice-settings', 'spoken-replies', 'managed-browser', 'browser-selection']
     .find((name) => values[name]);
   if (scenario) {
     if (values['google-account']) assert.ok(!bundleBin && ['darwin', 'linux'].includes(process.platform), 'Google fixture requires a Unix source build');
     else if (values.changes || values.files || values.terminal) assert.ok(['darwin', 'linux'].includes(process.platform), 'Requires macOS or Linux');
-    else if (!voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
+    else if (!values['chat-windows'] && !voiceSettings && !values.engine && !values.recipes && !values['local-models'] && !values.summaries && !values.accounts && !values.foundry && !values['provider-keys'] && !values['custom-endpoints'] && !values['workspace-account'] && !values.attachments && !values['credential-access'] && !values['direct-commands'] && !values['reply-recovery'] && !helper && !values.continuity && !mcpGrant && !desktopReview) assert.equal(process.platform, 'darwin', 'Requires the macOS desktop');
     assert.ok(nativeService && !Object.keys(values).some((key) =>
       ![scenario, 'abrupt', 'relaunch', 'bundled', 'captures'].includes(key)), 'Run --' + scenario + ' separately');
     values.relaunch = true;
@@ -1139,6 +1158,7 @@ async function main() {
       }
     }
     if (values.changes) env.VARIANT1_NATIVE_CHANGES = '1';
+    if (values['chat-windows']) env.VARIANT1_NATIVE_WINDOWS = '1';
     if (values.docking) env.VARIANT1_NATIVE_DOCK = '1';
     if (values.terminal) {
       env.VARIANT1_NATIVE_TERMINAL = '1';
@@ -1210,6 +1230,14 @@ async function main() {
       } : turns ? () => ({prompt_tokens: 310, completion_tokens: 12, total_tokens: 322}) : undefined,
       completionFor(body) {
         patches?.private(body);
+        if (values['chat-windows']) {
+          const index = calls.length;
+          assert.equal(body.model, scenarios[index]?.model, 'Unexpected request from a detached chat');
+          assert.ok(!JSON.stringify(body).includes('NEVER-SEND'));
+          calls.push(body.model);
+          if (index === 0) return new Promise(resolve => setTimeout(resolve, 400));
+          return;
+        }
         if (values.attachments) {
           const index = calls.length;
           calls.push(body.model);
@@ -1235,7 +1263,7 @@ async function main() {
           const index = calls.length;
           calls.push(body.model);
           assert.equal(body.model, scenarios[index]?.model, 'Unexpected request during reply recovery');
-          if (index === 0) replyFixture(out, env, 'settlement');
+          if (index === 0 && !replyConfirmation) replyFixture(out, env, 'settlement');
           return;
         }
         if (values['direct-commands']) {
@@ -1421,6 +1449,7 @@ async function main() {
           ...(desktopReview ? ['desktop-review.png'] : []),
           ...(spokenReplies ? ['speech.png'] : []),
           ...(voiceSettings ? ['voice.png', 'voice-review.png'] : []),
+          ...(values['chat-windows'] ? ['chat-window.png', 'window-owner.png'] : []),
           ...(values.dictation ? ['dictation-review.png', 'dictation-transcript.png'] : []),
           ...(mcpGrant ? ['mcp-review.png'] : []),
           ...(values.summaries ? ['summary.png'] : []),
@@ -1485,6 +1514,7 @@ async function main() {
       return {health, adapters, workers};
     }
     if (values['reply-recovery']) {
+      if (replyConfirmation) env.VARIANT1_NATIVE_CONFIRMATION = '1';
       env.VARIANT1_NATIVE_REPLY_RECOVERY = 'prepare';
       await run(false, true);
       await fs.rm(path.join(out, 'ready'));
@@ -1550,15 +1580,17 @@ async function main() {
         credentialAccess: !!values['credential-access'],
         directCommands: !!values['direct-commands'],
         replyRecovery: !!values['reply-recovery'],
+        replyConfirmation,
         changes: !!values.changes,
         docking: !!values.docking,
+        chatWindows: !!values['chat-windows'],
         terminal: !!values.terminal,
         continuity: !!values.continuity,
         automationRuns: automationModels.length,
         catalog: !!values.catalog,
         relaunched: !!values.relaunch,
         captures:
-          3 + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
+          3 + (values['chat-windows'] ? 2 : 0) + (values.attachments ? 2 : 0) + (values['reply-recovery'] ? 2 : 0) + (values.docking ? 3 : 0) + Number(!!values.lmstudio) + Number(!!values.summaries) + Number(review) + Number(desktopReview) + Number(!!values.questions) + (values.accounts ? (bundleBin ? 3 : 5) : helper || values.foundry || values['provider-keys'] || values['custom-endpoints'] || values['workspace-account'] || values['google-account'] || values['credential-access'] || values.engine || values.recipes || values['local-models'] || values.changes || values.files || values.continuity || values.terminal ? 2 : 0) + (values.manage || values.automations ? 2 : 0) +
           (values.catalog ? 2 : 0) + Number(!!values['desktop-status']) + Number(!!values.runtime) + Number(toolCatalog) + Number(spokenReplies) + 2 * Number(voiceSettings || !!values.dictation) + Number(mcpGrant) + Number(managedBrowser) + (browserSelection || turns ? 2 : 0),
         exit: values.abrupt ? 'abrupt' : 'quit',
       })

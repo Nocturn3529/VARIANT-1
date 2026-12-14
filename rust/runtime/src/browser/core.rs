@@ -265,6 +265,10 @@ impl BrowserRuntime {
         );
         let selection = Self::normalize(&selection)?;
         actor::validate(&command)?;
+        ensure!(
+            command.get("include_html").is_none() || selection["mode"] == "managed",
+            "Sanitized HTML requires a managed browser."
+        );
         if self.config.local_only {
             ensure!(selection["mode"] != "cloud", "Cloud browsers are disabled.");
             if let Some(url) = command["url"].as_str() {
@@ -349,6 +353,37 @@ impl BrowserRuntime {
         }
         ensure!(ok, "One or more browser sessions did not confirm cleanup.");
         self.lock().slots.clear();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn html_rejected_before_unsupported_session_or_profile_work() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let profile = tmp.path().join("profile");
+        let runtime =
+            BrowserRuntime::open(&tmp.path().join("app"), &profile, true)?.loopback_only();
+        for selection in [
+            json!({"mode":"personal","browser_id":"browser","profile_id":"profile"}),
+            json!({"mode":"cdp","cdp_url":"http://127.0.0.1:8623"}),
+            json!({"mode":"cloud","cloud_provider":"browser-use"}),
+        ] {
+            let cmd = json!({"action":"read","tab_id":"tab","owner_chat_id":"chat","run_id":"run","include_html":true});
+            let err = runtime
+                .execute(cmd, selection, Cancellation::default())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Sanitized HTML requires a managed browser."
+            );
+        }
+        assert!(runtime.lock().slots.is_empty());
+        assert!(!profile.exists());
         Ok(())
     }
 }

@@ -26,7 +26,7 @@ This requires a native host that advertises inline attachments for the session. 
 
 ## Finish saving an interrupted reply
 
-If the host kept a completed reply after an interruption, open that chat and choose **Review reply**. The review explains whether the reply needs to be added to the conversation or is already visible. **Finish saving** completes the original save without resending your message or running tools. **Later** leaves it pending. You can keep editing a draft during review.
+If the host kept a completed reply after an interruption, open that chat and choose **Review reply**. The review explains whether the reply needs to be added to the conversation or is already visible. **Finish saving** completes the original save without resending your message or running tools. When the reply is already saved and only its completion status is missing, choose **Refresh status**. The existing reply and usage record stay intact. **Later** leaves the review pending. You can keep editing a draft during review.
 
 If the save is unconfirmed, choose **Check status**. After switching chats, reconnecting or letting a review expire, check the current offer again before confirming.
 
@@ -37,6 +37,14 @@ Open **Project files**, **Review changes**, **Browser**, **Terminal** or **Conve
 Drag a heading to a side edge to place the panel in a column, or to the top or bottom of another panel to stack them. Drop in the center to swap positions. The white outline shows the resulting bounds. Release outside the workspace or press Escape to cancel. If a move would leave too little space, no outline appears and releasing leaves the layout unchanged.
 
 When space runs out, use the tabs to switch panels. Widening the window restores the arrangement. The native desktop starts with the chat alone on the next launch.
+
+### Open a chat in its own window
+
+On a native host that supports chat windows, choose **Detach chat** on the top bar while a chat is idle. The chat, draft and unsent attachments move together. Selecting that conversation again brings its existing window forward. You can open another chat in the main window or detach a different conversation.
+
+Use **Dock chat** or close the chat window when idle to return it. If a reply is running, let it finish or stop it first. Dock the chat to change models, use dictation or manage turn controls. The workspace panels stay in the main window.
+
+If ownership is uncertain, choose **Check status**. A connection loss returns unsent text and attachments to the main window when possible. Check the conversation before sending anything again. The app never automatically resends a message or reopens detached windows after a restart. Unsent drafts live in memory until you quit.
 
 ## Edit project files
 
@@ -272,6 +280,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--provider-keys` | Review, cancel, save, replace, add and remove synthetic keys. Source builds read the local host’s disposable inventory. Packaged tests use a simulated inventory. The harness intercepts every key change and verifies the provider settings file is unchanged. |
 | `--foundry` | Review an example endpoint and model, cancel a key entry, then exercise saving and removing a synthetic key. The harness intercepts all changes and verifies the profile on relaunch. |
 | `--ollama` | Read the desktop provider settings, intercept both explicit checks, and verify the model picker refresh and passive relaunch. No Ollama process or account is used. |
+| `--reply-confirmation` | Interrupt the completion status update after the answer and usage are saved. Defer the review, then refresh the status and verify a single charge and answer. |
 | `--reply-recovery` | Interrupt the transcript write in one chat and final settlement in another. Relaunch, defer both offers and confirm each fresh review. Verify one copy of each answer and one usage record per original turn with no extra provider request. |
 | `--direct-commands` | Send the status usage request and the retired memory command. Confirm that arguments stay out of the transcript after relaunch and neither command reaches the loopback provider. |
 | `--attachments` | Drop text and a PNG, remove one file, send a separate file without a prompt and check chat isolation and restored labels. The fixtures run against a local synthetic provider without file picker or clipboard access. |
@@ -280,6 +289,7 @@ The harness opens a real window. Give it control until the window closes. It sup
 | `--custom-endpoints` | Read the local host’s reserved test endpoint, then intercept creation, editing, key changes and removal. Verify that provider settings stay unchanged across relaunch. |
 | `--credential-access` | Read a fresh disposable profile, cancel a review, then exercise creation, reuse and disabling through intercepted messages. Verify that no key or access setting was written after relaunch. |
 | `--accounts` | Read account status from a disposable native host. Exercise MiniMax, Codex and, in source builds, personal xAI review with a temporary credential store. The test intercepts account changes before socket dispatch, supplies synthetic replies and never opens a sign-in link. |
+| `--chat-windows` | Send from a detached chat, focus it again, return a draft with an unsent attachment from one of two open windows and interrupt a window connection. Verify two turns across relaunch. |
 | `--docking` | On macOS, arrange a chat, Files, Changes, Terminal and a loopback WebKit page together. Compare each drop with the preview, verify the native view bounds, cancel a move with Escape and verify per-chat browser isolation through relaunch. |
 | `--changes` | Review both sides of a staged file, a Unicode path and an untracked file in a disposable project. Check chat isolation, reload, relaunch and unchanged file contents and metadata, including the Git index. |
 | `--files` | Edit one Unicode filename in two chats sharing a disposable project. Save from the second, verify line endings, exercise the first chat’s conflict and quit prompts, then verify saved contents on relaunch. |
@@ -436,7 +446,7 @@ The launcher sets `VARIANT1_RUST_PACKAGED=1` and `VARIANT1_RUST_HOST_MODE=native
 
 ## Scope and checks
 
-Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies and browsing on macOS, and dictation in the macOS bundle. Continue to use the existing desktop for the complete workbench and detached layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
+Development and local staging checks run on Apple Silicon. The current scope includes text chat with inline files, provider keys, custom endpoints, supported account sign-ins, chat organization, project folders, per-chat text editing and local Git review on macOS and Linux, line-based terminals and process logs, message search, clarification forms, basic tool activity, model selection, conversation details, per-chat Mutation settings, tool catalog controls, scheduled tasks, appearance, desktop driver status, explicit macOS permission requests, voice settings, spoken replies and browsing on macOS, dictation in the macOS bundle and separate chat windows. Continue to use the existing desktop for the complete workbench and detached panel layouts, agent control of desktop apps, manual web screenshots, sign-in popups, downloads, speech provider installation and release packaging. Other operating systems still need native integration testing.
 
 ```sh
 node --test scripts/test-native-desktop-package.js

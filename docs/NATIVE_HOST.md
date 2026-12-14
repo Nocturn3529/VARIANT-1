@@ -62,6 +62,22 @@ The command takes existing host and kernel locks, reads the local configuration 
 
 The check covers local data under the named profile. It does not assess external storage overrides, access to a selected model or availability of tools. A surviving connection record alone cannot prove that a process is running. Leave recovery decisions to the owning host.
 
+### Create a trial copy
+
+Quit both hosts. Choose a **new** directory name in an existing private location outside the source profile and checkout. The copy includes private settings, stored keys, chat data, attachments and any models inside the profile. Check the free space first.
+
+```sh
+cargo native --copy-profile "/absolute/path/to/source" "/absolute/path/to/new-copy"
+```
+
+The host executable also accepts `--copy-profile SOURCE NEW_COPY`. It inspects the source under its existing locks, stages the files beside the requested destination, verifies the staged copy and publishes it without replacing an existing entry. A remaining connection record blocks this operation. Reopen the original host and quit it cleanly before trying again. The command leaves the source and launch settings alone.
+
+Check for `created: true` and `verified_copy` in the `variant1.profile-copy.v1` report. If it reports `copy_durability_unconfirmed`, check whether the destination exists and verify it separately. On Windows the new directory inherits permissions from its parent. A forced exit can leave a private staging directory beginning with `.variant1-profile-`. Keep those files private too.
+
+Review any warnings before opening the copy. In particular, `pending_receipt_confirmation` means a completed run has a saved settlement and a checkpoint to reconcile. Use the recovery control for the existing answer. Do not send the prompt again.
+
+This command copies local data. It leaves absolute references to external projects and services unchanged. Opening a copy can resume scheduled work and reach those same resources. Use an isolated environment and check those settings before a trial. Keep a separate backup for rollback.
+
 ### Check a copy before a trial
 
 Create an independent, private copy while both hosts are stopped. Before opening the copy, compare its contents with the source.
@@ -200,6 +216,14 @@ After building the workspace, the following macOS checks exercise the Python ser
 
 The Rust listener binds IPv4 loopback, publishes its own PID and desktop owner in the port record, and authenticates the WebSocket and shutdown request. Adapter traffic uses a separate private key. The adapter listens on a Unix domain socket on macOS and Linux and loopback on Windows. The host observes adapter exit and desktop loss. Quit drains turns and stops owned processes.
 
+### Move an idle chat between windows
+
+On a native host advertising `hello.chat_windows`, a second window can share the running host. The main socket must have opened the chat. Open a second authenticated socket with `view_role=detached_chat`, the URL-encoded `view_chat_id` and `view_handoff=1`. Check the returned role, exact ID and `view_handoff` flag. Read the session on that socket. Its `submission_origin` identifies this window for one transfer.
+
+The main socket sends `chat:window:detach` with `session_id`, a new `request_id` and that `window_id`. Wait for the matching `chat:window:state` on both sockets. A successful `detached` response transfers admission for that chat to the second socket. Re-read the session to refresh attachment availability. The main window can still work in another chat. Either participant can request `chat:window:return` with the same session and window IDs and a fresh request ID while the chat is idle. A successful `docked` response retires the detached connection's authority.
+
+After a lost response, request `chat:window:get` with the session ID and a fresh request ID. Keep the draft in one place until the state is confirmed. A disconnect ends the transfer. Refresh the session and check the ticket if delivery was uncertain. Never resend an uncertain submission automatically.
+
 ### Model selection and credentials
 
 By default, native mode accepts qualified endpoints on explicit loopback addresses. Supported transports include OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini. The fixtures in [test_rust_host.py](../backend/tests/test_rust_host.py) and [test_native_host_providers.py](../backend/tests/test_native_host_providers.py) show the model entries and trusted-local support matrix. Built-in provider fixtures use explicit loopback overrides and `synthetic_auth: true` with a fixed test credential.
@@ -259,6 +283,8 @@ The native executable can run the following operations without opening the liste
 - `--cleanup-searxng <absolute-profile>` runs after the owning host exits. It checks ownership and local managed settings before attempting cleanup. A missing container record requires no action.
 
 ### Local inference
+
+The `hello` and `config` messages report `engine_ready` for the local process. For a local route, `model_ready` also requires that the ready engine matches the selected model and has finished switching. An ejected model stays selected and reports `model_ready: false`. Reading these fields does not start the engine. A configured cloud route can be ready while the local engine is off.
 
 Read `local-models:get` to inspect the installed files and selected runtime. On a host with `guarded_controls`, include the chosen row's `id` as `model_id` and its `file_identity` as `expected_file_identity` in `local-models:activate`. Include `runtime.model` as `expected_current_model` and `runtime.instance_id` as `expected_instance`. Use an empty string for a missing process. To stop a running managed model, send `local-models:eject` with its nonempty `expected_instance`. If the file or process changed, inspect the library again before making a new choice.
 

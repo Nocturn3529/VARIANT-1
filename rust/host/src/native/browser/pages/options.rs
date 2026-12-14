@@ -25,6 +25,9 @@ pub(super) fn parse(name: &str, args: &Value, allowed: &[&str]) -> Result<()> {
     let values = args.as_object().context("unexpected browser arguments")?;
     for (key, value) in values {
         match key.as_str() {
+            "include_html" if matches!(name, "read" | "navigate") => {
+                ensure!(value.is_boolean(), "Expected a boolean HTML option.");
+            }
             "include_screenshot" if can_capture(name) => {
                 ensure!(value.is_boolean(), "Expected a boolean screenshot option.");
             }
@@ -62,6 +65,26 @@ pub(in crate::native::browser) fn methods(mut methods: Value) -> Value {
         }
     }
     methods
+}
+
+pub(super) fn page(base: Value, managed: bool) -> Value {
+    let mut list = methods(base);
+    if managed {
+        for method in list.as_array_mut().unwrap() {
+            let note = match field(method, "name") {
+                "observe" => " Pass include_html=True for sanitized HTML.",
+                "navigate" => {
+                    " With a URL, pass include_html=True to read sanitized HTML after navigation."
+                }
+                _ => continue,
+            };
+            method["description"] = format!("{}{note}", field(method, "description")).into();
+            method["params"].as_array_mut().unwrap().push(
+                json!({"name":"include_html","type":"bool","required":false,"default":false}),
+            );
+        }
+    }
+    list
 }
 
 impl Request<'_> {
@@ -118,5 +141,60 @@ impl Request<'_> {
         } else {
             view["result"]["screenshot"] = image;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_options_are_additive_and_only_for_reads_or_url_navigation() -> Result<()> {
+        let root = super::super::descriptor();
+        assert_eq!(root["schema_revision"], "variant1.browser.native.v5");
+        assert_eq!(
+            root["handler_revision"],
+            "variant1.browser.native-handler.v5"
+        );
+        for method in root["methods"].as_array().unwrap() {
+            let offered = matches!(field(method, "alias"), "read" | "navigate");
+            assert_eq!(method["params"].get("include_html").is_some(), offered);
+            assert_eq!(
+                field(method, "signature").ends_with("idempotency_key='', include_html=False)"),
+                offered
+            );
+        }
+        let base = super::super::PAGE.clone();
+        let baseline = methods(base.clone());
+        assert_eq!(page(base.clone(), false), baseline);
+        let managed = page(base, true);
+        for (index, old) in baseline.as_array().unwrap().iter().enumerate() {
+            let previous = old["params"].as_array().unwrap();
+            let current = managed[index]["params"].as_array().unwrap();
+            assert!(current.starts_with(previous));
+            if matches!(field(old, "name"), "observe" | "navigate") {
+                assert_eq!(current.len(), previous.len() + 1);
+                assert_eq!(current.last().unwrap()["name"], "include_html");
+                assert_eq!(current.last().unwrap()["default"], false);
+            } else {
+                assert_eq!(current, previous);
+            }
+        }
+        for name in ["navigate", "read"] {
+            parse(name, &json!({"include_html":true}), &[])?;
+            assert!(parse(name, &json!({"include_html":"true"}), &[]).is_err());
+        }
+        for name in [
+            "select_page",
+            "back",
+            "reload",
+            "click",
+            "fill",
+            "screenshot",
+            "new_page",
+        ] {
+            assert!(parse(name, &json!({"include_html":true}), &[]).is_err());
+        }
+        Ok(())
     }
 }

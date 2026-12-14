@@ -40,6 +40,9 @@ pub(super) fn read_command(args: &Value) -> Result<Value> {
         .filter(|n| (1..=200000).contains(n))
         .context("invalid browser read limit")?;
     let mut command = json!({"action":"read","max_chars":max});
+    if args["include_html"] == true {
+        command["include_html"] = true.into();
+    }
     if let Some(limit) = args.get("max_elements") {
         ensure!(
             limit.as_u64().is_some_and(|n| n <= 1000),

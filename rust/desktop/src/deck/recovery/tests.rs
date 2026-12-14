@@ -242,3 +242,63 @@ fn interrupted_save_requires_a_new_offer_even_if_a_late_ack_arrives() {
     assert!(deck.recovery.status() == Some(Status::Offered));
     assert!(deck.finish_reply(now + TIMEOUT).is_none());
 }
+
+#[test]
+fn a_saved_reply_refreshes_only_the_matching_completion_record_once() {
+    let mut d = fixture();
+    let now = Instant::now();
+    let mut record = task();
+    record["status"] = "awaiting_confirmation".into();
+    let mut offer = record.clone();
+    offer["type"] = "orphaned_task".into();
+    assert!(d.ingest(offer).is_empty());
+    assert!(d.recovery.confirmation_only());
+    for attempt in 1..=2 {
+        let read = d.review_reply(now).unwrap();
+        record["checkpoint_id"] = attempt.to_string().repeat(64).into();
+        assert!(
+            d.reply_event(&read_response(&read, record.clone()), now)
+                .is_empty()
+        );
+        assert!(d.recovery.status() == Some(Status::Review(Phase::Confirmation)));
+        assert!(d.recovery.confirmation_only());
+        if attempt == 1 {
+            d.recovery.cancel();
+            assert!(d.finish_reply(now).is_none());
+        }
+    }
+    let write = d.finish_reply(now).unwrap();
+    assert!(d.recovery.confirmation_only());
+    assert!(d.finish_reply(now).is_none());
+    assert_eq!(write["checkpoint_id"], "2".repeat(64));
+    assert_eq!(write["text"], "");
+    assert_eq!(write["resume"], true);
+    assert_eq!(write["confirmed"], true);
+    let refreshed = d.reply_event(&saved(&write), now);
+    assert_eq!(
+        refreshed,
+        vec![
+            json!({"type":"chat:session:get","id":"a"}),
+            json!({"type":"chat:sessions"})
+        ]
+    );
+    assert!(d.recovery.status().is_none());
+    assert_eq!(d.current().unwrap().notice, "Completion status refreshed.");
+    assert_eq!(d.current().unwrap().draft, "Unsent text");
+    assert!(d.current().unwrap().pending.is_none());
+    assert!(d.reply_event(&saved(&write), now).is_empty());
+}
+
+#[test]
+fn crossing_from_transcript_to_confirmation_requires_a_new_review() {
+    let mut d = fixture();
+    let now = Instant::now();
+    offer(&mut d);
+    let read = d.review_reply(now).unwrap();
+    let mut changed = task();
+    changed["status"] = "awaiting_confirmation".into();
+    d.reply_event(&read_response(&read, changed), now);
+    assert!(d.recovery.status() == Some(Status::Offered));
+    assert!(d.recovery.confirmation_only());
+    assert!(d.finish_reply(now).is_none());
+}

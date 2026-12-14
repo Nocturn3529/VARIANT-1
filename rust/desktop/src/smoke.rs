@@ -30,6 +30,7 @@ mod speech;
 mod summaries;
 mod tool_catalog;
 mod voice;
+mod windows;
 mod workspace;
 use crate::ui::Desktop;
 use eframe::egui::{Context, Event, Modifiers, PointerButton, Pos2, ViewportCommand, vec2};
@@ -707,6 +708,10 @@ impl Smoke {
         );
         ctx.request_repaint_after(Duration::from_millis(45));
         if !self.input.is_empty() || ctx.will_discard() {
+            return;
+        }
+        if env::var("VARIANT1_NATIVE_WINDOWS").as_deref() == Ok("1") && self.chat_windows(app, ctx)
+        {
             return;
         }
         #[cfg(target_os = "macos")]

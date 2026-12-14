@@ -59,7 +59,11 @@ pub(super) fn validate(command: &Value) -> Result<()> {
                     .is_none_or(|v| v.as_u64().is_some_and(|n| n <= 1000)),
                 "Invalid element limit."
             );
-            &["max_chars", "max_elements"]
+            ensure!(
+                command.get("include_html").is_none_or(Value::is_boolean),
+                "Invalid HTML option."
+            );
+            &["max_chars", "max_elements", "include_html"]
         }
         "back" | "forward" | "reload" => &["document_epoch"],
         "wait" => {
@@ -102,6 +106,10 @@ pub(super) fn validate(command: &Value) -> Result<()> {
     }
     let tab = !matches!(action, "tabs" | "cleanup_run");
     ensure!(
+        action != "new_page" || !field(command, "tab_id").starts_with("popup:"),
+        "Reserved browser target."
+    );
+    ensure!(
         !tab || identifier(field(command, "tab_id")),
         "Missing browser target."
     );
@@ -142,6 +150,19 @@ struct Session {
     tabs: Tabs,
 }
 
+const OWNER_KEYS: [&str; 6] = [
+    "chat_id",
+    "conversation_id",
+    "branch_id",
+    "workspace_id",
+    "workspace_revision",
+    "worktree_id",
+];
+
+fn authorized(pins: &Value, scope: &Value) -> bool {
+    OWNER_KEYS.iter().all(|&key| pins[key] == scope[key]) && super::legacy::permits(pins, scope)
+}
+
 impl Session {
     async fn prepare(owner: &Owner, scope: &Value) -> Result<Self> {
         let cfg = &owner.config;
@@ -168,14 +189,7 @@ impl Session {
             super::legacy::permits(&profile.pins, scope),
             "Profile scope has changed."
         );
-        for key in [
-            "chat_id",
-            "conversation_id",
-            "branch_id",
-            "workspace_id",
-            "workspace_revision",
-            "worktree_id",
-        ] {
+        for key in OWNER_KEYS {
             profile.pins[key] = scope[key].clone();
         }
         let driver = Driver::start(&cfg.app, cfg.installed, &profile.home).await?;
@@ -281,9 +295,7 @@ impl Owner {
                     }
                 }
             };
-            if work.command["action"] != "cleanup_run"
-                && !super::legacy::permits(&session.profile.pins, &work.scope)
-            {
+            if !authorized(&session.profile.pins, &work.scope) {
                 drop(work.permit);
                 let _ = work.result.send(Ok(refused("PROFILE_SCOPE_CHANGED")));
                 continue;
@@ -340,5 +352,30 @@ impl Owner {
         }
         self.publish("connection_failed");
         session.close().await.is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_is_a_boolean_read_option_only() {
+        for valid in [true, false] {
+            assert!(
+                validate(&json!({"action":"read","tab_id":"tab","include_html":valid})).is_ok()
+            );
+        }
+        for invalid in [json!(null), json!("true"), json!(1), json!([])] {
+            assert!(
+                validate(&json!({"action":"read","tab_id":"tab","include_html":invalid})).is_err()
+            );
+        }
+        for action in ["new_page", "navigate"] {
+            assert!(validate(
+                &json!({"action":action,"tab_id":"tab","url":"about:blank","include_html":true})
+            )
+            .is_err());
+        }
     }
 }

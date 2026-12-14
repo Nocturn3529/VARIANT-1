@@ -13,7 +13,12 @@ pub(in crate::native) struct External {
     pub(in crate::native) runtime: BrowserRuntime,
     changed: Arc<tokio::sync::Mutex<()>>,
     approved: Arc<Mutex<HashMap<String, Binding>>>,
-    activity: Arc<Mutex<HashMap<String, Binding>>>,
+    activity: Arc<Mutex<HashMap<String, Activity>>>,
+}
+
+struct Activity {
+    binding: Binding,
+    scope: Value,
 }
 
 #[derive(Clone)]
@@ -58,20 +63,21 @@ impl External {
 
     pub(in crate::native) async fn finish(&self, chat: &str, run: &str) {
         let active = self.activity.lock().unwrap().remove(run);
-        if let Some(binding) = active {
-            if !self
-                .approved
-                .lock()
-                .unwrap()
-                .get(chat)
-                .is_some_and(|current| current.nonce == binding.nonce)
+        if let Some(Activity { binding, scope }) = active {
+            if scope["chat_id"] != chat
+                || !self
+                    .approved
+                    .lock()
+                    .unwrap()
+                    .get(chat)
+                    .is_some_and(|current| current.nonce == binding.nonce)
             {
                 return;
             }
             let command = json!({"owner_chat_id":chat,"run_id":run,"action":"cleanup_run"});
             if !self
                 .runtime
-                .execute(command, binding.selection, Cancellation::default())
+                .execute_scoped(command, binding.selection, scope, Cancellation::default())
                 .await
                 .is_ok_and(|v| v["ok"] == true)
             {
@@ -201,11 +207,13 @@ impl Request<'_> {
         command["owner_chat_id"] = json!(chat);
         command["run_id"] = json!(run);
         if field(&command, "action") != "tabs" {
-            external
-                .activity
-                .lock()
-                .unwrap()
-                .insert(run.clone(), grant.clone());
+            external.activity.lock().unwrap().insert(
+                run.clone(),
+                Activity {
+                    binding: grant.clone(),
+                    scope: self.call.owner["scope"].clone(),
+                },
+            );
         }
         let action = field(&command, "action").to_owned();
         let reply = external

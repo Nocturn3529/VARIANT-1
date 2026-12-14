@@ -77,11 +77,27 @@ fn sessions(db: &Connection) -> Result<Value> {
     } else {
         0
     };
-    Ok(json!({"version":version,
+    let mut report = json!({"version":version,
         "pending_replies":pending,
         "runtimes":scalar(db,"SELECT count(*) FROM astb_chat_runtime")?,
         "unfinished":scalar(db,"SELECT count(*) FROM astb_input_ticket WHERE state IN ('queued','resume_queued','parked','selected','preparing','running')")?,
-        "unknown_effects":scalar(db,"SELECT count(*) FROM astb_outer_tool_call WHERE state IN ('dispatched','unknown_effect')")?}))
+        "unknown_effects":scalar(db,"SELECT count(*) FROM astb_outer_tool_call WHERE state IN ('dispatched','unknown_effect')")?});
+    if pending > 0
+        && scalar(
+            db,
+            "SELECT count(*) FROM sqlite_schema WHERE name='astb_run_settlement' COLLATE NOCASE",
+        )? > 0
+    {
+        require(db, &["astb_run_settlement"])?;
+        let confirmations = scalar(
+            db,
+            "SELECT count(*) FROM native_reply_checkpoint c WHERE EXISTS (
+             SELECT 1 FROM astb_run_settlement s WHERE s.chat_id=c.chat_id
+             AND s.run_id=c.run_id AND s.admission_id=c.admission_id)",
+        )?;
+        report["pending_receipt_confirmations"] = confirmations.into();
+    }
+    Ok(report)
 }
 
 fn cells(db: &Connection) -> Result<Value> {
@@ -166,7 +182,16 @@ impl Check {
             {
                 self.warnings.push("uncertain_effects");
             }
-            if report["pending_replies"].as_i64().is_some_and(|n| n > 0) {
+            let confirmations = report["pending_receipt_confirmations"]
+                .as_i64()
+                .unwrap_or(0);
+            if confirmations > 0 {
+                self.warnings.push("pending_receipt_confirmation");
+            }
+            if report["pending_replies"]
+                .as_i64()
+                .is_some_and(|n| n > confirmations)
+            {
                 self.warnings.push("pending_reply");
             }
             self.stores.insert(key.to_owned(), report);

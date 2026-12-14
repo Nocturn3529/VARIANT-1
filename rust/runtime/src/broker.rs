@@ -850,7 +850,7 @@ impl Grant {
             let mut receipt = host
                 .receipts
                 .settle(&id, &reply, metadata.get().unwrap_or(&meta))?;
-            if command && reply["error"]["may_have_applied"] == true {
+            if (command || mutation) && reply["error"]["may_have_applied"] == true {
                 receipt["error"] = json!({"code":reply["error"]["code"],
                     "may_have_applied":true,"retryable":false});
             }

@@ -4,6 +4,9 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+mod popups;
+
 const INVALID: &str = "Unexpected Playwright response.";
 const LIMIT: usize = 4096;
 
@@ -18,6 +21,8 @@ pub(super) struct Page {
     pub frame: String,
     pub url: String,
     pub epoch: u64,
+    context: String,
+    opener: Option<String>,
 }
 
 fn new_epoch() -> Result<u64> {
@@ -55,14 +60,24 @@ impl Events {
                 }
             }
             "Page" if self.contexts.contains(parent) && init["isClosed"] != true => {
+                ensure!(!self.pages.contains_key(&id), INVALID);
                 let frame = guid(&init["mainFrame"])?;
                 let url = self.frames.remove(&frame).unwrap_or_default();
+                let opener = guid(&init["opener"]).ok().filter(|opener| {
+                    parent == self.context
+                        && self
+                            .pages
+                            .get(opener)
+                            .is_some_and(|page| page.context == parent)
+                });
                 self.pages.insert(
                     id,
                     Page {
                         frame,
                         url,
                         epoch: new_epoch()?,
+                        context: parent.to_owned(),
+                        opener,
                     },
                 );
             }
@@ -102,12 +117,34 @@ impl Events {
             self.closed = true;
         }
         self.contexts.remove(id);
-        self.pages.remove(id);
+        if self.pages.remove(id).is_some() {
+            for page in self.pages.values_mut() {
+                if page.opener.as_deref() == Some(id) {
+                    page.opener = None;
+                }
+            }
+        }
         self.frames.remove(id);
         self.elements.remove(id);
         self.requests.remove(id);
         self.routes.remove(id);
         self.dialogs.remove(id);
+    }
+
+    fn next_popup(&self, assigned: &HashSet<String>, local_only: bool) -> Option<(String, String)> {
+        if self.closed || self.context.is_empty() {
+            return None;
+        }
+        self.pages.iter().find_map(|(id, page)| {
+            let parent = page.opener.as_ref()?;
+            (page.context == self.context
+                && !assigned.contains(id)
+                && assigned.contains(parent)
+                && self.pages.get(parent)?.context == self.context
+                && (!local_only || super::loopback(&page.url))
+                && settings::navigation(&page.url).is_ok())
+            .then(|| (id.clone(), parent.clone()))
+        })
     }
 
     fn navigate(&mut self, id: &str, params: &Value) -> Result<()> {
@@ -133,6 +170,7 @@ pub(super) struct Wire {
     intercept: bool,
     local_only: bool,
     attached: bool,
+    managed: bool,
     assigned: HashSet<String>,
 }
 
@@ -147,14 +185,27 @@ impl Wire {
             intercept: local_only || selection["allow_private_urls"] == false,
             local_only,
             attached: selection["mode"] == "cdp",
+            managed: selection["mode"] == "managed",
             assigned: HashSet::new(),
         }
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.events.pages.get(id)
     }
+    pub fn next_popup(&self) -> Option<(String, String)> {
+        if !self.managed {
+            return None;
+        }
+        self.events.next_popup(&self.assigned, self.local_only)
+    }
     pub fn element(&self, id: &str) -> bool {
         self.events.elements.contains(id)
+    }
+    pub async fn dispose_element(&mut self, id: &str) -> Result<()> {
+        if self.events.elements.remove(id) {
+            self.dispatch(id, "dispose", json!({})).await?;
+        }
+        Ok(())
     }
     pub fn live(&self) -> bool {
         !self.events.closed
@@ -187,7 +238,11 @@ impl Wire {
 
     pub async fn scope(&mut self, page: &str) -> Result<()> {
         ensure!(
-            self.events.pages.contains_key(page) && self.assigned.insert(page.to_owned()),
+            self.events
+                .pages
+                .get(page)
+                .is_some_and(|p| p.context == self.events.context)
+                && self.assigned.insert(page.to_owned()),
             INVALID
         );
         if self.attached {

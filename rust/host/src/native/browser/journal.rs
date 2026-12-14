@@ -590,7 +590,7 @@ impl Request<'_> {
         Ok(())
     }
 
-    async fn check_journal_selection(&self) -> Result<()> {
+    pub(in crate::native::browser) async fn check_journal_selection(&self) -> Result<()> {
         let (selected, binding) = self.browser.binding(&self.call.chat_id).await?;
         ensure!(
             selected == self.selection

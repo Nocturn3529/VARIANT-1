@@ -1,4 +1,4 @@
-mod copy;
+pub(super) mod copy;
 mod stores;
 
 use super::{lock, same_file};

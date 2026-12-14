@@ -107,7 +107,7 @@ fn number(value: f64) -> String {
     format!("{mantissa}e{exponent:+03}")
 }
 
-fn usage(receipt: &Value) -> Result<([f64; 4], String)> {
+pub(super) fn usage(receipt: &Value) -> Result<([f64; 4], String)> {
     let mut values = [0.0; 4];
     for (amount, key) in
         values

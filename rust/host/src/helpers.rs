@@ -60,6 +60,7 @@ pub(super) fn helper(args: &[OsString]) -> Option<i32> {
     match args.first()?.to_str()? {
         "--check-installation" => Some(crate::bundle::inspection::command(&args[1..])),
         "--check-profile" => Some(crate::profile_owner::inspect(&args[1..])),
+        "--copy-profile" => Some(crate::profile_owner::copy_profile(&args[1..])),
         "--workbench-file" => Some(workbench(&args[1..])),
         "--cleanup-searxng" => Some(cleanup(&args[1..])),
         _ => None,

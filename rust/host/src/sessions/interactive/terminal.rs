@@ -20,6 +20,18 @@ fn check(sid: &str, run: &str, admission: &str, receipt: &Value) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn projected_reply(reply: &str) -> (String, bool) {
+    let clean = text(&json!(reply), REPLY_LIMIT + 1, false);
+    let trimmed = reply.trim_start();
+    let mut chars = reply[..reply.len() - trimmed.len()]
+        .chars()
+        .chain(clean.chars())
+        .chain(trimmed[trimmed.trim_end().len()..].chars());
+    let reply: String = chars.by_ref().take(REPLY_LIMIT).collect();
+    let truncated = chars.next().is_some();
+    (reply, truncated)
+}
+
 pub(super) fn settlement(
     db: &Connection,
     sid: &str,
@@ -168,14 +180,7 @@ impl Ledger {
             payload.len() <= RECEIPT_LIMIT,
             "settlement receipt too large"
         );
-        let clean = text(&json!(reply), REPLY_LIMIT + 1, false);
-        let trimmed = reply.trim_start();
-        let mut chars = reply[..reply.len() - trimmed.len()]
-            .chars()
-            .chain(clean.chars())
-            .chain(trimmed[trimmed.trim_end().len()..].chars());
-        let reply: String = chars.by_ref().take(REPLY_LIMIT).collect();
-        let truncated = chars.next().is_some();
+        let (reply, truncated) = projected_reply(reply);
         let stamp = now()?;
         let settled = receipt["settled_at"]
             .as_f64()
@@ -235,8 +240,6 @@ impl Ledger {
                 let reason = if receipt["status"] == "ok" { "turn_ok_before_input_delivery" } else { "turn_stopped_before_input_delivery" };
                 self.park_pending(db, sid, reason)?;
             }
-            db.execute("DELETE FROM native_reply_checkpoint WHERE chat_id=? AND run_id=? AND admission_id=?",
-                [sid,run,admission])?;
             settlement(db, sid, run, admission)?.context("missing settlement")
         }).or_else(|error| self.transaction(false, confirmed)?.ok_or(error))
     }

@@ -352,7 +352,7 @@ impl Host {
         .then_some(record)
     }
 
-    pub fn connect(&self) -> Option<WebSocket<TcpStream>> {
+    pub fn connect(&self, pinned: Option<&str>) -> Option<WebSocket<TcpStream>> {
         let record = self.verified()?;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, record.port));
         let timeout = Some(Duration::from_secs(3));
@@ -360,7 +360,23 @@ impl Host {
         stream.set_nodelay(true).ok()?;
         stream.set_write_timeout(timeout).ok()?;
         stream.set_read_timeout(timeout).ok()?;
-        let url = format!("ws://{addr}/ws?token={}", record.token);
+        let mut url = format!("ws://{addr}/ws?token={}", record.token);
+        if let Some(chat) = pinned {
+            if self.runtime != Runtime::Native
+                || chat.is_empty()
+                || chat.trim() != chat
+                || chat.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("view_role", "detached_chat")
+                .append_pair("view_chat_id", chat)
+                .append_pair("view_handoff", "1")
+                .finish();
+            url.push('&');
+            url.push_str(&query);
+        }
         let (socket, _) = tungstenite::client(url.as_str(), stream).ok()?;
         socket
             .get_ref()

@@ -2,6 +2,34 @@ use super::*;
 use serde_json::{json, Value};
 
 #[test]
+fn transfer_requires_two_explicit_paths_and_a_new_destination() -> Result<()> {
+    let base = tempfile::tempdir()?;
+    let dir = base.path().canonicalize()?;
+    let checkout = dir.join("checkout");
+    let source = dir.join("source Ω");
+    let target = dir.join("copy");
+    fs::create_dir(&source)?;
+    fs::create_dir(&checkout)?;
+    let valid = [
+        source.clone().into_os_string(),
+        target.clone().into_os_string(),
+    ];
+    validate_copy(&checkout, &valid)?;
+    assert!(!target.exists());
+    for invalid in [
+        vec![],
+        vec![valid[0].clone()],
+        vec![valid[0].clone(), valid[0].clone()],
+        vec![valid[0].clone(), "relative".into()],
+        vec![valid[0].clone(), checkout.join("copy").into_os_string()],
+        vec![valid[0].clone(), valid[1].clone(), "--release".into()],
+    ] {
+        assert!(validate_copy(&checkout, &invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn inspection_requires_an_explicit_profile_and_separate_copy_path() -> Result<()> {
     let base = tempfile::tempdir()?;
     let root = base.path().canonicalize()?.join("checkout");

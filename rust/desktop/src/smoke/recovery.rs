@@ -5,8 +5,16 @@ impl Smoke {
     pub(super) fn reply_recovery(&mut self, app: &mut Desktop, ctx: &Context) -> bool {
         self.fixture_root();
         let status = app.deck.recovery.status();
+        let confirmation = env::var("VARIANT1_NATIVE_CONFIRMATION").as_deref() == Ok("1");
         match self.step {
-            7 | 12 if app.deck.ready() && status == Some(Status::Unconfirmed) => {
+            7 | 12
+                if app.deck.ready()
+                    && (status == Some(Status::Unconfirmed)
+                        || self.step == 7
+                            && confirmation
+                            && status == Some(Status::Offered)
+                            && app.deck.recovery.confirmation_only()) =>
+            {
                 assert!(app.deck.current().unwrap().pending.is_none());
                 if self.step == 7 {
                     app.change(None);
@@ -29,6 +37,8 @@ impl Smoke {
         let transcript = self.step == 31;
         let (owner, phase, shot) = if transcript {
             (&self.second, Phase::Transcript, "add-reply")
+        } else if confirmation {
+            (&self.first, Phase::Confirmation, "save-reply")
         } else {
             (&self.first, Phase::Settlement, "save-reply")
         };
@@ -37,6 +47,12 @@ impl Smoke {
         }
         let chat = app.deck.current().unwrap();
         assert!(chat.pending.is_none());
+        let refresh = phase == Phase::Confirmation;
+        let success = if refresh {
+            "Completion status refreshed."
+        } else {
+            "Reply saved."
+        };
         let hit = match self.answer_step {
             0 if status == Some(Status::Offered) => {
                 assert_eq!(chat.lines.len(), if transcript { 1 } else { 2 });
@@ -51,9 +67,13 @@ impl Smoke {
             4 if status == Some(Status::Review(phase))
                 && self.output.join(format!("{shot}.png")).is_file() =>
             {
-                "Finish saving"
+                if refresh {
+                    "Refresh status"
+                } else {
+                    "Finish saving"
+                }
             }
-            5 if status.is_none() && chat.notice == "Reply saved." && chat.lines.len() == 2 => {
+            5 if status.is_none() && chat.notice == success && chat.lines.len() == 2 => {
                 assert!(chat.lines[0].user && !chat.lines[1].user);
                 self.answer_step = 0;
                 return false;

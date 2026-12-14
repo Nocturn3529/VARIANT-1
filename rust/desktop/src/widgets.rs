@@ -4,6 +4,7 @@ use eframe::egui::{self, *};
 #[derive(Clone, Copy)]
 pub enum Icon {
     Sidebar,
+    Detach,
     Folder,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     Changes,
@@ -37,6 +38,15 @@ pub fn symbol(p: &Painter, center: Pos2, icon: Icon, color: Color32) {
         );
     };
     match icon {
+        Icon::Detach => {
+            line(-1., -5., -6., -5.);
+            line(-6., -5., -6., 6.);
+            line(-6., 6., 5., 6.);
+            line(5., 6., 5., 1.);
+            line(-1., 1., 6., -6.);
+            line(1., -6., 6., -6.);
+            line(6., -6., 6., -1.);
+        }
         Icon::Clock => {
             p.circle_stroke(center, 6.5, stroke);
             line(0., -3.5, 0., 0.);

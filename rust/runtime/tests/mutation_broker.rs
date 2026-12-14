@@ -500,6 +500,99 @@ else:
 }
 
 #[tokio::test]
+async fn failed_candidate_after_successful_command_preserves_effect_without_replay() -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    f.set_authority(true, 0)?;
+    f.cell(
+        CHAT,
+        "partial-effect",
+        r#"
+import sys
+def append_then_read(program, path, fail):
+    tools.run_command(argv=[program, "-I", "-S", "-c",
+        "import sys\nwith open(sys.argv[1],'ab') as stream: stream.write(b'x')", path], check=True)
+    data = tools.read_file(path)
+    if fail:
+        raise ValueError("postprocessing failed")
+    return data
+
+args = {"program":sys.executable, "path":"effect", "fail":True}
+try:
+    toolbelt.synthesize(append_then_read, slot=7, invoke=args)
+except Variant1CapabilityError as exc:
+    assert exc.code == "candidate_execution_error", exc
+    assert "postprocessing failed" in str(exc) and "before retrying" in str(exc), exc
+    first = exc.receipt["result_metadata"]["mutation_activation"]["first_call"]
+    assert first["error"]["may_have_applied"] and not first["error"]["retryable"], first
+    failure = toolbelt.last_failure()
+    assert failure.arguments == args and failure.receipt["receipt_id"] == first["receipt_id"]
+    for receipt in (exc.receipt, first["receipt"], failure.receipt):
+        assert receipt["status"] == "unknown_effect", receipt
+        assert receipt["error"] == {"code":exc.code, "may_have_applied":True, "retryable":False}, receipt
+else:
+    raise AssertionError("A post-effect exception was lost")
+assert tools.append_then_read(sys.executable, "second", False) == "x"
+"#,
+    )
+    .await?;
+    assert_eq!(fs::read(f.cwd.join("effect"))?, b"x");
+    assert_eq!(fs::read(f.cwd.join("second"))?, b"x");
+    let db = Connection::open_with_flags(
+        f.root.path().join("data/astb/kernel-tool-receipts.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let counts: (u64, u64, u64) = db.query_row(
+        "SELECT count(*) FILTER (WHERE a.capability='run_command'),
+                count(*) FILTER (WHERE a.capability='run_command' AND o.status='ok'),
+                count(*) FILTER (WHERE o.status='unknown_effect' AND o.code='candidate_execution_error')
+         FROM kernel_tool_admission a LEFT JOIN kernel_tool_outcome o USING(id)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    assert_eq!(counts, (2, 2, 2));
+    drop(db);
+    f.close().await
+}
+
+#[tokio::test]
+async fn failed_candidate_after_read_or_rejected_command_does_not_claim_a_write() -> Result<()> {
+    let Some(f) = Fixture::new()? else {
+        return Ok(());
+    };
+    f.set_authority(true, 0)?;
+    fs::write(f.cwd.join("fixture.txt"), "unchanged")?;
+    f.cell(
+        CHAT,
+        "no-effect",
+        r#"
+def inspect_and_fail(operation):
+    if operation == "reject":
+        tools.run_command(argv=[])
+    elif operation == "list":
+        tools.run_command(mode="processes")
+    else:
+        tools.read_file("fixture.txt")
+    raise ValueError("read completed")
+
+assert toolbelt.synthesize(inspect_and_fail, slot=7)["installed"]
+for operation in ("read", "list", "reject"):
+    try:
+        tools.inspect_and_fail(operation)
+    except Variant1CapabilityError as exc:
+        assert exc.code == "candidate_execution_error", exc
+        assert exc.receipt["status"] == "failed" and "error" not in exc.receipt, exc.receipt
+        assert ("read completed" in str(exc)) == (operation != "reject"), exc
+    else:
+        raise AssertionError(operation)
+"#,
+    )
+    .await?;
+    f.close().await
+}
+
+#[tokio::test]
 async fn nested_overlay_uses_current_seed_wrapper_and_detects_proxy_cycles() -> Result<()> {
     let Some(f) = Fixture::new()? else {
         return Ok(());

@@ -16,10 +16,19 @@ fn content(
             ui.weak("Checking the saved reply…");
         }
         Status::Saving => {
-            ui.weak("Finishing the save…");
+            ui.weak(if deck.recovery.confirmation_only() {
+                "Refreshing completion status…"
+            } else {
+                "Finishing the save…"
+            });
         }
         Status::Offered | Status::Unconfirmed => {
-            let (message, label) = if status == Status::Offered {
+            let (message, label) = if deck.recovery.confirmation_only() {
+                (
+                    "Reply saved. Completion status needs a refresh.",
+                    "Review reply",
+                )
+            } else if status == Status::Offered {
                 ("An interrupted reply needs saving.", "Review reply")
             } else {
                 ("Reply status unconfirmed.", "Check status")
@@ -37,8 +46,15 @@ fn content(
             ui.strong(match phase {
                 Phase::Transcript => "Add the existing reply to this chat?",
                 Phase::Settlement => "Finish saving the visible reply?",
+                Phase::Confirmation => "Reply saved. Refresh its completion status?",
             });
-            ui.weak("This won’t resend your message or run any tools.");
+            let action = if phase == Phase::Confirmation {
+                ui.weak("Only the status changes. No work or charges will repeat.");
+                "Refresh status"
+            } else {
+                ui.weak("This won’t resend your message or run any tools.");
+                "Finish saving"
+            };
             ui.horizontal_wrapped(|ui| {
                 let cancel = ui.button("Later");
                 manager.watch("Later", &cancel);
@@ -47,9 +63,9 @@ fn content(
                 }
                 let save = ui.add_enabled(
                     ready,
-                    Button::new(RichText::new("Finish saving").strong().color(INK)).fill(PAPER),
+                    Button::new(RichText::new(action).strong().color(INK)).fill(PAPER),
                 );
-                manager.watch("Finish saving", &save);
+                manager.watch(action, &save);
                 if save.clicked() {
                     command = deck.finish_reply(now);
                 }

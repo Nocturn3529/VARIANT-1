@@ -1,4 +1,8 @@
 mod check;
+pub(super) fn copy_profile(args: &[std::ffi::OsString]) -> i32 {
+    check::copy::command(args)
+}
+
 pub(super) fn inspect(args: &[std::ffi::OsString]) -> i32 {
     check::command(args)
 }

@@ -7,10 +7,11 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-fn config(route: &Value, prewarm: bool) -> Value {
+fn config(route: &Value, prewarm: bool, local: Value) -> Value {
     json!({"type":"config","mode":route["mode"].as_str().unwrap_or("local"),"provider":field(route,"provider"),
         "providers":[],"has_key":false,
-        "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":field(route,"model"),"model_ready":!route.is_null()})
+        "local_engine_wanted":route["mode"]=="local" || prewarm,"local_prewarm":prewarm,"cloud_model":field(route,"model"),
+        "model_ready":super::model_ready(route, &local),"engine_ready":local["ready"]==true,"local":local})
 }
 
 pub(super) struct Navigation<'a> {
@@ -93,7 +94,6 @@ impl Native {
             providers::snapshot(&host.catalog, main, host.oauth.personal)
         })
         .await?;
-        status["local"] = self.catalog.local.status();
         status["voice"] = self.speech.state().await?;
         Ok(status)
     }

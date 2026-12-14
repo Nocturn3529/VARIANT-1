@@ -24,6 +24,7 @@ struct Saved {
 struct Pending {
     saved: Saved,
     digest: String,
+    settled: bool,
 }
 
 fn intact(db: &Connection, saved: &Saved) -> Result<()> {
@@ -85,45 +86,52 @@ fn pending(db: &Connection, sid: &str) -> Result<Option<Pending>> {
         "incorrect reply checkpoint owner"
     );
     intact(db, &saved)?;
+    let settled = terminal::settlement(db, sid, &run, &admission)?;
+    if let Some(record) = &settled {
+        let receipt = &saved.answer["receipt"];
+        let (reply, truncated) = terminal::projected_reply(value(&saved.answer, "text"));
+        let (_, usage) = budget::usage(receipt)?;
+        ensure!(
+            &record["receipt"] == receipt
+                && record["final_reply"] == reply
+                && record["reply_truncated"] == truncated
+                && record["settled_at"] == receipt["settled_at"]
+                && db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM astb_budget_charge c JOIN astb_budget_event e
+                     ON e.event_id=c.event_id AND e.chat_id=c.chat_id AND e.run_id=c.run_id
+                     WHERE c.chat_id=? AND c.run_id=? AND c.usage_json=? AND e.usage_json=c.usage_json)",
+                    params![sid, run, usage], |row| row.get::<_,bool>(0))?,
+            "inconsistent settled reply"
+        );
+    }
     for ticket in [&saved.root, &saved.ticket] {
         ensure!(db.query_row(
             "SELECT EXISTS(SELECT 1 FROM astb_input_ticket
              WHERE chat_id=?1 AND ticket_id=?2 AND run_id=?3 AND state='completed'
-             AND transcript_committed_at IS NOT NULL AND error='interrupted_before_settlement'
+             AND transcript_committed_at IS NOT NULL AND (error='interrupted_before_settlement' OR (?7 AND error=''))
              AND json_extract(proof_json,'$.chat_id')=?1 AND json_extract(proof_json,'$.ticket_id')=?2
              AND json_extract(proof_json,'$.run_id')=?3 AND json_extract(proof_json,'$.admission_id')=?4
              AND json_extract(proof_json,'$.native_ledger')=?5 AND json_extract(proof_json,'$.root')=?6)",
-             params![sid,ticket,run,admission,saved.instance,ticket==&saved.root],|r| r.get::<_,bool>(0))?,
+             params![sid,ticket,run,admission,saved.instance,ticket==&saved.root,settled.is_some()],|r| r.get::<_,bool>(0))?,
              "missing interrupted admission");
     }
-    ensure!(
-        terminal::settlement(db, sid, &run, &admission)?.is_none(),
-        "reply already settled"
-    );
     Ok(Some(Pending {
         saved,
         digest: hash,
+        settled: settled.is_some(),
     }))
 }
 
 pub(super) fn recheck(db: &Connection, sid: &str, expected: &str) -> Result<()> {
     ensure!(
-        pending(db, sid)?.is_some_and(|entry| entry.digest == expected),
+        pending(db, sid)?.is_some_and(|entry| !entry.settled && entry.digest == expected),
         "reply checkpoint changed"
     );
     Ok(())
 }
 
-fn provisional(receipt: &Value) -> Value {
-    let mut prior = receipt.clone();
-    prior["status"] = "unknown".into();
-    prior["settled"] = false.into();
-    prior["settled_at"] = 0.0.into();
-    prior
-}
-
 impl Saved {
-    fn phase(&self, store: &SessionStore) -> Result<Option<(SessionHead, bool)>> {
+    fn phase(&self, store: &SessionStore, settled: bool) -> Result<Option<(SessionHead, bool)>> {
         let saved = &self.head;
         let sid = &saved.session_id;
         store.read(|snap| {
@@ -132,7 +140,9 @@ impl Saved {
                 return Ok(None);
             }
             let written = head != *saved;
-            if written && head.version.checked_sub(1) != Some(saved.version) {
+            if (settled && !written)
+                || written && head.version.checked_sub(1) != Some(saved.version)
+            {
                 return Ok(None);
             }
             let user = snap.db.query_row(
@@ -181,8 +191,11 @@ impl Saved {
                     "reply transcript changed"
                 );
                 let receipt = state::field(snap.db, &head, "last_run_receipt")?.unwrap_or_default();
+                if settled && receipt == receipts::sanitize(&self.answer["receipt"]) {
+                    return Ok(None);
+                }
                 ensure!(
-                    receipt == receipts::sanitize(&provisional(&self.answer["receipt"])),
+                    receipt == receipts::sanitize(&receipts::provisional(&self.answer["receipt"])),
                     "reply receipt changed"
                 );
             } else {
@@ -196,7 +209,9 @@ impl Saved {
 impl Pending {
     fn notice(&self, written: bool, challenge: &str) -> Result<Value> {
         let saved = &self.saved;
-        let status = if written {
+        let status = if self.settled {
+            "awaiting_confirmation"
+        } else if written {
             "awaiting_settlement"
         } else {
             "awaiting_transcript"
@@ -257,7 +272,7 @@ impl Ledger {
         let Some(entry) = self.transaction(false, |db| pending(db, sid))? else {
             return Ok(None);
         };
-        let Some((_, written)) = entry.saved.phase(store)? else {
+        let Some((_, written)) = entry.saved.phase(store, entry.settled)? else {
             return Ok(None);
         };
         Ok(Some(entry.notice(written, challenge)?))
@@ -274,7 +289,9 @@ impl Ledger {
             .transaction(false, |db| pending(db, sid))?
             .context("missing reply checkpoint")?;
         let saved = &entry.saved;
-        let (head, written) = saved.phase(store)?.context("stale transcript")?;
+        let (head, written) = saved
+            .phase(store, entry.settled)?
+            .context("stale transcript")?;
         ensure!(
             entry.notice(written, challenge)? == *expected,
             "stale reply review"
@@ -287,23 +304,70 @@ impl Ledger {
                 &head,
                 &saved.ticket,
                 &saved.answer,
-                &provisional(receipt),
+                &receipts::provisional(receipt),
             )?
         };
         ensure!(
             saved
-                .phase(store)?
+                .phase(store, entry.settled)?
                 .is_some_and(|current| current == (head.clone(), true)),
             "reply transcript changed"
         );
-        self.settle_inner(
-            sid,
-            &saved.run,
-            &saved.admission,
-            receipt,
-            value(&saved.answer, "text"),
-            Some(&entry.digest),
-        )?;
-        store.confirm_reply(&head, receipt)
+        if !entry.settled {
+            self.settle_inner(
+                sid,
+                &saved.run,
+                &saved.admission,
+                receipt,
+                value(&saved.answer, "text"),
+                Some(&entry.digest),
+            )?;
+        }
+        self.transaction(false, |db| {
+            ensure!(
+                pending(db, sid)?
+                    .is_some_and(|current| current.settled && current.digest == entry.digest),
+                "settled checkpoint changed"
+            );
+            Ok(())
+        })?;
+        self.project(store, &head, receipt, Some(&entry.digest))
+    }
+
+    pub fn confirm_reply(
+        &self,
+        store: &SessionStore,
+        head: &SessionHead,
+        receipt: &Value,
+    ) -> Result<()> {
+        self.project(store, head, receipt, None)
+    }
+
+    fn project(
+        &self,
+        store: &SessionStore,
+        head: &SessionHead,
+        receipt: &Value,
+        expected: Option<&str>,
+    ) -> Result<()> {
+        store.confirm_reply(head, receipt)?;
+        if receipt["status"] == "ok" {
+            let sid = &head.session_id;
+            let run = value(receipt, "run_id");
+            let payload = super::canonical(receipt.clone())?;
+            if self.transaction(true, |db| {
+                schema::writable(db,sid)?;
+                db.execute(
+                    "DELETE FROM native_reply_checkpoint AS c WHERE chat_id=?1 AND run_id=?2
+                     AND (?3 IS NULL OR payload_sha256=?3)
+                     AND EXISTS(SELECT 1 FROM astb_run_settlement s WHERE s.chat_id=c.chat_id
+                         AND s.run_id=c.run_id AND s.admission_id=c.admission_id AND s.receipt_json=?4)",
+                    params![sid,run,expected,payload])?;
+                Ok(())
+            }).is_err() {
+                eprintln!("[op] level=warn source=run event=reply_checkpoint_cleanup_pending");
+            }
+        }
+        Ok(())
     }
 }

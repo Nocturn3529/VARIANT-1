@@ -1,3 +1,5 @@
+mod popups;
+
 use super::connect::milliseconds;
 use super::elements::{capture, stale, Observation};
 use super::protocol::{guid, Wire};
@@ -55,7 +57,7 @@ impl Tabs {
         Ok(
             json!({"owner_chat_id":self.chat,"id":id,"tab_id":id,"url":url,
             "title":tab.title,"active":active,"shown":active && self.visible(),
-            "opened_by":"agent","opened_run_id":tab.run,"kept":tab.mark,"document_epoch":page.epoch,
+            "opened_by":if tab.run.is_empty(){"popup"}else{"agent"},"opened_run_id":tab.run,"kept":tab.mark,"document_epoch":page.epoch,
             "storage_scope":if self.options["mode"]=="cdp"{"attached"}else{"chat"}}),
         )
     }
@@ -81,6 +83,7 @@ impl Tabs {
                 tab.observed.clear(wire).await?;
             }
         }
+        self.discover_popups(wire).await?;
         if !self.items.contains_key(&self.active) {
             self.active = self.items.keys().next_back().cloned().unwrap_or_default();
         }
@@ -120,7 +123,7 @@ impl Tabs {
 
     async fn new_page(&mut self, wire: &mut Wire, id: &str, run: &str) -> Result<()> {
         ensure!(
-            !self.items.contains_key(id) && self.items.len() < 128,
+            !self.items.contains_key(id) && self.items.len() < popups::PAGE_LIMIT,
             "Browser page unavailable."
         );
         let reply = wire.call(&wire.context(), "newPage", json!({})).await?;
@@ -159,6 +162,13 @@ impl Tabs {
     }
 
     pub async fn execute(&mut self, wire: &mut Wire, cmd: &Value) -> Result<Value> {
+        ensure!(
+            cmd.get("include_html").is_none()
+                || (self.options["mode"] == "managed"
+                    && cmd["action"] == "read"
+                    && cmd["include_html"].is_boolean()),
+            "Invalid HTML request."
+        );
         self.refresh(wire).await?;
         let run = field(cmd, "run_id");
         let id = field(cmd, "tab_id");
@@ -169,7 +179,7 @@ impl Tabs {
                 let ids = self
                     .items
                     .iter()
-                    .filter(|(_, tab)| tab.run == run && tab.mark.is_empty())
+                    .filter(|(_, tab)| self.temporary(wire, tab, run))
                     .map(|(id, _)| id.clone())
                     .collect::<Vec<_>>();
                 for key in ids {
@@ -179,6 +189,9 @@ impl Tabs {
             }
             "new_page" if self.items.contains_key(id) => {
                 return Ok(json!({"ok":false,"phase":"admission","code":"DUPLICATE_TAB"}))
+            }
+            "new_page" if self.items.len() >= popups::PAGE_LIMIT => {
+                return Ok(json!({"ok":false,"phase":"admission","code":"PAGE_LIMIT"}));
             }
             "new_page" => self.new_page(wire, id, run).await?,
             _ if !self.items.contains_key(id) => return Ok(stale()),
@@ -241,12 +254,19 @@ impl Tabs {
                 value["marked"] = true.into();
             }
             "read" => {
-                if exposed.saturating_sub(tab.observed.count()) > 3456 {
+                let nodes = cmd["max_elements"].as_u64().unwrap_or(256) as usize;
+                if exposed
+                    .saturating_sub(tab.observed.count())
+                    .saturating_add(nodes)
+                    > 3712
+                {
                     return Ok(json!({"ok":false,"phase":"admission","code":"OBSERVATION_LIMIT"}));
                 }
                 let max = cmd["max_chars"].as_u64().unwrap_or(200000) as usize;
-                let nodes = cmd["max_elements"].as_u64().unwrap_or(256).min(256) as usize;
-                value = tab.observed.read(wire, &tab.page, max, nodes).await?;
+                value = tab
+                    .observed
+                    .read(wire, &tab.page, max, nodes, cmd["include_html"] == true)
+                    .await?;
             }
             "screenshot" => value = capture(wire, &tab.page, timeout).await?,
             _ => {

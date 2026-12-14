@@ -92,6 +92,7 @@ impl Admission {
         ensure!(
             !*native.stopping.borrow()
                 && !active.contains_key(sid)
+                && native.admits(sid, owner)
                 && !native.deletions.blocked(sid),
             "session busy"
         );
@@ -132,7 +133,7 @@ impl Admission {
         } else {
             None
         };
-        let tabs = if input
+        let (tabs, tab_workspace) = if input
             .references
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -140,20 +141,23 @@ impl Admission {
             let chat = sid.clone();
             let key = ticket.clone();
             let native = self.native.clone();
-            self.native
+            let workspace = self
+                .native
                 .db(move |s| {
-                    s.head(&chat)?;
                     ensure!(!s.has_ticket(&chat, &key)?, "duplicate ticket");
-                    recovery::guard(&native, &s, &chat, false)
+                    recovery::guard(&native, &s, &chat, false)?;
+                    super::execution::workspace(&s, &chat, &native.home)
                 })
                 .await?;
             let mut cancel = run.cancel.subscribe();
-            tokio::select! {
-                tabs = self.native.browser.tabs_for_input(&sid, &run.id) => tabs,
+            let tabs = tokio::select! {
+                biased;
                 _ = cancel.wait_for(|v| *v) => anyhow::bail!("request cancelled"),
-            }
+                tabs = self.native.browser.tabs_for_input(&sid, &run.id, &workspace.1["work_scope"]) => tabs,
+            };
+            (tabs, Some(workspace))
         } else {
-            Value::Null
+            (Value::Null, None)
         };
         let native = self.native.clone();
         self.native
@@ -161,6 +165,12 @@ impl Admission {
                 let head = s.head(&sid)?;
                 ensure!(!s.has_ticket(&sid, &ticket)?, "duplicate ticket");
                 recovery::guard(&native, &s, &sid, direct.is_some())?;
+                if let Some(expected) = tab_workspace {
+                    ensure!(
+                        super::execution::workspace(&s, &sid, &native.home)? == expected,
+                        "attachment_preparation_failed"
+                    );
+                }
                 if let Some((command, display)) = direct {
                     ensure!(!*run.cancel.borrow(), "request cancelled");
                     let user = json!({"role":"user","text":display,"ticket_id":ticket,
@@ -446,12 +456,13 @@ impl Admission {
         if !durable {
             receipt = provisional;
         }
+        let projection = self.native.ledger.clone();
         let appended = if let Some(head) = committed {
             let confirmed = receipt.clone();
             self.native
                 .db(move |s| {
                     if durable {
-                        if s.confirm_reply(&head, &confirmed).is_err() {
+                        if projection.confirm_reply(&s, &head, &confirmed).is_err() {
                             eprintln!(
                                 "[op] level=warn source=run event=receipt_projection_unavailable"
                             );
@@ -557,15 +568,17 @@ impl Native {
         };
         let bound = |key: &str| msg.get(key).is_some_and(|v| !v.is_null() && v != "");
         let explicit = bound("admission_id") || bound("run_id") || bound("delivery");
+        let Some(_access) = self.claim_window(sid, &peer.id) else {
+            let mut denied = rejection("window_not_owner");
+            if explicit {
+                denied["type"] = "chat:queue_rejected".into();
+                denied["accepted"] = false.into();
+            }
+            return send(&peer.out, denied).await;
+        };
         if ChatInput::requires_inline(&msg["attachments"]) {
-            let current = peer.pinned.is_none()
-                && sid == peer.viewed
-                && self
-                    .listeners
-                    .lock()
-                    .unwrap()
-                    .get(&peer.id)
-                    .is_some_and(|l| l.viewed == sid);
+            let current = sid == peer.viewed
+                && super::windows::inline(&self.listeners.lock().unwrap(), sid, &peer.id);
             if !current
                 || explicit
                 || (bound("resume") && msg["resume"] != false)

@@ -28,6 +28,7 @@ mod speech;
 mod tools;
 mod turns;
 mod voice;
+mod windows;
 use crate::{
     art::*,
     deck::{Deck, Outcome, Step, turns::Pause},
@@ -59,6 +60,8 @@ fn notice_text(p: &Painter, text: &str, width: f32) -> std::sync::Arc<Galley> {
 }
 
 pub struct Desktop {
+    pub(crate) windows: windows::Windows,
+    pinned: bool,
     attachments: attachments::Picker,
     dock: Dock,
     pub deck: Deck,
@@ -121,13 +124,24 @@ fn desktop_style(ctx: &Context) {
 impl Desktop {
     pub fn new(ctx: &Context, config: Config) -> Self {
         desktop_style(ctx);
+        let link = Link::launch(config.clone(), ctx.clone());
+        Self::surface(config, link, logo(ctx), false)
+    }
+
+    fn surface(config: Config, link: Link, logo: TextureHandle, pinned: bool) -> Self {
         Self {
+            windows: Default::default(),
+            pinned,
             deck: Deck::default(),
             dock: Dock::default(),
-            link: Some(Link::launch(config.clone(), ctx.clone())),
+            link: Some(link),
             #[cfg(target_os = "macos")]
             browser: crate::browser::Browser::new(&config.data),
-            models: picker::Picker::load(&config.data),
+            models: if pinned {
+                Default::default()
+            } else {
+                picker::Picker::load(&config.data)
+            },
             config,
             failure: None,
             sidebar: true,
@@ -154,12 +168,16 @@ impl Desktop {
             review_view: Default::default(),
             animate: true,
             focus_search: false,
-            logo: logo(ctx),
+            logo,
             composer: Rect::NOTHING,
             send: Rect::NOTHING,
             model: Rect::NOTHING,
             #[cfg(feature = "smoke")]
-            smoke: crate::smoke::Smoke::load(),
+            smoke: if pinned {
+                None
+            } else {
+                crate::smoke::Smoke::load()
+            },
         }
     }
 
@@ -167,6 +185,9 @@ impl Desktop {
         let Some(value) = cmd else {
             return;
         };
+        if self.pinned && !windows::allowed(&self.deck.active, &value) {
+            return;
+        }
         #[cfg(all(feature = "smoke", target_os = "macos"))]
         if matches!(
             value["type"].as_str(),
@@ -272,6 +293,10 @@ impl Desktop {
         }
     }
     pub fn change(&mut self, id: Option<&str>) {
+        if self.pinned || id.is_some_and(|id| self.windows.focus(id)) {
+            self.menu = false;
+            return;
+        }
         let cmd = self.deck.navigate(id);
         self.post(cmd);
         self.menu = false;
@@ -324,7 +349,8 @@ impl Desktop {
                 break;
             };
             match event {
-                Wire::Online(epoch, origin) => {
+                Wire::Online(epoch, origin, supports_windows) => {
+                    self.windows.supported = supports_windows;
                     self.deck.bind_origin(&origin);
                     self.deck.recovery.native = self.config.runtime == Runtime::Native;
                     let cmd = self.deck.online(epoch);
@@ -359,6 +385,10 @@ impl Desktop {
                     }
                 }
                 Wire::Frame(mut value) => {
+                    if value["type"] == "chat:window:state" {
+                        self.windows.receive(&value);
+                        continue;
+                    }
                     #[cfg(target_os = "macos")]
                     if let Some(panel) = self.dictation.as_mut() {
                         if matches!(
@@ -567,6 +597,7 @@ impl Desktop {
                     }
                 }
                 Wire::Offline => {
+                    self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
@@ -578,6 +609,7 @@ impl Desktop {
                     self.menu = false
                 }
                 Wire::Failed(reason) => {
+                    self.windows.reset(&mut self.deck);
                     self.reviews.disconnect(&mut self.deck);
                     self.computer.disconnect(&mut self.deck);
                     self.settings.disconnect();
@@ -633,6 +665,7 @@ impl Desktop {
             self.post(cmd);
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        self.poll_windows(ctx);
         if self.reviews.waiting() {
             let cmd = self.reviews.tick(&mut self.deck, std::time::Instant::now());
             self.post(cmd);
@@ -798,6 +831,16 @@ impl Desktop {
             self.change(None)
         }
         if self.config.runtime == Runtime::Native {
+            let detach_position = if cfg!(target_os = "macos") {
+                6.
+            } else if cfg!(target_os = "linux") {
+                5.
+            } else {
+                3.
+            };
+            if right(detach_position).left() > bar.right() + 3. {
+                self.window_button(ui, right(detach_position));
+            }
             let position = if cfg!(target_os = "macos") { 4. } else { 2. };
             let terminal = tool(
                 ui,
@@ -910,7 +953,8 @@ impl Desktop {
             && chat.mutation.visible()
         {
             let state = &chat.mutation;
-            let enabled = self.deck.can_toggle_mutation();
+            let enabled =
+                !self.windows.contains(&self.deck.active) && self.deck.can_toggle_mutation();
             let right = r.right() - if wide { 143. } else { 7. };
             let toggle = Rect::from_min_max(
                 pos2(right - 143., r.top() + 1.),
@@ -984,6 +1028,10 @@ impl Desktop {
 
     fn details(&mut self, ui: &mut Ui, r: Rect) {
         let mut detail = sub(ui, r.shrink2(vec2(15., 12.)), "inspector");
+        if self.windows.contains(&self.deck.active) {
+            detail.weak("Dock this chat to manage its settings and queued messages.");
+            detail.disable();
+        }
         self.detail_tabs(&mut detail);
         ScrollArea::vertical()
             .id_salt((
@@ -1092,6 +1140,9 @@ impl Desktop {
     }
 
     fn conversation(&mut self, ui: &mut Ui, r: Rect) {
+        if self.window_placeholder(ui, r) {
+            return;
+        }
         let rect = r.shrink2(vec2(16., 0.));
         let w = rect.width().min(760.);
         self.attachment_input(ui, r);
@@ -1110,7 +1161,18 @@ impl Desktop {
         {
             top = self.browser_choice(ui, box_rect, top);
         }
-        top = self.recovery_strip(ui, box_rect, top, rect.top());
+        if !self.pinned {
+            top = self.recovery_strip(ui, box_rect, top, rect.top());
+        } else if self.deck.recovery.status().is_some() {
+            top -= 32.;
+            fit(
+                ui.painter(),
+                Rect::from_min_size(pos2(box_rect.left(), top), vec2(w, 32.)),
+                "Dock this chat to review its reply status.",
+                13.,
+                MUTED,
+            );
+        }
         let notice = self
             .failure
             .as_deref()
@@ -1173,7 +1235,9 @@ impl Desktop {
                 }
             }
         }
-        top = self.turn_strip(ui, box_rect, top);
+        if !self.pinned {
+            top = self.turn_strip(ui, box_rect, top);
+        }
         let ask_bounds = Rect::from_min_max(
             pos2(box_rect.left(), rect.top() + 5.),
             pos2(box_rect.right(), top),
@@ -1288,12 +1352,13 @@ impl Desktop {
             && !self.menu
             && !self.settings.open
             && (!waiting
-                || self.deck.current().is_some_and(|c| {
-                    c.controls.ready()
-                        && c.pending
-                            .as_ref()
-                            .is_some_and(|t| !t.stopping && !t.admission.is_empty())
-                }))
+                || !self.pinned
+                    && self.deck.current().is_some_and(|c| {
+                        c.controls.ready()
+                            && c.pending
+                                .as_ref()
+                                .is_some_and(|t| !t.stopping && !t.admission.is_empty())
+                    }))
             && send_enabled
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         if let Some(chat) = self.deck.chats.get_mut(&active) {
@@ -1309,7 +1374,7 @@ impl Desktop {
                             .desired_width(f32::INFINITY)
                             .desired_rows(2)
                             .frame(Frame::NONE)
-                            .hint_text(if waiting && chat.controls.synced {
+                            .hint_text(if waiting && !self.pinned && chat.controls.synced {
                                 "Steer with Enter, or choose Follow up…"
                             } else {
                                 "Ask VARIANT-1 anything…"
@@ -1328,10 +1393,16 @@ impl Desktop {
             .clamp(113., 256.)
             .min((w - 108. - attachment_width).max(72.));
         self.model = Rect::from_center_size(center + vec2(model_w * 0.5, 0.), vec2(model_w, 31.));
-        let hit = ui
-            .interact(self.model, Id::unique("select-model"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        hit.widget_info(|| WidgetInfo::labeled(Role::Button, ready, "Select model"));
+        let hit = if self.pinned {
+            ui.interact(self.model, Id::unique("pinned-model"), Sense::hover())
+                .on_hover_text("Dock the chat to change its model")
+        } else {
+            ui.interact(self.model, Id::unique("select-model"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+        };
+        hit.widget_info(|| {
+            WidgetInfo::labeled(Role::Button, ready && !self.pinned, "Select model")
+        });
         p.rect(
             self.model,
             8.,
@@ -1340,12 +1411,14 @@ impl Desktop {
             StrokeKind::Inside,
         );
         symbol(&p, center + vec2(17., 0.), Icon::Model, PAPER);
-        symbol(
-            &p,
-            self.model.right_center() - vec2(15., 0.),
-            Icon::Chevron,
-            MUTED,
-        );
+        if !self.pinned {
+            symbol(
+                &p,
+                self.model.right_center() - vec2(15., 0.),
+                Icon::Chevron,
+                MUTED,
+            );
+        }
         picker::fit_model(
             &p,
             Rect::from_min_max(
@@ -1368,7 +1441,7 @@ impl Desktop {
         {
             hit.clone().on_hover_text(format!("{provider} · {model}"));
         }
-        if hit.clicked() && ready && !waiting {
+        if !self.pinned && hit.clicked() && ready && !waiting {
             self.menu = !self.menu;
             self.models.open();
         }
@@ -1377,9 +1450,15 @@ impl Desktop {
         #[cfg(not(target_os = "macos"))]
         let right = self.send.left();
         #[cfg(target_os = "macos")]
-        let right = self.dictation_button(ui, waiting);
-        let goal_button =
-            self.deck.supports_turn_controls() && !waiting && right - self.model.right() > 156.;
+        let right = if self.pinned {
+            self.send.left()
+        } else {
+            self.dictation_button(ui, waiting)
+        };
+        let goal_button = !self.pinned
+            && self.deck.supports_turn_controls()
+            && !waiting
+            && right - self.model.right() > 156.;
         if goal_button {
             let rect =
                 Rect::from_center_size(pos2(right - 36., self.send.center().y), vec2(54., 27.));
@@ -1391,7 +1470,7 @@ impl Desktop {
                 self.open_tab(turns::Tab::Goal)
             }
         }
-        if right - self.model.right() > 90. {
+        if !self.pinned && right - self.model.right() > 90. {
             let usage =
                 Rect::from_center_size(self.model.right_center() + vec2(46., 0.), vec2(86., 28.));
             let snapshot = self.deck.current().map(|c| &c.usage);
@@ -1600,6 +1679,7 @@ impl eframe::App for Desktop {
         if let Some(smoke) = self.smoke.as_mut() {
             if std::env::var_os("VARIANT1_NATIVE_DOCK").is_some()
                 || std::env::var_os("VARIANT1_NATIVE_DICTATION").is_some()
+                || std::env::var_os("VARIANT1_NATIVE_WINDOWS").is_some()
             {
                 input.focused = true;
             }
@@ -1690,6 +1770,7 @@ impl eframe::App for Desktop {
         self.sync_accounts(&ctx, !reviewing && !quitting);
         self.review_patch(&ctx);
         self.review_computer(&ctx);
+        self.show_windows(&ctx);
         #[cfg(feature = "smoke")]
         if let Some(mut smoke) = self.smoke.take() {
             smoke.tick(self, &ctx);

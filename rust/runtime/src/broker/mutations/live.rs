@@ -4,8 +4,14 @@ use crate::{
     execution_store::new_execution_id,
     mutation_worker::{self, ProxyCall, ProxyHandler},
 };
-use std::{sync::atomic::AtomicBool, time::Instant};
+use std::time::Instant;
 use tokio::sync::Mutex;
+
+#[derive(Default)]
+struct ProxyProgress {
+    completed_effect: bool,
+    unconfirmed: bool,
+}
 
 #[derive(Clone)]
 struct Proxies {
@@ -13,8 +19,7 @@ struct Proxies {
     lease: Lease,
     parent: ToolCall,
     contracts: Arc<Value>,
-    gate: Arc<Mutex<()>>,
-    uncertain: Arc<AtomicBool>,
+    progress: Arc<Mutex<ProxyProgress>>,
 }
 
 impl Proxies {
@@ -40,7 +45,7 @@ impl Proxies {
         request: ProxyCall,
         cancel: Cancellation,
     ) -> Result<Value> {
-        let gate = self.gate.clone().lock_owned().await;
+        let mut progress = self.progress.clone().lock_owned().await;
         ensure!(!cancel.is_cancelled(), "mutation cancelled");
         self.engine.storage.check(&self.lease, false)?;
         let contract = self
@@ -89,13 +94,21 @@ impl Proxies {
         } else {
             None
         };
-        let state = self.uncertain.clone();
+        let effectful = if alias == "run_command" {
+            !matches!(call.args["mode"].as_str(), Some("processes" | "terminals"))
+        } else {
+            !matches!(contract["effect_class"].as_str(), Some("read" | "pure"))
+        };
         let operation = grant.nested(call, cancel);
         let mut reply = tokio::spawn(async move {
-            let _gate = gate;
+            let previous = progress.unconfirmed;
+            progress.unconfirmed |= effectful;
             let reply = operation.await?;
-            if reply["error"]["may_have_applied"] == true {
-                state.store(true, Ordering::Release);
+            progress.unconfirmed = previous || reply["error"]["may_have_applied"] == true;
+            if effectful && reply["ok"] == true {
+                let settled = reply["receipt"]["status"] == "ok";
+                progress.completed_effect |= settled;
+                progress.unconfirmed |= !settled;
             }
             Ok::<_, anyhow::Error>(reply)
         })
@@ -214,30 +227,31 @@ impl Grant {
             lease: lease.clone(),
             parent: call.clone(),
             contracts: Arc::new(contracts),
-            gate: Arc::new(Mutex::new(())),
-            uncertain: Arc::default(),
+            progress: Arc::default(),
         };
         let start = Instant::now();
         engine.storage.check(&lease, false)?;
-        let mut answer = match engine
+        let response = engine
             .client
             .run(request, proxies.handler(self), &cancel)
-            .await
+            .await;
+        let answer = match tokio::time::timeout(std::time::Duration::from_secs(3), proxies.progress.lock()).await
         {
-            Ok(report) => report,
-            Err(error) => failure(mutation_worker::error_code(&error), error, false),
-        };
-        if tokio::time::timeout(std::time::Duration::from_secs(3), proxies.gate.lock())
-            .await
-            .is_err()
-            || proxies.uncertain.load(Ordering::Acquire)
-        {
-            answer = failure(
+            Ok(progress) if !progress.unconfirmed => match response {
+                Ok(report) => report,
+                Err(error) if progress.completed_effect => failure(
+                    mutation_worker::error_code(&error),
+                    format!("A nested operation completed before the mutation failed. Check its effects before retrying. {error}"),
+                    true,
+                ),
+                Err(error) => failure(mutation_worker::error_code(&error), error, false),
+            },
+            _ => failure(
                 "unknown_effect",
                 "Nested mutation result could not be confirmed",
                 true,
-            );
-        }
+            ),
+        };
         let ok = answer["ok"] == true;
         let observed = answer
             .get("observed_calls")

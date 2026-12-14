@@ -270,7 +270,10 @@ impl Desktop {
                             }
                         }
                         let status = item.right_center() - vec2(margin + 5., 0.);
-                        if self.deck.questions.pending(&session.id) {
+                        if self.windows.contains(&session.id) {
+                            symbol(p, status, Icon::Detach, MUTED);
+                            margin += 20.;
+                        } else if self.deck.questions.pending(&session.id) {
                             p.text(
                                 status,
                                 Align2::CENTER_CENTER,

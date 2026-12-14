@@ -11,7 +11,7 @@ impl Native {
         let ready = local["ready"] == true;
         json!({"type":"engine","engine":"llama.cpp","ready":ready,"local":local,
             "model":local["model"],"mode":route["mode"],"provider":route["provider"],
-            "cloud_model":route["model"],"model_ready":if route["mode"]=="local" {ready} else {!route.is_null()},
+            "cloud_model":route["model"],"model_ready":crate::native::model_ready(&route,&local),"engine_ready":ready,
             "local_prewarm":enabled,"local_engine_wanted":enabled || route["mode"]=="local"})
     }
 
